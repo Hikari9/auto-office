@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -221,7 +222,7 @@ def test_kilo_auth_list_timeout_uses_argv_and_bounded_no_shell_run(kilo_on_path,
 
     monkeypatch.setattr(onboarding.subprocess, "run", timeout)
     assert onboarding.credentials("kilo") == ("missing", "kilo auth list timed out")
-    assert calls[0][0] == ["kilo", "auth", "list"]
+    assert calls[0][0][1:] == ["auth", "list"] and Path(calls[0][0][0]).stem == "kilo"
     assert calls[0][1]["timeout"] == 10 and calls[0][1]["stdin"] is subprocess.DEVNULL
     assert "shell" not in calls[0][1]
 
@@ -297,7 +298,7 @@ def test_pane_form_renders_pinned_model_without_variant(tmp_path):
 
 
 def test_fake_binary_serves_version_models_json_session_and_auto_reject(kilo_on_path):
-    exe = kilo_on_path / "kilo"
+    exe = Path(shutil.which("kilo"))
     version = subprocess.run([str(exe), "--version"], text=True, capture_output=True, check=True)
     models = subprocess.run([str(exe), "models"], text=True, capture_output=True, check=True)
     events = subprocess.run([str(exe), "run", "--format", "json", "--pure", "--auto"],

@@ -193,23 +193,30 @@ _KILO_CREDENTIAL_ENTRY = re.compile(r"\s*([\w.-][\w .-]{0,63})\s*[:|]\s*(?:API k
 _KILO_AUTH_MAX_LINE = 512
 
 
+def _text(data) -> str:
+    return data.decode("utf-8") if isinstance(data, bytes) else (data or "")
+
+
 def _kilo_signed_in() -> tuple[bool, str]:
     if shutil.which("kilo") is None:
         return False, "kilo is not installed"
     try:
-        proc = subprocess.run(portable.resolve_argv(["kilo", "auth", "list"]), capture_output=True, text=True, timeout=10,
+        proc = subprocess.run(portable.resolve_argv(["kilo", "auth", "list"]), capture_output=True, timeout=10,
                               stdin=subprocess.DEVNULL)
+        # Decode here: on Windows the reader threads of text=True swallow a decode error and hand back "".
+        out = _text(proc.stdout)
+        _text(proc.stderr)
     except subprocess.TimeoutExpired:
         return False, "kilo auth list timed out"
     except UnicodeDecodeError:
-        # text=True decodes both stdout and stderr, so invalid UTF-8 on either raises here.
+        # Invalid UTF-8 on either stream raises here.
         return False, "kilo auth list printed unparseable output"
     except (OSError, subprocess.SubprocessError):
         return False, "could not run kilo auth list"
     if proc.returncode != 0:
         return False, f"kilo auth list exited {proc.returncode}"
 
-    lines = [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
+    lines = [line.strip() for line in out.splitlines() if line.strip()]
     if not lines:
         return False, "kilo auth list printed nothing"
     counts = [_KILO_CREDENTIAL_COUNT.fullmatch(line) if len(line) <= _KILO_AUTH_MAX_LINE else None
