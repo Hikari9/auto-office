@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import shutil
 import subprocess
 import time
@@ -352,7 +353,7 @@ def test_harness_version_nonzero_exit_with_version_output(tmp_path, monkeypatch)
     run_counts: dict[str, int] = {}
 
     def counting_run(cmd, *args, **kwargs):
-        exe_name = Path(cmd[0]).name
+        exe_name = Path(cmd[0]).stem if sys.platform == "win32" else Path(cmd[0]).name
         run_counts[exe_name] = run_counts.get(exe_name, 0) + 1
         return orig_run(cmd, *args, **kwargs)
 

@@ -174,7 +174,7 @@ WINDOWS_LIMITS = {
         'test_session_capture::test_a_resumed_reviewer_launch_still_has_its_reply_dir[codex-resume_form1---cd]',
         'test_session_capture::test_reviewer_resume_argv_comes_from_the_recorded_id_after_the_pane_closed',
     },
-    'expected value is a POSIX path string such as /w or /tmp/..., which renders with backslashes on Windows (test data, not product behaviour)': {
+    'expected value is a POSIX path string such as /w or /tmp/..., which renders with backslashes on Windows (test data, not product behaviour) or is shell-quoted differently there': {
         'test_headless_fallback::test_doctor_warns_on_claude_imports_outside_the_repo',
         'test_pi_registration::test_reviewer_env_keeps_python_bytecode_outside_the_checkout',
         'test_policy_data_contracts::test_built_executor_candidates_never_include_an_unscoped_shipped_deny',

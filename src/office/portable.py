@@ -241,7 +241,7 @@ def resolve_argv(argv, path: str | None = None) -> list[str]:
     argv = list(argv)
     if IS_WINDOWS and argv:
         import shutil
-        found = shutil.which(str(argv[0]), path=path)
+        found = shutil.which(str(argv[0])) if path is None else shutil.which(str(argv[0]), path=path)
         if found:
             argv[0] = found
     return argv

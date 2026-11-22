@@ -131,7 +131,7 @@ _SCOPED_GATE_SHA256 = {
     "scripts/select_pr_tests.py": "96e3fe6686dba9887976007c27b54ef9d5458c7ac6edfd26248f0a15c1101bf9",
     "tests/test_pr_test_selection.py": "0e0b499cec96942fa5c44f09de8a5d32e54f6ef7b61c6a16d1171237fcf5da01",
     "tests/test_version_single_source.py": "fe6547051a4444ae0bc39575afcbc36fbfe613ad693cf4a2a78e7783c8fe35e3",
-    "tests/v31/test_verification_coverage.py": "5710c22de3c20f3a72c12298442cb491a0c9bac64ba1b46f950db39343c346e1",
+    "tests/v31/test_verification_coverage.py": "bf29fd9cc81d84dbeffbeb21d042d1e42b592eca20e9022a2795eb397c0d283e",
     "tests/v31/test_issue_563_artifact_integrity.py": "5829d9ae9bce96cade8dab0b8ec7c239d48d4a214d26773f3ab1eb2526525c8b",
     ".githooks/pre-push": "56374f2e62e8bf67242b8ec91eace602e55bf880cce06751022de50124502072",
     "tests/contracts/test_executor_policy.py": "574cac5b9a4c83e01742202a736b6e46b24b0bd29bdb07605cf6f24af7d8b45d",

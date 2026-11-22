@@ -43,7 +43,7 @@ def write_scoped_gate_artifacts(root: Path) -> None:
         target = root / path
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.exists():
-            target.write_text("# reviewed artifact\n")
+            target.write_text("# reviewed artifact\n", newline="\n")
 
 
 @pytest.mark.parametrize("commands", [
@@ -107,9 +107,10 @@ def test_pr_script_scope_is_not_full_suite_and_does_not_enqueue_full_duplicate(t
     script.write_text(
         '#!/usr/bin/env bash\n'
         'python3 scripts/select_pr_tests.py --output "$selection_file"\n'
-        'python3 -m pytest "${selected_tests[@]}" -q -n 2 --all\n'
+        'python3 -m pytest "${selected_tests[@]}" -q -n 2 --all\n',
+        newline="\n",
     )
-    (root / "scripts" / "select_pr_tests.py").write_text("print('select tests')\n")
+    (root / "scripts" / "select_pr_tests.py").write_text("print('select tests')\n", newline="\n")
     import hashlib
     write_scoped_gate_artifacts(root)
     monkeypatch.setattr(vc, "_SCOPED_GATE_SHA256", {
