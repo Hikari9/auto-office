@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from host_tools import write_launcher
 from conftest import GOOD_ADD, approved_run, enable_decommissioned_mimo, task_row
 from office import adapters, candidates, configcmd, onboarding, routing, scoring
 from office.state import Refused
@@ -103,10 +104,7 @@ def _adapter() -> dict:
 
 def _make_kilo(directory: Path) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
-    script = directory / "kilo"
-    script.write_text(textwrap.dedent(FAKE_KILO))
-    script.chmod(script.stat().st_mode | stat.S_IEXEC)
-    return script
+    return write_launcher(directory / "kilo", textwrap.dedent(FAKE_KILO))
 
 
 @pytest.fixture

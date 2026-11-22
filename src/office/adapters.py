@@ -424,7 +424,8 @@ def harness_version(adapter: dict) -> str | None:
         return version
 
     try:
-        proc = subprocess.run(portable.resolve_argv(cmd_list), capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+        argv = [str(resolved_path), *cmd_list[1:]] if portable.IS_WINDOWS and cmd_list and cmd_list[0] == exe else cmd_list
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
         out = (proc.stdout or "").strip()
         err = (proc.stderr or "").strip()
         text = (out or err).splitlines()
