@@ -18,6 +18,7 @@ NEW = ".gemini/jetski-standalone-oauth-token"
 @pytest.fixture
 def agy(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     spec = importlib.util.spec_from_file_location("agy_usage", ROOT / "scripts/agy-usage.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

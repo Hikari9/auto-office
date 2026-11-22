@@ -154,7 +154,7 @@ def test_resolve_argv_leaves_argv_alone_on_posix_and_finds_cmd_shims_on_windows(
     out = portable.resolve_argv(argv, str(tmp_path))
     assert argv == ["tool", "--version"], "the input list is never mutated"
     if sys.platform == "win32":
-        assert out == [str(shim), "--version"]
+        assert [out[0].lower(), *out[1:]] == [str(shim).lower(), "--version"]  # PATHEXT may upper-case the suffix
     else:
         assert out == argv
     assert portable.resolve_argv(["no-such-tool-xyz"], str(tmp_path)) == ["no-such-tool-xyz"]

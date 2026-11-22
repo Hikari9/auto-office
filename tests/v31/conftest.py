@@ -21,7 +21,6 @@ from unittest import mock
 import pytest
 
 import fake_agent
-from windows_limits import windows_skip_reason
 from host_tools import host_tool_dirs, read_launcher, write_launcher
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -626,11 +625,3 @@ def self_reviewed(wt, *files: str) -> str:
     git("commit", "-qm", "work")
     return write_clean_ledger(wt)
 
-
-def pytest_collection_modifyitems(config, items):
-    """Skip, with the reason, the tests listed in windows_limits.py (Windows only)."""
-    for item in items:
-        module = item.module.__name__.rsplit(".", 1)[-1]
-        reason = windows_skip_reason(module, item.name)
-        if reason:
-            item.add_marker(pytest.mark.skip(reason=reason))
