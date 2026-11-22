@@ -157,7 +157,7 @@ def _run_opencode(*args: str) -> tuple[subprocess.CompletedProcess | None, str]:
     """Run one opencode command; on failure return None and a one-line reason."""
     label = "opencode " + " ".join(args)
     try:
-        proc = subprocess.run(portable.resolve_argv(["opencode", *args]), capture_output=True, text=True, timeout=10,
+        proc = subprocess.run(portable.resolve_argv(["opencode", *args]), capture_output=True, text=True, encoding="utf-8", timeout=10,
                               stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return None, f"{label} timed out"

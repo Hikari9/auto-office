@@ -23,6 +23,7 @@ import pytest
 from host_tools import host_tool_dirs, write_launcher
 import yaml
 
+from office import portable
 from office import adapters, candidates, harnesscmd, install, onboarding, route_policy, routing
 from office.state import Refused
 
@@ -159,7 +160,7 @@ def test_worker_argv_pins_model_and_effort_with_argv_prompt(fake, tmp_path):
         assert "--auto" not in argv
     # The prompt travels as one argv element, never through a shell.
     argv, _ = adapters.build_argv(adapter, "worker", model=SLUG, effort="medium", cwd=tmp_path)
-    proc = subprocess.run([*argv, "hello"], capture_output=True, text=True, timeout=30,
+    proc = subprocess.run(portable.resolve_argv([*argv, "hello"]), capture_output=True, text=True, timeout=30,
                           stdin=subprocess.DEVNULL, cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr
     assert f"MODEL={SLUG}#medium" in proc.stdout

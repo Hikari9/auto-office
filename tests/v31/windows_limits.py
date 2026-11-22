@@ -169,6 +169,25 @@ WINDOWS_LIMITS = {
     'POSIX process groups and pipe inheritance: the grandchild-kill smoke test needs start_new_session semantics': {
         'test_harness_model_cli::test_smoke_timeout_kills_a_grandchild_holding_the_pipes',
     },
+    'Herdr resume/launch tests assert on pane and session behaviour; Herdr is untested on Windows (listed Windows limit)': {
+        'test_session_capture::test_a_resumed_reviewer_launch_still_has_its_reply_dir[claude-resume_form0---add-dir]',
+        'test_session_capture::test_a_resumed_reviewer_launch_still_has_its_reply_dir[codex-resume_form1---cd]',
+        'test_session_capture::test_reviewer_resume_argv_comes_from_the_recorded_id_after_the_pane_closed',
+    },
+    'expected value is a POSIX path string such as /w or /tmp/..., which renders with backslashes on Windows (test data, not product behaviour)': {
+        'test_headless_fallback::test_doctor_warns_on_claude_imports_outside_the_repo',
+        'test_pi_registration::test_reviewer_env_keeps_python_bytecode_outside_the_checkout',
+        'test_policy_data_contracts::test_built_executor_candidates_never_include_an_unscoped_shipped_deny',
+        'test_reviewer_async_launch::test_retargeting_rewrites_only_paths_of_the_checkout',
+    },
+    'a POSIX path form (leading //, /etc/hosts, filenames with reserved characters) that is not a valid Windows path': {
+        'test_deploy_env_files::test_env_files_outside_the_repo_are_refused[/etc/hosts]',
+        'test_executor_context::test_working_tree_summary_bounds_paths_and_labels_them_as_data',
+        'test_routing_evidence_report::test_a_path_with_a_leading_double_slash_opens',
+    },
+    'git core.autocrlf on the Windows host rewrites the CRLF bytes this test commits': {
+        'test_issue_537_integrity::test_crlf_duplicate_records_preserve_exact_bytes',
+    },
 }
 
 

@@ -73,6 +73,7 @@ def h(tmp_path, monkeypatch):
                 "CLAUDECODE", "GEMINI_CLI", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
             monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("HOME", str(t.home))
+    monkeypatch.setenv("USERPROFILE", str(t.home))
     monkeypatch.setenv("OFFICE_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("OFFICE_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("OFFICE_USER_CONFIG", str(t.user))
@@ -497,6 +498,7 @@ def test_skill_gates_intake_on_office_onboard():
 
 def _onboarding_env(env, monkeypatch):
     monkeypatch.setenv("HOME", str(env.home))
+    monkeypatch.setenv("USERPROFILE", str(env.home))
     monkeypatch.setenv("OFFICE_AUTH_FIXTURE", json.dumps(ALL_SIGNED_IN))
     for k in ("CLAUDECODE", "GEMINI_CLI"):
         monkeypatch.delenv(k, raising=False)
