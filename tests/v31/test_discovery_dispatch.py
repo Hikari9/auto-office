@@ -1474,7 +1474,7 @@ def test_a_dispatch_that_never_launched_has_no_work_whatever_its_worktree_holds(
         False, "no agent was ever launched in this dispatch")
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups: a Windows worker is a job object, covered in tests/test_portable.py")
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups: a Windows worker is a job object, covered by the test_windows_* tests below")
 def test_a_tagless_member_of_the_agents_group_that_ignores_sigterm_is_still_stopped(cold, trees):
     d, wt, ddir = in_flight(cold)
     launched(cold, d)
@@ -1636,7 +1636,7 @@ def test_the_job_worker_is_started_in_a_neutral_directory_without_the_workers_ta
     assert seen["cwd"] == str(paths.run_dir("run-A")) and "OFFICE_WORKER_TAG" not in seen["env"]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups: a Windows worker is a job object, covered in tests/test_portable.py")
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups: a Windows worker is a job object, covered by the test_windows_* tests below")
 def test_a_dead_leaders_group_still_names_its_untagged_members(cold, trees):
     d, wt, ddir = in_flight(cold)
     launched(cold, d)
@@ -1688,7 +1688,7 @@ def test_a_tagged_leaders_untagged_child_is_still_named_through_the_leader(cold,
     assert tree.child in dispatch._WorkerTree("Dnone", {tree.leader.pid: start}).scan()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups: a Windows worker is a job object, covered in tests/test_portable.py")
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups: a Windows worker is a job object, covered by the test_windows_* tests below")
 def test_the_scan_follows_the_descendants_of_everything_it_already_named(cold, trees):
     # A leader named by its group (or its tag) still has children: they are the worker's too.
     d, wt, ddir = in_flight(cold)
@@ -1851,3 +1851,145 @@ def test_discovery_inputs_record_only_a_planner_declared_task_size(cold, descrip
     settings = route_policy.discovery_settings(state.pinned_config(run))
     got = candidates.discovery_inputs(cold.con, run, "executor", [], settings, {"descriptor": descriptor})
     assert got["risk"]["task"] == {"task_size": size, "bounds": "bounded", "domain": None}
+
+
+# ------------------------------------------------------------------ Windows: the agent's job object is its group
+
+import contextlib
+
+WINDOWS_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="Windows job objects; POSIX process groups are tested above")
+
+# Stands in for `office _supervise`: it starts the agent through the real launch (`dispatch._spawn_agent`), so it
+# is the process that owns the agent's job object, and relays what the agent prints.
+_WIN_SUPERVISOR = """
+import json, os, subprocess, sys, time
+from office import dispatch
+child = dispatch._spawn_agent(json.loads(sys.argv[1]), sys.argv[2], dict(os.environ), subprocess.DEVNULL)
+print(json.dumps({"supervisor": os.getpid(), "agent": child.pid}), flush=True)
+for line in child.stdout:
+    print(line.decode().strip(), flush=True)
+time.sleep(60)
+"""
+
+
+class _WinWorker:
+    """A headless agent as Windows runs one: a supervisor that owns the agent's job, the agent (recorded as the
+    dispatch's agent), and a helper nothing but the job connects to it. The helper's parent exits at once and
+    was never seen, it carries no dispatch tag, and it works outside the worktree."""
+
+    def __init__(self, cold, d, wt, *, leader_secs=40):
+        ready = cold.tmp / "kid-ready"
+        kid = "import os, sys, time\nopen(sys.argv[1], 'w').write(str(os.getpid()))\ntime.sleep(40)\n"
+        middle = ("import os, subprocess, sys\n"
+                  "subprocess.Popen([sys.executable, '-c', %r, sys.argv[1]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,\n"
+                  "                 stderr=subprocess.DEVNULL, env={k: v for k, v in os.environ.items() if k != 'OFFICE_WORKER_TAG'},\n"
+                  "                 cwd=os.environ['SystemRoot'])\n" % kid)
+        leader = ("import subprocess, sys, time\n"
+                  "subprocess.run([sys.executable, '-c', %r, sys.argv[1]])\n"
+                  "print('up', flush=True)\ntime.sleep(%d)\n" % (middle, leader_secs))
+        self.proc = subprocess.Popen([sys.executable, "-c", _WIN_SUPERVISOR, json.dumps([sys.executable, "-c", leader, str(ready)]),
+                                      str(wt)], stdout=subprocess.PIPE, text=True, env={**os.environ, dispatch._WORKER_TAG: d["id"]})
+        try:
+            ids = json.loads(self.proc.stdout.readline())
+            self.supervisor, self.agent = ids["supervisor"], ids["agent"]
+            self.start = dispatch._c_start(self.agent)
+            ddir = paths.run_dir("run-A") / "dispatches" / d["id"]
+            ddir.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(ddir / "agent.identity", {"pid": self.agent, "start": process_start(self.agent), "c_start": self.start})
+            (ddir / "agent.pgid").write_text(str(self.agent))
+            assert self.proc.stdout.readline().strip() == "up"
+            _until(lambda: ready.exists() and ready.read_text().isdigit())
+            self.kid = int(ready.read_text())
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        from office import portable
+        for pid in (getattr(self, "kid", 0), getattr(self, "agent", 0), getattr(self, "supervisor", 0)):
+            if pid:
+                with contextlib.suppress(OSError):
+                    portable.kill(pid, portable.SIGKILL)
+        self.proc.kill()
+        self.proc.wait()
+
+
+@WINDOWS_ONLY
+def test_windows_recovery_ends_a_helper_only_the_agents_job_names_before_the_fallback_starts(cold):
+    d, wt, ddir = in_flight(cold)
+    launched(cold, d)
+    worker = _WinWorker(cold, d, wt)
+    try:
+        assert pid_alive(worker.kid)
+        # the recorded agent and its descendants do not reach it; its job does
+        assert worker.kid not in dispatch._WorkerTree(d["id"], {worker.agent: worker.start}).scan()
+        assert worker.kid in dispatch._WorkerTree(d["id"], {}, 0, (worker.agent, worker.start)).scan()
+        recover(cold, d["id"])
+        assert not pid_alive(worker.kid) and not pid_alive(worker.agent)
+        assert pid_alive(worker.supervisor)  # not recorded for this dispatch, so never signalled: the job was ended, not its owner
+        assert cold.trials()[0]["status"] == "fell-back" and len(cold.dispatches()) == 2
+    finally:
+        worker.close()
+
+
+@WINDOWS_ONLY
+def test_windows_a_dead_leaders_job_still_names_its_members(cold):
+    d, wt, ddir = in_flight(cold)
+    launched(cold, d)
+    worker = _WinWorker(cold, d, wt, leader_secs=2)
+    try:
+        _until(lambda: not pid_alive(worker.agent))  # the leader is gone; its job is not
+        assert pid_alive(worker.kid)
+        recover(cold, d["id"])
+        assert not pid_alive(worker.kid)
+        assert cold.trials()[0]["status"] == "fell-back" and len(cold.dispatches()) == 2
+    finally:
+        worker.close()
+
+
+@WINDOWS_ONLY
+def test_windows_recovery_starts_no_second_writer_when_the_agents_job_cannot_be_read(cold, monkeypatch):
+    d, wt, ddir = in_flight(cold)
+    launched(cold, d)
+    worker = _WinWorker(cold, d, wt)
+    try:
+        monkeypatch.setattr(dispatch.portable, "group_members", lambda pid, start: None)
+        recover(cold, d["id"])
+        assert pid_alive(worker.kid) and pid_alive(worker.agent)  # unknown members are not signalled by guesswork
+        assert len(cold.dispatches()) == 1 and [l["id"] for l in _live_leases(cold)] == [d["lease_id"]]
+        assert "job object cannot be read" in task_row(cold)["pause_reason"]
+    finally:
+        worker.close()
+
+
+@WINDOWS_ONLY
+def test_windows_a_killed_supervisor_takes_the_agents_whole_job_with_it(cold):
+    from office import portable
+    d, wt, ddir = in_flight(cold)
+    launched(cold, d)
+    worker = _WinWorker(cold, d, wt)
+    try:
+        assert portable.group_members(worker.agent, worker.start) >= {worker.agent, worker.kid}
+        portable.kill(worker.supervisor, portable.SIGKILL)  # only the owner: the kernel closes its job handle
+        _until(lambda: not pid_alive(worker.kid) and not pid_alive(worker.agent))
+        assert portable.group_members(worker.agent, worker.start) == set()
+        recover(cold, d["id"])
+        assert cold.trials()[0]["status"] == "fell-back" and len(cold.dispatches()) == 2
+    finally:
+        worker.close()
+
+
+@WINDOWS_ONLY
+def test_windows_the_scan_follows_the_descendants_of_the_agents_job(cold, tmp_path):
+    from office import portable
+    child = dispatch._spawn_agent([sys.executable, "-c", LEADER, "Dnone", str(tmp_path / "child.log"), "30"], str(tmp_path),
+                                  dict(os.environ), subprocess.DEVNULL)
+    try:
+        kid = int(child.stdout.readline())
+        by_job = dispatch._WorkerTree("Dnone", {}, 0, (child.pid, dispatch._c_start(child.pid))).scan()
+        assert {child.pid, kid} <= by_job and os.getpid() not in by_job
+    finally:
+        portable.killpg(child.pid, portable.SIGKILL)
+        child.wait(timeout=30)
+        child.stdout.close()
+        portable.release_group(child.pid)

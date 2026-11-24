@@ -12,6 +12,12 @@ Ownership (#403, #404). One job id never has two attempts doing its work:
   runs, inherit that lock, so the kernel holds it while any of them lives. A
   spawn that finds the lock held exits without touching the row: a replacement
   check suite can never start beside a previous one that is still running.
+  Windows has no lock a child inherits: a lock belongs to the process that took
+  it. There the worker takes the lock file's second slot itself and holds it
+  for as long as it lives, and each check command runs in a kill-on-close job
+  object only the worker holds (`portable.popen_group`, which fails closed), so
+  the kernel ends the checks with the worker. The lock reads free only when
+  neither slot is held: a worker whose supervisor was killed keeps the job.
 - The claim token. The worker claims the row (`queued` -> `claimed`) with a
   fresh token. Every transaction the attempt opens first proves, under the
   write lock, that the row is still `claimed` with its token (db.fenced), so an
@@ -53,9 +59,11 @@ from office.util import ALIVE, DEAD, UNKNOWN, claim_identity, claim_liveness, du
 
 KICK_THROTTLE_SECONDS = 10
 LOCK_FD_ENV = "OFFICE_JOB_LOCK_FD"
-# Windows cannot hand a lock descriptor to a child (no `pass_fds`): the supervisor keeps the lock
-# for as long as the worker runs and tells it so with this value instead of a descriptor.
+# Windows cannot hand a lock to a child: a lock there belongs to the process that took it. The supervisor
+# holds the first slot of the lock file and tells the worker, with this value instead of a descriptor, to
+# take the second (WORKER_SLOT) for itself.
 LOCK_HELD = "held-by-supervisor"
+WORKER_SLOT = 1
 # A spawn waits this long for the lock: a liveness probe holds it for an instant.
 LOCK_WAIT_SECONDS = 2.0
 
@@ -115,15 +123,30 @@ def _children_path(run_id: str, job_id: str) -> Path:
     return job_dir(run_id) / f"{job_id}.children"
 
 
-def try_lock(run_id: str, job_id: str, *, wait: float = 0.0) -> int | None:
-    """An fd holding the job's execution lock, or None when another process holds it."""
+def _worker_slot_free(fd: int) -> bool:
+    """Windows: whether no worker holds its slot of the lock file. Taken and released at once."""
+    try:
+        portable.lock_exclusive(fd, blocking=False, slot=WORKER_SLOT)
+    except BlockingIOError:
+        return False
+    portable.unlock(fd, slot=WORKER_SLOT)
+    return True
+
+
+def try_lock(run_id: str, job_id: str, *, wait: float = 0.0, slot: int = 0) -> int | None:
+    """An fd holding the job's execution lock, or None when another process holds it. On Windows `slot` picks
+    the supervisor's slot (0) or the worker's; the supervisor's is refused while a worker of an earlier attempt
+    still holds its own."""
     path = lock_path(run_id, job_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     deadline = time.time() + wait
     while True:
         try:
-            portable.lock_exclusive(fd, blocking=False)
+            portable.lock_exclusive(fd, blocking=False, slot=slot)
+            if portable.IS_WINDOWS and slot == 0 and not _worker_slot_free(fd):
+                portable.unlock(fd)
+                raise BlockingIOError(errno.EAGAIN, "a worker of an earlier attempt still holds its slot")
             return fd
         except OSError as exc:
             if exc.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES) or time.time() >= deadline:
@@ -148,7 +171,13 @@ def _lock_state(run_id: str, job_id: str) -> tuple[str, str]:
             return ALIVE, "a live process holds its execution lock"
         return UNKNOWN, f"its execution lock cannot be probed ({exc.strerror})"
     else:
-        portable.unlock(fd)
+        try:
+            if portable.IS_WINDOWS and not _worker_slot_free(fd):
+                return ALIVE, "a live worker holds its execution lock"
+        except OSError as exc:
+            return UNKNOWN, f"its execution lock cannot be probed ({exc.strerror})"
+        finally:
+            portable.unlock(fd)
         return DEAD, "no process holds its execution lock (worker, supervisor and checks are gone)"
     finally:
         os.close(fd)
@@ -488,8 +517,9 @@ def spawn(job_id: str, run_id: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     log = open(path, "ab")
     try:
-        subprocess.Popen(argv + ["_job", job_id], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                         env=env, **portable.session_kwargs(), close_fds=True, cwd=_child_cwd(run_id))
+        # detached: a job outlives the command that kicked it, an agent's `office submit` included
+        portable.popen_detached(argv + ["_job", job_id], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                env=env, close_fds=True, cwd=_child_cwd(run_id))
     finally:
         log.close()
 
@@ -523,7 +553,7 @@ def execute(con, job_id: str, *, token: str | None = None, lock_fd: int | None =
             lock_held: bool = False) -> int:
     """Claim and run one job as one fenced attempt. Returns a process exit code.
     Without `lock_fd` (inline mode, tests) the attempt takes the lock itself,
-    unless `lock_held`: its supervisor holds the lock and could not pass it down."""
+    unless `lock_held`: on Windows its supervisor holds the lock and this process its own slot (`_worker`)."""
     row = con.execute("SELECT run_id, status FROM outbox WHERE id=?", (job_id,)).fetchone()
     if row is None or row["status"] != "queued":
         return 0
@@ -664,7 +694,20 @@ def _worker(job_id: str, token: str) -> int:
     con = db.connect()
     try:
         if fd == LOCK_HELD:
-            return execute(con, job_id, token=token, lock_held=True)
+            row = con.execute("SELECT run_id FROM outbox WHERE id=?", (job_id,)).fetchone()
+            if row is None:
+                return 0
+            # Windows: this process's own proof that the attempt lives. Without it, killing the supervisor alone
+            # would free the lock while this worker and its checks ran on, and a second attempt could start.
+            slot_fd = try_lock(row["run_id"], job_id, wait=LOCK_WAIT_SECONDS, slot=WORKER_SLOT)
+            if slot_fd is None:
+                _note(row["run_id"], job_id, f"attempt {token}: worker {os.getpid()} not started: a worker of an "
+                                             "earlier attempt still holds the execution lock; the job stays queued")
+                return 0
+            try:
+                return execute(con, job_id, token=token, lock_held=True)
+            finally:
+                os.close(slot_fd)
         if lock_fd is None:
             return execute(con, job_id, token=token)
         return execute(con, job_id, token=token, lock_fd=lock_fd)

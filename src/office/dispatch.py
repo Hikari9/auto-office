@@ -2597,8 +2597,8 @@ def launch(run: dict, dispatch: dict, kind: str, ddir: Path, *, cwd: Path, wait:
                 _headless_resume(run, dispatch, kind, spec, resume)
     log = open(ddir / "supervisor.log", "ab")
     try:
-        proc = subprocess.Popen(sup, cwd=str(paths.run_dir(run["id"])), stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,
-                                **portable.session_kwargs(), close_fds=True)
+        proc = portable.popen_detached(sup, cwd=str(paths.run_dir(run["id"])), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                       env=env, close_fds=True)
     finally:
         log.close()
     _record_launch(run, dispatch["id"], launcher=headless, pid=proc.pid)
@@ -2667,12 +2667,19 @@ def _supervise_in_process(dispatch_id: str, cwd: Path, extra: dict) -> None:
 
 def _spawn_agent(argv: list[str], cwd: str, env: dict, stdin: int) -> subprocess.Popen:
     """Start the harness process in its own session, its output piped back.
-    The one place a harness child is created, so tests can replace it."""
+    The one place a harness child is created, so tests can replace it.
+
+    On Windows the session is a job object (`portable.popen_group`): it holds every process the agent starts,
+    whatever their parent, working directory or environment, as a POSIX process group does. This supervisor
+    owns it, so the kernel ends the members when the supervisor exits or is killed, and a later command reads
+    and ends them through the agent's recorded identity (`stop_worker_tree`). A launch that cannot be contained
+    fails (`portable.ContainmentError`) with the agent never having run. `breakaway`: what Office itself
+    detaches from inside the agent (the job runner its `office submit` kicks) leaves the job, as it leaves the
+    group on POSIX by starting its own session."""
     # Popen's cwd leaves $PWD at the supervisor's directory; opencode takes its working
     # directory from $PWD, so the checkout would count as external and be denied.
-    return subprocess.Popen(portable.resolve_argv(argv, env), cwd=cwd, stdin=stdin, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT,
-                            env={**env, "PWD": str(cwd)}, **portable.session_kwargs())
+    return portable.popen_group(portable.resolve_argv(argv, env), cwd=cwd, stdin=stdin, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, env={**env, "PWD": str(cwd)}, breakaway=True)
 
 
 def _launch_external(run: dict, dispatch: dict, kind: str, spec: dict, ddir: Path, sup: list[str], env: dict,
@@ -2690,8 +2697,8 @@ def _launch_external(run: dict, dispatch: dict, kind: str, spec: dict, ddir: Pat
     write_launch_spec(run, dispatch["id"], spec)
     log = open(ddir / "supervisor.log", "ab")
     try:
-        watcher = subprocess.Popen(sup, cwd=str(paths.run_dir(run["id"])), stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,
-                                   **portable.session_kwargs(), close_fds=True)
+        watcher = portable.popen_detached(sup, cwd=str(paths.run_dir(run["id"])), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                          env=env, close_fds=True)
     finally:
         log.close()
     if wait:
@@ -3305,9 +3312,9 @@ def _herdr_agent_start(run: dict, dispatch: dict, spec: dict, env: dict, inter: 
             con.close()
     log = open(ddir / "supervisor.log", "ab")
     try:
-        watcher = subprocess.Popen(frontdoor.current_argv()[0] + ["_supervise", dispatch["id"]],
-                                   cwd=str(paths.run_dir(run["id"])), stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,
-                                   **portable.session_kwargs(), close_fds=True)
+        watcher = portable.popen_detached(frontdoor.current_argv()[0] + ["_supervise", dispatch["id"]],
+                                          cwd=str(paths.run_dir(run["id"])), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                          env=env, close_fds=True)
     finally:
         log.close()
     return {"launcher": "herdr", "pane": pane, "agent": name, "watcher_pid": watcher.pid, "prompt_landed": landed}
@@ -5232,10 +5239,17 @@ def supervise(dispatch_id: str) -> int:
     except FileNotFoundError as exc:
         code, classification = 127, "launch_failed"
         _note(log_path, f"launch failed: {exc}")
+    except portable.ContainmentError as exc:  # Windows: the agent was ended before it ran
+        classification = "launch_failed"
+        _note(log_path, f"launch failed: the agent could not be contained in a job object: {exc}")
     except BaseException as exc:  # the classification must still be recorded
         classification = "supervisor_error"
         _note(log_path, f"supervisor error: {exc!r}")
     finally:
+        if child is not None:
+            # Windows: close the agent's job object, which ends whatever the agent left running, before the end
+            # is recorded and another writer may start. Elsewhere a no-op: the group is stopped by its id.
+            portable.release_group(child.pid)
         try:
             if classification != "duplicate_ignored":
                 _finish(dispatch_id, code, sig, classification or "unknown", time.time() - started,
@@ -5691,6 +5705,8 @@ def _terminate_worker(pgid: int, tree: "_WorkerTree", *, term_wait: float = 3.0,
         if pgid > 1:
             with contextlib.suppress(OSError):
                 portable.killpg(pgid, sig)
+        if tree.job:
+            portable.kill_group(*tree.job)  # every member at once, a child started since the scan included
         for pid in pids:
             with contextlib.suppress(OSError):
                 portable.kill(pid, sig)
@@ -5712,10 +5728,11 @@ class _WorkerTree:
     descended from either. A process that left the group (setsid) is still found by its environment.
     This process and its ancestors are never the worker, whatever they carry."""
 
-    def __init__(self, dispatch_id: str, roots: dict[int, str], pgid: int = 0) -> None:
+    def __init__(self, dispatch_id: str, roots: dict[int, str], pgid: int = 0, job: tuple[int, str] | None = None) -> None:
         self.tag = re.compile(rf"(?:^|\s){_WORKER_TAG}={re.escape(dispatch_id)}(?:\s|$)")
         self.roots = roots
         self.pgid = pgid  # the verified agent's process group: every live member of it is the worker's
+        self.job = job  # Windows: the recorded agent (pid, start) whose job object is that group
         self.seen: dict[int, str] = {}
         self.gone: dict[int, int] = {}  # Windows: when a recorded process was first seen exited or reused
 
@@ -5734,6 +5751,11 @@ class _WorkerTree:
                 tagged.add(pid)
             if self.pgid > 1 and pgid == self.pgid:
                 grouped.add(pid)
+        if self.job:
+            members = portable.group_members(*self.job)
+            if members is None:
+                return None  # the job exists and cannot be read: its members are unknown, not absent
+            grouped |= members & started.keys()
         mine, pid = set(), os.getpid()
         while pid in parent and pid not in mine:
             mine.add(pid)
@@ -5819,12 +5841,20 @@ def stop_worker_tree(run: dict, d: dict) -> tuple[bool, str]:
     pid = d.get("pid")
     if pid and pid != os.getpid() and not _recorded_identity(run, d["id"], "supervisor") and pid_alive(pid):
         return False, f"supervisor pid {pid} is alive and has no recorded identity to prove which process it is"
-    tree = _WorkerTree(d["id"], roots, agent_pgid)
+    job = None
+    if portable.IS_WINDOWS and d.get("launcher") != "herdr":
+        # The agent's job object outlives its leader and is named after it, so the record names the group even
+        # once the leader is gone and its pid reused.
+        rec = _recorded_identity(run, d["id"], "agent")
+        job = (rec["pid"], rec["c_start"]) if rec and rec.get("c_start") else None
+    tree = _WorkerTree(d["id"], roots, agent_pgid, job)
     gone = _terminate_worker(agent_pgid, tree)
     left = tree.scan()
     if not gone or left is None or left:
         return False, ("worker processes remain: " + (", ".join(map(str, sorted(left))) if left else
-                                                      "the process table cannot be read, so exit is unconfirmed"))
+                                                      "the process table cannot be read, so exit is unconfirmed"
+                                                      if not job else
+                                                      "the process table or the agent's job object cannot be read, so exit is unconfirmed"))
     # A helper that cleared its environment and left the group carries nothing that names the dispatch. If
     # one still has the worktree as its working directory it may be writing there: not confirmed.
     if d.get("worktree") and Path(d["worktree"]).is_dir():

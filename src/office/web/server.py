@@ -335,8 +335,8 @@ def start(host: str = "127.0.0.1", port: int = DEFAULT_PORT, fixture: str | None
     launch = os.urandom(8).hex()
     env = {**os.environ, **extra, "OFFICE_WEB_LAUNCH": launch}
     with open(web_dir() / "web.log", "ab") as out:
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, env=env,
-                                **portable.session_kwargs(), close_fds=True)
+        proc = portable.popen_detached(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, env=env,
+                                       close_fds=True)
     deadline = time.time() + wait
     while time.time() < deadline:
         info = read_pid()

@@ -898,9 +898,9 @@ def ensure(run: dict) -> None:
         for key in ("OFFICE_DISPATCH_ID", "OFFICE_TASK_ID", "OFFICE_ROLE", "OFFICE_WORKER_TAG"):
             env.pop(key, None)
         with log_path.open("a") as log:
-            proc = subprocess.Popen([sys.executable, "-m", "office", "_wake_supervise", run["id"]],
-                                    cwd=run["repo_root"], env=env, stdin=subprocess.DEVNULL,
-                                    stdout=log, stderr=log, **portable.session_kwargs(), close_fds=True)
+            proc = portable.popen_detached([sys.executable, "-m", "office", "_wake_supervise", run["id"]],
+                                           cwd=run["repo_root"], env=env, stdin=subprocess.DEVNULL,
+                                           stdout=log, stderr=log, close_fds=True)
         with db.transaction(con):
             con.execute("UPDATE root_wake_bindings SET supervisor_pid=? WHERE run_id=? AND generation=?",
                         (proc.pid, run["id"], binding["generation"]))

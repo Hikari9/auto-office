@@ -311,3 +311,163 @@ def test_owns_group_is_a_held_windows_job_only():
     finally:
         portable.release_group(proc.pid)
     assert portable.owns_group(proc.pid) is False
+
+
+# --- Windows job objects: containment fails closed, and another process reads and ends a group ---------------
+
+WINDOWS_JOBS = pytest.mark.skipif(not portable.IS_WINDOWS, reason="Windows job objects")
+
+
+class _Kernel:
+    """kernel32 (or ntdll) with some calls replaced."""
+
+    def __init__(self, real, **calls):
+        self._real, self._calls = real, calls
+
+    def __getattr__(self, name):
+        return self._calls.get(name) or getattr(self._real, name)
+
+
+def _never_ran(tmp_path, failed) -> None:
+    """The child popen_group could not contain is gone, was never resumed and is nobody's group."""
+    assert failed.value.pid and _wait_gone(failed.value.pid)
+    assert not portable.owns_group(failed.value.pid)
+    time.sleep(0.5)
+    assert not (tmp_path / "ran").exists()
+
+
+def _marker(tmp_path) -> list[str]:
+    return [sys.executable, "-c", "import sys; open(sys.argv[1], 'w').close()", str(tmp_path / "ran")]
+
+
+@WINDOWS_JOBS
+@pytest.mark.parametrize("call", ["CreateJobObjectW", "SetInformationJobObject", "AssignProcessToJobObject", "GetProcessTimes"])
+def test_a_child_that_cannot_be_put_in_its_job_never_runs(monkeypatch, tmp_path, call):
+    # Before: a job that could not be created, configured or given the child was dropped and the child resumed
+    # uncontained, so an orphan of it was out of reach of every later stop.
+    monkeypatch.setattr(portable, "_k32", _Kernel(portable._k32, **{call: lambda *a: 0}))
+    with pytest.raises(portable.ContainmentError) as failed:
+        portable.popen_group(_marker(tmp_path), stdout=subprocess.PIPE)
+    monkeypatch.undo()
+    _never_ran(tmp_path, failed)
+
+
+@WINDOWS_JOBS
+def test_a_child_that_cannot_be_resumed_is_ended_with_its_job(monkeypatch, tmp_path):
+    monkeypatch.setattr(portable, "_ntdll", _Kernel(portable._ntdll, NtResumeProcess=lambda *a: 1))
+    with pytest.raises(portable.ContainmentError) as failed:
+        portable.popen_group(_marker(tmp_path))
+    monkeypatch.undo()
+    _never_ran(tmp_path, failed)
+
+
+@WINDOWS_JOBS
+def test_a_job_name_someone_else_already_holds_is_refused(monkeypatch, tmp_path):
+    name = f"office-test-squatted-{portable.os.getpid()}-{time.time_ns()}"
+    squatter = portable._k32.CreateJobObjectW(None, name)
+    assert squatter
+    try:
+        monkeypatch.setattr(portable, "_group_names", lambda pid, start: [name])
+        with pytest.raises(portable.ContainmentError) as failed:
+            portable.popen_group(_marker(tmp_path))
+        assert failed.value.errno == portable.errno.EEXIST
+        _never_ran(tmp_path, failed)
+    finally:
+        portable._k32.CloseHandle(squatter)
+
+
+@WINDOWS_JOBS
+def test_a_held_job_that_cannot_be_read_is_never_signalled_by_its_bare_pid(monkeypatch):
+    proc = portable.popen_group(SLEEPER)
+    try:
+        monkeypatch.setattr(portable, "_k32", _Kernel(portable._k32, QueryInformationJobObject=lambda *a: 0))
+        monkeypatch.setattr(portable, "_taskkill", lambda *a, **k: pytest.fail("fell back to signalling a bare pid"))
+        monkeypatch.setattr(portable, "kill", lambda *a, **k: pytest.fail("fell back to signalling a bare pid"))
+        for sig in (0, portable.signal.SIGTERM, portable.SIGKILL):
+            with pytest.raises(PermissionError):
+                portable.killpg(proc.pid, sig)
+        monkeypatch.undo()
+        assert proc.poll() is None
+    finally:
+        monkeypatch.undo()
+        portable.killpg(proc.pid, portable.SIGKILL)
+        proc.wait(timeout=10)
+        portable.release_group(proc.pid)
+
+
+# Owns a group as a supervisor does: starts ORPHANER in a job, reports the leader and its orphan, then waits.
+OWNER = ("import subprocess, sys, time\nfrom office import portable\n"
+         "proc = portable.popen_group(%r, stdout=subprocess.PIPE, text=True, breakaway=len(sys.argv) > 1)\n"
+         "print(proc.pid, portable.windows_process_start(proc.pid), proc.stdout.readline().strip(), flush=True)\n"
+         "time.sleep(60)\n")
+
+
+def _owned_group(code: list[str], *flags: str):
+    owner = subprocess.Popen([sys.executable, "-c", OWNER % (code,), *flags], stdout=subprocess.PIPE, text=True)
+    leader, start, reported = owner.stdout.readline().split(None, 2)
+    return owner, int(leader), start, reported.split()
+
+
+@WINDOWS_JOBS
+def test_another_process_reads_and_ends_a_group_by_its_leaders_identity():
+    owner, leader, start, (orphan,) = _owned_group(ORPHANER)
+    try:
+        orphan = int(orphan)
+        assert _wait_gone(leader)  # the leader exited at once: only the job still names its child
+        assert orphan in portable.group_members(leader, start)
+        assert portable.group_members(leader, "1") == set()  # another start time is another process's group
+        assert portable.kill_group(leader, start) is True
+        assert _wait_gone(orphan) and portable.group_members(leader, start) == set()
+        assert owner.poll() is None  # the group ended, not the process that owns it
+    finally:
+        owner.kill()
+        owner.wait()
+
+
+@WINDOWS_JOBS
+def test_a_group_ends_with_the_process_that_owns_it():
+    owner, leader, start, (orphan,) = _owned_group(ORPHANER)
+    orphan = int(orphan)
+    assert orphan in portable.group_members(leader, start)
+    owner.stdout.close()
+    grandchildren = [pid for pid, ppid, _, _ in portable.windows_process_table() if ppid == owner.pid]
+    for pid in [owner.pid, *grandchildren]:  # a venv python is a launcher in front of the interpreter that owns the job
+        with contextlib.suppress(OSError):
+            portable.kill(pid, portable.SIGKILL)
+    owner.wait()
+    assert _wait_gone(orphan), "a group outlived the process that owned it"
+    assert portable.group_members(leader, start) == set() and portable.kill_group(leader, start) is True
+
+
+DETACHER = [sys.executable, "-c",
+            "import subprocess, sys, time\nfrom office import portable\n"
+            "sleep = [sys.executable, '-c', 'import time; time.sleep(60)']\n"
+            "print(portable.popen_detached(sleep).pid, subprocess.Popen(sleep).pid, flush=True)\ntime.sleep(60)\n"]
+
+
+@WINDOWS_JOBS
+@pytest.mark.parametrize("breakaway", [True, False])
+def test_only_what_office_detaches_leaves_a_group_and_only_where_the_group_allows_it(breakaway):
+    # An agent's `office submit` starts a job runner from inside the agent's group. It must outlive that group;
+    # a route probe's or a check's group lets nothing out.
+    owner, leader, start, (detached, plain) = _owned_group(DETACHER, *(["breakaway"] if breakaway else []))
+    detached, plain = int(detached), int(plain)
+    try:
+        members = portable.group_members(leader, start)
+        assert plain in members and (detached in members) is (not breakaway)
+        assert portable.kill_group(leader, start) is True
+        assert _wait_gone(plain)
+        assert _wait_gone(detached, 5) is (not breakaway)
+    finally:
+        owner.kill()
+        owner.wait()
+        if portable.pid_exists(detached):
+            subprocess.run(["taskkill", "/PID", str(detached), "/T", "/F"], capture_output=True)
+
+
+def test_popen_detached_starts_a_group_leader_everywhere():
+    proc = portable.popen_detached([sys.executable, "-c", "pass"])
+    try:
+        assert portable.getpgid(proc.pid) == proc.pid
+    finally:
+        proc.wait(timeout=30)
