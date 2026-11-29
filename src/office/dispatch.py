@@ -2748,7 +2748,7 @@ def _hc_not_started(dispatch_id: str, address: str) -> str | None:
     deadline = time.monotonic() + wait
     while True:
         d = state_dispatch(dispatch_id)
-        if d.get("pid") or d.get("ended_at") or d["status"] in ("exited", "failed", "cancelled"):
+        if d.get("supervisor_claim") or d.get("pid") or d.get("ended_at") or d["status"] in ("exited", "failed", "cancelled"):
             return None
         info = hc.call_json(["get", address])  # a failed lookup is not an answer: keep waiting for the deadline
         if info is not None and info.get("state") != "live":
@@ -5272,6 +5272,11 @@ def supervise(dispatch_id: str) -> int:
             # process; running it too would mean two writers for one dispatch.
             classification = "duplicate_ignored"
             return 0
+        if not _claim_supervisor(run, dispatch_id):
+            # Another live supervisor holds this dispatch, or it already ended (a late hc terminal after the launch
+            # fell back to a detached process): a second writer would corrupt its end.
+            classification = "duplicate_ignored"
+            return 0
         if d.get("role") == "executor":
             # After the duplicate check: a second supervisor must not scan (and raise) beside the real one.
             from office import executor_context
@@ -5470,6 +5475,29 @@ def _log_tail(log_path, size: int = 8000) -> str:
             return fh.read().decode("utf-8", "replace")
     except OSError:
         return ""
+
+
+def _claim_supervisor(run: dict, dispatch_id: str) -> bool:
+    """Take the dispatch's one supervisor slot as the first thing a supervisor does, before preflight or the agent
+    start, and record its pid then (so a launcher's startup handshake measures supervisor entry, not agent startup).
+    A compare-and-set in one `BEGIN IMMEDIATE` transaction: False when the dispatch ended, or a different supervisor
+    process that is still alive holds it. A claim whose process is gone (or whose pid was reused) is taken over."""
+    me = os.getpid()
+    con = db.connect()
+    try:
+        with db.transaction(con):
+            d = state.get_dispatch(con, dispatch_id)
+            if d.get("ended_at") or d["status"] in ("exited", "failed", "cancelled"):
+                return False
+            held = d.get("supervisor_claim")
+            if held and int(held) != me and not pid_gone(int(held)) and not _pid_reused(run, dispatch_id, int(held)):
+                return False
+            con.execute("UPDATE dispatches SET supervisor_claim=?, pid=?, last_seen_at=? WHERE id=?",
+                        (str(me), me, now_iso(), dispatch_id))
+    finally:
+        con.close()
+    _record_identity(run["id"], dispatch_id, "supervisor", me)
+    return True
 
 
 def _mark(dispatch_id: str, pid_child: int) -> None:

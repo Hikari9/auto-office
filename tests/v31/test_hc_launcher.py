@@ -511,3 +511,83 @@ def test_a_dead_hc_executor_is_ended_lost_and_blocks_its_task(env, monkeypatch):
     assert done["status"] == "failed" and done["terminal_classification"] == "lost" and done["ended_at"]
     task = office_state.get_task(con, run["id"], "T1")
     assert task["status"] != "running"
+
+
+def _supervise_with_preflight(monkeypatch, seen):
+    """Run supervise() in the main thread with a recording preflight that stops the launch before any agent starts."""
+    from office import adapters
+    monkeypatch.setenv("OFFICE_PREFLIGHT", "on")
+
+    def preflight(adapter, model):
+        seen.append("preflight")
+        return False, "stopped by the test"
+    monkeypatch.setattr(adapters, "run_preflight", preflight)
+
+
+@pytest.mark.approved
+def test_supervise_claims_the_dispatch_before_preflight(env, monkeypatch):
+    from office import dispatch
+    state, run, d, ddir, res = launch_in_hc(env, monkeypatch)
+    assert res["launcher"] == "hc"
+    seen = []
+
+    def preflight(adapter, model):
+        row = _dispatch_row(env, d["id"])
+        seen.append((row["supervisor_claim"], row["pid"]))  # what a launcher's handshake would see
+        return False, "stopped by the test"
+    from office import adapters
+    monkeypatch.setenv("OFFICE_PREFLIGHT", "on")
+    monkeypatch.setattr(adapters, "run_preflight", preflight)
+    assert dispatch.supervise(d["id"]) == 1
+    assert seen == [(str(os.getpid()), os.getpid())]
+
+
+@pytest.mark.approved
+def test_a_slow_start_after_supervisor_entry_does_not_trip_the_handshake(env, monkeypatch):
+    """The supervisor claims the dispatch at entry; preflight and agent startup after that can take longer than the wait."""
+    import threading
+    import time as time_mod
+    from office import dispatch, hc
+    real_start = hc.start
+
+    def start_then_enter(args):
+        address = real_start(args)
+        did = next(a.split("=", 1)[1] for a in args if a.startswith("office.dispatch="))
+        run_id = next(a.split("=", 1)[1] for a in args if a.startswith("office.run="))
+        threading.Timer(0.1, lambda: dispatch._claim_supervisor({"id": run_id}, did)).start()  # entered; still starting
+        return address
+    monkeypatch.setattr(hc, "start", start_then_enter)
+    t0 = time_mod.monotonic()
+    state, run, d, ddir, res = launch_in_hc(env, monkeypatch, settings={"OFFICE_HC_START_WAIT": "5", "OFFICE_HC_START_POLL": "0.05"})
+    assert res["launcher"] == "hc" and time_mod.monotonic() - t0 < 4
+    assert "t11" in hc_terminals(state) and not any(c[0] in ("kill", "rm") for c in hc_calls(state))
+
+
+@pytest.mark.approved
+def test_a_late_second_supervisor_refuses_to_run(env, monkeypatch):
+    from office import dispatch
+    state, run, d, ddir, res = launch_in_hc(env, monkeypatch)
+    con = env.con()
+    con.execute("UPDATE dispatches SET supervisor_claim=? WHERE id=?", (str(os.getppid()), d["id"]))  # a live other process
+    con.commit()
+    con.close()
+    seen = []
+    _supervise_with_preflight(monkeypatch, seen)
+    assert dispatch.supervise(d["id"]) == 0
+    row = _dispatch_row(env, d["id"])
+    assert seen == [] and row["ended_at"] is None and row["supervisor_claim"] == str(os.getppid())
+
+
+@pytest.mark.approved
+def test_a_supervisor_takes_over_the_claim_of_a_dead_one_and_never_runs_an_ended_dispatch(env, monkeypatch):
+    from office import dispatch
+    state, run, d, ddir, res = launch_in_hc(env, monkeypatch)
+    con = env.con()
+    con.execute("UPDATE dispatches SET supervisor_claim=? WHERE id=?", (str(2 ** 22 + 12345), d["id"]))
+    con.commit()
+    seen = []
+    _supervise_with_preflight(monkeypatch, seen)
+    assert dispatch.supervise(d["id"]) == 1 and seen == ["preflight"]  # the dead claimant's slot was taken over
+    assert _dispatch_row(env, d["id"])["ended_at"]  # the preflight stop recorded its end
+    seen.clear()
+    assert dispatch.supervise(d["id"]) == 0 and seen == []  # an ended dispatch is never supervised again
