@@ -95,10 +95,10 @@ def test_rebase_when_main_has_not_moved_is_a_no_op(env, monkeypatch):
 # ------------------------------------------------------------------ check timeout under load
 
 def test_host_overloaded_compares_load_with_cpus(monkeypatch):
-    monkeypatch.setattr(gates.os, "getloadavg", lambda: (100.0, 0, 0))
+    monkeypatch.setattr(gates.portable, "loadavg", lambda: (100.0, 0, 0))
     monkeypatch.setattr(gates.os, "cpu_count", lambda: 10)
     assert gates.host_overloaded() == "host load 100 exceeds 20 (10 CPUs)"
-    monkeypatch.setattr(gates.os, "getloadavg", lambda: (5.0, 0, 0))
+    monkeypatch.setattr(gates.portable, "loadavg", lambda: (5.0, 0, 0))
     assert gates.host_overloaded() is None
 
 

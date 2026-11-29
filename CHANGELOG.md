@@ -2,6 +2,9 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.33.0
+
+- fix(windows): the `office` CLI runs natively on Windows (#915). New `office.portable` replaces `fcntl`, `killpg`, `os.kill(pid, 0)` (which kills on Windows), `start_new_session`, `os.uname` and `os.getloadavg`; binary-safe `os.open` flags; README documents the git install (the PyPI `auto-office` is a different project), Python pinning and Windows notes; D142-7 superseded.
 ## 3.32.1
 
 The launcher backend is decided per orchestrator, not per process. The orchestrator's own terminal picks herdr (a herdr pane) or hc (an hc terminal), and Office records it in the run's `launcher.json` (pane, or hc space and `herdr.tab`). A process belonging to one of the run's dispatches (a worker's submit, a supervisor's relaunch, with that run's `OFFICE_DISPATCH_ID`) follows the record instead of its own terminal, so an orchestrator in a herdr pane no longer gets workers or reviews in hc because an earlier agent ran there (Journey 5703672e, T6). Runs from before the record follow their herdr layout. `OFFICE_LAUNCHER=herdr|hc` now applies only when the orchestrator's terminal names neither. hc launches copy the orchestrator's `herdr.tab` label as well as its space, and `office prompt` on an hc reviewer says why it cannot be typed to.
