@@ -93,11 +93,12 @@ def test_handoff_keeps_worktrees_and_reports(env):
     approved_run(env, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}],
                  convergence_reviewer=[{"reply": "VERDICT: APPROVED\nNEXT proceed"}])
     env.office("dispatch", "T1", check=0)
-    kept = _office_worktrees(env)
+    assert _office_worktrees(env)
     code, out = env.office("close", "--handoff", "https://example.test/pr/1")
     assert code == 0 and "handed off" in out, out
-    assert _last(out) == DONE + "handed off https://example.test/pr/1, worktrees kept", out
-    assert _office_worktrees(env) == kept
+    # #1393: a handoff close removes the run's worktrees too, saving unmerged work first.
+    assert _last(out).startswith(DONE + "handed off https://example.test/pr/1, "), out
+    assert "worktree(s) removed" in _last(out) and _office_worktrees(env) == [], out
     code, out = env.office("close", "--handoff", "https://example.test/pr/1")
     assert code != 0 and _last(out).startswith(DONE + "stopped early (no-active-run)"), out
 
@@ -254,7 +255,6 @@ def _no_mark_ready(monkeypatch):
 def test_close_after_land_merge_on_a_handed_off_run_takes_the_merged_path(env, monkeypatch):
     from office import integration, lifecycle, state
     con, rid = _handed_off(env)
-    assert _office_worktrees(env)
     commit = integration.final_commit(con, state.get_run(con, rid))
     _record_merge(con, rid, commit)
     ready = _no_mark_ready(monkeypatch)
@@ -263,8 +263,8 @@ def test_close_after_land_merge_on_a_handed_off_run_takes_the_merged_path(env, m
     assert ready == [], out
     assert "handed off" not in out and "landed after the handoff: task PRs merged" in out, out
     assert res.final.startswith(DONE + "merged, ") and "worktree(s) removed" in res.final, res.final
-    # The real finish ran: this fixture has no origin, so it keeps unproven worktrees with a reason.
-    assert "base sync skipped: no origin remote" in out and "not proven recoverable" in out, out
+    # The real finish ran (this fixture has no origin); the handoff close already removed the worktrees.
+    assert "base sync skipped: no origin remote" in out, out
     stored = state.get_run(con, rid)["landing"]
     assert stored["handoff"] is None and stored["status"] == "landed", stored
     assert stored["detail"].startswith("task PRs merged") and stored["merged"]["commit"] == commit
@@ -275,25 +275,23 @@ def test_close_after_land_merge_on_a_handed_off_run_takes_the_merged_path(env, m
 def test_unmerged_handoff_replay_still_hands_off(env, monkeypatch):
     from office import lifecycle, state
     con, rid = _handed_off(env)
-    kept = _office_worktrees(env)
     ready = _no_mark_ready(monkeypatch)
     res = lifecycle.close(con, state.get_run(con, rid))
     assert len(ready) == 1 and ready[0][1] == HANDOFF_PR, res.lines
-    assert res.final == DONE + f"handed off {HANDOFF_PR}, worktrees kept", res.final
-    assert _office_worktrees(env) == kept
+    assert res.final == DONE + f"handed off {HANDOFF_PR}, 0 worktree(s) removed", res.final
+    assert _office_worktrees(env) == []
 
 
 def test_merge_record_for_another_integration_keeps_the_handoff(env, monkeypatch):
     """A merge recorded for another integration tree does not prove this run landed."""
     from office import lifecycle, state
     con, rid = _handed_off(env)
-    kept = _office_worktrees(env)
     _record_merge(con, rid, state.get_run(con, rid)["base_sha"])
     ready = _no_mark_ready(monkeypatch)
     res = lifecycle.close(con, state.get_run(con, rid))
     out = "\n".join(res.lines)
     assert len(ready) == 1 and "landed after the handoff" not in out, out
-    assert res.final == DONE + f"handed off {HANDOFF_PR}, worktrees kept", res.final
+    assert res.final == DONE + f"handed off {HANDOFF_PR}, 0 worktree(s) removed", res.final
     stored = state.get_run(con, rid)["landing"]
     assert stored["handoff"] == HANDOFF_PR and stored.get("status") != "landed", stored
-    assert _office_worktrees(env) == kept
+    assert _office_worktrees(env) == []

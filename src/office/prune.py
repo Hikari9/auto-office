@@ -179,20 +179,24 @@ def force(con, run_id: str | None = None) -> Result:
 
 def _prune_one(con, run_id: str) -> str | None:
     """Delete one run's local data. Returns None on success, else a reason."""
-    # Worktrees go through the cleanup engine first: it removes merged ones and
-    # keeps (with a .patch) unmerged, dirty or live ones. Prune never deletes those.
+    # Worktrees go through the cleanup engine first: it saves unmerged work as
+    # a .patch and removes it (#1393), and keeps live, locked or in-use trees.
     from office import cleanup
     try:
         swept = cleanup.sweep(con, state.get_run(con, run_id), override_decline=True)
     except (Refused, OSError, ValueError, subprocess.SubprocessError) as exc:
         return f"worktree cleanup failed, nothing pruned: {exc}"
-    # Unmerged work is never force-removed, even by prune -f: the engine kept
-    # it with a .patch, so this run is skipped until that work merges or the
-    # operator removes the worktree by hand. Dirty, live, locked and in-use
-    # trees stay for the same reason.
-    held = [k for k in swept["kept"] if k.get("path")]
+    # Anything the engine kept (live, locked, in use) skips this run.
+    # A path-less entry is a deferral (no archive receipt, a shared prefix):
+    # the engine judged nothing, so nothing is force-removed either.
+    held = swept["kept"]
     if held:
-        return "worktrees kept, nothing pruned: " + "; ".join(f"{k['path']}: {k['reason']}" for k in held)[:400]
+        # Cap each entry, not the joined line: a long path must not cut off
+        # the reason (a failed archive) that tells the user why.
+        shown = "; ".join(cleanup.clip(k["reason"] if k["path"] and k["path"] in k["reason"]
+                                       else f"{k['path']}: {k['reason']}") for k in held[:3])
+        more = f" (+{len(held) - 3} more)" if len(held) > 3 else ""
+        return "worktrees kept, nothing pruned: " + shown + more
     try:
         with db.transaction(con):
             run = state.get_run(con, run_id)

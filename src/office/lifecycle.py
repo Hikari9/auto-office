@@ -485,7 +485,7 @@ def close(con, run: dict, *, handoff: str | None = None) -> Result:
                 res.add(f"landed after the handoff: {merged['detail']}")
         _closeout(con, run, landing, res, handoff=handoff,
                   pr=landing.get("pr") if external else None)
-        res.lines.extend(cleanup.auto_gc(con, run))
+        res.lines.extend(cleanup.auto_gc(con, run, sweep_own=not res.data.get("own_swept")))
         return res
     dispatch.reap_orphans(con, run)
     blockers = gates.close_blockers(con, run)
@@ -541,13 +541,14 @@ def close(con, run: dict, *, handoff: str | None = None) -> Result:
     _append_cancelled_jobs(res, cancelled_jobs, stopped_jobs)
     _append_verification_disclosure(res, receipt)
     _closeout(con, run, landing, res, handoff=handoff)
-    res.lines.extend(cleanup.auto_gc(con, run))
+    res.lines.extend(cleanup.auto_gc(con, run, sweep_own=not res.data.get("own_swept")))
     return res
 
 
 def _closeout(con, run: dict, landing: dict, res: Result, *, handoff: str | None = None, pr: str | None = None) -> None:
-    """The /cleanup tail of a close: docs warning, then either the handoff (PR
-    ready, everything kept) or, on a real merge, base sync and worktree removal."""
+    """The /cleanup tail of a close: docs warning, then the handoff (PR ready),
+    a close without a merge, or a real merge with base sync. Every branch removes
+    the run's worktrees, saving unmerged work first (#1393)."""
     from office import closeout
     warn = closeout.docs_warning(Path(run["repo_root"]), run.get("base_sha"), landing.get("commit") or landing.get("merge_commit"))
     if warn:
@@ -566,20 +567,41 @@ def _closeout(con, run: dict, landing: dict, res: Result, *, handoff: str | None
         note = closeout.mark_ready(run["repo_root"], handoff, owned)
         if note:
             res.add(note)
-        res.add("handed off: base sync and worktree removal left for after the user merges")
-        res.final = closeout.done(f"handed off {handoff}, worktrees kept" + tail)
+        res.add("handed off: base sync left for after the user merges")
+        res.final = closeout.done(f"handed off {handoff}, {_sweep_own(con, run, res)}" + tail)
         return
     merged = pr or landing.get("target") or str(landing.get("detail", "")).startswith("task PRs merged")
     if not merged:
-        res.add(f"not merged ({landing.get('detail')}): base sync and worktree removal skipped")
-        res.final = closeout.done(f"closed without a merge ({landing.get('detail')}), worktrees kept" + tail)
+        res.add(f"not merged ({landing.get('detail')}): base sync skipped")
+        res.final = closeout.done(f"closed without a merge ({landing.get('detail')}), "
+                                  f"{_sweep_own(con, run, res)}" + tail)
         return
+    res.data["own_swept"] = True
     lines, ask, summary = closeout.finish(con, run, landing, pr=pr)
     res.lines.extend(lines)
     if ask:
         res.next = ask
     res.data["closeout"] = {"summary": summary, "ask": ask}
     res.final = closeout.done(summary + tail)
+
+
+def _sweep_own(con, run: dict, res: Result) -> str:
+    """Remove this run's worktrees (unmerged work saved first) and summarize."""
+    from office import closeout
+    res.data["own_swept"] = True
+    try:
+        cleaned = closeout.remove_worktrees(con, run)
+    except Refused as exc:
+        res.add(f"worktree cleanup deferred: {exc}")
+        return "worktrees kept (cleanup deferred)"
+    if cleaned["removed"] or cleaned["branches"]:
+        res.add(f"removed {len(cleaned['removed'])} run worktree(s), deleted {len(cleaned['branches'])} branch(es)")
+    if cleaned.get("patches"):
+        res.add(f"saved {len(cleaned['patches'])} patch file(s) of unmerged work: {cleaned['patches'][0]}"
+                + (" ..." if len(cleaned["patches"]) > 1 else ""))
+    held = [k for k in cleaned["kept"] if k.get("path")]
+    res.lines.extend(f"kept worktree {k['path']} ({k['reason']})" for k in held)
+    return f"{len(cleaned['removed'])} worktree(s) removed" + (f", {len(held)} kept" if held else "")
 
 
 LANDED_FORM = 'office close --landed-externally <merged PR URL> [--quote "<user\'s words>"]'
@@ -673,7 +695,7 @@ def _close_landed_externally(con, run: dict, ref: str, quote: str | None = None)
         res = Result(lines=[f"{short(run['id'])} external landing verified: {pr['url']}"])
         _closeout(con, state.get_run(con, run["id"]), landing, res,
                   pr=f"PR #{pr['number']}" if pr.get("number") else pr["url"])
-        res.lines.extend(cleanup.auto_gc(con, run))
+        res.lines.extend(cleanup.auto_gc(con, run, sweep_own=not res.data.get("own_swept")))
         return res
     from office import deploy_artifacts
     deploy_artifacts.preserve_interrupted(run)
@@ -715,7 +737,7 @@ def _close_landed_externally(con, run: dict, ref: str, quote: str | None = None)
     _append_cancelled_jobs(res, cancelled_jobs, stopped_jobs)
     _append_verification_disclosure(res, receipt)
     _closeout(con, run, landing, res, pr=f"PR #{pr['number']}" if pr.get("number") else pr["url"])
-    res.lines.extend(cleanup.auto_gc(con, run))
+    res.lines.extend(cleanup.auto_gc(con, run, sweep_own=not res.data.get("own_swept")))
     return res
 
 
@@ -768,10 +790,10 @@ def abandon(con, run: dict, reason: str) -> Result:
         _release_all(con, run["id"], "abandoned")
         _end_bindings(con, run["id"])
     stopped_jobs = _finish_terminal(con, run, live, cancelled_jobs)
-    res = Result(lines=[f"{short(run['id'])} abandoned | unmerged work stays in its worktrees, with a .patch saved"])
+    res = Result(lines=[f"{short(run['id'])} abandoned | worktrees are removed after unmerged work is saved (.patch, .diff, untracked archive)"])
     _append_cancelled_jobs(res, cancelled_jobs, stopped_jobs)
     from office import cleanup
-    res.lines.extend(cleanup.auto_gc(con, run))
+    res.lines.extend(cleanup.auto_gc(con, run, sweep_own=not res.data.get("own_swept")))
     return res
 
 
