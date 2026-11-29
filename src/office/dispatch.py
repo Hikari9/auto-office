@@ -1884,7 +1884,7 @@ def _end_dispatch(con, run: dict, d: dict, classification: str, why: str, *, sto
                 # Fences a late `office review submit` from the reviewer this revoke stops.
                 con.execute("UPDATE leases SET revoked_at=?, revoke_reason='revoked' WHERE id=? AND released_at IS NULL "
                             "AND revoked_at IS NULL", (now_iso(), d["lease_id"]))
-    if stop and d.get("launcher") not in (None, "external", "sync"):
+    if stop and _stoppable(d):
         stop_dispatch(run, d, notes=notes)  # stops what is still alive and records the end itself
     if d.get("kind") in ("planner", "executor") and not state.get_dispatch(con, d["id"]).get("ended_at"):
         _finish(d["id"], None, None, classification, 0.0)  # a worker end has its own after-exit steps
@@ -2028,7 +2028,7 @@ def reap_orphans(con, run: dict) -> list[str]:
     # A reviewer whose plain supervisor process (detached, or hosted in an hc terminal) died unrecorded.
     marks = ",".join("?" * len(PROCESS_LAUNCHERS))
     for row in con.execute(f"SELECT * FROM dispatches WHERE run_id=? AND launcher IN ({marks}) AND gate_id IS NOT NULL "
-                           "AND ended_at IS NULL AND status='running'", (run["id"], *PROCESS_LAUNCHERS)).fetchall():
+                           "AND ended_at IS NULL AND status IN ('launching','running')", (run["id"], *PROCESS_LAUNCHERS)).fetchall():
         note = settle_dead_process_supervisor(con, run, dict(row))
         if note:
             notes.append(note)
@@ -2148,7 +2148,9 @@ def settle_dead_process_supervisor(con, run: dict, d: dict) -> str | None:
     reviewer. None while the supervisor lives or is inside its grace, or when the dispatch already ended."""
     if d.get("ended_at") or d["status"] not in ("launching", "running") or d.get("launcher") not in PROCESS_LAUNCHERS:
         return None
-    pid = d.get("pid")
+    # The claim names the supervisor from its entry, so one that crashed between claiming and its first mark
+    # (the dispatch still 'launching') is found too. No claim and no pid: nothing started yet, leave it.
+    pid = int(d["supervisor_claim"]) if d.get("supervisor_claim") else d.get("pid")
     if not pid or (not pid_gone(pid) and not _pid_reused(run, d["id"], pid)):
         return None
     started = parse_iso(d.get("launched_at") or d["started_at"])
@@ -2268,13 +2270,22 @@ def _killpg(pid, sig=signal.SIGTERM) -> bool:
     return True
 
 
+def _stoppable(d: dict) -> bool:
+    """A dispatch Office can stop: one with a launcher it controls, or whose supervisor has claimed it (the claim
+    can land before the launcher is recorded, as when an hc terminal's supervisor starts first)."""
+    launcher = d.get("launcher")
+    if launcher in ("external", "sync"):
+        return False
+    return bool(launcher or d.get("supervisor_claim"))
+
+
 def stop_dispatch(run: dict, d: dict, *, wait: float = 5.0, notes: list[str] | None = None) -> bool:
     """SIGTERM a live dispatch's supervisor and agent process groups, close its
     herdr pane, and make sure the end is recorded as `signal`. A saved pid is
     signalled only when its recorded start time proves it is still that
     process; otherwise nothing is sent and `notes` names the pid to recover
     by hand."""
-    if d.get("launcher") in (None, "external", "sync"):
+    if not _stoppable(d):
         return False  # not under Office's process control
     sup = d.get("pid") if pid_alive(d.get("pid")) else None
     pgid_file = _agent_pgid_file(run, d["id"])
@@ -2779,6 +2790,14 @@ def _hc_supervise(run: dict, dispatch: dict, spec: dict, sup: list[str], extra: 
     _record_launch_form(run, dispatch, spec, "hc", ["hc", *argv], transport="hc terminal",
                         herdr_kind=None, brief_delivery="argv prompt (headless supervisor in an hc terminal)")
     address = hc.start(argv)
+    if address:
+        # Before the supervisor can be waited on or revoked: a revoke must find the launcher and the terminal.
+        con = db.connect()
+        try:
+            with db.transaction(con):
+                con.execute("UPDATE dispatches SET launcher='hc', pane_id=? WHERE id=? AND ended_at IS NULL", (address, dispatch["id"]))
+        finally:
+            con.close()
     why = "no hc terminal could be opened" if not address else _hc_not_started(dispatch["id"], address)
     if why:
         if address:
@@ -5209,7 +5228,7 @@ def _wait_terminal(dispatch_id: str, timeout: float | None = None) -> dict:
             con.close()
         if d["status"] in ("exited", "failed", "cancelled"):
             return {"exit_code": d["exit_code"], "terminal": d["terminal_classification"], "signal": d["signal"]}
-        if d.get("pid") and d.get("launcher") in PROCESS_LAUNCHERS and not pid_alive(d["pid"]) and d["status"] == "running":
+        if d.get("pid") and d.get("launcher") in PROCESS_LAUNCHERS and not pid_alive(d["pid"]) and d["status"] in ("launching", "running"):
             # The supervisor is gone: give it its grace to have recorded the end, then settle the end it cannot.
             con = db.connect()
             try:
@@ -5355,6 +5374,12 @@ def supervise(dispatch_id: str) -> int:
                 argv, evidence_argv = argv + [flag + prompt], evidence_argv + [flag + "[PROMPT REDACTED]"]
             _record_launch_form(run, d, spec, "headless", evidence_argv,
                                 transport=prof.get("prompt") or "file", output=spec.get("output"))
+            # Revoked, cancelled or signalled since the claim: the agent must not start after that.
+            if state_box["signal"]:
+                raise _Stopped(state_box["signal"])
+            if state_dispatch(dispatch_id).get("ended_at") or state_dispatch(dispatch_id)["status"] in ("exited", "failed", "cancelled"):
+                classification = "duplicate_ignored"  # whoever ended it recorded the end
+                return 0
             child = _spawn_agent(argv, spec["cwd"], env, stdin)
             _mark(dispatch_id, pid_child=child.pid)
             _agent_pgid_file(run, dispatch_id).write_text(str(child.pid))

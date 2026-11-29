@@ -591,3 +591,94 @@ def test_a_supervisor_takes_over_the_claim_of_a_dead_one_and_never_runs_an_ended
     assert _dispatch_row(env, d["id"])["ended_at"]  # the preflight stop recorded its end
     seen.clear()
     assert dispatch.supervise(d["id"]) == 0 and seen == []  # an ended dispatch is never supervised again
+
+
+@pytest.mark.approved
+def test_the_launcher_and_terminal_are_recorded_before_the_handshake_so_a_revoke_finds_them(env, monkeypatch):
+    from office import hc
+    seen = []
+    real = hc.call_json
+
+    def spy(args, timeout=30):
+        if args[:1] == ["get"] and args[1] != ORCH:
+            row = _dispatch_row(env, _DID[0])
+            seen.append((row["launcher"], row["pane_id"]))
+        return real(args, timeout)
+    _DID = [None]
+    monkeypatch.setattr(hc, "call_json", spy)
+    state = install_hc(env, monkeypatch)
+    run, d = _live_dispatch(env, monkeypatch)
+    _DID[0] = d["id"]
+    for key, value in {"HC_TERMINAL_ID": ORCH, "OFFICE_LAUNCHER": "auto", **HANDSHAKE}.items():
+        monkeypatch.setenv(key, value)
+    from office import dispatch, paths
+    monkeypatch.setattr(dispatch.frontdoor, "current_argv", lambda: (["true"], {}))
+    ddir = paths.run_dir(run["id"]) / "dispatches" / d["id"]
+    ddir.mkdir(parents=True, exist_ok=True)
+    (ddir / "brief.md").write_text("ROLE executor\n")
+    dispatch.launch(run, d, "worker", ddir, cwd=env.repo)  # the handshake polls hc get and times out
+    assert seen and all(s == ("hc", "t11") for s in seen), seen
+
+
+def test_a_claimed_dispatch_with_no_launcher_yet_is_stoppable():
+    from office import dispatch
+    assert dispatch._stoppable({"launcher": None, "supervisor_claim": "123"}) is True
+    assert dispatch._stoppable({"launcher": None}) is False
+    assert dispatch._stoppable({"launcher": "sync", "supervisor_claim": "123"}) is False
+    assert dispatch._stoppable({"launcher": "external", "supervisor_claim": "123"}) is False
+    assert dispatch._stoppable({"launcher": "hc"}) is True
+
+
+@pytest.mark.approved
+def test_a_revoked_dispatch_never_starts_its_agent(env, monkeypatch):
+    from office import dispatch, adapters
+    state, run, d, ddir, res = launch_in_hc(env, monkeypatch)
+    spawned = []
+    monkeypatch.setattr(dispatch, "_spawn_agent", lambda *a, **k: spawned.append(a) or (_ for _ in ()).throw(AssertionError))
+    real = adapters.run_preflight
+
+    def preflight_then_revoke(adapter, model):
+        con = env.con()
+        con.execute("UPDATE dispatches SET status='cancelled', ended_at=? WHERE id=?", (dispatch.now_iso(), d["id"]))
+        con.commit()
+        con.close()
+        return True, ""  # the revoke landed after the claim, during preflight
+    monkeypatch.setenv("OFFICE_PREFLIGHT", "on")
+    monkeypatch.setattr(adapters, "run_preflight", preflight_then_revoke)
+    assert dispatch.supervise(d["id"]) == 0 and spawned == []
+    assert _dispatch_row(env, d["id"])["status"] == "cancelled"
+
+
+@pytest.mark.approved
+def test_a_supervisor_that_crashed_after_claiming_while_launching_is_ended_lost(env, monkeypatch):
+    from office import dispatch
+    install_hc(env, monkeypatch, {"t20": {**_terminal("ao-x", "RUN", "live", dispatch="Dhc"), "address": "t20"}})
+    con, run = _reviewer(env, monkeypatch, "hc", pid=None)
+    con.execute("UPDATE dispatches SET status='launching', supervisor_claim=? WHERE id='Dhc'", (str(DEAD_PID),))
+    con.commit()
+    notes = dispatch.reap_orphans(con, run)
+    d = _row(con)
+    assert notes and d["status"] == "failed" and d["terminal_classification"] == "lost" and d["ended_at"], d
+    assert con.execute("SELECT verdict FROM gates WHERE id='Ghc'").fetchone()[0] == "UNAVAILABLE"
+
+
+@pytest.mark.approved
+def test_a_launching_dispatch_with_no_claim_or_a_live_claim_is_left_alone(env, monkeypatch):
+    from office import dispatch
+    con, run = _reviewer(env, monkeypatch, "hc", pid=None)
+    con.execute("UPDATE dispatches SET status='launching' WHERE id='Dhc'")
+    con.commit()
+    assert dispatch.reap_orphans(con, run) == [] and _row(con)["ended_at"] is None  # no claim yet
+    con.execute("UPDATE dispatches SET supervisor_claim=? WHERE id='Dhc'", (str(os.getpid()),))
+    con.commit()
+    assert dispatch.reap_orphans(con, run) == [] and _row(con)["ended_at"] is None  # a live claim
+
+
+@pytest.mark.approved
+def test_wait_settles_a_launching_dispatch_whose_claimed_supervisor_died(env, monkeypatch):
+    from office import dispatch
+    con, run = _reviewer(env, monkeypatch, "hc")
+    con.execute("UPDATE dispatches SET status='launching', supervisor_claim=? WHERE id='Dhc'", (str(DEAD_PID),))
+    con.commit()
+    con.close()
+    assert dispatch._wait_terminal("Dhc", timeout=10)["terminal"] == "lost"
