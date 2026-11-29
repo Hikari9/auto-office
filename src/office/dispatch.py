@@ -2025,6 +2025,13 @@ def reap_orphans(con, run: dict) -> list[str]:
         note = settle_dead_supervisor(con, run, dict(row))
         if note:
             notes.append(note)
+    # A reviewer whose plain supervisor process (detached, or hosted in an hc terminal) died unrecorded.
+    marks = ",".join("?" * len(PROCESS_LAUNCHERS))
+    for row in con.execute(f"SELECT * FROM dispatches WHERE run_id=? AND launcher IN ({marks}) AND gate_id IS NOT NULL "
+                           "AND ended_at IS NULL AND status='running'", (run["id"], *PROCESS_LAUNCHERS)).fetchall():
+        note = settle_dead_process_supervisor(con, run, dict(row))
+        if note:
+            notes.append(note)
     with db.transaction(con):
         notes += [f"gate {g} closed: its reviewer had ended" for g in repair_orphaned_gates(con, run)]
     return notes
@@ -2131,6 +2138,32 @@ def settle_dead_supervisor(con, run: dict, d: dict) -> str | None:
         return None  # alive, or herdr could not say
     if _end_dispatch(con, run, d, "lost", "its process and herdr agent are gone (no reply)", stop=False):
         return f"{d['id']} reviewer is gone"
+    return None
+
+
+def settle_dead_process_supervisor(con, run: dict, d: dict) -> str | None:
+    """Record the end of a dispatch whose supervisor process (launcher process, process-fallback or hc) is gone
+    without having recorded one: a killed hc terminal or core, a crash, a reboot. After REAP_GRACE_SECONDS it ends
+    `lost` (status failed), its leftover agent group is stopped and a review gate it held closes as for any lost
+    reviewer. None while the supervisor lives or is inside its grace, or when the dispatch already ended."""
+    if d.get("ended_at") or d["status"] not in ("launching", "running") or d.get("launcher") not in PROCESS_LAUNCHERS:
+        return None
+    pid = d.get("pid")
+    if not pid or (not pid_gone(pid) and not _pid_reused(run, d["id"], pid)):
+        return None
+    started = parse_iso(d.get("launched_at") or d["started_at"])
+    if (datetime.now(timezone.utc) - started).total_seconds() < REAP_GRACE_SECONDS:
+        return None
+    if state.get_dispatch(con, d["id"]).get("ended_at"):
+        return None
+    with contextlib.suppress(Exception):
+        agent = int(_agent_pgid_file(run, d["id"]).read_text().strip())
+        if pid_alive(agent) and _verified(run, d["id"], "agent", agent):
+            _killpg(agent, signal.SIGTERM)  # the agent outlived its supervisor
+    if d.get("launcher") == "hc" and d.get("pane_id") and hc.binary():
+        hc.kill_dispatch_terminal(d["pane_id"], d["id"])
+    if _end_dispatch(con, run, d, "lost", f"its supervisor process {pid} is gone and recorded no end", stop=False):
+        return f"{d['id']} {d['role']} ({d['launcher']}) supervisor {pid} is gone: ended as lost"
     return None
 
 
@@ -2695,6 +2728,36 @@ def _hc_line(env_file: Path, cwd: Path, sup: list[str], log: str) -> str:
             "trap 'kill $sp $tp 2>/dev/null' HUP INT TERM; wait $sp; rc=$?; sleep 1; kill $tp 2>/dev/null; exit $rc")
 
 
+def _hc_start_wait() -> tuple[float, float]:
+    """(seconds to wait for the supervisor to start, poll interval). A wait of 0 or less skips the handshake."""
+    def number(name: str, default: float) -> float:
+        try:
+            return float(os.environ.get(name, default))
+        except ValueError:
+            return default
+    return number("OFFICE_HC_START_WAIT", 20.0), max(0.01, number("OFFICE_HC_START_POLL", 0.5))
+
+
+def _hc_not_started(dispatch_id: str, address: str) -> str | None:
+    """None once the supervisor in hc terminal `address` has started (it records its pid, or the dispatch already
+    ended: a preflight failure ends it before any pid), else why it did not: the terminal finished first (the shell
+    line failed before the supervisor ran) or the wait ran out. `hc run` answering only proves the terminal exists."""
+    wait, poll = _hc_start_wait()
+    if wait <= 0:
+        return None
+    deadline = time.monotonic() + wait
+    while True:
+        d = state_dispatch(dispatch_id)
+        if d.get("pid") or d.get("ended_at") or d["status"] in ("exited", "failed", "cancelled"):
+            return None
+        info = hc.call_json(["get", address])  # a failed lookup is not an answer: keep waiting for the deadline
+        if info is not None and info.get("state") != "live":
+            return f"the hc terminal {address} ended (exit {info.get('exit_code')}) before the supervisor started"
+        if time.monotonic() >= deadline:
+            return f"the supervisor did not start in hc terminal {address} within {wait:g}s"
+        time.sleep(poll)
+
+
 def _hc_supervise(run: dict, dispatch: dict, spec: dict, sup: list[str], extra: dict, cwd: Path, ddir: Path, *,
                   kind: str) -> dict | None:
     """Host the headless supervisor in a visible hc terminal, as `_pane_supervise` does in a herdr pane: the terminal
@@ -2716,11 +2779,14 @@ def _hc_supervise(run: dict, dispatch: dict, spec: dict, sup: list[str], extra: 
     _record_launch_form(run, dispatch, spec, "hc", ["hc", *argv], transport="hc terminal",
                         herdr_kind=None, brief_delivery="argv prompt (headless supervisor in an hc terminal)")
     address = hc.start(argv)
-    if not address:
+    why = "no hc terminal could be opened" if not address else _hc_not_started(dispatch["id"], address)
+    if why:
+        if address:
+            hc.remove_dispatch_terminal(address, dispatch["id"])  # label-checked; the fallback must not run beside it
         spec.pop("supervisor", None)
-        spec["fallback_reason"] = "no hc terminal could be opened"
+        spec["fallback_reason"] = why
         write_launch_spec(run, dispatch["id"], spec)
-        _launch_notice(run, dispatch, "no hc terminal could be opened; running headless instead")
+        _launch_notice(run, dispatch, f"{why}; running headless instead")
         return None
     spec["hc_terminal"] = address
     write_launch_spec(run, dispatch["id"], spec)
@@ -5144,6 +5210,13 @@ def _wait_terminal(dispatch_id: str, timeout: float | None = None) -> dict:
         if d["status"] in ("exited", "failed", "cancelled"):
             return {"exit_code": d["exit_code"], "terminal": d["terminal_classification"], "signal": d["signal"]}
         if d.get("pid") and d.get("launcher") in PROCESS_LAUNCHERS and not pid_alive(d["pid"]) and d["status"] == "running":
+            # The supervisor is gone: give it its grace to have recorded the end, then settle the end it cannot.
+            con = db.connect()
+            try:
+                with contextlib.suppress(Exception):  # a failed probe leaves the wait as it was
+                    settle_dead_process_supervisor(con, state.get_run(con, d["run_id"]), d)
+            finally:
+                con.close()
             time.sleep(1)
             continue
         if d.get("launcher") == "herdr" and d.get("gate_id") and d["status"] == "running" and not d.get("ended_at"):

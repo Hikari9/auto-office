@@ -105,6 +105,17 @@ def kill_dispatch_terminal(address: str, dispatch_id: str) -> bool:
     return True
 
 
+def remove_dispatch_terminal(address: str, dispatch_id: str) -> bool:
+    """Kill (when live) and remove a terminal, only when it is labelled as this dispatch's. True when it was removed."""
+    info = call_json(["get", address])
+    if not info or (info.get("labels") or {}).get(LABEL_DISPATCH) != dispatch_id:
+        return False
+    if info.get("state") == "live":
+        kill(address)
+    proc = _call(["rm", address])
+    return proc is not None and proc.returncode == 0
+
+
 def labelled_terminals(run_id: str) -> list[dict]:
     """Every terminal (live or finished) carrying office.run=<run_id>, as `hc get` shows it.
     Only the label selects: a terminal Office did not start is never listed."""

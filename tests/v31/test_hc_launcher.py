@@ -51,7 +51,9 @@ elif cmd == "run":
             i += 1
     data["n"] = data.get("n", 10) + 1
     addr = "t%d" % data["n"]
-    data["terminals"][addr] = {{"address": addr, "name": flag("--name"), "labels": labels, "state": "live",
+    exited = bool(os.environ.get("FAKE_HC_RUN_EXIT"))  # the shell line dies at once
+    data["terminals"][addr] = {{"address": addr, "name": flag("--name"), "labels": labels,
+                               "state": "finished" if exited else "live", "exit_code": 97 if exited else None,
                                "argv": args[i + 1:]}}
     out = {{"address": addr, "agent": "env", "state": "live"}}
 elif cmd == "get":
@@ -167,7 +169,8 @@ def launch_in_hc(env, monkeypatch, *, settings=None, terminals=None, **launch_kw
     """Launch the approved run's T1 worker dispatch from inside the fake hc terminal t3."""
     state = install_hc(env, monkeypatch, terminals)
     run, d = _live_dispatch(env, monkeypatch)
-    for key, value in {"HC_TERMINAL_ID": ORCH, "OFFICE_LAUNCHER": "auto", **(settings or {})}.items():
+    for key, value in {"HC_TERMINAL_ID": ORCH, "OFFICE_LAUNCHER": "auto", "OFFICE_HC_START_WAIT": "0",
+                       **(settings or {})}.items():  # wait 0: the handshake is off unless a test turns it on
         monkeypatch.setenv(key, value)
     from office import dispatch, paths
     monkeypatch.setattr(dispatch.frontdoor, "current_argv", lambda: (["true"], {"PYTHONPATH": "/office/src"}))
@@ -249,6 +252,66 @@ def test_cli_under_hc_stays_external_and_names_herdr(env, monkeypatch):
     from test_herdr_agent_launch import _launch_events
     assert any("--cli needs a herdr session" in e for e in _launch_events(env, run))
     assert not any(c[0] == "run" for c in hc_calls(state))
+
+
+def _set_pid(env, did, pid):
+    con = env.con()
+    try:
+        con.execute("UPDATE dispatches SET pid=? WHERE id=?", (pid, did))
+        con.commit()
+    finally:
+        con.close()
+
+
+HANDSHAKE = {"OFFICE_HC_START_WAIT": "0.4", "OFFICE_HC_START_POLL": "0.05"}
+
+
+@pytest.mark.approved
+def test_a_terminal_that_ends_before_the_supervisor_starts_falls_back_and_is_removed(env, monkeypatch):
+    monkeypatch.setenv("FAKE_HC_RUN_EXIT", "1")  # hc run answers with an address, then the shell line dies
+    state, run, d, ddir, res = launch_in_hc(env, monkeypatch, settings=HANDSHAKE)
+    assert res["launcher"] == "process-fallback"
+    assert _dispatch_row(env, d["id"])["launcher"] == "process-fallback"
+    assert "t11" not in hc_terminals(state)  # killed if live, then removed
+    spec = json.loads((ddir / "launch.json").read_text())
+    assert "ended (exit 97) before the supervisor started" in spec["fallback_reason"]
+    assert "supervisor" not in spec and "hc_terminal" not in spec
+    from test_herdr_agent_launch import _launch_events
+    assert any("before the supervisor started" in e and "running headless instead" in e for e in _launch_events(env, run))
+
+
+@pytest.mark.approved
+def test_a_live_terminal_whose_supervisor_never_starts_times_out_and_falls_back(env, monkeypatch):
+    state, run, d, ddir, res = launch_in_hc(env, monkeypatch, settings=HANDSHAKE)
+    assert res["launcher"] == "process-fallback"
+    calls = hc_calls(state)
+    assert ["kill", "t11"] in calls and ["rm", "t11"] in calls and "t11" not in hc_terminals(state)
+    assert "did not start in hc terminal t11 within 0.4s" in json.loads((ddir / "launch.json").read_text())["fallback_reason"]
+
+
+@pytest.mark.approved
+def test_a_supervisor_that_recorded_its_pid_is_a_started_launch(env, monkeypatch):
+    from office import dispatch
+    state = install_hc(env, monkeypatch)
+    run, d = _live_dispatch(env, monkeypatch)
+    _set_pid(env, d["id"], os.getpid())  # what the supervisor's own mark records
+    for key, value in {"HC_TERMINAL_ID": ORCH, "OFFICE_LAUNCHER": "auto", **HANDSHAKE}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(dispatch.frontdoor, "current_argv", lambda: (["true"], {}))
+    from office import paths
+    ddir = paths.run_dir(run["id"]) / "dispatches" / d["id"]
+    ddir.mkdir(parents=True, exist_ok=True)
+    (ddir / "brief.md").write_text("ROLE executor\n")
+    res = dispatch.launch(run, d, "worker", ddir, cwd=env.repo)
+    assert res["launcher"] == "hc" and "t11" in hc_terminals(state)
+    assert not any(c[0] in ("kill", "rm") for c in hc_calls(state))
+
+
+def test_a_stale_terminal_is_removed_only_when_it_is_labelled_for_the_dispatch(env, monkeypatch):
+    from office import hc
+    state = install_hc(env, monkeypatch, {"t20": {**_terminal("ao-a", "RUN-A", "live", dispatch="d1"), "address": "t20"}})
+    assert hc.remove_dispatch_terminal("t20", "other") is False and "t20" in hc_terminals(state)
+    assert hc.remove_dispatch_terminal("t20", "d1") is True and "t20" not in hc_terminals(state)
 
 
 def test_hc_line_runs_the_supervisor_tails_its_log_and_exits_with_its_code(tmp_path):
@@ -359,3 +422,92 @@ def test_office_doctor_includes_the_hc_section_and_does_not_fail_on_it(env, monk
     broken = doctor.doctor()
     assert any("hc core: not reachable" in line for line in broken.lines)
     assert broken.data["problems"] == without.data["problems"]
+
+
+DEAD_PID = 2 ** 22 + 12345
+LONG_AGO = "2026-01-01T00:00:00+00:00"
+
+
+def _reviewer(env, monkeypatch, launcher, *, pid=DEAD_PID, age=LONG_AGO):
+    """A running reviewer on a running gate whose supervisor process is as given (a dead one, by default)."""
+    from conftest import GOOD_ADD, approved_run
+    from office import state as office_state
+    approved_run(env, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": False}])
+    con = env.con()
+    run = office_state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
+    con.execute("INSERT INTO gates(id, run_id, subject, kind, input_key, status, created_at) VALUES(?,?,?,?,?,?,?)",
+                ("Ghc", run["id"], "integration", "integration_review", "integration:Iold", "running", age))
+    con.execute("INSERT INTO dispatches(id, run_id, role, started_at, launched_at, kind, status, launcher, pane_id, pid, gate_id) "
+                "VALUES('Dhc', ?, 'integration_reviewer', ?, ?, 'reviewer', 'running', ?, 't20', ?, 'Ghc')",
+                (run["id"], age, age, launcher, pid))
+    con.commit()
+    return con, run
+
+
+def _row(con):
+    return dict(con.execute("SELECT * FROM dispatches WHERE id='Dhc'").fetchone())
+
+
+@pytest.mark.approved
+@pytest.mark.parametrize("launcher", ["hc", "process", "process-fallback"])
+def test_a_reviewer_whose_supervisor_process_died_unrecorded_is_ended_lost_and_its_gate_closed(env, monkeypatch, launcher):
+    from office import dispatch
+    install_hc(env, monkeypatch, {"t20": {**_terminal("ao-x", "RUN", "live", dispatch="Dhc"), "address": "t20"}})
+    con, run = _reviewer(env, monkeypatch, launcher)
+    notes = dispatch.reap_orphans(con, run)
+    d = _row(con)
+    assert notes and d["ended_at"] and d["status"] == "failed" and d["terminal_classification"] == "lost", d
+    kinds = [r[0] for r in con.execute("SELECT kind FROM events WHERE dispatch_id='Dhc'")]
+    assert "dispatch.ended" in kinds and "dispatch.reaped" in kinds
+    gate = con.execute("SELECT status, verdict FROM gates WHERE id='Ghc'").fetchone()
+    assert (gate[0], gate[1]) == ("done", "UNAVAILABLE")
+
+
+@pytest.mark.approved
+def test_a_dead_hc_supervisor_leaves_its_terminal_killed(env, monkeypatch):
+    from office import dispatch
+    state = install_hc(env, monkeypatch, {"t20": {**_terminal("ao-x", "RUN", "live", dispatch="Dhc"), "address": "t20"}})
+    con, run = _reviewer(env, monkeypatch, "hc")
+    dispatch.reap_orphans(con, run)
+    assert hc_terminals(state)["t20"]["state"] == "finished"
+
+
+@pytest.mark.approved
+def test_a_live_or_fresh_or_pidless_supervisor_is_never_settled(env, monkeypatch):
+    from office import dispatch
+    con, run = _reviewer(env, monkeypatch, "hc", pid=os.getpid())
+    assert dispatch.reap_orphans(con, run) == [] and _row(con)["ended_at"] is None  # alive
+    con.execute("UPDATE dispatches SET pid=?, launched_at=?, started_at=? WHERE id='Dhc'",
+                (DEAD_PID, dispatch.now_iso(), dispatch.now_iso()))
+    con.commit()
+    assert dispatch.reap_orphans(con, run) == [] and _row(con)["ended_at"] is None  # inside the grace
+    con.execute("UPDATE dispatches SET pid=NULL, launched_at=?, started_at=? WHERE id='Dhc'", (LONG_AGO, LONG_AGO))
+    con.commit()
+    assert dispatch.reap_orphans(con, run) == [] and _row(con)["ended_at"] is None  # supervisor not started: the handshake's
+
+
+@pytest.mark.approved
+def test_wait_settles_a_dead_hc_supervisor_instead_of_waiting_four_hours(env, monkeypatch):
+    from office import dispatch
+    con, run = _reviewer(env, monkeypatch, "hc")
+    con.close()
+    out = dispatch._wait_terminal("Dhc", timeout=10)
+    assert out["terminal"] == "lost" and out["exit_code"] is None, out
+
+
+@pytest.mark.approved
+def test_a_dead_hc_executor_is_ended_lost_and_blocks_its_task(env, monkeypatch):
+    from office import dispatch, state as office_state
+    state = install_hc(env, monkeypatch)
+    run, d = _live_dispatch(env, monkeypatch)
+    con = env.con()
+    con.execute("UPDATE dispatches SET launcher='hc', pid=?, launched_at=?, started_at=?, status='running', ended_at=NULL "
+                "WHERE id=?", (DEAD_PID, LONG_AGO, LONG_AGO, d["id"]))
+    con.commit()
+    row = dict(con.execute("SELECT * FROM dispatches WHERE id=?", (d["id"],)).fetchone())
+    note = dispatch.settle_dead_process_supervisor(con, run, row)
+    assert note and "ended as lost" in note
+    done = dict(con.execute("SELECT * FROM dispatches WHERE id=?", (d["id"],)).fetchone())
+    assert done["status"] == "failed" and done["terminal_classification"] == "lost" and done["ended_at"]
+    task = office_state.get_task(con, run["id"], "T1")
+    assert task["status"] != "running"
