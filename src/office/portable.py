@@ -151,7 +151,7 @@ def kill(pid: int, sig: int) -> None:
 
 def killpg(pgid: int, sig: int) -> None:
     """Signal a process group (`os.killpg`). On Windows the group is the process
-    tree below `pgid`: SIGTERM asks the group leader to stop with CTRL_BREAK
+    tree below `pgid`: SIGTERM and SIGINT ask the group leader to stop with CTRL_BREAK
     (and, where that is refused, a polite `taskkill /T`); SIGKILL is `taskkill /T /F`.
     `sig == 0` checks that the group exists. Raises `ProcessLookupError` when it is gone."""
     if not IS_WINDOWS:
@@ -160,7 +160,7 @@ def killpg(pgid: int, sig: int) -> None:
     if sig == 0:
         kill(pgid, 0)
         return
-    if sig == signal.SIGTERM:
+    if sig in (signal.SIGTERM, signal.SIGINT):  # a forwarded Ctrl-C is a polite stop too, never /F
         if not pid_exists(pgid):
             raise ProcessLookupError(errno.ESRCH, "no such process")
         try:

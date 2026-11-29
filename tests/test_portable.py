@@ -126,6 +126,17 @@ def test_killpg_term_asks_a_group_to_stop():
             proc.wait()
 
 
+def test_killpg_sigint_is_a_polite_stop_like_sigterm():
+    proc = subprocess.Popen(SLEEPER, **portable.session_kwargs())
+    try:
+        portable.killpg(proc.pid, portable.signal.SIGINT)
+        assert proc.wait(timeout=10) != 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
 def test_killpg_on_a_gone_group_raises_lookup_error():
     proc = subprocess.Popen([sys.executable, "-c", "pass"], **portable.session_kwargs())
     proc.wait()
