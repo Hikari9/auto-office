@@ -714,6 +714,7 @@ def test_orchestrator_terminal_is_recorded_and_agents_follow_it_not_their_own(en
     monkeypatch.setenv("OFFICE_LAUNCHER", "auto")
     monkeypatch.setenv("HERDR_ENV", "1")
     monkeypatch.setenv("HERDR_PANE_ID", "wWR:p1")
+    (env.tmp / "herdr.sock").write_text("")  # the orchestrator's server: recorded, and still there
     monkeypatch.setenv("HERDR_SOCKET_PATH", str(env.tmp / "herdr.sock"))
     monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
     assert dispatch.pane_backend(run) == "herdr"
@@ -817,4 +818,25 @@ def test_agent_never_falls_back_to_its_own_terminal_when_the_recorded_backend_is
     monkeypatch.delenv("HERDR_ENV", raising=False)
     monkeypatch.setenv("HC_TERMINAL_ID", "t22")
     _agent_env(monkeypatch, run)
+    assert dispatch.pane_backend(run) is None
+
+
+@pytest.mark.approved
+def test_agent_uses_the_orchestrators_recorded_herdr_socket(env, monkeypatch):
+    """Review R2: an agent whose environment names another herdr server launches through the recorded one."""
+    from office import dispatch, paths
+    _fake_herdr_binary(env)
+    run, d = _live_dispatch(env, monkeypatch)
+    sock = env.tmp / "orchestrator.sock"
+    sock.write_text("")
+    (paths.run_dir(run["id"]) / dispatch.LAUNCHER_RECORD).write_text(json.dumps(
+        {"backend": "herdr", "herdr_pane": "w1:p1", "herdr_socket": str(sock)}))
+    monkeypatch.setenv("OFFICE_LAUNCHER", "auto")
+    monkeypatch.setenv("HERDR_ENV", "1")
+    monkeypatch.setenv("HERDR_SOCKET_PATH", str(env.tmp / "other.sock"))
+    _agent_env(monkeypatch, run)
+    assert dispatch.pane_backend(run) == "herdr"
+    assert os.environ["HERDR_SOCKET_PATH"] == str(sock)
+    sock.unlink()  # the recorded server is gone: detached, never the inherited one
+    monkeypatch.setenv("HERDR_SOCKET_PATH", str(env.tmp / "other.sock"))
     assert dispatch.pane_backend(run) is None

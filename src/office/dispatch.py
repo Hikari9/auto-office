@@ -2655,11 +2655,14 @@ def _backend_reachable(backend: str, rec: dict | None = None) -> bool:
         return bool(hc.binary())
     if not shutil.which("herdr"):
         return False
-    if os.environ.get("HERDR_ENV") == "1" or os.environ.get("HERDR_SOCKET_PATH"):
-        return True
     sock = (rec or {}).get("herdr_socket")
-    if sock and Path(sock).exists():
-        os.environ["HERDR_SOCKET_PATH"] = sock  # herdr's CLI finds the orchestrator's server through it
+    if sock:
+        # The orchestrator's server, not whichever one this agent's environment inherited (review R2).
+        if not Path(sock).exists():
+            return False
+        os.environ["HERDR_SOCKET_PATH"] = sock
+        return True
+    if os.environ.get("HERDR_ENV") == "1" or os.environ.get("HERDR_SOCKET_PATH"):
         return True
     return Path("~/.config/herdr/herdr.sock").expanduser().exists()
 
