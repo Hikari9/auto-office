@@ -251,16 +251,25 @@ def _clear_episode(con, dispatch_id: str) -> None:
 
 def monitor(dispatch_id: str, stop: threading.Event) -> None:
     """Supervisor side: covers headless workers and harnesses without hooks. Each poll also raises any new
-    Claude auto-mode classifier denial in the executor's session (classifier_denials)."""
+    Claude auto-mode classifier denial in the executor's session (classifier_denials), and so do a scan at start
+    and a final one after `stop` is set."""
     from office import classifier_denials
     cursor = classifier_denials.Cursor()
-    while not stop.wait(POLL_SECONDS):
-        for step in (check, lambda dispatch: classifier_denials.scan(dispatch, cursor)):
+
+    def scan(dispatch: str) -> None:
+        classifier_denials.scan(dispatch, cursor)
+
+    def run(*steps) -> None:
+        for step in steps:
             try:
                 step(dispatch_id)
             except Exception:
                 # Monitoring must not abort a worker; the next poll can retry.
                 continue
+    run(scan)  # at once: a short-lived executor may end before the first poll
+    while not stop.wait(POLL_SECONDS):
+        run(check, scan)
+    run(scan)  # the last read after the executor exits; the supervisor records the end only after it
 
 
 def rotation_requested(dispatch: dict) -> bool:

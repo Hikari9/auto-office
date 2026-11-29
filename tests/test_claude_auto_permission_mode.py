@@ -240,6 +240,21 @@ def test_parse_text_reads_a_pane_screen_and_a_plain_log():
     assert cd.parse_text(None) == []
 
 
+@pytest.mark.parametrize("command, secrets", [
+    ('curl -H "Authorization: Bearer abcdef123456789" https://api.x.com/v1', ["abcdef123456789"]),
+    ("curl 'https://api.x.com/v1?token=s3cr3tvalue&page=2'", ["s3cr3tvalue"]),
+    ("git clone https://bob:hunter2@git.example.com/r.git", ["hunter2", "bob:"]),
+    ("mysql --password pa55word -u root", ["pa55word"]),
+    ("gh auth login --with-token ghp_abcdefghijklmnopqrstuvwx", ["ghp_abcdefghijklmnopqrstuvwx"]),
+    ("export API_KEY=zzz123; ls", ["zzz123"]),
+])
+def test_a_denied_command_is_stored_with_its_secrets_masked(command, secrets):
+    action = cd.action_text("Bash", {"command": command})
+    assert action.startswith("Bash: ") and cd.MASK in action, action
+    assert not [s for s in secrets if s in action], action
+    assert cd.action_text("Bash", {"command": "gh pr merge 12 --squash"}) == "Bash: gh pr merge 12 --squash"
+
+
 def test_long_actions_and_reasons_are_clipped_to_one_line():
     long = "x " * 400
     assert len(cd.action_text("Bash", {"command": long})) <= cd.MAX_ACTION
@@ -332,7 +347,8 @@ def test_the_executor_monitor_scans_for_denials_each_poll_even_when_the_context_
     monkeypatch.setattr(executor_context, "check", boom)
     monkeypatch.setattr(cd, "scan", scan)
     _run_monitor(stop)
-    assert [c[0] for c in calls] == ["D1", "D1"] and calls[0][1] is calls[1][1]  # one cursor across polls
+    # at start, on the poll that stops it, and once more after the stop; one cursor throughout
+    assert [c[0] for c in calls] == ["D1", "D1", "D1"] and calls[0][1] is calls[1][1] is calls[2][1]
 
 
 def test_a_failing_denial_scan_does_not_stop_the_monitor(monkeypatch):
@@ -349,4 +365,4 @@ def test_a_failing_denial_scan_does_not_stop_the_monitor(monkeypatch):
     monkeypatch.setattr(executor_context, "check", checks.append)
     monkeypatch.setattr(cd, "scan", scan)
     _run_monitor(stop)
-    assert scans == ["D1", "D1"] and checks == ["D1", "D1"]
+    assert scans == ["D1", "D1", "D1"] and checks == ["D1"]

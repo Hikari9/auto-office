@@ -78,6 +78,7 @@ _SECRET_VALUE = re.compile(r"(?:sk-[A-Za-z0-9_-]{8,}|gh[opsur]_[A-Za-z0-9]{8,}|g
                            r"|glpat-[\w-]{8,}|AKIA[0-9A-Z]{16}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+|AIza[\w-]{30,})")
 _URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@")
 _REDACTED = "[REDACTED]"
+MONITOR_FINAL_SCAN_S = 10  # how long the supervisor waits for the executor monitor's final scan at exit
 
 
 def _redact_arg(arg: str) -> str:
@@ -5242,12 +5243,16 @@ def supervise(dispatch_id: str) -> int:
         classification = "supervisor_error"
         _note(log_path, f"supervisor error: {exc!r}")
     finally:
+        # The executor monitor's last classifier-denial scan runs while the dispatch still holds its task, so a
+        # denial written just before the executor exited is raised rather than lost.
+        context_stop.set()
+        if context_thread is not None:
+            context_thread.join(MONITOR_FINAL_SCAN_S)
         try:
             if classification != "duplicate_ignored":
                 _finish(dispatch_id, code, sig, classification or "unknown", time.time() - started,
                         empty_reply=empty_reply)
         finally:
-            context_stop.set()
             if timer:
                 timer.cancel()
             for s, handler in previous.items():

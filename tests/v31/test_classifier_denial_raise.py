@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from conftest import approved_run, task_row
-from office import classifier_denials as cd, state
+from office import classifier_denials as cd, executor_context, state
 
 EXTERNAL = {"OFFICE_WORKER_LAUNCHER": "external"}
 SESSION = "0b1c2d3e-aaaa-bbbb-cccc-1234567890ab"
@@ -72,6 +72,63 @@ def test_a_classifier_denial_blocks_the_task_records_the_event_and_wakes_the_orc
     assert "Merge Without Review" in line and 'office answer T1 -- "<text>"' in line, line
     code, out = env.office("status", env=EXTERNAL)
     assert "question: T1" in out and "blocked-by-classifier" in out, out
+
+
+SECRET_COMMAND = ('curl -H "Authorization: Bearer abcdef123456789" "https://api.x.com/v1?token=s3cr3tvalue" '
+                  'https://bob:hunter2@git.example.com/r.git')
+SECRETS = ("abcdef123456789", "s3cr3tvalue", "hunter2", "bob:")
+
+
+@pytest.mark.approved
+def test_a_denied_commands_secrets_are_masked_in_the_raise_and_the_event(env):
+    did, transcript = _claude_executor(env)
+    _append(transcript, "t1", SECRET_COMMAND)
+    assert cd.scan(did, cd.Cursor()) == 1
+    stored = [e["summary"] + e["payload_json"] for kind in ("task.raised", cd.EVENT) for e in _events(env, kind)]
+    assert len(stored) == 2 and all(cd.MASK in s for s in stored), stored
+    assert not [s for s in SECRETS for text in stored if s in text], stored
+    row = task_row(env)
+    assert not [s for s in SECRETS if s in (row["pause_reason"] or "")], row["pause_reason"]
+
+
+def _monitor(did, monkeypatch):
+    """The executor monitor in a thread with no poll in reach: only its start and final scans can run."""
+    import threading
+    monkeypatch.setattr(executor_context, "POLL_SECONDS", 3600)
+    monkeypatch.setattr(executor_context, "check", lambda dispatch_id: None)
+    stop = threading.Event()
+    worker = threading.Thread(target=executor_context.monitor, args=(did, stop), daemon=True)
+    worker.start()
+    return stop, worker
+
+
+@pytest.mark.approved
+def test_a_denial_written_before_the_monitor_starts_is_raised_at_once(env, monkeypatch):
+    did, transcript = _claude_executor(env)
+    _append(transcript, "t1", "gh pr merge 12 --squash")
+    stop, worker = _monitor(did, monkeypatch)
+    try:
+        for _ in range(50):
+            if _events(env, cd.EVENT):
+                break
+            worker.join(0.1)
+        assert len(_events(env, cd.EVENT)) == 1 and worker.is_alive()  # raised before any poll or stop
+    finally:
+        stop.set()
+        worker.join(5)
+
+
+@pytest.mark.approved
+def test_a_denial_written_just_before_the_executor_exits_is_raised(env, monkeypatch):
+    did, transcript = _claude_executor(env)
+    stop, worker = _monitor(did, monkeypatch)
+    worker.join(0.5)  # the start scan has run and found nothing
+    assert _events(env, cd.EVENT) == []
+    _append(transcript, "t1", "gh pr merge 12 --squash")
+    stop.set()  # the executor exited: the supervisor stops the monitor, then records the end
+    worker.join(5)
+    assert not worker.is_alive()
+    assert len(_events(env, cd.EVENT)) == 1 and task_row(env)["status"] == "blocked"
 
 
 @pytest.mark.approved

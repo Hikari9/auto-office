@@ -24,6 +24,7 @@ from typing import Iterable
 
 from office import ctx_alert, db, raising, state, submit
 from office.state import Refused
+from office.web.activity import MASK, redact_text
 
 OUTCOME = "blocked-by-classifier"
 EVENT = "executor.classifier_denied"
@@ -38,6 +39,15 @@ _TOOL_LINE = re.compile(r"^\s*[⏺●•]\s*([A-Za-z_][\w.:-]*)\((.*?)\)?\s*$")
 _GUTTER = re.compile(r"^\s*(?:[⎿│|]\s*)*(?:Error:\s*)?")
 _INPUT_KEYS = ("command", "file_path", "path", "url", "pattern", "query", "description", "prompt")
 _RETRY = "task-paused"  # the orchestrator holds the task: raise the denial once it is released
+# A secret-named flag followed by its value as the next word (`--password hunter2`, `--token abc`): the value is masked.
+_FLAG_VALUE = re.compile(r"(?i)(--?[\w-]*(?:password|passwd|token|secret|api[_-]?key|access[_-]?key|credential|auth)[\w-]*)"
+                         r"(\s+)(\"[^\"]*\"|'[^']*'|[^\s-][^\s]*)")
+
+
+def redact(text: str) -> str:
+    """`text` with credentials masked (headers, bearer tokens, NAME=value secrets, token shapes, URL userinfo, and a
+    secret-named flag's value) before it is stored in runs.db or shown in status and wakes."""
+    return redact_text(_FLAG_VALUE.sub(lambda m: f"{m.group(1)}{m.group(2)}{MASK}", text), home="", cap=10_000)
 
 
 def denial_reason(text: str | None) -> str | None:
@@ -50,7 +60,7 @@ def denial_reason(text: str | None) -> str | None:
     reason = " ".join((r.group(1) if r else "").split()).rstrip(".")
     if reason.startswith("[") and reason.endswith("]"):
         reason = reason[1:-1].strip()
-    return raising._shown(reason, MAX_REASON) if reason else "no reason given"
+    return raising._shown(redact(reason), MAX_REASON) if reason else "no reason given"
 
 
 def action_text(name: str | None, tool_input: object) -> str:
@@ -58,8 +68,9 @@ def action_text(name: str | None, tool_input: object) -> str:
     name = str(name or "an unrecorded tool call")
     if isinstance(tool_input, dict) and tool_input:
         what = next((v for k in _INPUT_KEYS if isinstance(v := tool_input.get(k), str) and v.strip()), None)
-        return raising._shown(f"{name}: {what if what is not None else json.dumps(tool_input, sort_keys=True)}", MAX_ACTION)
-    return raising._shown(name, MAX_ACTION)
+        text = f"{name}: {what if what is not None else json.dumps(tool_input, sort_keys=True)}"
+        return raising._shown(redact(text), MAX_ACTION)
+    return raising._shown(redact(name), MAX_ACTION)
 
 
 def _when(value: object) -> datetime | None:
