@@ -191,7 +191,11 @@ def _prune_one(con, run_id: str) -> str | None:
     # the engine judged nothing, so nothing is force-removed either.
     held = swept["kept"]
     if held:
-        return "worktrees kept, nothing pruned: " + "; ".join(f"{k['path']}: {k['reason']}" for k in held)[:400]
+        # Cap each entry, not the joined line: a long path must not cut off
+        # the reason (a failed archive) that tells the user why.
+        shown = "; ".join(f"{k['path']}: {k['reason']}"[:600] for k in held[:3])
+        more = f" (+{len(held) - 3} more)" if len(held) > 3 else ""
+        return "worktrees kept, nothing pruned: " + shown + more
     try:
         with db.transaction(con):
             run = state.get_run(con, run_id)

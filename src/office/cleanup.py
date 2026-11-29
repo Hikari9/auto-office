@@ -701,7 +701,7 @@ def sweep(con, run: dict, *, override_decline: bool = False, refresh: bool = Tru
                     removed.append(str(wt))
                     bytes_reclaimed += size
             except (OSError, ValueError, Refused, subprocess.SubprocessError) as exc:
-                kept.append({"path": str(wt), "reason": str(exc)[:240]})
+                kept.append({"path": str(wt), "reason": str(exc)[:600]})
             finally:
                 # A crash after deleting some paths does not erase which ones
                 # succeeded: the next invocation resumes from Git registration.
