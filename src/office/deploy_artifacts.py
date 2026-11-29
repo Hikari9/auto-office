@@ -47,17 +47,53 @@ def checkouts(run: dict) -> list[Path]:
     return [p for p in found if p.is_dir()]
 
 
-def _files(checkout: Path) -> list[str]:
-    files = set()
-    for flags in ([], ["--ignored"]):
-        proc = subprocess.run(["git", "-C", str(checkout), "ls-files", "--others", "--exclude-standard",
-                               "-z", *flags], capture_output=True)
-        # Git can report an unreadable directory on stderr and still exit 0.
-        # A partial inventory is never permission to delete its unseen files.
-        if proc.returncode or proc.stderr.strip():
-            raise OSError(f"cannot enumerate rollback output in {checkout}: "
-                          f"{proc.stderr.decode(errors='replace').strip()[:160]}")
-        files.update(os.fsdecode(name) for name in proc.stdout.split(b"\0") if name)
+# Regenerable dependency and build caches inside a run worktree. Removing them
+# is the point of worktree cleanup (#1393), so they are never copied to the
+# archive. Only ignored paths qualify: an untracked, non-ignored file under such
+# a name is still work and is archived.
+CACHE_DIRS = frozenset({
+    "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+    ".hypothesis", ".tox", ".nox", ".next", ".nuxt", ".turbo", ".parcel-cache", ".svelte-kit",
+    ".gradle", ".cache", "target", "dist", "build", ".eggs", "coverage", "htmlcov", ".pnpm-store",
+})
+
+
+def _is_cache(rel: str) -> bool:
+    parts = Path(rel.rstrip("/")).parts
+    return any(p in CACHE_DIRS or p.endswith(".egg-info") for p in parts) or rel.endswith((".pyc", ".pyo"))
+
+
+def _ls_others(checkout: Path, *flags: str) -> list[str]:
+    proc = subprocess.run(["git", "-C", str(checkout), "ls-files", "--others", "--exclude-standard",
+                           "-z", *flags], capture_output=True)
+    # Git can report an unreadable directory on stderr and still exit 0.
+    # A partial inventory is never permission to delete its unseen files.
+    if proc.returncode or proc.stderr.strip():
+        raise OSError(f"cannot enumerate rollback output in {checkout}: "
+                      f"{proc.stderr.decode(errors='replace').strip()[:160]}")
+    return [os.fsdecode(name) for name in proc.stdout.split(b"\0") if name]
+
+
+def _files(checkout: Path, *, skip_caches: bool = False) -> list[str]:
+    files = set(_ls_others(checkout))
+    if not skip_caches:
+        files.update(_ls_others(checkout, "--ignored"))
+        return sorted(files)
+    # --directory collapses a wholly ignored directory to one entry, so a
+    # node_modules tree is skipped without listing its files.
+    for name in _ls_others(checkout, "--ignored", "--directory"):
+        if _is_cache(name):
+            continue
+        if not name.endswith("/"):
+            files.add(name)
+            continue
+        for root, dirs, names in os.walk(checkout / name, followlinks=False):
+            dirs[:] = [d for d in dirs if d not in CACHE_DIRS and not d.endswith(".egg-info")]
+            rel_root = Path(root).relative_to(checkout)
+            files.update(str(rel_root / n) for n in names if not _is_cache(str(rel_root / n)))
+            # A symlinked directory is a file entry to archive, not a tree to enter.
+            files.update(str(rel_root / d) for d in dirs if (Path(root) / d).is_symlink())
+            dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
     return sorted(files)
 
 
@@ -81,17 +117,17 @@ def _sync_dir(path: Path) -> None:
         os.close(fd)
 
 
-def preserve(run: dict, checkout: Path) -> dict | None:
+def preserve(run: dict, checkout: Path, *, skip_caches: bool = False, root: Path | None = None) -> dict | None:
     """Verify all copies before atomic publication. Any failure keeps the source.
 
     A changing file or file inventory refuses cleanup. Private ancestor modes
     protect copied environment files even when their original mode is broad.
     """
     _safe_storage_path(checkout)
-    files = _files(checkout)
+    files = _files(checkout, skip_caches=skip_caches)
     if not files:
         return None
-    root = _root(run)
+    root = root or _root(run)
     _safe_storage_path(root)
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(root.parent, 0o700)
@@ -121,9 +157,9 @@ def preserve(run: dict, checkout: Path) -> dict | None:
             if _entry(dest) != before or _entry(source) != before:
                 raise OSError(f"rollback output changed while archiving: {name!r}")
             entries[name] = before
-        if _files(checkout) != files or any(_entry(checkout / name) != entry for name, entry in entries.items()):
+        if _files(checkout, skip_caches=skip_caches) != files or any(_entry(checkout / name) != entry for name, entry in entries.items()):
             raise OSError("rollback output changed while archiving; retry when deployment writers have stopped")
-        for previous in receipt(run):
+        for previous in receipt(run, root):
             if previous.get("checkout") != str(checkout) or previous.get("files") != entries:
                 continue
             saved = Path(previous["archive"])
@@ -151,8 +187,8 @@ def preserve(run: dict, checkout: Path) -> dict | None:
             shutil.rmtree(stage)
 
 
-def receipt(run: dict) -> list[dict]:
-    root = _root(run)
+def receipt(run: dict, root: Path | None = None) -> list[dict]:
+    root = root or _root(run)
     _safe_storage_path(root)
     manifests = sorted(root.glob("*/manifest.json"))
     for path in manifests:
@@ -160,9 +196,10 @@ def receipt(run: dict) -> list[dict]:
     return [json.loads(p.read_text(encoding="utf-8")) for p in manifests]
 
 
-def preserve_or_refuse(run: dict, checkout: Path) -> dict | None:
+def preserve_or_refuse(run: dict, checkout: Path, *, skip_caches: bool = False,
+                       root: Path | None = None) -> dict | None:
     try:
-        return preserve(run, checkout)
+        return preserve(run, checkout, skip_caches=skip_caches, root=root)
     except (OSError, ValueError) as exc:
         detail = f"deploy checkout {checkout} kept: rollback output could not be archived ({exc})"
         raise Refused("deploy-artifacts-unpreserved", detail, preserved="the checkout and all rollback files",
