@@ -24,7 +24,7 @@ from typing import Iterable
 
 from office import ctx_alert, db, raising, state, submit
 from office.state import Refused
-from office.web.activity import MASK, redact_text
+from office.web.activity import MASK, redact_text, redact_value
 
 OUTCOME = "blocked-by-classifier"
 EVENT = "executor.classifier_denied"
@@ -39,15 +39,36 @@ _TOOL_LINE = re.compile(r"^\s*[⏺●•]\s*([A-Za-z_][\w.:-]*)\((.*?)\)?\s*$")
 _GUTTER = re.compile(r"^\s*(?:[⎿│|]\s*)*(?:Error:\s*)?")
 _INPUT_KEYS = ("command", "file_path", "path", "url", "pattern", "query", "description", "prompt")
 _RETRY = "task-paused"  # the orchestrator holds the task: raise the denial once it is released
-# A secret-named flag followed by its value as the next word (`--password hunter2`, `--token abc`): the value is masked.
-_FLAG_VALUE = re.compile(r"(?i)(--?[\w-]*(?:password|passwd|token|secret|api[_-]?key|access[_-]?key|credential|auth)[\w-]*)"
-                         r"(\s+)(\"[^\"]*\"|'[^']*'|[^\s-][^\s]*)")
+# Names that mark a credential. A word must be a whole hyphen- or underscore-separated part of the name, so
+# X-Auth-Token and --with-token match but --author and --signoff do not.
+_WORDS = r"password|passwd|pass|pwd|token|secret|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|auth|authorization"
+_KEY_WORDS = _WORDS + r"|cookie|session|jwt|sig|signature"
+
+
+def _named(words: str) -> str:
+    return rf"((?:[A-Za-z0-9]+[_-])*(?:{words})(?:[_-][A-Za-z0-9]+)*)"
+
+
+_FLAG_VALUE = re.compile(rf"(?i)(?<![\w-])(--?){_named(_WORDS)}(\s+)(\"[^\"]*\"|'[^']*'|[^\s-]\S*)")  # --password x
+_HEADER = re.compile(rf"(?i)(?<![\w-]){_named(_KEY_WORDS)}(\s*:\s*)([^\"'\n]+?)(?=[\"']|\s+-|$)")  # X-Auth-Token: x
+_ASSIGN = re.compile(rf"(?i)(?<![\w-]){_named(_KEY_WORDS)}(=)([^\s&\"';,]+)")  # ?auth=x&sig=y, password=x
+_USERPASS = re.compile(r"(?<!\S)(-u|--user|--proxy-user)(\s+)(\"[^\"]*:[^\"]*\"|'[^']*:[^']*'|[^\s:]+:\S+)")  # curl -u a:b
+_MYSQL_PASSWORD = re.compile(r"(?<!\S)(-p)(\S+)")  # mysql -pSECRET (only in a mysql-family command)
+_MYSQL = re.compile(r"\b(?:mysql|mysqldump|mysqladmin|mariadb)\b")
 
 
 def redact(text: str) -> str:
-    """`text` with credentials masked (headers, bearer tokens, NAME=value secrets, token shapes, URL userinfo, and a
-    secret-named flag's value) before it is stored in runs.db or shown in status and wakes."""
-    return redact_text(_FLAG_VALUE.sub(lambda m: f"{m.group(1)}{m.group(2)}{MASK}", text), home="", cap=10_000)
+    """`text` with credentials masked before it is stored in runs.db or shown in status and wakes: the shared web
+    redactor (Authorization and bearer values, NAME=value secrets, token shapes, URL userinfo), Office's launch
+    receipt token shapes (JWTs, glpat-, ...), and the value of a secret-named flag, header or query parameter, a
+    curl -u user:password and a mysql -p<password>."""
+    keep = lambda m: m.group(1) + m.group(2) + MASK  # noqa: E731
+    text = _FLAG_VALUE.sub(lambda m: m.group(1) + m.group(2) + m.group(3) + MASK, text)
+    text = _USERPASS.sub(keep, _ASSIGN.sub(keep, _HEADER.sub(keep, text)))
+    if _MYSQL.search(text):
+        text = _MYSQL_PASSWORD.sub(lambda m: m.group(1) + MASK, text)
+    from office.dispatch import _SECRET_VALUE
+    return redact_text(_SECRET_VALUE.sub(MASK, text), home="", cap=10_000)
 
 
 def denial_reason(text: str | None) -> str | None:
@@ -68,7 +89,7 @@ def action_text(name: str | None, tool_input: object) -> str:
     name = str(name or "an unrecorded tool call")
     if isinstance(tool_input, dict) and tool_input:
         what = next((v for k in _INPUT_KEYS if isinstance(v := tool_input.get(k), str) and v.strip()), None)
-        text = f"{name}: {what if what is not None else json.dumps(tool_input, sort_keys=True)}"
+        text = f"{name}: {what if what is not None else json.dumps(redact_value(tool_input, home=''), sort_keys=True)}"
         return raising._shown(redact(text), MAX_ACTION)
     return raising._shown(redact(name), MAX_ACTION)
 

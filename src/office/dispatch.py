@@ -78,7 +78,9 @@ _SECRET_VALUE = re.compile(r"(?:sk-[A-Za-z0-9_-]{8,}|gh[opsur]_[A-Za-z0-9]{8,}|g
                            r"|glpat-[\w-]{8,}|AKIA[0-9A-Z]{16}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+|AIza[\w-]{30,})")
 _URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@")
 _REDACTED = "[REDACTED]"
-MONITOR_FINAL_SCAN_S = 10  # how long the supervisor waits for the executor monitor's final scan at exit
+# How long the supervisor waits for the executor monitor's final scan at exit: under stop_dispatch's 5 s wait, so a
+# stop never records the end while that scan can still raise.
+MONITOR_FINAL_SCAN_S = 3
 
 
 def _redact_arg(arg: str) -> str:
@@ -5101,16 +5103,17 @@ def supervise(dispatch_id: str) -> int:
             run = state.get_run(con, d["run_id"])
         finally:
             con.close()
-        if d.get("role") == "executor":
-            from office import executor_context
-            context_thread = threading.Thread(target=executor_context.monitor,
-                                              args=(dispatch_id, context_stop), daemon=True)
-            context_thread.start()
         if os.environ.get("OFFICE_SUPERVISOR_VIA") == "herdr" and d.get("launcher") != "herdr":
             # This pane command arrived after the launch fell back to a plain
             # process; running it too would mean two writers for one dispatch.
             classification = "duplicate_ignored"
             return 0
+        if d.get("role") == "executor":
+            # After the duplicate check: a second supervisor must not scan (and raise) beside the real one.
+            from office import executor_context
+            context_thread = threading.Thread(target=executor_context.monitor,
+                                              args=(dispatch_id, context_stop), daemon=True)
+            context_thread.start()
         spec = json.loads((paths.run_dir(run["id"]) / "dispatches" / dispatch_id / "launch.json").read_text())
         if spec.get("external") and spec.get("output"):
             _mark(dispatch_id, pid_child=os.getpid())
@@ -5245,10 +5248,12 @@ def supervise(dispatch_id: str) -> int:
     finally:
         # The executor monitor's last classifier-denial scan runs while the dispatch still holds its task, so a
         # denial written just before the executor exited is raised rather than lost.
-        context_stop.set()
-        if context_thread is not None:
-            context_thread.join(MONITOR_FINAL_SCAN_S)
         try:
+            context_stop.set()
+            if context_thread is not None:
+                # A repeated signal during the wait must not skip recording the end below.
+                with contextlib.suppress(BaseException):
+                    context_thread.join(MONITOR_FINAL_SCAN_S)
             if classification != "duplicate_ignored":
                 _finish(dispatch_id, code, sig, classification or "unknown", time.time() - started,
                         empty_reply=empty_reply)

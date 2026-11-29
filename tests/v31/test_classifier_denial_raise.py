@@ -92,21 +92,30 @@ def test_a_denied_commands_secrets_are_masked_in_the_raise_and_the_event(env):
 
 
 def _monitor(did, monkeypatch):
-    """The executor monitor in a thread with no poll in reach: only its start and final scans can run."""
+    """The executor monitor in a thread with no poll in reach: only its start and final scans can run. The returned
+    event is set once the start scan has finished."""
     import threading
     monkeypatch.setattr(executor_context, "POLL_SECONDS", 3600)
     monkeypatch.setattr(executor_context, "check", lambda dispatch_id: None)
+    scanned, real = threading.Event(), cd.scan
+
+    def scan(dispatch_id, cursor):
+        try:
+            return real(dispatch_id, cursor)
+        finally:
+            scanned.set()
+    monkeypatch.setattr(cd, "scan", scan)
     stop = threading.Event()
     worker = threading.Thread(target=executor_context.monitor, args=(did, stop), daemon=True)
     worker.start()
-    return stop, worker
+    return stop, worker, scanned
 
 
 @pytest.mark.approved
 def test_a_denial_written_before_the_monitor_starts_is_raised_at_once(env, monkeypatch):
     did, transcript = _claude_executor(env)
     _append(transcript, "t1", "gh pr merge 12 --squash")
-    stop, worker = _monitor(did, monkeypatch)
+    stop, worker, _ = _monitor(did, monkeypatch)
     try:
         for _ in range(50):
             if _events(env, cd.EVENT):
@@ -121,14 +130,61 @@ def test_a_denial_written_before_the_monitor_starts_is_raised_at_once(env, monke
 @pytest.mark.approved
 def test_a_denial_written_just_before_the_executor_exits_is_raised(env, monkeypatch):
     did, transcript = _claude_executor(env)
-    stop, worker = _monitor(did, monkeypatch)
-    worker.join(0.5)  # the start scan has run and found nothing
+    stop, worker, scanned = _monitor(did, monkeypatch)
+    assert scanned.wait(10)  # the start scan has run and found nothing
     assert _events(env, cd.EVENT) == []
     _append(transcript, "t1", "gh pr merge 12 --squash")
     stop.set()  # the executor exited: the supervisor stops the monitor, then records the end
     worker.join(5)
     assert not worker.is_alive()
     assert len(_events(env, cd.EVENT)) == 1 and task_row(env)["status"] == "blocked"
+
+
+def _sync_executor(env, monkeypatch, monitor):
+    """Run T1's executor through the in-process supervisor with `monitor` standing in for the executor monitor."""
+    from office import executor_context as ec
+    monkeypatch.setattr(ec, "monitor", monitor)
+    approved_run(env, executor=[{}], code_reviewer=[{"reply": "VERDICT: PASS"}])
+    env.office("dispatch", "T1", check=0)
+    return task_row(env)["current_dispatch_id"]
+
+
+@pytest.mark.approved
+def test_the_supervisor_runs_the_monitors_final_scan_before_it_records_the_end(env, monkeypatch):
+    from office import db
+    seen = []
+
+    def monitor(dispatch_id, stop):
+        assert stop.wait(60)
+        con = db.connect()
+        try:
+            seen.append(state.get_dispatch(con, dispatch_id)["ended_at"])
+        finally:
+            con.close()
+    did = _sync_executor(env, monkeypatch, monitor)
+    assert seen and set(seen) == {None}, seen  # each final scan saw a dispatch that still holds its task
+    assert state.get_dispatch(env.con(), did)["ended_at"]
+
+
+@pytest.mark.approved
+def test_a_slow_or_interrupted_final_scan_does_not_stop_the_end_being_recorded(env, monkeypatch):
+    import threading
+    import time
+    from office import dispatch
+    monkeypatch.setattr(dispatch, "MONITOR_FINAL_SCAN_S", 0.2)
+
+    def monitor(dispatch_id, stop):
+        stop.wait(60)
+        time.sleep(3)  # longer than the supervisor waits
+    real_join = threading.Thread.join
+
+    def join(self, timeout=None):
+        if timeout == dispatch.MONITOR_FINAL_SCAN_S:
+            raise dispatch._Stopped(15)  # a repeated signal arrives during the wait
+        return real_join(self, timeout)
+    monkeypatch.setattr(threading.Thread, "join", join)
+    did = _sync_executor(env, monkeypatch, monitor)
+    assert state.get_dispatch(env.con(), did)["ended_at"]
 
 
 @pytest.mark.approved

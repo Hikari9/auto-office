@@ -246,13 +246,37 @@ def test_parse_text_reads_a_pane_screen_and_a_plain_log():
     ("git clone https://bob:hunter2@git.example.com/r.git", ["hunter2", "bob:"]),
     ("mysql --password pa55word -u root", ["pa55word"]),
     ("gh auth login --with-token ghp_abcdefghijklmnopqrstuvwx", ["ghp_abcdefghijklmnopqrstuvwx"]),
+    ("gh auth login --with-token plainvalue123", ["plainvalue123"]),
     ("export API_KEY=zzz123; ls", ["zzz123"]),
+    ('curl -H "X-Auth-Token: s3cr3tvalue123" https://x', ["s3cr3tvalue123"]),
+    ('curl -H "X-API-Key: s3cr3tvalue123" https://x', ["s3cr3tvalue123"]),
+    ('curl -H "PRIVATE-TOKEN: s3cr3tvalue123" https://x', ["s3cr3tvalue123"]),
+    ('curl -H "Cookie: session=s3cr3tvalue123" https://x', ["s3cr3tvalue123"]),
+    ('curl --data "password: hunter2" https://x', ["hunter2"]),
+    ("curl -u admin:hunter2 https://x.com", ["hunter2"]),
+    ("mysql -u root -ps3cr3tpw", ["s3cr3tpw"]),
+    ('curl "https://x/?auth=s3cr3tvalue&sig=abc123"', ["s3cr3tvalue", "abc123"]),
+    ('curl -d "jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.abcdefghij"', ["eyJzdWIiOiIxMjM0In0"]),
 ])
 def test_a_denied_command_is_stored_with_its_secrets_masked(command, secrets):
     action = cd.action_text("Bash", {"command": command})
     assert action.startswith("Bash: ") and cd.MASK in action, action
     assert not [s for s in secrets if s in action], action
-    assert cd.action_text("Bash", {"command": "gh pr merge 12 --squash"}) == "Bash: gh pr merge 12 --squash"
+
+
+@pytest.mark.parametrize("command", [
+    "gh pr merge 12 --squash", "git log --author alice", 'git commit --author "Rico <r@x.com>" -m hi',
+    "claude --session-id abc -p", "ls -p /tmp", "git push origin main",
+])
+def test_an_ordinary_denied_command_is_stored_as_is(command):
+    assert cd.action_text("Bash", {"command": command}) == f"Bash: {command}"
+
+
+def test_secret_tool_inputs_and_reasons_are_masked():
+    assert cd.action_text("mcp__x__login", {"api_key": "zzz123secret", "user": "a"}) == \
+        'mcp__x__login: {"api_key": "' + cd.MASK + '", "user": "a"}'
+    reason = cd.denial_reason(DENIAL.replace("[Merge Without Review]", "[Sends token=abc123secret to an external host]"))
+    assert cd.MASK in reason and "abc123secret" not in reason, reason
 
 
 def test_long_actions_and_reasons_are_clipped_to_one_line():
@@ -340,15 +364,17 @@ def test_the_executor_monitor_scans_for_denials_each_poll_even_when_the_context_
 
     def scan(dispatch_id, cursor):
         calls.append((dispatch_id, cursor))
-        if len(calls) == 2:
+        if [c[0] for c in calls].count("D1") == 2:
             stop.set()
         return 0
     monkeypatch.setattr(executor_context, "POLL_SECONDS", 0.01)
     monkeypatch.setattr(executor_context, "check", boom)
     monkeypatch.setattr(cd, "scan", scan)
+    monkeypatch.setattr(executor_context, "check", lambda dispatch_id: calls.append(("check", None)) or boom(dispatch_id))
     _run_monitor(stop)
-    # at start, on the poll that stops it, and once more after the stop; one cursor throughout
-    assert [c[0] for c in calls] == ["D1", "D1", "D1"] and calls[0][1] is calls[1][1] is calls[2][1]
+    # at start (before any poll's check), on the poll that stops it, and once more after the stop; one cursor throughout
+    assert [c[0] for c in calls] == ["D1", "check", "D1", "D1"], calls
+    assert calls[0][1] is calls[2][1] is calls[3][1]
 
 
 def test_a_failing_denial_scan_does_not_stop_the_monitor(monkeypatch):
