@@ -32,7 +32,7 @@ try:
 except ImportError:  # not POSIX: a pane's terminal mode cannot be read
     termios = None
 
-from office import adapters, briefs, candidates, contract, db, executor_slates, frontdoor, jobs, pane_labels, paths, planfile, planpath, read_scope, review_submit, route_policy, route_probe, routing, scoring, state, task_sizing, version, worktree_setup
+from office import adapters, briefs, candidates, contract, db, executor_slates, frontdoor, hc, jobs, pane_labels, paths, planfile, planpath, read_scope, review_submit, route_policy, route_probe, routing, scoring, state, task_sizing, version, worktree_setup
 from office import config as office_config
 from office.result import Result
 from office.state import Refused, Usage
@@ -47,6 +47,9 @@ _SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 # from OFFICE_DISPATCH_ID, which authority checks read, so no job, supervisor or other command a worker runs
 # passes the tag on to a process that is not the worker's.
 _WORKER_TAG = "OFFICE_WORKER_TAG"
+# Launchers whose supervisor is a plain process Office tracks by pid: a detached process, its fallback, and an hc
+# terminal (the supervisor records its own pid, so liveness is the same).
+PROCESS_LAUNCHERS = ("process", "process-fallback", "hc")
 IDENTITY_ENV = ("OFFICE_WORKER_TAG", "OFFICE_RUN_ID", "OFFICE_TASK_ID", "OFFICE_DISPATCH_ID", "OFFICE_ROLE", "OFFICE_STATE_DIR",
                 "OFFICE_SESSION", "OFFICE_HARNESS", "OFFICE_VERSION", "OFFICE_FRONT_DOOR_HOPS")
 PLANNER_TASK = "P1"
@@ -2273,6 +2276,8 @@ def stop_dispatch(run: dict, d: dict, *, wait: float = 5.0, notes: list[str] | N
     if d.get("launcher") == "herdr" and d.get("pane_id") and shutil.which("herdr"):
         reclaim_pane(run, d["id"], explicit=True)  # snapshot, then close
         signalled = True
+    if d.get("launcher") == "hc" and d.get("pane_id") and hc.binary():
+        hc.kill_dispatch_terminal(d["pane_id"], d["id"])  # the supervisor is gone; the terminal stays until the run closes
     con = db.connect()
     try:
         ended = state.get_dispatch(con, d["id"]).get("ended_at")
@@ -2523,12 +2528,28 @@ def herdr_usable() -> bool:
                 and os.environ.get("HERDR_ENV") == "1" and shutil.which("herdr"))
 
 
+def hc_usable() -> bool:
+    """Whether launches here open hc (herdr-core) terminals: OFFICE_LAUNCHER auto or hc, an hc binary, and
+    HC_TERMINAL_ID set (or OFFICE_LAUNCHER=hc). launch() asks herdr_usable() first, so herdr wins."""
+    return hc.usable()
+
+
+def pane_backend() -> str | None:
+    """Which terminal multiplexer hosts a launch: "herdr" (HERDR_ENV=1 inside a herdr pane), "hc" (inside a
+    herdr-core terminal, or OFFICE_LAUNCHER=hc), or None for a detached process. herdr is checked first, so a
+    herdr session behaves exactly as before; OFFICE_LAUNCHER=herdr|hc forces one, sync|other forces neither."""
+    if herdr_usable():
+        return "herdr"
+    return "hc" if hc_usable() else None
+
+
 def launch(run: dict, dispatch: dict, kind: str, ddir: Path, *, cwd: Path, wait: bool = False,
            output: Path | None = None, images: list[Path] | None = None, include_dirs: list[Path] | None = None,
            prompt_file: Path | None = None, cli: str | None = None, external: bool = False,
            resume: dict | None = None) -> dict:
     """Start `office _supervise` for a dispatch, in a Herdr pane when running
-    inside Herdr (visible delegation), else as a detached process."""
+    inside Herdr (visible delegation), else in an hc terminal when running inside herdr-core, else as a
+    detached process."""
     spec = {"dispatch_id": dispatch["id"], "kind": kind, "cwd": str(cwd), "output": str(output) if output else None,
             "images": [str(i) for i in images or []], "include_dirs": [str(d) for d in include_dirs or []],
             "prompt_file": str(prompt_file or ddir / "brief.md"), "log_path": str(ddir / "output.log")}
@@ -2549,13 +2570,14 @@ def launch(run: dict, dispatch: dict, kind: str, ddir: Path, *, cwd: Path, wait:
     env.pop(frontdoor.HOP_ENV, None)
     env.pop(_WORKER_TAG, None)  # only the agent carries a dispatch's id (worker_env): it names the processes to stop
     launcher = os.environ.get("OFFICE_LAUNCHER", "auto")
-    use_herdr = herdr_usable()
+    backend = pane_backend()
+    use_herdr, use_hc = backend == "herdr", backend == "hc"
     if cli and not use_herdr:
         _launch_notice(run, dispatch, f"--cli needs a herdr session; left external instead. Start it by hand: {cli}")
         external = True
     if resume and output:
         resume = _resume_with_reply_access(dispatch, kind, resume, cwd, include_dirs, output)
-    if resume and not use_herdr:
+    if resume and not (use_herdr or use_hc):
         # A native resume reopens the session in a pane; never fall back to a
         # fresh headless session under the resume's name (R7).
         _launch_notice(run, dispatch, "resume needs a herdr session; left external. Start it by hand: "
@@ -2618,6 +2640,14 @@ def launch(run: dict, dispatch: dict, kind: str, ddir: Path, *, cwd: Path, wait:
             headless = "process-fallback"
             if resume:
                 _headless_resume(run, dispatch, kind, spec, resume)
+    elif use_hc:
+        if resume:
+            # hc has no native resume form: the headless resume (or its fresh-session notice) runs in the terminal.
+            _headless_resume(run, dispatch, kind, spec, resume)
+        started = _hc_supervise(run, dispatch, spec, sup, extra, cwd, ddir, kind=kind)
+        if started:
+            return _wait_terminal(dispatch["id"]) if wait else started
+        headless = "process-fallback"
     log = open(ddir / "supervisor.log", "ab")
     try:
         proc = subprocess.Popen(sup, cwd=str(paths.run_dir(run["id"])), stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,
@@ -2654,6 +2684,48 @@ def _pane_supervise(run: dict, dispatch: dict, spec: dict, sup: list[str], pane:
     _record_launch(run, dispatch["id"], launcher="herdr", pane_id=pane)
     _pane_ledger(run, dispatch, pane, agent=None, kind=None, worktree=cwd, session_id=None)
     return {"launcher": "herdr", "pane": pane, "supervisor": "pane"}
+
+
+def _hc_line(env_file: Path, cwd: Path, sup: list[str], log: str) -> str:
+    """The shell line an hc terminal runs: source the dispatch identity, run the supervisor beside a tail of its
+    output log (so the terminal shows progress), and exit with the supervisor's code. A hangup or TERM stops the
+    supervisor, which records its own `signal` end."""
+    return (f". {shlex.quote(str(env_file))} && cd {shlex.quote(str(cwd))} || exit 97; "
+            f": >> {shlex.quote(log)}; {shlex.join(sup)} & sp=$!; tail -n +1 -f {shlex.quote(log)} & tp=$!; "
+            "trap 'kill $sp $tp 2>/dev/null' HUP INT TERM; wait $sp; rc=$?; sleep 1; kill $tp 2>/dev/null; exit $rc")
+
+
+def _hc_supervise(run: dict, dispatch: dict, spec: dict, sup: list[str], extra: dict, cwd: Path, ddir: Path, *,
+                  kind: str) -> dict | None:
+    """Host the headless supervisor in a visible hc terminal, as `_pane_supervise` does in a herdr pane: the terminal
+    sources agent.env, runs `office _supervise` and tails its log. The supervisor records its own pid, so liveness is
+    the process's, exactly as for a detached launch. None when hc did not start it: the caller then runs the same
+    supervisor as a detached process. The core's PATH is minimal, so the program is env with the caller's PATH."""
+    env_file = write_agent_env(run, dispatch, ddir, worker=spec["kind"] == "worker", harness_env=_harness_env(run, dispatch, spec))
+    labels = {}
+    space = hc.own_space()  # the orchestrator's herdr-app space; none, no label
+    if space:
+        labels[hc.LABEL_SPACE] = space
+    labels.update({hc.LABEL_TITLE: pane_label(run, dispatch, kind), hc.LABEL_RUN: run["id"], hc.LABEL_DISPATCH: dispatch["id"]})
+    carried = [f"PATH={os.environ.get('PATH', '/usr/bin:/bin')}",
+               *(f"{k}={v}" for k, v in extra.items() if k != frontdoor.HOP_ENV)]
+    line = _hc_line(env_file, cwd, sup, spec["log_path"])
+    argv = hc.run_argv(hc.terminal_name(dispatch["id"], kind), str(cwd), labels,
+                       ["/usr/bin/env", *carried, "/bin/sh", "-c", line])
+    spec["supervisor"] = "pane"  # the gate reads this form's stdout log as the headless path does
+    _record_launch_form(run, dispatch, spec, "hc", ["hc", *argv], transport="hc terminal",
+                        herdr_kind=None, brief_delivery="argv prompt (headless supervisor in an hc terminal)")
+    address = hc.start(argv)
+    if not address:
+        spec.pop("supervisor", None)
+        spec["fallback_reason"] = "no hc terminal could be opened"
+        write_launch_spec(run, dispatch["id"], spec)
+        _launch_notice(run, dispatch, "no hc terminal could be opened; running headless instead")
+        return None
+    spec["hc_terminal"] = address
+    write_launch_spec(run, dispatch["id"], spec)
+    _record_launch(run, dispatch["id"], launcher="hc", pane_id=address)
+    return {"launcher": "hc", "pane": address, "supervisor": "pane"}
 
 
 def _headless_resume(run: dict, dispatch: dict, kind: str, spec: dict, resume: dict) -> None:
@@ -4528,6 +4600,25 @@ def _herdr_own_tab_pane(run: dict, cwd: Path, tab_file: Path, tab: dict | None) 
     return pane
 
 
+def close_hc_terminals(run: dict) -> list[str]:
+    """Remove the hc terminals the run started (label office.run=<run id>): finished ones are removed, live ones
+    killed first, as close_herdr_tab closes a run's panes. A terminal without that label is never touched, and a
+    dispatch kept open by OFFICE_KEEP_PANES keeps its terminal."""
+    if not hc.binary():
+        return []
+    con = db.connect()
+    try:
+        used = con.execute("SELECT 1 FROM dispatches WHERE run_id=? AND launcher='hc' LIMIT 1", (run["id"],)).fetchone()
+        if not used and pane_backend() != "hc":
+            return []  # this run never used hc and this is not an hc session: nothing of Office's to look for
+        kept = {r["id"] for r in con.execute("SELECT id FROM dispatches WHERE run_id=? AND keep_pane=1", (run["id"],))}
+    except Exception:
+        kept = set()
+    finally:
+        con.close()
+    return hc.remove_run_terminals(run["id"], keep_dispatches=kept)
+
+
 def close_herdr_tab(run: dict) -> None:
     """Close what the run created: its panes in the caller's tab, or its own tab."""
     tab_file = paths.run_dir(run["id"]) / "herdr-tab.json"
@@ -5052,7 +5143,7 @@ def _wait_terminal(dispatch_id: str, timeout: float | None = None) -> dict:
             con.close()
         if d["status"] in ("exited", "failed", "cancelled"):
             return {"exit_code": d["exit_code"], "terminal": d["terminal_classification"], "signal": d["signal"]}
-        if d.get("pid") and d.get("launcher") in ("process", "process-fallback") and not pid_alive(d["pid"]) and d["status"] == "running":
+        if d.get("pid") and d.get("launcher") in PROCESS_LAUNCHERS and not pid_alive(d["pid"]) and d["status"] == "running":
             time.sleep(1)
             continue
         if d.get("launcher") == "herdr" and d.get("gate_id") and d["status"] == "running" and not d.get("ended_at"):

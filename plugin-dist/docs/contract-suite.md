@@ -172,6 +172,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_haiku_5_5.py` | retire |
 | `tests/v31/test_harness_model_cli.py` | keep |
 | `tests/v31/test_harness_version_memo.py` | keep |
+| `tests/v31/test_hc_launcher.py` | keep |
 | `tests/v31/test_headless_agent_env.py` | keep |
 | `tests/v31/test_headless_fallback.py` | keep |
 | `tests/v31/test_herdr_agent_launch.py` | keep |

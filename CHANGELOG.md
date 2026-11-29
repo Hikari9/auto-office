@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.32.0
+
+herdr-core (`hc`) launcher backend. Office detects both multiplexers through one function, `dispatch.pane_backend()`: Herdr (`HERDR_ENV=1`) behaves exactly as before, and inside an hc terminal (`HC_TERMINAL_ID`, or `OFFICE_LAUNCHER=hc`) each dispatch's headless supervisor runs in a visible hc terminal labelled `office.run`, `office.dispatch`, `herdr.title` and the orchestrator's `herdr.space`, launched with an explicit PATH because the core's is minimal. The dispatch records launcher `hc` and is tracked by the supervisor pid like a headless one; a failed `hc run` falls back to a detached process with a launch notice. Closing or cancelling a run removes only its labelled hc terminals, and `office doctor` reports the hc binary, core reachability and a minimal core PATH.
+
 ## 3.31.23
 
 Opt-in auto permission mode for Claude executors (#1391). `claude.executor_permission_mode` (user config only, default `bypass`) set to `auto` launches the Claude worker's headless and pane forms with `--permission-mode auto` instead of `bypassPermissions`; the swap happens at launch, so the seed adapter and run pins are unchanged. The executor monitor reads the Claude session transcript and raises each auto-mode classifier denial as a `blocked-by-classifier` blocker on the `office raise` path (status line, `office wait` exit 5, root wake), naming the task, the denied action and the reason; an identical denial is raised once while its raise is open.

@@ -1967,7 +1967,7 @@ def _reprompt_until_valid(con, run: dict, d: dict, ddir: Path, output: Path, par
     errors = parsed.errors or ["no reply file"]
     text = ""
     sent = 0
-    if d.get("launcher") in ("sync", "process", "process-fallback"):
+    if d.get("launcher") in ("sync", *dispatch_mod.PROCESS_LAUNCHERS):
         log = Path(d.get("log_path") or ddir / "output.log")
         return text, parsed, (f"reviewer {d['id']} ({d.get('triple')}) left no valid reply file: "
                               f"{'; '.join(errors[:3])}; no re-prompt was possible because the session was headless "
@@ -2899,6 +2899,12 @@ def worker_live(con, dispatch_id: str | None) -> bool:
         return True
     if d.get("pid"):
         return pid_alive(d["pid"])
+    if d.get("launcher") == "hc":
+        # The terminal is open but its supervisor has not recorded its pid yet (it does within seconds).
+        from datetime import datetime, timezone
+        from office.util import parse_iso
+        launched = d.get("launched_at")
+        return bool(launched) and (datetime.now(timezone.utc) - parse_iso(launched)).total_seconds() < 120
     # Still launching (worktree setup, a Herdr start, a headless fallback): no pid
     # yet, but its launch job is about to start an agent in the task worktree. A
     # second session started now would run beside it.
