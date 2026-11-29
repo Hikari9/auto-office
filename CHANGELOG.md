@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.31.23
+
+Opt-in auto permission mode for Claude executors (#1391). `claude.executor_permission_mode` (user config only, default `bypass`) set to `auto` launches the Claude worker's headless and pane forms with `--permission-mode auto` instead of `bypassPermissions`; the swap happens at launch, so the seed adapter and run pins are unchanged. The executor monitor reads the Claude session transcript and raises each auto-mode classifier denial as a `blocked-by-classifier` blocker on the `office raise` path (status line, `office wait` exit 5, root wake), naming the task, the denied action and the reason; an identical denial is raised once while its raise is open.
+
 ## 3.31.22
 
 Office cleans up merged worktrees (#1384). The cleanup engine proves merges squash-aware: ancestry of the default branch, a squash or per-commit patch match, every commit title on it, or a merged PR whose head is the commit. Removal no longer needs the commit itself on origin, so squash-landed task worktrees and branches go. Unmerged work is kept and saved as a `.patch` under `worktree-patches/`; dirty trees, live runs and live Herdr pane cwds are kept. New `office gc [--dry-run] [--older-than DAYS]` sweeps every finished run across repos, every close (including abandon) runs a time-budgeted gc over older runs, and `office prune -f` goes through the same engine and never force-removes unmerged work.
