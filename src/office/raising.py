@@ -169,25 +169,41 @@ def raise_issue(con, run: dict, *, cwd: Path, kind: str, text: str, files: list[
                     next_step='office raise --kind scope-request --path <path> -- "<why>"')
     files = submit.clean_request_paths(wt, files) if files else []
     submit.check_holder(con, run, task, d, "raise")
-    key = dedup_key(kind, text)
     extra = {}
     if kind == "scope-request":
         extra = {"diff": submit._scope_hunk(wt, files, d.get("base_commit") or "HEAD"),
                  "next": _amend_command(task["id"], files, text)}
+    seq, prior = record(con, run, task, d, kind=kind, text=text, files=files, extra=extra)
+    if prior is not None:
+        return _again(con, prior)
+    return Result(lines=[f"{task['id']} {kind} raised (#{seq}); the orchestrator was woken"],
+                  next="stop and wait for the answer; it arrives as a message in this session (or a rerun brief if it "
+                       "ended). Do not submit unfinished work to get one. Resubmit when the answer says to")
+
+
+def record(con, run: dict, task: dict, d: dict, *, kind: str, text: str, files: list[str] | None = None,
+           extra: dict | None = None, also: tuple[str, str, dict] | None = None) -> tuple[int | None, dict | None]:
+    """Record a raise for dispatch `d` and self-block its task, in one transaction: (seq, None), or (None, the
+    earlier raise) when this dispatch already raised the same kind and text (nothing is recorded). `also` is
+    one more event (kind, summary, payload) emitted with a new raise. Caller holds no transaction; a revoked or
+    superseded holder is refused inside it."""
+    files = files or []
+    key = dedup_key(kind, text)
     reason = (f"scope requested: {', '.join(files)}: {_shown(text)}" if kind == "scope-request"
               else f"raised {kind}: {_shown(text)}")
     with db.transaction(con):
         prior = next((r for r in history(con, run["id"], dispatch_id=d["id"]) if r["dedup"] == key and r["kind"] == kind), None)
         if prior is not None:
-            return _again(con, prior)
+            return None, prior
         submit._record_block(con, run, task, d, reason, "raised", {"kind": kind, "files": files}, keep_id=True)
         payload = {"kind": kind, "text": text, "files": files, "dedup": key, "block_id": submit.block_id(con, d["id"]),
-                   "session": d.get("session_id"), "harness": d.get("harness"), **extra}
+                   "session": d.get("session_id"), "harness": d.get("harness"), **(extra or {})}
         seq = state.emit(con, run, RAISED, f"{task['id']} raised {kind}: {_shown(text)}", audience="orchestrator",
                          task_id=task["id"], dispatch_id=d["id"], payload=payload)
-    return Result(lines=[f"{task['id']} {kind} raised (#{seq}); the orchestrator was woken"],
-                  next="stop and wait for the answer; it arrives as a message in this session (or a rerun brief if it "
-                       "ended). Do not submit unfinished work to get one. Resubmit when the answer says to")
+        if also:
+            state.emit(con, run, also[0], also[1], audience="orchestrator", task_id=task["id"], dispatch_id=d["id"],
+                       payload={**also[2], "raise": seq})
+    return seq, None
 
 
 def _again(con, r: dict) -> Result:

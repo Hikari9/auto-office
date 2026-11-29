@@ -6,7 +6,12 @@ claude:
     Worker form only: it edits and runs commands unattended in its own Office
     worktree, and headless -p has no one to answer permission prompts. Grants
     unprompted tool use. Reviewer and vision forms use dontAsk with a read-only
-    tool allowlist instead.
+    tool allowlist instead. This is the default (claude.executor_permission_mode
+    bypass). With claude.executor_permission_mode auto in the user config, the
+    worker's headless and pane forms launch with --permission-mode auto instead:
+    Claude Code's auto-mode classifier reviews each tool call, no
+    bypassPermissions token is passed, and Office raises each classifier denial
+    to the orchestrator as a blocker. The auto form needs no justification.
 agy:
   --dangerously-skip-permissions: >-
     agy has no non-interactive approval mode short of skipping permission

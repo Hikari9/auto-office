@@ -26,6 +26,10 @@ GEARS = (*RUN_GEARS, *SPECIAL_GEARS)
 PLAYBOOKS = ("Change", "Restructure", "Investigate", "Prototype", "Visual")
 BLAST_RADIUS = ("local", "repo", "production", "production-data")
 SIZE_CLASSES = RUN_GEARS
+# claude.executor_permission_mode values (docs in config.default.yaml). User tier only: a repo or a run's
+# --set cannot move how unattended a Claude executor runs.
+CLAUDE_PERMISSION_KEY = "claude"
+CLAUDE_PERMISSION_MODES = ("bypass", "auto")
 
 
 def require_supported_gear(gear: str | None) -> None:
@@ -145,6 +149,9 @@ def resolve(repo_root: Path | None, sets: list[str] | None = None,
                 # Do not silently grant a repository authority over the user's
                 # firewall-style role policy. Refuse rather than discard a deny.
                 raise ValueError("repository routing.user_policy.role_rules/strict_allow_roles is not authoritative; move role rules into the user config")
+            elif tier != "user" and k == CLAUDE_PERMISSION_KEY:
+                # How unattended a Claude executor runs is the user's choice, never a repo's or a run's.
+                warnings.append({"tier": tier, "key": k, "reason": "user-level-key-not-repo-configurable"})
             elif tier == "repo" and k == "onboarding":
                 # Onboarding completion is the user's, not a repository's (#484).
                 warnings.append({"tier": tier, "key": k, "reason": "user-level-key-not-repo-configurable"})
@@ -166,12 +173,33 @@ def resolve(repo_root: Path | None, sets: list[str] | None = None,
     from office import adaptive
     from office import harness_preference, hydrogen_trials
     problems = (adaptive.validate(effective) + hydrogen_trials.validate(effective) + harness_preference.validate(effective)
+                + _validate_claude_permission(effective)
                 + route_policy.validate_discovery(effective)
                 + route_policy.validate_user_policy(effective) + route_policy.validate_ceiling(effective))
     if problems:
         raise ValueError("; ".join(problems))
     effective[route_policy.DIGEST_KEY] = route_policy.policy_digest(effective)
     return effective, warnings
+
+
+def _validate_claude_permission(effective: dict) -> list[str]:
+    mode = (effective.get(CLAUDE_PERMISSION_KEY) or {}).get("executor_permission_mode")
+    if mode not in CLAUDE_PERMISSION_MODES:
+        return [f"claude.executor_permission_mode must be one of {', '.join(CLAUDE_PERMISSION_MODES)}, not {mode!r}"]
+    return []
+
+
+def claude_executor_permission_mode() -> str:
+    """`claude.executor_permission_mode` from the user config file, read now (at launch), else the shipped
+    default. An unreadable file or an unknown value reads as the default, which keeps today's launch."""
+    default = ((load_yaml(default_config_path()) or {}).get(CLAUDE_PERMISSION_KEY) or {}).get("executor_permission_mode")
+    try:
+        data = yaml.safe_load(read_files(None).get("user") or "") or {}
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return default
+    block = data.get(CLAUDE_PERMISSION_KEY) if isinstance(data, dict) else None
+    mode = block.get("executor_permission_mode") if isinstance(block, dict) else None
+    return mode if mode in CLAUDE_PERMISSION_MODES else default
 
 
 DRIFT_BLOCKS = ("quota", "roles")

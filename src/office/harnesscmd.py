@@ -573,13 +573,14 @@ def _throwaway_repo(root: Path) -> Path:
     return repo
 
 
-def _unsafe_flags(adapter: dict, prof: dict) -> list[str]:
-    """Permission/trust flags in a profile's headless argv: the unsafe-flag set
-    plus any flag the adapter itself lists under trust_justifications."""
+def _unsafe_flags(adapter: dict, prof: dict, kind: str) -> list[str]:
+    """Permission/trust flags in a profile's headless argv as it would launch now (the Claude worker's
+    auto permission mode carries none): the unsafe-flag set plus any flag the adapter itself lists under
+    trust_justifications."""
     listed = adapter.get("trust_justifications")
     listed = set(listed) if isinstance(listed, dict) else set()
     found: list[str] = []
-    for token in prof.get("argv") or []:
+    for token in adapters.permission_mode_argv(adapter, kind, prof.get("argv") or []):
         token = str(token)
         for key, matcher in UNSAFE_TRUST_FLAGS.items():
             if matcher.search(token) and key not in found:
@@ -636,9 +637,9 @@ def smoke(ident: str | None, model: str | None, *, effort: str | None = None, ti
     if not kinds:
         raise OfficeError("no-profile", f"{aid} has no launch form for {slug}@{effort}", exit_code=1)
     # Prefer a form that carries no permission/trust flag; one that does runs only when asked.
-    kind = next((k for k in kinds if not _unsafe_flags(adapter, profiles[k])), None)
+    kind = next((k for k in kinds if not _unsafe_flags(adapter, profiles[k], k)), None)
     if kind is None:
-        flags = sorted({f for k in kinds for f in _unsafe_flags(adapter, profiles[k])})
+        flags = sorted({f for k in kinds for f in _unsafe_flags(adapter, profiles[k], k)})
         if not allow_unsafe_flags:
             raise OfficeError("unsafe-flags", f"every {aid} launch form carries a permission/trust flag "
                               f"({', '.join(flags)}); smoke will not run one unasked", exit_code=1,
@@ -673,7 +674,7 @@ def smoke(ident: str | None, model: str | None, *, effort: str | None = None, ti
             stdin_text = SMOKE_PROMPT
         rec["argv"] = evidence_argv
         cap = timeout or SMOKE_TIMEOUT_S
-        rec["unsafe_flags"] = _unsafe_flags(adapter, prof)
+        rec["unsafe_flags"] = _unsafe_flags(adapter, prof, kind)
         try:
             # No pty and no one answering: a login, trust or permission prompt the
             # harness shows is never approved, so the launch fails or times out.
