@@ -40,8 +40,9 @@ def _worker():
 
 
 def _pane(session_id=None):
-    return adapters.interactive_argv(_claude(), "worker", model="claude-sonnet-5-5", effort="high", cwd=CWD,
+    argv = adapters.interactive_argv(_claude(), "worker", model="claude-sonnet-5-5", effort="high", cwd=CWD,
                                      session_id=session_id)[0]
+    return [a.replace("\\", "/") for a in argv]  # CWD is a POSIX literal; Windows spells the path with backslashes
 
 
 def _auto(argv):
