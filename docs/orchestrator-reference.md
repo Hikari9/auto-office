@@ -347,6 +347,27 @@ Every dispatch of multiple tasks now writes a compact `delegation.shadow` **oper
 
 For controlled comparisons, `python eval/v31/compare_economics.py cases.json` accepts a JSON array with matched `pair_id` and `arm` (`baseline` or `treatment`), identical `task_shape`, `harness` and `billing_mode`, `verified_completion: true`, non-negative `integrated_defects`, measured values in `metrics`, and explicitly verified `complete_metrics`. Metrics are withheld unless both arms complete; reported actual USD comparisons require API billing and `cost_kind: actual`. It needs at least three complete, matched pairs with non-worse verified defects before identifying an improvement as claim-ready. **No real matched run dataset has been supplied in #502; no efficiency improvement is claimed yet.**
 
+## Claude executor permission mode
+
+`claude.executor_permission_mode` (user config only, default `bypass`) picks how a Claude executor is
+allowed to act. `bypass` launches the claude adapter's worker form with
+`--permission-mode bypassPermissions`, as before. `auto` launches the worker's headless and pane forms with
+`--permission-mode auto`, so Claude Code's auto-mode classifier reviews each tool call. Office swaps the
+flag when it builds the argv at launch, so the seed adapter and run pins are unchanged, and the setting
+takes effect on the next launch. Claude reviewer and vision forms (`dontAsk`) and every other harness ignore
+it. A repo config or `--set` value is ignored with a warning. Enable it with
+`office config --user claude.executor_permission_mode auto`.
+
+Classifier denials: the supervisor reads the Claude executor's session transcript (and its subagent
+transcripts; the headless log when no transcript is found) every 15 seconds. A tool result that starts
+with `Permission for this action was denied by the Claude Code auto mode classifier` is a denial; a
+`gave no verdict` result is not. Each distinct denial becomes the `blocked-by-classifier` outcome: an
+`executor.classifier_denied` event with the denied action and reason, and a raise on the
+`office raise --kind blocker` path. The task is blocked, `office status` lists it, `office wait` exits 5
+and an armed root wake fires. The line names the task, the action and the reason. Answer with
+`office answer <task>` (a narrower path or an approval), or reroute the task. The same denial on the same
+dispatch is raised once.
+
 ## Executor context cap (#939)
 
 The per-executor cap is separate from the orchestrator's ctx-high notice. Pinned
