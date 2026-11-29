@@ -62,12 +62,12 @@ def test_local_tracked_changes_are_retained_then_clean_close_retries(env, monkey
     wt = _task(env, rid)
     (wt / "calc.py").write_text("local-only change\n")
     code, out = env.office("close")
-    assert code == 0 and "local tracked edits not archived" in out, out
-    assert wt.is_dir() and (wt / "calc.py").read_text() == "local-only change\n"
-    assert env.con().execute("SELECT status FROM cleanup_runs WHERE run_id=?", (rid,)).fetchone()[0] == "incomplete"
-    env.git("-C", str(wt), "restore", "calc.py")
-    code, out = env.office("close", "--run", rid)
-    assert code == 0 and "worktree(s) removed" in out and not wt.exists(), out
+    # #1393: tracked edits are saved as a .wip diff, then the worktree is removed.
+    assert code == 0 and not wt.exists(), out
+    wip = list((env.state / "worktree-patches" / rid[:8]).glob(f"{wt.name}-*.wip-*.diff"))
+    assert wip and "local-only change" in wip[0].read_text(), out
+    code, out = env.office("close", "--run", rid)  # a replay finds nothing left to remove
+    assert code == 0 and not wt.exists(), out
 
 
 def test_untracked_environment_file_gets_verifiable_durable_archive(env, monkeypatch):
@@ -153,9 +153,12 @@ def test_refuses_unpushed_local_commit_even_when_run_is_landed(env, monkeypatch)
     (wt / "private-change.txt").write_text("commit not on origin\n")
     env.git("-C", str(wt), "add", "private-change.txt")
     env.git("-C", str(wt), "commit", "-qm", "local-only work")
+    head = env.git("-C", str(wt), "rev-parse", "HEAD").strip()
     code, out = env.office("close")
-    assert code == 0 and "not proven recoverable from current online origin" in out, out
-    assert wt.is_dir() and (wt / "private-change.txt").exists(), out
+    # #1393: the unpushed commit is saved as a .patch before removal.
+    patch = env.state / "worktree-patches" / rid[:8] / f"{wt.name}-{head[:12]}.patch"
+    assert code == 0 and not wt.exists() and "local-only work" in patch.read_text(), out
+    assert env.git("cat-file", "-t", head).strip() == "commit"
 
 
 def test_live_herdr_pane_attached_after_preview_blocks_apply(env, monkeypatch):
@@ -206,10 +209,12 @@ def test_unavailable_online_origin_does_not_authorize_deletion(env, monkeypatch)
     _merged(env, monkeypatch)
     rid = _run_id(env)
     wt = _task(env, rid)
+    head = env.git("-C", str(wt), "rev-parse", "HEAD").strip()
     env.git("remote", "set-url", "origin", "file:///nonexistent/office-git")
     code, out = env.office("close")
-    assert code == 0 and "not proven recoverable from current online origin" in out, out
-    assert wt.exists(), out
+    # #1393: with origin unreachable nothing is proven, so the commits are saved first.
+    assert code == 0 and not wt.exists(), out
+    assert (env.state / "worktree-patches" / rid[:8] / f"{wt.name}-{head[:12]}.patch").is_file(), out
 
 
 def test_older_preview_does_not_mutate_local_git_refs_or_cleanup_receipt(env, monkeypatch):
@@ -233,10 +238,11 @@ def test_previously_closed_handoff_can_later_verify_merge_and_cleanup(env, monke
     from test_close_external import _gh
     # Simulate the caller choosing a handoff even though the PR has already landed.
     code, out = env.office("close", "--handoff", "https://github.com/o/r/pull/7")
-    assert code == 0 and "handed off" in out and _task(env, rid).exists(), out
-    # A plain repeated close keeps the handoff. It cannot infer permission to delete.
+    # #1393: a handoff close removes the run's worktrees too (unmerged work saved first).
+    assert code == 0 and "handed off" in out and not _task(env, rid).exists(), out
+    # A plain repeated close keeps the handoff record.
     code, out = env.office("close", "--run", rid)
-    assert code == 0 and _task(env, rid).exists(), out
+    assert code == 0 and "handed off" in out, out
     commit = env.git("rev-parse", "origin/main").strip()
     _gh(env, "MERGED", commit)
     code, out = env.office("close", "--landed-externally", "https://github.com/o/r/pull/7", "--run", rid)
@@ -273,8 +279,9 @@ def test_identical_remote_tree_does_not_erase_unique_local_commit_history(env, m
     env.git("-C", str(wt), "commit", "-qm", "local-only empty commit", "--allow-empty")
     new_commit = env.git("-C", str(wt), "rev-parse", "HEAD").strip()
     code, out = env.office("close")
-    assert code == 0 and "not proven recoverable from current online origin" in out, out
-    assert wt.exists(), out
+    # #1393: the local commit's identity survives as a .patch; the worktree goes.
+    patch = env.state / "worktree-patches" / rid[:8] / f"{wt.name}-{new_commit[:12]}.patch"
+    assert code == 0 and not wt.exists() and patch.is_file(), out
     assert env.git("cat-file", "-t", new_commit).strip() == "commit"
 
 
@@ -297,9 +304,11 @@ def test_leaked_checkout_at_unproven_commit_is_retained_with_reason(env, monkeyp
     (checkout / "evidence.txt").write_text("review evidence\n")
     env.git("-C", str(checkout), "add", "evidence.txt")
     env.git("-C", str(checkout), "commit", "-qm", "unpushed review notes")
+    head = env.git("-C", str(checkout), "rev-parse", "HEAD").strip()
     code, out = env.office("close")
-    assert code == 0 and "not proven recoverable from current online origin" in out, out
-    assert checkout.is_dir(), out
+    # #1393: the leaked checkout's unpushed commit is saved, then the checkout is removed.
+    patch = env.state / "worktree-patches" / rid[:8] / f"review-Rfixture02-{head[:12]}.patch"
+    assert code == 0 and not checkout.exists() and "unpushed review notes" in patch.read_text(), out
 
 
 def test_symlink_primary_checkout_runtime_and_unowned_paths_are_never_deleted(env, monkeypatch):

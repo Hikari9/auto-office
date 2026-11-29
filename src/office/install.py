@@ -213,6 +213,9 @@ def install(only: list[str] | None = None, dry_run: bool = False, migrate_legacy
         res.add(f"runtime {entry['office_version']} registered")
         if not shutil.which("office"):
             res.add(f"launcher written: {_write_shim()} (add its directory to PATH, or uv tool install git+https://github.com/Hikari9/auto-office)")
+        # Daily finished-run worktree sweep (#1393); idempotent, macOS launchd only.
+        from office import gc_schedule
+        res.add(gc_schedule.ensure())
     if not hooks:
         res.add("hooks: none written (--no-hooks); /auto-office onboarding offers the current harness's integration")
         res.next = "office doctor"

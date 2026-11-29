@@ -127,7 +127,7 @@ Auto Office {ver}
   office cleanup --older            preview leftover worktrees from older finished runs
   office cleanup --run <id> --apply  opt in to one verified run's safe worktree cleanup
   office cleanup --run <id> --decline  preserve this older run; suppress future prompts
-  office gc [--dry-run] [--older-than DAYS]  remove merged worktrees of finished runs (all repos; keeps live/unmerged)
+  office gc [--dry-run] [--older-than DAYS] [--max-gb GB] [--schedule install|remove|status]  remove finished runs' worktrees (unmerged work saved as .patch first; keeps live)
 
 Global flags: --run <id>, --json, --verbose. Every command ends with `next:`.
 Principles: MANIFESTO.md. Operating contract: SKILL.md and docs/review-convergence.md.
@@ -552,6 +552,10 @@ def _parser() -> argparse.ArgumentParser:
     s = sp.add_parser("gc", parents=[common])
     s.add_argument("--dry-run", action="store_true", help="list what would be removed; change nothing")
     s.add_argument("--older-than", type=float, metavar="DAYS", help="only runs that ended at least DAYS ago")
+    s.add_argument("--max-gb", type=float, metavar="GB",
+                   help="size cap: past it, also remove the oldest finished runs' worktrees first")
+    s.add_argument("--schedule", choices=("install", "remove", "status"),
+                   help="manage the daily launchd sweep (office gc --older-than 2 --max-gb 50)")
     s = sp.add_parser("install", parents=[common])
     s.add_argument("--only", dest="only", action="append", help="limit to one harness")
     s.add_argument("--dry-run", action="store_true")
@@ -687,6 +691,31 @@ def emit(res: Result, args, ok: bool = True) -> int:
     if out:
         print("\n".join(out))
     return res.exit_code
+
+
+def _prune_interactive(args) -> bool:
+    return not getattr(args, "json", False) and sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _with_prune_offer(res: Result, args) -> int:
+    """After office update / office upgrade --apply: recommend pruning leftover
+    worktrees (#1393). A TTY is asked after the result prints (default Yes);
+    anything else gets the recommendation and the command, nothing removed."""
+    from office import cleanup
+    interactive = _prune_interactive(args)
+    con = _con()
+    try:
+        if not interactive:
+            lines = cleanup.prune_offer(con, interactive=False)
+            res.lines.extend(lines)
+            res.data["worktree_prune"] = lines
+            return emit(res, args)
+        code = emit(res, args)
+        for line in cleanup.prune_offer(con, interactive=True):
+            print(line)
+        return code
+    finally:
+        con.close()
 
 
 def emit_error(err: OfficeError, args, bug_hints: list[str] | None = None) -> int:
@@ -906,7 +935,8 @@ def _run(args, unknown) -> int:
                                        harness=args.harness, session=args.session)
             from office import config as cfg
             cfg.require_supported_gear(target.run.get("gear"))
-            return emit(upgrade.upgrade(con, target.run, to=args.to, apply=args.apply), args)
+            result = upgrade.upgrade(con, target.run, to=args.to, apply=args.apply)
+            return _with_prune_offer(result, args) if args.apply else emit(result, args)
         finally:
             con.close()
     if cmd == "prune":
@@ -928,9 +958,13 @@ def _run(args, unknown) -> int:
             con.close()
     if cmd == "gc":
         from office import cleanup
+        if args.schedule:
+            from office import gc_schedule
+            return emit(gc_schedule.command(args.schedule), args)
         con = _con()
         try:
-            return emit(cleanup.gc_command(con, dry_run=args.dry_run, older_than=args.older_than), args)
+            return emit(cleanup.gc_command(con, dry_run=args.dry_run, older_than=args.older_than,
+                                           max_gb=args.max_gb), args)
         finally:
             con.close()
     if cmd == "route":
@@ -1054,7 +1088,9 @@ def _run(args, unknown) -> int:
         return emit(doctor.doctor(fix=args.fix, probe_vision=args.probe_vision, probe_route=args.probe_route, run=run), args)
     if cmd == "update":
         from office import self_update
-        return emit(self_update.check() if args.check else self_update.update(), args)
+        if args.check:
+            return emit(self_update.check(), args)
+        return _with_prune_offer(self_update.update(), args)
     if cmd == "install":
         from office import install
         return emit(install.install(only=args.only, dry_run=args.dry_run, migrate_legacy=args.migrate_legacy_hooks,

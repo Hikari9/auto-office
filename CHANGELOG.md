@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.31.23
+
+Office stops worktrees piling up (#1393). Close, in any end state, now removes the run's own worktrees instead of keeping every one it cannot prove merged: unmerged commits, tracked edits and untracked files are saved first (`.patch`, `.diff`, `.wip-*.diff` under `worktree-patches/`, untracked files minus regenerable dependency and build caches under `deploy-artifacts/`). Live panes, active runs, live agents and locked worktrees still keep theirs. `office gc --max-gb GB` caps total worktree size, removing the oldest finished runs first; gc reads origin once per repository and sizes with `du` (#1387). `office install` adds a daily launchd sweep (`office gc --older-than 2 --max-gb 50`; `office gc --schedule install|remove|status`). `office update` and `office upgrade --apply` recommend pruning leftover worktrees: a TTY is asked (default Yes), anything else gets the command printed.
+
 ## 3.31.22
 
 Office cleans up merged worktrees (#1384). The cleanup engine proves merges squash-aware: ancestry of the default branch, a squash or per-commit patch match, every commit title on it, or a merged PR whose head is the commit. Removal no longer needs the commit itself on origin, so squash-landed task worktrees and branches go. Unmerged work is kept and saved as a `.patch` under `worktree-patches/`; dirty trees, live runs and live Herdr pane cwds are kept. New `office gc [--dry-run] [--older-than DAYS]` sweeps every finished run across repos, every close (including abandon) runs a time-budgeted gc over older runs, and `office prune -f` goes through the same engine and never force-removes unmerged work.
