@@ -80,8 +80,9 @@ def test_legacy_wins_when_both_exist(agy, tmp_path):
 def test_neither_present_names_every_path(agy, tmp_path):
     access, err = agy.get_refreshed_access_token()
     assert access is None
-    assert str(tmp_path / LEGACY) in err
-    assert str(tmp_path / NEW) in err
+    flat = err.replace("\\", "/")
+    assert str(tmp_path / LEGACY).replace("\\", "/") in flat
+    assert str(tmp_path / NEW).replace("\\", "/") in flat
     assert "body" not in agy.seen
     # Any keychain lookup went through the fixture's fake, never a real `security`.
     assert all(c[0] == "security" for c in agy.keychain_calls)

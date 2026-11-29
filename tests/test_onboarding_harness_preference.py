@@ -19,7 +19,7 @@ from office import hermes_access
 import sys as _sys
 from pathlib import Path as _P
 _sys.path.insert(0, str(_P(__file__).resolve().parent / 'v31'))
-from host_tools import host_tool_dirs, write_launcher  # noqa: E402
+from host_tools import host_tool_dirs, remove_launcher, write_launcher  # noqa: E402
 
 OFFICE_AUTH = {"claude": "found", "codex": "found", "agy": "found", "hermes": "found"}
 VERSIONS = {"claude": "2.1.300", "codex": "0.160.0", "agy": "1.3.2", "hermes": "0.9.0"}
@@ -60,7 +60,7 @@ class Home:
         return yaml.safe_load(self.user.read_text()) if self.user.exists() else {}
 
     def remove(self, name: str) -> None:
-        (self.bin / name).unlink()
+        remove_launcher(self.bin / name)
 
 
 @pytest.fixture

@@ -300,6 +300,11 @@ WINDOWS_LIMITS = {
         'test_hermes_adapter::test_the_pane_shim_execs_the_resolved_launcher_so_herdr_sees_a_hermes_script',
         'test_hermes_adapter::test_a_pane_dispatch_gets_the_shim_in_its_agent_env',
     },
+    'The CLI process contract tests run the pip entry point as a Python script, and on Windows `.venv\\Scripts\\office.exe` is a launcher binary (listed Windows limit)': {
+        'test_cli_smokes::test_cli_validates_a_user_adapter_in_an_isolated_home',
+        'test_cli_smokes::test_cli_smokes_only_the_scripted_fake_harness',
+        'test_cli_smokes::test_cli_model_registration_and_policy_allow_are_read_back',
+    },
 }
 
 
