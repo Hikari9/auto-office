@@ -2632,7 +2632,7 @@ def _record_orchestrator(run: dict, backend: str) -> dict:
     if backend == "herdr":
         rec.update({"herdr_pane": os.environ.get("HERDR_PANE_ID") or None,
                     "herdr_workspace": os.environ.get("HERDR_WORKSPACE_ID") or None,
-                    "herdr_socket": os.environ.get("HERDR_SOCKET_PATH") or None})
+                    "herdr_socket": os.environ.get("HERDR_SOCKET_PATH") or _default_herdr_socket()})
     else:
         placement = hc.placement(os.environ.get("HC_TERMINAL_ID"))
         rec.update({"hc_terminal": os.environ.get("HC_TERMINAL_ID") or None,
@@ -2650,6 +2650,12 @@ def _record_orchestrator(run: dict, backend: str) -> dict:
     return rec
 
 
+def _default_herdr_socket() -> str | None:
+    """herdr's default server socket when it exists, so a record always names the orchestrator's server (review R3)."""
+    sock = Path("~/.config/herdr/herdr.sock").expanduser()
+    return str(sock) if sock.exists() else None
+
+
 def _backend_reachable(backend: str, rec: dict | None = None) -> bool:
     if backend == "hc":
         return bool(hc.binary())
@@ -2664,7 +2670,7 @@ def _backend_reachable(backend: str, rec: dict | None = None) -> bool:
         return True
     if os.environ.get("HERDR_ENV") == "1" or os.environ.get("HERDR_SOCKET_PATH"):
         return True
-    return Path("~/.config/herdr/herdr.sock").expanduser().exists()
+    return _default_herdr_socket() is not None
 
 
 def pane_backend(run: dict | None = None) -> str | None:

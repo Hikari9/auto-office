@@ -840,3 +840,25 @@ def test_agent_uses_the_orchestrators_recorded_herdr_socket(env, monkeypatch):
     sock.unlink()  # the recorded server is gone: detached, never the inherited one
     monkeypatch.setenv("HERDR_SOCKET_PATH", str(env.tmp / "other.sock"))
     assert dispatch.pane_backend(run) is None
+
+
+@pytest.mark.approved
+def test_orchestrator_on_herdrs_default_socket_records_it(env, monkeypatch):
+    """Review R3: an orchestrator without HERDR_SOCKET_PATH records herdr's default socket, so agents use it."""
+    from office import dispatch, paths
+    _fake_herdr_binary(env)
+    run, d = _live_dispatch(env, monkeypatch)
+    default = env.tmp / "default.sock"
+    default.write_text("")
+    monkeypatch.setattr(dispatch, "_default_herdr_socket", lambda: str(default))
+    monkeypatch.setenv("OFFICE_LAUNCHER", "auto")
+    monkeypatch.setenv("HERDR_ENV", "1")
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p1")
+    monkeypatch.delenv("HERDR_SOCKET_PATH", raising=False)
+    assert dispatch.pane_backend(run) == "herdr"
+    rec = json.loads((paths.run_dir(run["id"]) / dispatch.LAUNCHER_RECORD).read_text())
+    assert rec["herdr_socket"] == str(default)
+    monkeypatch.setenv("HERDR_SOCKET_PATH", str(env.tmp / "agent.sock"))
+    _agent_env(monkeypatch, run)
+    assert dispatch.pane_backend(run) == "herdr"
+    assert os.environ["HERDR_SOCKET_PATH"] == str(default)
