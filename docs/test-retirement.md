@@ -200,6 +200,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_db_connect.py` | keep |  |
 | `tests/test_derived_routing.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
 | `tests/test_dogfood.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
+| `tests/test_executor_scoreboard_1356.py` | keep |  |
 | `tests/test_families.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
 | `tests/test_frontend_bias.py` | keep |  |
 | `tests/test_h3_hydrogen_reviewer_seed.py` | keep |  |
@@ -310,6 +311,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_haiku_5_5.py` | retire | pinned Haiku catalog scores, prices and dates, which are catalog facts owned by the TSV files; structure and gates covered by retained catalog, alias and floor tests |
 | `tests/v31/test_harness_model_cli.py` | keep |  |
 | `tests/v31/test_harness_version_memo.py` | keep |  |
+| `tests/v31/test_hc_launcher.py` | keep |  |
 | `tests/v31/test_headless_agent_env.py` | keep |  |
 | `tests/v31/test_headless_fallback.py` | keep |  |
 | `tests/v31/test_herdr_agent_launch.py` | keep |  |
@@ -591,11 +593,13 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1174_proof_runner.py` | keep |  |
 | `tests/v31/test_issue_1175_unrunnable_check.py` | keep |  |
 | `tests/v31/test_issue_1185_pi_alias_pin.py` | keep |  |
+| `tests/v31/test_issue_1363_dispatch_size.py` | keep |  |
 | `tests/v31/test_issue_752_recheck_next_requalifies.py` | keep |  |
 | `tests/v31/test_issue_814_amend_records_on_route_refusal.py` | keep |  |
 | `tests/v31/test_issue_858_quoted_amend_route.py` | keep |  |
+| `tests/v31/test_plan_requires_task_size.py` | keep |  |
 
-Totals: {'keep': 370, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 374, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

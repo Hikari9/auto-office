@@ -31,7 +31,7 @@ try:
 except ImportError:  # not POSIX: a pane's terminal mode cannot be read
     termios = None
 
-from office import adapters, briefs, candidates, contract, db, executor_slates, frontdoor, jobs, pane_labels, paths, planfile, planpath, portable, read_scope, review_submit, route_policy, route_probe, routing, scoring, state, task_sizing, version, worktree_setup
+from office import adapters, briefs, candidates, contract, db, executor_slates, frontdoor, hc, jobs, pane_labels, paths, planfile, planpath, portable, read_scope, review_submit, route_policy, route_probe, routing, scoring, state, task_sizing, version, worktree_setup
 from office import config as office_config
 from office.result import Result
 from office.state import Refused, Usage
@@ -46,6 +46,9 @@ _SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 # from OFFICE_DISPATCH_ID, which authority checks read, so no job, supervisor or other command a worker runs
 # passes the tag on to a process that is not the worker's.
 _WORKER_TAG = "OFFICE_WORKER_TAG"
+# Launchers whose supervisor is a plain process Office tracks by pid: a detached process, its fallback, and an hc
+# terminal (the supervisor records its own pid, so liveness is the same).
+PROCESS_LAUNCHERS = ("process", "process-fallback", "hc")
 IDENTITY_ENV = ("OFFICE_WORKER_TAG", "OFFICE_RUN_ID", "OFFICE_TASK_ID", "OFFICE_DISPATCH_ID", "OFFICE_ROLE", "OFFICE_STATE_DIR",
                 "OFFICE_SESSION", "OFFICE_HARNESS", "OFFICE_VERSION", "OFFICE_FRONT_DOOR_HOPS")
 PLANNER_TASK = "P1"
@@ -77,6 +80,9 @@ _SECRET_VALUE = re.compile(r"(?:sk-[A-Za-z0-9_-]{8,}|gh[opsur]_[A-Za-z0-9]{8,}|g
                            r"|glpat-[\w-]{8,}|AKIA[0-9A-Z]{16}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+|AIza[\w-]{30,})")
 _URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@")
 _REDACTED = "[REDACTED]"
+# How long the supervisor waits for the executor monitor's final scan at exit: under stop_dispatch's 5 s wait, so a
+# stop never records the end while that scan can still raise.
+MONITOR_FINAL_SCAN_S = 3
 
 
 def _redact_arg(arg: str) -> str:
@@ -523,6 +529,18 @@ def enforce_effort_ceiling(task: dict, text: str, quote: str | None, *, flag: st
     return {"model": model, "effort": effort, "quote": quote} if effort else None
 
 
+def size_inferred_effort(task: dict, text: str) -> dict | None:
+    """For `--as harness/model` with no effort on a sized task: the effort size inference picks (#1378).
+
+    None when the route names its effort, names no harness or model, or the task is unsized (today's catalog
+    default applies). A sized task whose size gives no effort for that route is refused with the choices."""
+    want = candidates.parse_route_override(text)
+    size = state.task_size(task)
+    if want["effort"] or not want["harness"] or not want["model_id"] or size not in state.TASK_SIZES:
+        return None
+    return candidates.infer_route(size, "executor", want["harness"].partition("@")[0], want["model_id"])
+
+
 def named_executor_route(con, run: dict, task: dict, text: str, *, quote: str | None = None,
                          flag: str = "--as") -> dict:
     """An unquoted name is the orchestrator's selection, with ordinary safety gates.
@@ -531,11 +549,16 @@ def named_executor_route(con, run: dict, task: dict, text: str, *, quote: str | 
     the decision itself so queued starts and later reruns cannot upgrade authority.
     """
     validate_route_quote(quote, text)
+    inferred = size_inferred_effort(task, text) if flag == "--as" else None
+    if inferred:
+        text = f"{text}@{inferred['effort']}"
     ceiling = enforce_effort_ceiling(task, text, quote, flag=flag)
     config = state.pinned_config(run)
     actor = "user" if quote is not None else "orchestrator"
     reason = f'user override ({flag} {text}): "{quote}"' if quote is not None \
         else f"orchestrator choice ({flag} {text})"
+    if inferred:
+        reason += f"; {inferred['why']}"
     authority = {"actor": actor, "reason": reason, "flag": flag,
                  **({"quote": quote} if quote is not None else {})}
     if quote is not None:
@@ -562,6 +585,9 @@ def named_executor_route(con, run: dict, task: dict, text: str, *, quote: str | 
                 decision["selection_disclosure"]["reason"] = f"{reason}; deny overridden by user receipt {receipt}"
     decision.update(route_authority=authority, route_source="override" if quote is not None else "orchestrator",
                     _qualified=True)
+    if inferred:  # the effort is Office's inference from the task size, never the user's or orchestrator's choice
+        decision["effort_inferred"] = f"size {state.task_size(task)}"
+        authority["effort_inferred"] = decision["effort_inferred"]
     resolved = (decision.get("candidate") or {}).get("effort")
     if resolved:  # a model-only selector or catalog default can resolve above the ceiling
         ceiling = enforce_effort_ceiling(task, text, quote, flag=flag, effort=resolved)
@@ -976,7 +1002,7 @@ def _route_payload(decision: dict) -> dict:
            "preferred_route": preferred, "fallback_routes": fallbacks,
            "size_decision": decision.get("size_decision")}
     for key in ("override", "launch", "benchmark_snapshot", "route_source", "fallbacks_taken", "audit_id",
-                "route_authority", "route_change", "override_ceiling"):
+                "route_authority", "route_change", "override_ceiling", "effort_inferred"):
         if decision.get(key):
             out[key] = decision[key]
     unknown = candidates.quota_unknown_record(decision.get("candidate"))
@@ -1497,7 +1523,7 @@ def request_launch(con, run: dict, task_id: str, *, role: str, decision: dict | 
          version.current(), "launching", worktree, branch, base or (prior or {}).get("base_commit") or run["base_sha"],
          lease["id"], executing, cand.get("invocation_model_id"), cand.get("effort"),
          executing if executing != cand["harness"] else cand.get("adapter_id"), applied, dumps(_route_payload(decision)),
-         (task.get("descriptor") or {}).get("task_size") if executor else None, predecessor))
+         state.task_size(task), predecessor))
     if task.get("descriptor"):
         con.execute("UPDATE dispatches SET descriptor_json=? WHERE id=?",
                     (dumps(task["descriptor"]), dispatch_id))
@@ -1857,7 +1883,7 @@ def _end_dispatch(con, run: dict, d: dict, classification: str, why: str, *, sto
                 # Fences a late `office review submit` from the reviewer this revoke stops.
                 con.execute("UPDATE leases SET revoked_at=?, revoke_reason='revoked' WHERE id=? AND released_at IS NULL "
                             "AND revoked_at IS NULL", (now_iso(), d["lease_id"]))
-    if stop and d.get("launcher") not in (None, "external", "sync"):
+    if stop and _stoppable(d):
         stop_dispatch(run, d, notes=notes)  # stops what is still alive and records the end itself
     if d.get("kind") in ("planner", "executor") and not state.get_dispatch(con, d["id"]).get("ended_at"):
         _finish(d["id"], None, None, classification, 0.0)  # a worker end has its own after-exit steps
@@ -1998,6 +2024,13 @@ def reap_orphans(con, run: dict) -> list[str]:
         note = settle_dead_supervisor(con, run, dict(row))
         if note:
             notes.append(note)
+    # A reviewer whose plain supervisor process (detached, or hosted in an hc terminal) died unrecorded.
+    marks = ",".join("?" * len(PROCESS_LAUNCHERS))
+    for row in con.execute(f"SELECT * FROM dispatches WHERE run_id=? AND launcher IN ({marks}) AND gate_id IS NOT NULL "
+                           "AND ended_at IS NULL AND status IN ('launching','running')", (run["id"], *PROCESS_LAUNCHERS)).fetchall():
+        note = settle_dead_process_supervisor(con, run, dict(row))
+        if note:
+            notes.append(note)
     with db.transaction(con):
         notes += [f"gate {g} closed: its reviewer had ended" for g in repair_orphaned_gates(con, run)]
     return notes
@@ -2107,6 +2140,34 @@ def settle_dead_supervisor(con, run: dict, d: dict) -> str | None:
     return None
 
 
+def settle_dead_process_supervisor(con, run: dict, d: dict) -> str | None:
+    """Record the end of a dispatch whose supervisor process (launcher process, process-fallback or hc) is gone
+    without having recorded one: a killed hc terminal or core, a crash, a reboot. After REAP_GRACE_SECONDS it ends
+    `lost` (status failed), its leftover agent group is stopped and a review gate it held closes as for any lost
+    reviewer. None while the supervisor lives or is inside its grace, or when the dispatch already ended."""
+    if d.get("ended_at") or d["status"] not in ("launching", "running") or d.get("launcher") not in PROCESS_LAUNCHERS:
+        return None
+    # The claim names the supervisor from its entry, so one that crashed between claiming and its first mark
+    # (the dispatch still 'launching') is found too. No claim and no pid: nothing started yet, leave it.
+    pid = int(d["supervisor_claim"]) if d.get("supervisor_claim") else d.get("pid")
+    if not pid or (not pid_gone(pid) and not _pid_reused(run, d["id"], pid)):
+        return None
+    started = parse_iso(d.get("launched_at") or d["started_at"])
+    if (datetime.now(timezone.utc) - started).total_seconds() < REAP_GRACE_SECONDS:
+        return None
+    if state.get_dispatch(con, d["id"]).get("ended_at"):
+        return None
+    with contextlib.suppress(Exception):
+        agent = int(_agent_pgid_file(run, d["id"]).read_text().strip())
+        if pid_alive(agent) and _verified(run, d["id"], "agent", agent):
+            _killpg(agent, signal.SIGTERM)  # the agent outlived its supervisor
+    if d.get("launcher") == "hc" and d.get("pane_id") and hc.binary():
+        hc.kill_dispatch_terminal(d["pane_id"], d["id"])
+    if _end_dispatch(con, run, d, "lost", f"its supervisor process {pid} is gone and recorded no end", stop=False):
+        return f"{d['id']} {d['role']} ({d['launcher']}) supervisor {pid} is gone: ended as lost"
+    return None
+
+
 def _agent_pgid_file(run: dict, dispatch_id: str) -> Path:
     return paths.run_dir(run["id"]) / "dispatches" / dispatch_id / "agent.pgid"
 
@@ -2210,13 +2271,22 @@ def _killpg(pid, sig=signal.SIGTERM) -> bool:
     return True
 
 
+def _stoppable(d: dict) -> bool:
+    """A dispatch Office can stop: one with a launcher it controls, or whose supervisor has claimed it (the claim
+    can land before the launcher is recorded, as when an hc terminal's supervisor starts first)."""
+    launcher = d.get("launcher")
+    if launcher in ("external", "sync"):
+        return False
+    return bool(launcher or d.get("supervisor_claim"))
+
+
 def stop_dispatch(run: dict, d: dict, *, wait: float = 5.0, notes: list[str] | None = None) -> bool:
     """SIGTERM a live dispatch's supervisor and agent process groups, close its
     herdr pane, and make sure the end is recorded as `signal`. A saved pid is
     signalled only when its recorded start time proves it is still that
     process; otherwise nothing is sent and `notes` names the pid to recover
     by hand."""
-    if d.get("launcher") in (None, "external", "sync"):
+    if not _stoppable(d):
         return False  # not under Office's process control
     sup = d.get("pid") if pid_alive(d.get("pid")) else None
     pgid_file = _agent_pgid_file(run, d["id"])
@@ -2251,6 +2321,8 @@ def stop_dispatch(run: dict, d: dict, *, wait: float = 5.0, notes: list[str] | N
     if d.get("launcher") == "herdr" and d.get("pane_id") and shutil.which("herdr"):
         reclaim_pane(run, d["id"], explicit=True)  # snapshot, then close
         signalled = True
+    if d.get("launcher") == "hc" and d.get("pane_id") and hc.binary():
+        hc.kill_dispatch_terminal(d["pane_id"], d["id"])  # the supervisor is gone; the terminal stays until the run closes
     con = db.connect()
     try:
         ended = state.get_dispatch(con, d["id"]).get("ended_at")
@@ -2338,6 +2410,7 @@ def build_packet(con, run: dict, dispatch: dict, role: str, extra: dict) -> dict
         "restack": extra.get("restack"),
         "base_parents": extra.get("base_parents"),
         "context_handoff": extra.get("context_handoff"),
+        **state.size_record(run, {task["id"]: state.task_size(task)}),
     }
     return state.packet_envelope(run, f"{role}-dispatch", body)
 
@@ -2500,12 +2573,28 @@ def herdr_usable() -> bool:
                 and os.environ.get("HERDR_ENV") == "1" and shutil.which("herdr"))
 
 
+def hc_usable() -> bool:
+    """Whether launches here open hc (herdr-core) terminals: OFFICE_LAUNCHER auto or hc, an hc binary, and
+    HC_TERMINAL_ID set (or OFFICE_LAUNCHER=hc). launch() asks herdr_usable() first, so herdr wins."""
+    return hc.usable()
+
+
+def pane_backend() -> str | None:
+    """Which terminal multiplexer hosts a launch: "herdr" (HERDR_ENV=1 inside a herdr pane), "hc" (inside a
+    herdr-core terminal, or OFFICE_LAUNCHER=hc), or None for a detached process. herdr is checked first, so a
+    herdr session behaves exactly as before; OFFICE_LAUNCHER=herdr|hc forces one, sync|other forces neither."""
+    if herdr_usable():
+        return "herdr"
+    return "hc" if hc_usable() else None
+
+
 def launch(run: dict, dispatch: dict, kind: str, ddir: Path, *, cwd: Path, wait: bool = False,
            output: Path | None = None, images: list[Path] | None = None, include_dirs: list[Path] | None = None,
            prompt_file: Path | None = None, cli: str | None = None, external: bool = False,
            resume: dict | None = None) -> dict:
     """Start `office _supervise` for a dispatch, in a Herdr pane when running
-    inside Herdr (visible delegation), else as a detached process."""
+    inside Herdr (visible delegation), else in an hc terminal when running inside herdr-core, else as a
+    detached process."""
     spec = {"dispatch_id": dispatch["id"], "kind": kind, "cwd": str(cwd), "output": str(output) if output else None,
             "images": [str(i) for i in images or []], "include_dirs": [str(d) for d in include_dirs or []],
             "prompt_file": str(prompt_file or ddir / "brief.md"), "log_path": str(ddir / "output.log")}
@@ -2526,13 +2615,14 @@ def launch(run: dict, dispatch: dict, kind: str, ddir: Path, *, cwd: Path, wait:
     env.pop(frontdoor.HOP_ENV, None)
     env.pop(_WORKER_TAG, None)  # only the agent carries a dispatch's id (worker_env): it names the processes to stop
     launcher = os.environ.get("OFFICE_LAUNCHER", "auto")
-    use_herdr = herdr_usable()
+    backend = pane_backend()
+    use_herdr, use_hc = backend == "herdr", backend == "hc"
     if cli and not use_herdr:
         _launch_notice(run, dispatch, f"--cli needs a herdr session; left external instead. Start it by hand: {cli}")
         external = True
     if resume and output:
         resume = _resume_with_reply_access(dispatch, kind, resume, cwd, include_dirs, output)
-    if resume and not use_herdr:
+    if resume and not (use_herdr or use_hc):
         # A native resume reopens the session in a pane; never fall back to a
         # fresh headless session under the resume's name (R7).
         _launch_notice(run, dispatch, "resume needs a herdr session; left external. Start it by hand: "
@@ -2595,6 +2685,14 @@ def launch(run: dict, dispatch: dict, kind: str, ddir: Path, *, cwd: Path, wait:
             headless = "process-fallback"
             if resume:
                 _headless_resume(run, dispatch, kind, spec, resume)
+    elif use_hc:
+        if resume:
+            # hc has no native resume form: the headless resume (or its fresh-session notice) runs in the terminal.
+            _headless_resume(run, dispatch, kind, spec, resume)
+        started = _hc_supervise(run, dispatch, spec, sup, extra, cwd, ddir, kind=kind)
+        if started:
+            return _wait_terminal(dispatch["id"]) if wait else started
+        headless = "process-fallback"
     log = open(ddir / "supervisor.log", "ab")
     try:
         proc = subprocess.Popen(sup, cwd=str(paths.run_dir(run["id"])), stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,
@@ -2631,6 +2729,89 @@ def _pane_supervise(run: dict, dispatch: dict, spec: dict, sup: list[str], pane:
     _record_launch(run, dispatch["id"], launcher="herdr", pane_id=pane)
     _pane_ledger(run, dispatch, pane, agent=None, kind=None, worktree=cwd, session_id=None)
     return {"launcher": "herdr", "pane": pane, "supervisor": "pane"}
+
+
+def _hc_line(env_file: Path, cwd: Path, sup: list[str], log: str) -> str:
+    """The shell line an hc terminal runs: source the dispatch identity, run the supervisor beside a tail of its
+    output log (so the terminal shows progress), and exit with the supervisor's code. A hangup or TERM stops the
+    supervisor, which records its own `signal` end."""
+    return (f". {shlex.quote(str(env_file))} && cd {shlex.quote(str(cwd))} || exit 97; "
+            f": >> {shlex.quote(log)}; {shlex.join(sup)} & sp=$!; tail -n +1 -f {shlex.quote(log)} & tp=$!; "
+            "trap 'kill $sp $tp 2>/dev/null' HUP INT TERM; wait $sp; rc=$?; sleep 1; kill $tp 2>/dev/null; exit $rc")
+
+
+def _hc_start_wait() -> tuple[float, float]:
+    """(seconds to wait for the supervisor to start, poll interval). A wait of 0 or less skips the handshake."""
+    def number(name: str, default: float) -> float:
+        try:
+            return float(os.environ.get(name, default))
+        except ValueError:
+            return default
+    return number("OFFICE_HC_START_WAIT", 20.0), max(0.01, number("OFFICE_HC_START_POLL", 0.5))
+
+
+def _hc_not_started(dispatch_id: str, address: str) -> str | None:
+    """None once the supervisor in hc terminal `address` has started (it records its pid, or the dispatch already
+    ended: a preflight failure ends it before any pid), else why it did not: the terminal finished first (the shell
+    line failed before the supervisor ran) or the wait ran out. `hc run` answering only proves the terminal exists."""
+    wait, poll = _hc_start_wait()
+    if wait <= 0:
+        return None
+    deadline = time.monotonic() + wait
+    while True:
+        d = state_dispatch(dispatch_id)
+        if d.get("supervisor_claim") or d.get("pid") or d.get("ended_at") or d["status"] in ("exited", "failed", "cancelled"):
+            return None
+        info = hc.call_json(["get", address])  # a failed lookup is not an answer: keep waiting for the deadline
+        if info is not None and info.get("state") != "live":
+            return f"the hc terminal {address} ended (exit {info.get('exit_code')}) before the supervisor started"
+        if time.monotonic() >= deadline:
+            return f"the supervisor did not start in hc terminal {address} within {wait:g}s"
+        time.sleep(poll)
+
+
+def _hc_supervise(run: dict, dispatch: dict, spec: dict, sup: list[str], extra: dict, cwd: Path, ddir: Path, *,
+                  kind: str) -> dict | None:
+    """Host the headless supervisor in a visible hc terminal, as `_pane_supervise` does in a herdr pane: the terminal
+    sources agent.env, runs `office _supervise` and tails its log. The supervisor records its own pid, so liveness is
+    the process's, exactly as for a detached launch. None when hc did not start it: the caller then runs the same
+    supervisor as a detached process. The core's PATH is minimal, so the program is env with the caller's PATH."""
+    env_file = write_agent_env(run, dispatch, ddir, worker=spec["kind"] == "worker", harness_env=_harness_env(run, dispatch, spec))
+    labels = {}
+    space = hc.own_space()  # the orchestrator's herdr-app space; none, no label
+    if space:
+        labels[hc.LABEL_SPACE] = space
+    labels.update({hc.LABEL_TITLE: pane_label(run, dispatch, kind), hc.LABEL_RUN: run["id"], hc.LABEL_DISPATCH: dispatch["id"]})
+    carried = [f"PATH={os.environ.get('PATH', '/usr/bin:/bin')}",
+               *(f"{k}={v}" for k, v in extra.items() if k != frontdoor.HOP_ENV)]
+    line = _hc_line(env_file, cwd, sup, spec["log_path"])
+    argv = hc.run_argv(hc.terminal_name(dispatch["id"], kind), str(cwd), labels,
+                       ["/usr/bin/env", *carried, "/bin/sh", "-c", line])
+    spec["supervisor"] = "pane"  # the gate reads this form's stdout log as the headless path does
+    _record_launch_form(run, dispatch, spec, "hc", ["hc", *argv], transport="hc terminal",
+                        herdr_kind=None, brief_delivery="argv prompt (headless supervisor in an hc terminal)")
+    address = hc.start(argv)
+    if address:
+        # Before the supervisor can be waited on or revoked: a revoke must find the launcher and the terminal.
+        con = db.connect()
+        try:
+            with db.transaction(con):
+                con.execute("UPDATE dispatches SET launcher='hc', pane_id=? WHERE id=? AND ended_at IS NULL", (address, dispatch["id"]))
+        finally:
+            con.close()
+    why = "no hc terminal could be opened" if not address else _hc_not_started(dispatch["id"], address)
+    if why:
+        if address:
+            hc.remove_dispatch_terminal(address, dispatch["id"])  # label-checked; the fallback must not run beside it
+        spec.pop("supervisor", None)
+        spec["fallback_reason"] = why
+        write_launch_spec(run, dispatch["id"], spec)
+        _launch_notice(run, dispatch, f"{why}; running headless instead")
+        return None
+    spec["hc_terminal"] = address
+    write_launch_spec(run, dispatch["id"], spec)
+    _record_launch(run, dispatch["id"], launcher="hc", pane_id=address)
+    return {"launcher": "hc", "pane": address, "supervisor": "pane"}
 
 
 def _headless_resume(run: dict, dispatch: dict, kind: str, spec: dict, resume: dict) -> None:
@@ -4505,6 +4686,25 @@ def _herdr_own_tab_pane(run: dict, cwd: Path, tab_file: Path, tab: dict | None) 
     return pane
 
 
+def close_hc_terminals(run: dict) -> list[str]:
+    """Remove the hc terminals the run started (label office.run=<run id>): finished ones are removed, live ones
+    killed first, as close_herdr_tab closes a run's panes. A terminal without that label is never touched, and a
+    dispatch kept open by OFFICE_KEEP_PANES keeps its terminal."""
+    if not hc.binary():
+        return []
+    con = db.connect()
+    try:
+        used = con.execute("SELECT 1 FROM dispatches WHERE run_id=? AND launcher='hc' LIMIT 1", (run["id"],)).fetchone()
+        if not used and pane_backend() != "hc":
+            return []  # this run never used hc and this is not an hc session: nothing of Office's to look for
+        kept = {r["id"] for r in con.execute("SELECT id FROM dispatches WHERE run_id=? AND keep_pane=1", (run["id"],))}
+    except Exception:
+        kept = set()
+    finally:
+        con.close()
+    return hc.remove_run_terminals(run["id"], keep_dispatches=kept)
+
+
 def close_herdr_tab(run: dict) -> None:
     """Close what the run created: its panes in the caller's tab, or its own tab."""
     tab_file = paths.run_dir(run["id"]) / "herdr-tab.json"
@@ -5029,7 +5229,14 @@ def _wait_terminal(dispatch_id: str, timeout: float | None = None) -> dict:
             con.close()
         if d["status"] in ("exited", "failed", "cancelled"):
             return {"exit_code": d["exit_code"], "terminal": d["terminal_classification"], "signal": d["signal"]}
-        if d.get("pid") and d.get("launcher") in ("process", "process-fallback") and not pid_alive(d["pid"]) and d["status"] == "running":
+        if d.get("pid") and d.get("launcher") in PROCESS_LAUNCHERS and not pid_alive(d["pid"]) and d["status"] in ("launching", "running"):
+            # The supervisor is gone: give it its grace to have recorded the end, then settle the end it cannot.
+            con = db.connect()
+            try:
+                with contextlib.suppress(Exception):  # a failed probe leaves the wait as it was
+                    settle_dead_process_supervisor(con, state.get_run(con, d["run_id"]), d)
+            finally:
+                con.close()
             time.sleep(1)
             continue
         if d.get("launcher") == "herdr" and d.get("gate_id") and d["status"] == "running" and not d.get("ended_at"):
@@ -5080,16 +5287,22 @@ def supervise(dispatch_id: str) -> int:
             run = state.get_run(con, d["run_id"])
         finally:
             con.close()
-        if d.get("role") == "executor":
-            from office import executor_context
-            context_thread = threading.Thread(target=executor_context.monitor,
-                                              args=(dispatch_id, context_stop), daemon=True)
-            context_thread.start()
         if os.environ.get("OFFICE_SUPERVISOR_VIA") == "herdr" and d.get("launcher") != "herdr":
             # This pane command arrived after the launch fell back to a plain
             # process; running it too would mean two writers for one dispatch.
             classification = "duplicate_ignored"
             return 0
+        if not _claim_supervisor(run, dispatch_id):
+            # Another live supervisor holds this dispatch, or it already ended (a late hc terminal after the launch
+            # fell back to a detached process): a second writer would corrupt its end.
+            classification = "duplicate_ignored"
+            return 0
+        if d.get("role") == "executor":
+            # After the duplicate check: a second supervisor must not scan (and raise) beside the real one.
+            from office import executor_context
+            context_thread = threading.Thread(target=executor_context.monitor,
+                                              args=(dispatch_id, context_stop), daemon=True)
+            context_thread.start()
         spec = json.loads((paths.run_dir(run["id"]) / "dispatches" / dispatch_id / "launch.json").read_text())
         if spec.get("external") and spec.get("output"):
             _mark(dispatch_id, pid_child=os.getpid())
@@ -5162,6 +5375,12 @@ def supervise(dispatch_id: str) -> int:
                 argv, evidence_argv = argv + [flag + prompt], evidence_argv + [flag + "[PROMPT REDACTED]"]
             _record_launch_form(run, d, spec, "headless", evidence_argv,
                                 transport=prof.get("prompt") or "file", output=spec.get("output"))
+            # Revoked, cancelled or signalled since the claim: the agent must not start after that.
+            if state_box["signal"]:
+                raise _Stopped(state_box["signal"])
+            if state_dispatch(dispatch_id).get("ended_at") or state_dispatch(dispatch_id)["status"] in ("exited", "failed", "cancelled"):
+                classification = "duplicate_ignored"  # whoever ended it recorded the end
+                return 0
             child = _spawn_agent(argv, spec["cwd"], env, stdin)
             _mark(dispatch_id, pid_child=child.pid)
             _agent_pgid_file(run, dispatch_id).write_text(str(child.pid))
@@ -5222,12 +5441,18 @@ def supervise(dispatch_id: str) -> int:
         classification = "supervisor_error"
         _note(log_path, f"supervisor error: {exc!r}")
     finally:
+        # The executor monitor's last classifier-denial scan runs while the dispatch still holds its task, so a
+        # denial written just before the executor exited is raised rather than lost.
         try:
+            context_stop.set()
+            if context_thread is not None:
+                # A repeated signal during the wait must not skip recording the end below.
+                with contextlib.suppress(BaseException):
+                    context_thread.join(MONITOR_FINAL_SCAN_S)
             if classification != "duplicate_ignored":
                 _finish(dispatch_id, code, sig, classification or "unknown", time.time() - started,
                         empty_reply=empty_reply)
         finally:
-            context_stop.set()
             if timer:
                 timer.cancel()
             for s, handler in previous.items():
@@ -5276,6 +5501,29 @@ def _log_tail(log_path, size: int = 8000) -> str:
             return fh.read().decode("utf-8", "replace")
     except OSError:
         return ""
+
+
+def _claim_supervisor(run: dict, dispatch_id: str) -> bool:
+    """Take the dispatch's one supervisor slot as the first thing a supervisor does, before preflight or the agent
+    start, and record its pid then (so a launcher's startup handshake measures supervisor entry, not agent startup).
+    A compare-and-set in one `BEGIN IMMEDIATE` transaction: False when the dispatch ended, or a different supervisor
+    process that is still alive holds it. A claim whose process is gone (or whose pid was reused) is taken over."""
+    me = os.getpid()
+    con = db.connect()
+    try:
+        with db.transaction(con):
+            d = state.get_dispatch(con, dispatch_id)
+            if d.get("ended_at") or d["status"] in ("exited", "failed", "cancelled"):
+                return False
+            held = d.get("supervisor_claim")
+            if held and int(held) != me and not pid_gone(int(held)) and not _pid_reused(run, dispatch_id, int(held)):
+                return False
+            con.execute("UPDATE dispatches SET supervisor_claim=?, pid=?, last_seen_at=? WHERE id=?",
+                        (str(me), me, now_iso(), dispatch_id))
+    finally:
+        con.close()
+    _record_identity(run["id"], dispatch_id, "supervisor", me)
+    return True
 
 
 def _mark(dispatch_id: str, pid_child: int) -> None:

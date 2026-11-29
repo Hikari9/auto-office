@@ -65,6 +65,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_db_connect.py` | keep |
 | `tests/test_derived_routing.py` | retire |
 | `tests/test_dogfood.py` | retire |
+| `tests/test_executor_scoreboard_1356.py` | keep |
 | `tests/test_families.py` | retire |
 | `tests/test_h3_hydrogen_reviewer_seed.py` | keep |
 | `tests/test_h4_agy_hydrogen_reviewer.py` | keep |
@@ -172,6 +173,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_haiku_5_5.py` | retire |
 | `tests/v31/test_harness_model_cli.py` | keep |
 | `tests/v31/test_harness_version_memo.py` | keep |
+| `tests/v31/test_hc_launcher.py` | keep |
 | `tests/v31/test_headless_agent_env.py` | keep |
 | `tests/v31/test_headless_fallback.py` | keep |
 | `tests/v31/test_herdr_agent_launch.py` | keep |
@@ -453,9 +455,11 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_issue_1174_proof_runner.py` | keep |
 | `tests/v31/test_issue_1175_unrunnable_check.py` | keep |
 | `tests/v31/test_issue_1185_pi_alias_pin.py` | keep |
+| `tests/v31/test_issue_1363_dispatch_size.py` | keep |
 | `tests/v31/test_issue_752_recheck_next_requalifies.py` | keep |
 | `tests/v31/test_issue_814_amend_records_on_route_refusal.py` | keep |
 | `tests/v31/test_issue_858_quoted_amend_route.py` | keep |
 | `tests/test_frontend_bias.py` | keep |
 | `tests/test_issue_1282_hydrogen_gate.py` | keep |
 | `tests/v31/test_engineering_index_null_score.py` | keep |
+| `tests/v31/test_plan_requires_task_size.py` | keep |

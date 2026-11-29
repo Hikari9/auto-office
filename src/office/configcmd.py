@@ -249,6 +249,9 @@ def _check_key(key: str, tier: str, force: bool) -> None:
                      next_step="office config --list --all")
     if tier == "repo" and key == "paths.runs_db":
         raise _usage("paths.runs_db is machine-level; a repo may not move it", next_step="office config --user paths.runs_db <path>")
+    if tier == "repo" and parts[0] == cfg.CLAUDE_PERMISSION_KEY:
+        raise _usage("claude.executor_permission_mode is user-level; a repo may not set it",
+                     next_step="office config --user claude.executor_permission_mode bypass|auto")
     if tier == "repo" and parts[0] == "onboarding":
         raise _usage("onboarding state is user-level; a repo may not set it", next_step="office onboard")
     if force:

@@ -5,7 +5,7 @@ description: Directly invocable Auto Office v3 Claude CLI mechanics primitive. U
 
 # Claude CLI primitive
 
-Load `../../adapters/seed/claude.yaml` plus any current local override. New routes start `neutral` for every role (#837); inspect shipped allow/deny defaults with `office route policy --effective --role <role>`.
+Load `../../adapters/seed/claude.yaml` plus any current local override. New routes start `neutral` for every role (#837); inspect shipped allow/deny defaults with `office route policy --effective --role <role>`. **Office's worker form runs `--permission-mode bypassPermissions` unless the user opts in to auto mode.** `office config --user claude.executor_permission_mode auto` makes the worker's headless and pane forms launch with `--permission-mode auto` (read at each launch; reviewer and vision forms keep `dontAsk`). Claude Code's classifier then reviews each tool call. Its denial reaches the agent as a tool result starting `Permission for this action was denied by the Claude Code auto mode classifier. Reason: ...`; Office reads it from the session transcript and raises it to the orchestrator as a `blocked-by-classifier` blocker. A `gave no verdict` result is a transient check failure, not a denial.
 
 ```bash
 echo "<brief>" | SHELL=/bin/bash claude --bg --remote-control "[ROLE] <repo> — <task>" \

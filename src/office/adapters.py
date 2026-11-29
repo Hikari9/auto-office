@@ -663,11 +663,33 @@ def build_argv(adapter: dict, kind: str, *, model: str, effort: str, cwd: Path,
                .replace("{cwd}", str(cwd)).replace("{output_dir}", str(Path(output).parent) if output else "")
                .replace("{output}", str(output or "")))
         argv.append(arg)
+    argv = permission_mode_argv(adapter, kind, argv)
     if session_id and assigns_session(adapter):
         argv.extend(str(a).replace("{session_id}", session_id) for a in session_spec(adapter)["assign_arg"])
     argv.extend(str(a) for a in resume_args or [])
     check_rendered_reviewer_argv(adapter, prof, argv)
     return argv, prof
+
+
+CLAUDE_BYPASS, CLAUDE_AUTO = "bypassPermissions", "auto"
+
+
+def permission_mode_argv(adapter: dict, kind: str, argv: list) -> list:
+    """`argv` with the Claude worker's `--permission-mode bypassPermissions` swapped for `auto` when the user
+    config sets claude.executor_permission_mode to auto, read at each launch. The seed adapter keeps its bytes
+    (run pins hash them), so the swap happens here. Any other adapter, form or setting returns `argv` unchanged."""
+    if adapter.get("id") != "claude" or kind != "worker":
+        return argv
+    from office import config
+    if config.claude_executor_permission_mode() != "auto":
+        return argv
+    out = [str(a) for a in argv]
+    for i, arg in enumerate(out):
+        if arg == CLAUDE_BYPASS and i and out[i - 1] == "--permission-mode":
+            out[i] = CLAUDE_AUTO
+        elif arg == f"--permission-mode={CLAUDE_BYPASS}":
+            out[i] = f"--permission-mode={CLAUDE_AUTO}"
+    return out
 
 
 def reviewer_env(adapter: dict, kind: str, *, cwd: Path, output: Path | None,

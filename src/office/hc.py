@@ -1,0 +1,190 @@
+"""herdr-core (hc) launcher backend: hosts a dispatch's headless supervisor in a visible hc terminal.
+
+hc runs beside the older herdr. herdr stays the default; hc is used only when herdr is not usable and the
+orchestrator itself runs in an hc terminal (HC_TERMINAL_ID) or OFFICE_LAUNCHER=hc. The supervisor is the same
+process the detached path starts, so Office's liveness, reply and wall-cap handling are unchanged: the terminal is
+a window onto it, labelled so herdr-app shows it in the orchestrator's space.
+
+This module shells out to `hc` and imports nothing else from Office, so dispatch, doctor and cleanup can all use it.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+
+LABEL_RUN = "office.run"
+LABEL_DISPATCH = "office.dispatch"
+LABEL_SPACE = "herdr.space"
+LABEL_TITLE = "herdr.title"
+NAME_PREFIX = "ao-"
+_SYSTEM_PATH = {"/usr/bin", "/bin", "/usr/sbin", "/sbin"}
+
+
+def binary() -> str | None:
+    return shutil.which("hc")
+
+
+def usable() -> bool:
+    """OFFICE_LAUNCHER is auto or hc, an hc binary exists, and this process runs in an hc terminal (or hc is forced)."""
+    mode = os.environ.get("OFFICE_LAUNCHER", "auto")
+    if mode not in ("auto", "hc") or not binary():
+        return False
+    return bool(os.environ.get("HC_TERMINAL_ID")) or mode == "hc"
+
+
+def _call(args: list[str], timeout: float = 30) -> subprocess.CompletedProcess | None:
+    exe = binary()
+    if not exe:
+        return None
+    try:
+        return subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def call_json(args: list[str], timeout: float = 30) -> dict | None:
+    """The JSON object `hc <args> --json` prints, or None when it failed or printed something else."""
+    proc = _call([*args, "--json"], timeout)
+    if proc is None or proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(proc.stdout or "")
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def terminal_name(dispatch_id: str, kind: str) -> str:
+    """ao-<first 8 of the dispatch id>-<kind>, within hc's 1-32 of a-z 0-9 - _ name rule."""
+    raw = f"{NAME_PREFIX}{dispatch_id[:8]}-{kind or 'run'}".lower()
+    return re.sub(r"[^a-z0-9_-]", "-", raw)[:32]
+
+
+def own_space() -> str | None:
+    """The herdr-app space of the terminal this process runs in, so a child shows in the same space."""
+    me = os.environ.get("HC_TERMINAL_ID")
+    info = call_json(["get", me]) if me else None
+    space = ((info or {}).get("labels") or {}).get(LABEL_SPACE)
+    return space or None
+
+
+def run_argv(name: str, cwd: str, labels: dict[str, str], program: list[str]) -> list[str]:
+    """The `hc run` argv (no binary): a background terminal with no parent, so it outlives the launcher's job."""
+    args = ["run", "--bg", "--no-parent", "--name", name, "--cwd", cwd]
+    for key, value in labels.items():
+        args += ["--label", f"{key}={value}"]
+    return [*args, "--", *program]
+
+
+def start(args: list[str]) -> str | None:
+    """Run `hc run ...` (from run_argv); the new terminal's address, None when hc refused or printed none."""
+    proc = _call(args, timeout=60)
+    if proc is None or proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(proc.stdout or "")
+    except ValueError:
+        return None
+    address = data.get("address") if isinstance(data, dict) else None
+    return address if isinstance(address, str) and address else None
+
+
+def kill(address: str) -> None:
+    _call(["kill", address])
+
+
+def kill_dispatch_terminal(address: str, dispatch_id: str) -> bool:
+    """Kill a live terminal only when it is labelled as this dispatch's. True when a kill was sent."""
+    info = call_json(["get", address])
+    if not info or info.get("state") != "live" or (info.get("labels") or {}).get(LABEL_DISPATCH) != dispatch_id:
+        return False
+    kill(address)
+    return True
+
+
+def remove_dispatch_terminal(address: str, dispatch_id: str) -> bool:
+    """Kill (when live) and remove a terminal, only when it is labelled as this dispatch's. True when it was removed."""
+    info = call_json(["get", address])
+    if not info or (info.get("labels") or {}).get(LABEL_DISPATCH) != dispatch_id:
+        return False
+    if info.get("state") == "live":
+        kill(address)
+    proc = _call(["rm", address])
+    return proc is not None and proc.returncode == 0
+
+
+def labelled_terminals(run_id: str) -> list[dict]:
+    """Every terminal (live or finished) carrying office.run=<run_id>, as `hc get` shows it.
+    Only the label selects: a terminal Office did not start is never listed."""
+    data = call_json(["ls", "--all", "--label", f"{LABEL_RUN}={run_id}"])
+    out = []
+    for row in (data or {}).get("terminals") or []:
+        address = row.get("address")
+        info = call_json(["get", address]) if address else None
+        # ls --label is the selector, but the label is re-checked on the terminal itself before anything is removed.
+        if info and (info.get("labels") or {}).get(LABEL_RUN) == run_id:
+            out.append(info)
+    return out
+
+
+def remove_run_terminals(run_id: str, *, keep_dispatches: set[str] | None = None) -> list[str]:
+    """Remove the terminals labelled office.run=<run_id>: a finished one is removed, a live one is killed first (the
+    run is closing or cancelled). Terminals without that label are never touched. Returns the addresses removed."""
+    if not binary():
+        return []
+    removed = []
+    for info in labelled_terminals(run_id):
+        address = info.get("address")
+        if (info.get("labels") or {}).get(LABEL_DISPATCH) in (keep_dispatches or set()):
+            continue  # OFFICE_KEEP_PANES: the dispatch's terminal stays open
+        if info.get("state") == "live":
+            kill(address)
+        proc = _call(["rm", address])
+        if proc is not None and proc.returncode == 0:
+            removed.append(address)
+    return removed
+
+
+def core_path() -> str | None:
+    """PATH as programs started by the hc core see it (the core inherits its launcher's environment)."""
+    proc = _call(["exec", "/bin/sh", "-c", 'printf %s "$PATH"'], timeout=15)
+    if proc is None or proc.returncode != 0:
+        return None
+    return proc.stdout.strip() or None
+
+
+def path_is_minimal(core: str, user: str) -> bool:
+    """The core's PATH holds only system directories while the user's PATH has more (Homebrew, ~/.local/bin, ...)."""
+    wanted = {p for p in user.split(":") if p and p not in _SYSTEM_PATH}
+    have = {p for p in core.split(":") if p and p not in _SYSTEM_PATH}
+    return bool(wanted) and not have
+
+
+def doctor_lines() -> list[str]:
+    """Read-only hc status for `office doctor`. Never a failure: hc is optional."""
+    exe = binary()
+    if not exe:
+        return ["hc: not installed (optional: herdr-core launcher backend)"]
+    version = _call(["--version"], timeout=10)
+    shown = (version.stdout.strip() if version and version.returncode == 0 else "") or "version unknown"
+    lines = [f"hc: {exe} ({shown})"]
+    status = call_json(["server", "status"], timeout=10)
+    if status is None:
+        lines.append("hc core: not reachable (hc server status failed); Office does not start it")
+        return lines
+    lines.append(f"hc core: reachable (pid {status.get('pid', '?')}, {status.get('live', '?')} live terminal(s))")
+    core = core_path()
+    if core is None:
+        lines.append("hc core PATH: could not be read (hc exec failed)")
+    elif path_is_minimal(core, os.environ.get("PATH", "")):
+        lines.append(f"hc core PATH is minimal ({core}); new terminals miss your tools. Office passes PATH explicitly, but "
+                     "other launchers may not: run 'hc server restart --fresh' from a normal terminal outside Herdr "
+                     "(running terminals keep going)")
+    else:
+        lines.append(f"hc core PATH: {core}")
+    lines.append("launcher: hc terminals are used when herdr is not (OFFICE_LAUNCHER=auto|hc, HC_TERMINAL_ID set)"
+                 if usable() else "launcher: hc is not selected here (herdr, or no HC_TERMINAL_ID; OFFICE_LAUNCHER=hc forces it)")
+    return lines

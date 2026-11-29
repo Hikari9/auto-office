@@ -239,6 +239,8 @@ def doctor(fix: bool = False, probe_vision: bool = False, probe_route: str | Non
             res.lines.extend(_probe_all(con))
     finally:
         con.close()
+    from office import hc
+    res.lines.extend(hc.doctor_lines())  # read-only; hc is optional and never a problem
     errors = paths.state_home() / "hook-errors.jsonl"
     if errors.exists():
         n = sum(1 for _ in errors.open())

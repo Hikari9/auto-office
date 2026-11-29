@@ -82,7 +82,7 @@ def progress(d: dict, activity: dict | None = None) -> str | None:
             return None  # likely a question, a distinct signal
         lines = [dispatch._LIMIT_NOISE.sub("", line).rstrip() for line in activity["text"].splitlines()]
         pane = sha256_obj("\n".join(lines[-80:]))
-    elif d.get("launcher") in ("process", "process-fallback"):
+    elif d.get("launcher") in dispatch.PROCESS_LAUNCHERS:
         if not d.get("pid") or not pid_alive(d["pid"]):
             return None
         pane = None

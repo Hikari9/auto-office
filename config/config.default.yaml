@@ -419,3 +419,11 @@ orchestrator_context:
 executor_context:
   enabled: true
   threshold_tokens: 200000
+# How a Claude executor (the claude adapter's worker form, headless and pane) is allowed to act.
+# `bypass` launches it with --permission-mode bypassPermissions: no permission checks. `auto` launches
+# it with --permission-mode auto: Claude Code's auto-mode classifier reviews each tool call, and Office
+# raises every classifier denial to the orchestrator as a blocker. User config only (a repo or --set
+# value is ignored); read at each launch. Other harnesses and Claude reviewer/vision forms ignore it.
+# Enable with `office config --user claude.executor_permission_mode auto`.
+claude:
+  executor_permission_mode: bypass

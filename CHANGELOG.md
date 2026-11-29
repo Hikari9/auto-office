@@ -2,9 +2,71 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
-## 3.32.0
+## 3.33.0
 
 - fix(windows): the `office` CLI runs natively on Windows (#915). New `office.portable` replaces `fcntl`, `killpg`, `os.kill(pid, 0)` (which kills on Windows), `start_new_session`, `os.uname` and `os.getloadavg`; binary-safe `os.open` flags; README documents the git install (the PyPI `auto-office` is a different project), Python pinning and Windows notes; D142-7 superseded.
+
+## 3.32.0
+
+herdr-core (`hc`) launcher backend. Office detects both multiplexers through one function, `dispatch.pane_backend()`: Herdr (`HERDR_ENV=1`) behaves exactly as before, and inside an hc terminal (`HC_TERMINAL_ID`, or `OFFICE_LAUNCHER=hc`) each dispatch's headless supervisor runs in a visible hc terminal labelled `office.run`, `office.dispatch`, `herdr.title` and the orchestrator's `herdr.space`, launched with an explicit PATH because the core's is minimal. The dispatch records launcher `hc` and is tracked by the supervisor pid like a headless one; a failed `hc run`, or a terminal that ends or never starts its supervisor within `OFFICE_HC_START_WAIT` seconds (default 20), is removed and falls back to a detached process with a launch notice. A supervisor now claims its dispatch (a compare-and-set on the new `dispatches.supervisor_claim` column, taken before preflight and the agent start) so the startup handshake measures supervisor entry rather than agent startup, and a late second supervisor, for example one in an hc terminal the launch gave up on, exits without acting. The hc launcher and terminal are recorded as soon as `hc run` answers, a claimed dispatch is stoppable even before its launcher is recorded, and a supervisor rechecks that its dispatch is still open (and unsignalled) right before starting the agent. A supervisor process that dies without recording an end (a killed hc core or terminal, a crash) is now settled as `lost` after a 60 second grace, for the detached `process` and `process-fallback` launchers as well as `hc`: `office wait` no longer polls it for hours, and `reap_orphans` closes the review gate it held. Closing or cancelling a run removes only its labelled hc terminals, and `office doctor` reports the hc binary, core reachability and a minimal core PATH.
+
+## 3.31.24
+
+Office stops worktrees piling up (#1393). Close, in any end state, now removes the run's own worktrees instead of keeping every one it cannot prove merged: unmerged commits, tracked edits and untracked files are saved first (`.patch`, `.diff`, `.wip-*.diff` under `worktree-patches/`, untracked files minus regenerable dependency and build caches under `worktree-patches/<run>/untracked/`). Live panes, active runs, live agents and locked worktrees still keep theirs. `office gc --max-gb GB` caps total worktree size, removing the oldest finished runs first; gc reads origin once per repository and sizes with `du` (#1387). `office install` adds a daily launchd sweep (`office gc --older-than 2 --max-gb 50`; `office gc --schedule install|remove|status`). `office update` and `office upgrade --apply` recommend pruning leftover worktrees: a TTY is asked (default Yes), anything else gets the command printed.
+
+## 3.31.23
+
+Opt-in auto permission mode for Claude executors (#1391). `claude.executor_permission_mode` (user config only, default `bypass`) set to `auto` launches the Claude worker's headless and pane forms with `--permission-mode auto` instead of `bypassPermissions`; the swap happens at launch, so the seed adapter and run pins are unchanged. The executor monitor reads the Claude session transcript and raises each auto-mode classifier denial as a `blocked-by-classifier` blocker on the `office raise` path (status line, `office wait` exit 5, root wake), naming the task, the denied action and the reason; an identical denial is raised once while its raise is open.
+
+## 3.31.22
+
+Office cleans up merged worktrees (#1384). The cleanup engine proves merges squash-aware: ancestry of the default branch, a squash or per-commit patch match, every commit title on it, or a merged PR whose head is the commit. Removal no longer needs the commit itself on origin, so squash-landed task worktrees and branches go. Unmerged work is kept and saved as a `.patch` under `worktree-patches/`; dirty trees, live runs and live Herdr pane cwds are kept. New `office gc [--dry-run] [--older-than DAYS]` sweeps every finished run across repos, every close (including abandon) runs a time-budgeted gc over older runs, and `office prune -f` goes through the same engine and never force-removes unmerged work.
+
+## 3.31.21
+
+`office route override` accepts a partial route (#1378). With `--rico-quote` and `--quoted-at`, it accepts `<harness>/<model>` with no effort, a bare harness (`agy`, stored as `agy/*`) or a bare model family (`gemini`, stored as `*/gemini`). The effort is inferred at dispatch from the task's own size. It is the executor-policy rung effort for that size, otherwise the lowest catalog effort for that model that meets the size floor. An ambiguous or missing match is refused with the choices listed. A partial receipt matches only that inferred effort, never another, and an unsized task matches nothing. The receipt records `effort_source = size` in a new nullable column, which the MAC covers only when it is set, so existing receipts still verify. `--as <harness>/<model>` without an effort on a sized task resolves the same way, and the route records `effort_inferred: "size S"` so nothing treats the effort as user-chosen. Partial overrides apply to executor and worker roles only. Worker refusal and the quote rules are unchanged. An S task on `agy/gemini-4-hydrogen` now runs @medium.
+
+## 3.31.20
+
+S executor canary (#1360). The S slate is Haiku 5.5 xhigh on Claude Code and Hermes (rung 1 peers), then Terra medium, then conditional Hydrogen medium. The role policy allows Haiku xhigh as an executor at S only, and Sonnet 5.5 medium stays allowed at S for speed. Haiku xhigh has no published Engineering Index score and clears the S floor through the `haiku-xhigh-s-canary-1360` floor exception. `claude/claude-haiku-5-5@xhigh` passed its exact probe (2026-11-27) and is dispatchable, and `hermes/claude-haiku-5-5@xhigh` is a new catalog row. A slate row marked `canary: <name>` now leads routing at its size when it qualifies and heads the task's seed (it admits no route and lifts no gate; the decision records `executor_canary`), since adaptive scoring alone ranked the unscored Haiku xhigh below Terra medium. When the #1168 Hydrogen canary is also active, the executor canary leads, and the Hydrogen canary is neither applied nor booked for that task. The pre-canary state and the observation and decision rule are in `docs/route-discovery.md` (S canary (#1360)).
+
+## 3.31.19
+
+The self-review revert-and-fail proof reverts data files as well as source files (#1373). It reverts the non-test sources as before, plus every data file outside a test directory that the base already had (YAML, TSV, JSON, Markdown, `pyproject.toml`). Reverting runner configuration the task changed can fail a genuine proof at collection. That blocks the proof and never passes it. In a task that also changes source, which is when the proof applies at all, a medium or high fix that lives in a data file can now be proven. So can a stale test brought in line with a data change. A loader is reverted together with the data field it validates, so the reverted checkout no longer errors at collection. Several kinds of file keep the submitted version: data under a test directory (fixtures, `tests/conftest.py`), Git LFS files, submodule gitlinks and added files. Only an added source file earns the "fix may live in a new file" exemption. An added doc or data file does not. The proof cache version moves to `main-proof-8`.
+
+## 3.31.18
+
+`office submit` refuses a plan with an unsized task (T2). On a non-greenfield run, a plan task with no `task_size:` is refused as `plan-invalid` naming every unsized task, and an amendment that adds one is refused the same way. Greenfield keeps its XL pin, and tasks an already-approved plan left unsized survive ordinary amendments.
+
+Executor slates follow the scoreboard (#1356). XS is Haiku 5.5 high, Terra low, then conditional Hydrogen. S is Sonnet 5.5 medium, Terra medium, then conditional Hydrogen. L is Sonnet 5.5 high on Claude Code, Hermes and agy, then Terra high, with no Opus, Sol or Neon. M and XL are unchanged. Sonnet 5.5 may run on claude, agy or hermes. The shipped role policy denies Haiku medium and high at M and L, Terra medium at M and L, Sonnet medium at M and L, GLM max at M and L, the Luna executor at M and L, and Opus medium at L. A frontend-heavy L task has no agy gemini-* rung to promote.
+
+## 3.31.17
+
+Four tests failing on main after #1364/#1366 pass again. The task-size helpers (`task_size`, `largest_size`, `recorded_size`, `UNSIZED`) move from `state` to the dependency-free `task_descriptors` (`state` re-exports them), so `route_learning` no longer pulls in `yaml` and `scripts/routing_evidence_report.py` run from a checkout without site-packages keeps its episodes section. The dispatch-size test expects `unsized` for an unsized task, matching #1363. `tests/v31/test_issue_1363_dispatch_size.py` gets its retirement inventory and legacy table rows.
+
+## 3.31.16
+
+The vision conformance probe's dispatch record now stores `size_class` as `unsized` instead of leaving it empty (#1365). The probe has no task, so it never takes the run size.
+
+## 3.31.15
+
+Every dispatch records the task's size (#1363). Executor, worker, planner and reviewer `packet.json` files carry `task_size` (XS-XL, or `unsized`), `task_sizes` (per task; a lane or integration review lists each task it covers and `task_size` is the largest), `run_gear`, `run_size_class` and `fastlane`. The `dispatches.size_class` column is now written for every role (a reviewer records the largest size of the tasks it reviews), `unsized` when there is none; route learning reads `unsized` as an empty column, so its descriptor and run-size fallback is unchanged. `office status` prints a `sizes:` line and `office context` shows each open task's size. Routing is unchanged.
+
+## 3.31.14
+
+`tests/v31/test_lineage_supersession_811.py` builds its catalog rows with an empty user catalog overlay and keeps only codex rows (#1361). It read the host's overlay at import, so a `pi/gpt-6.1-terra` row added with `office model add` replaced the shipped codex row and 17 tests failed on that host.
+
+## 3.31.13
+
+The agy quota probe now reads the `daily-cloudcode-pa` host agy 1.5 itself uses, falling back to `cloudcode-pa` only on failure (#1339). The production host reported idle 100% windows and no Gemini 4 bucket, so Hydrogen passed the reserve gate with about 0% left. The probe also reports a `gemini-4` family, which reads as exhausted when no bucket is reported, and agy `gemini-4*` routes gate on it.
+
+## 3.31.12
+
+Orchestrators run `office wait` as a background command (#1340). SKILL.md, the orchestrator reference and the `office context` turn rule now say to start it in the background (Claude Code: `run_in_background`), end the turn at that waiting point and act on the completion notification by exit code, so a queued prompt such as `/compactable` lands at the waiting point instead of whenever a foreground wait returns. Harnesses with no background command that wakes the turn keep the foreground wait. The reference documents compaction during a background wait and makes armed root wake the single waiter, so a background wait never wakes the root a second time.
+
+## 3.31.11
+
+`office close` on a run closed with `--handoff` and later merged by `office land --merge` now closes as landed (#1333). The terminal replay reused the stored handoff, so it tried to mark the merged PR ready, printed "handed off" and kept the worktrees. When the recorded merge covers the accepted integration, the replay clears the handoff, records the landed state and runs base sync and worktree removal. A handoff chosen after the run had already landed stays a handoff, and a merge record for another integration tree keeps the handoff path.
 
 ## 3.31.10
 

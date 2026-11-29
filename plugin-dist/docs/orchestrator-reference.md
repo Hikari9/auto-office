@@ -57,6 +57,25 @@ For a trial launch failure before meaningful work, confirm the entire failed wor
 
 `dispatch --as` and `rerun --as` record orchestrator choices with ordinary routing safety gates. Add `--quote "<user's words>"` only for actual user authority. `amend route` can record an accepted task's future route without rewriting its submitted producer; its next legal reopen uses that route. Revoking new acceptance work does not mark the new criteria satisfied.
 
+- Run `office wait` as a background command, never in the foreground, and end the turn there. A foreground wait keeps the
+  root mid-turn for minutes, so a prompt queued for it (`/compactable`, a user message) lands whenever the wait returns, mixed
+  with acting on its result. In the background the turn ends at the waiting point, queued prompts land there, and the wait's
+  completion notification starts the next turn. Claude Code: Bash with `run_in_background: true`, then end the turn; act on the
+  notification's exit code; never poll the output file or sleep. Keep the wait's own timeout under the command timeout
+  (`office wait --timeout 540` with Bash `timeout: 600000`) so it ends with 124, not a kill; any exit outside 0/3/5/124
+  (a killed command) means read `office status` and follow its `next:`. A root harness with no background command that wakes the turn
+  when it finishes (Codex, agy, pi, Hermes, OpenCode) keeps the foreground wait.
+  - Compaction: `/compact` summarizes the conversation and leaves the session's background commands running, so a wait
+    started before it still delivers its completion notification afterwards and is acted on by exit code. The summary may
+    drop that a wait is running: check the session's background tasks before starting another. If two waits do finish on
+    the same event, the second notification is a duplicate: act on fresh `office status`, as for a duplicate wake. A restart,
+    `--resume` or crash ends the background command with no notification: run `office status`, and start a new background
+    wait when it prints `next: office wait`.
+  - Root wake: run at most one waiter per run. With `wake: armed` (Herdr or native Stop/`asyncRewake`), root wake wins:
+    end the turn with no `office wait`, because a background wait would wake the same idle root a second time for the same
+    event. Root wake loses nothing a wait would catch: its watchdog runs the same agent-question scan as `office wait`, and
+    the notifier re-checks the fresh action signature before sending, so it never repeats an action already taken. Start a background wait only when status shows `wake: off` or `wake: unavailable`; that is when it prints
+    `next: office wait`.
 - `office wait` exits 0 (act), 3 (stall or an already-reported action with no work in flight), 5 (an agent asked a question), 124 (nothing new). On 3, follow `next:` before waiting again. An amendment awaiting an ended executor's acknowledgement is a blocker and names a fresh recovery; resume is offered only when the adapter and stored session support it. Key on the exit code.
 - An `office` command exits 75 (EX_TEMPFAIL) and prints `office: install is being rebuilt, retry in 5 s (<ExceptionType>: <module>)` on stderr, with no traceback, when the install is replaced as the command starts (for example during `uv tool install --force`). Retry the same command after a few seconds, because nothing ran. A failure whose origin is outside the office package (a dependency that fails to import) is not a rebuild: the command exits 1 and prints its cause with a reinstall hint, naming `uv tool install --force --editable <checkout>` for a checkout or `uv tool install --force git+https://github.com/Hikari9/auto-office` for a release. If a reinstall is already running, the hint says to retry after it finishes. A replacement that breaks a command after it has started still raises a traceback; check the run before retrying it. The root wake supervisor records one `office.reinstalled` event once the install is healthy again, and that event wakes the root to resume the run. The event waits for a fresh-process probe that imports the CLI and resolves the version. While the supervisor's ticks keep failing it retries with backoff, up to 30 s between ticks.
 - Exit 5 prints a `question:` line (dispatch, pane, question, options, answer command). Decide planning, scope, ordering and
@@ -69,7 +88,7 @@ For a trial launch failure before meaningful work, confirm the entire failed wor
 - Root wake (#922) is on by default. `office resume` from a bound, verified Claude Herdr root pane arms it; `--wake-off` turns it
   off for the run and it stays off across later plain resumes; `office resume --auto-wake` re-arms it. `--auto-wake` is still accepted. Outside Herdr, or when Herdr cannot verify the pane, resume prints a notice
   and arms nothing. `office status` prints `wake: armed`, `wake: off` or `wake: unavailable (<reason>)` on every non-terminal run.
-  A turn that ends with work running and no wake armed is never woken, so arm `office wait` instead of ending the turn on an
+  A turn that ends with work running and no wake armed is never woken, so run `office wait` in the background and end the turn on an
   event-dependent step. Status ends with `next: office wait` in that state. `office context` repeats this rule.
 - **Outside Herdr, a Claude Code root can now be woken natively (#940):** `office install --only claude --item turn.stop`
   installs the managed `Stop` command hook with `asyncRewake: true` (Claude Code must load/approve this hook), alongside
@@ -169,6 +188,7 @@ landed. A pane closes itself once its result is accepted, after saving `pane-fin
   confirms it landed and presses Enter for one left typed. Never use `herdr pane run` or `pane send-text` on an agent pane;
   Claude takes their Enter as part of the paste and leaves the text unsubmitted.
 - A headless worker (`process-fallback`, no pane) cannot be typed to: `office prompt` queues the message ("queued: ... runs
+- **herdr and herdr-core are both detected.** Inside Herdr (`HERDR_ENV=1`) dispatches run exactly as above. Inside herdr-core (`HC_TERMINAL_ID` set, `hc` on PATH) Office opens one labelled hc terminal per dispatch (`office.run`, `office.dispatch`, `herdr.space` of your own terminal so herdr-app shows it beside you) that hosts the headless supervisor and tails its log; the dispatch records launcher `hc`, is tracked by the supervisor pid like a headless one (so `office prompt` queues, it cannot be typed to), and `--cli` or a native resume still needs a herdr session (a resume runs headless in the hc terminal). Closing or cancelling the run removes the run's hc terminals (label `office.run` only). `OFFICE_LAUNCHER=herdr|hc` forces one backend, `office doctor` reports hc. The core's PATH can be minimal, so Office passes PATH explicitly.
   headless; it sees this on its next office command"). It is not an amendment and needs no ack. A headless fallback shows in
   `office status` and `office wait` as "runs headless (herdr fallback): <why>". A `rerun --resume` that falls back headless
   resumes the recorded session when the adapter declares `headless_resume_argv`, else it says it started fresh.
@@ -238,7 +258,7 @@ always (`office approve plan --quote`, `office amend ...`). `office card status`
   Disabling PRs after a PR exists, a sync job was queued, or an executor has live PR instructions is unsafe
   and refused; changing gear/base/review gates is not a supported live option amendment.
 - With task PRs off (local, no GitHub, `--no-prs`), push the integration branch it names, open a PR with `Closes #<issue>`, and
-  `office close --handoff <pr-url>`. `office close --abandon "<reason>"` stops early; nothing is deleted until `office prune -f`.
+  `office close --handoff <pr-url>`. `office close --abandon "<reason>"` stops early. Every close (landed, handoff or abandoned) ends with a worktree gc: Office removes the closing run's worktrees and checkouts in every end state (#1393). Work a merge proof does not cover (reachable from the default branch, a squash patch match, or a merged PR whose head is that commit; a landed run's own online commits count as superseded) is saved first: commits as a `.patch` plus a full `.diff`, tracked edits as a `.wip-*.diff`, all under the state home's `worktree-patches/`, and untracked or ignored files (minus regenerable caches such as `node_modules`, `.venv`, `dist`) under `worktree-patches/<run>/untracked/` (deploy checkouts keep every file under `deploy-artifacts/<run>/` as rollback output). Then the worktree is removed. Live runs, live agent processes, locked worktrees and any live Herdr pane's cwd are never touched. Local `office/<run>/*` branches are deleted only on a merge proof, and remote branches never are. The close-time pass over older runs has a time budget. `office gc [--dry-run] [--older-than DAYS] [--max-gb GB]` sweeps every finished run across repos, reading origin once per repository, and past the size cap removes the oldest finished runs' worktrees first. `office install` installs a daily launchd job running `office gc --older-than 2 --max-gb 50` (`office gc --schedule install|remove|status`). `office update` and `office upgrade --apply` count leftover worktrees (finished at least 2 days ago, no live pane, no active run) and ask to prune them on a TTY (default Yes), or print the recommendation and command otherwise. `OFFICE_NO_AUTO_GC=1` turns the close-time pass off.
 - After the compose-by-hand recovery for a blocked integration (for example a rebase conflict), `office close --handoff <pr-url>`
   closes the run when the ref is a pull or merge request: it records `integration_composed_by_hand` and settles the integration
   status and unapplied amendment deltas, which the refusal names. Other blockers (tasks not accepted, reviews running) still refuse (#729).
@@ -327,6 +347,27 @@ Every dispatch of multiple tasks now writes a compact `delegation.shadow` **oper
 `office inspect efficiency` reads observed Office-attributed usage and recent shadow events on demand. Economics collection remains opt-in and off by default (`economics.collect: false`); neither this command nor shadow dispatch reads transcripts, scans sessions, estimates billed dollars or enables telemetry. A root percentage is the share **of observed token components**, never proof of entire-run cost. Missing fields, outside-Office turns, actual USD, nominal estimates and subscription quota remain distinct. Unknown review/rework/admin costs are not silently zero.
 
 For controlled comparisons, `python eval/v31/compare_economics.py cases.json` accepts a JSON array with matched `pair_id` and `arm` (`baseline` or `treatment`), identical `task_shape`, `harness` and `billing_mode`, `verified_completion: true`, non-negative `integrated_defects`, measured values in `metrics`, and explicitly verified `complete_metrics`. Metrics are withheld unless both arms complete; reported actual USD comparisons require API billing and `cost_kind: actual`. It needs at least three complete, matched pairs with non-worse verified defects before identifying an improvement as claim-ready. **No real matched run dataset has been supplied in #502; no efficiency improvement is claimed yet.**
+
+## Claude executor permission mode
+
+`claude.executor_permission_mode` (user config only, default `bypass`) picks how a Claude executor is
+allowed to act. `bypass` launches the claude adapter's worker form with
+`--permission-mode bypassPermissions`, as before. `auto` launches the worker's headless and pane forms with
+`--permission-mode auto`, so Claude Code's auto-mode classifier reviews each tool call. Office swaps the
+flag when it builds the argv at launch, so the seed adapter and run pins are unchanged, and the setting
+takes effect on the next launch. Claude reviewer and vision forms (`dontAsk`) and every other harness ignore
+it. A repo config or `--set` value is ignored with a warning. Enable it with
+`office config --user claude.executor_permission_mode auto`.
+
+Classifier denials: the supervisor reads the Claude executor's session transcript (and its subagent
+transcripts; the headless log when no transcript is found) every 15 seconds. A tool result that starts
+with `Permission for this action was denied by the Claude Code auto mode classifier` is a denial; a
+`gave no verdict` result is not. Each distinct denial becomes the `blocked-by-classifier` outcome: an
+`executor.classifier_denied` event with the denied action and reason, and a raise on the
+`office raise --kind blocker` path. The task is blocked, `office status` lists it, `office wait` exits 5
+and an armed root wake fires. The line names the task, the action and the reason. Answer with
+`office answer <task>` (a narrower path or an approval), or reroute the task. The same denial on the same
+dispatch is raised once.
 
 ## Executor context cap (#939)
 

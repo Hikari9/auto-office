@@ -179,6 +179,24 @@ def force(con, run_id: str | None = None) -> Result:
 
 def _prune_one(con, run_id: str) -> str | None:
     """Delete one run's local data. Returns None on success, else a reason."""
+    # Worktrees go through the cleanup engine first: it saves unmerged work as
+    # a .patch and removes it (#1393), and keeps live, locked or in-use trees.
+    from office import cleanup
+    try:
+        swept = cleanup.sweep(con, state.get_run(con, run_id), override_decline=True)
+    except (Refused, OSError, ValueError, subprocess.SubprocessError) as exc:
+        return f"worktree cleanup failed, nothing pruned: {exc}"
+    # Anything the engine kept (live, locked, in use) skips this run.
+    # A path-less entry is a deferral (no archive receipt, a shared prefix):
+    # the engine judged nothing, so nothing is force-removed either.
+    held = swept["kept"]
+    if held:
+        # Cap each entry, not the joined line: a long path must not cut off
+        # the reason (a failed archive) that tells the user why.
+        shown = "; ".join(cleanup.clip(k["reason"] if k["path"] and k["path"] in k["reason"]
+                                       else f"{k['path']}: {k['reason']}") for k in held[:3])
+        more = f" (+{len(held) - 3} more)" if len(held) > 3 else ""
+        return "worktrees kept, nothing pruned: " + shown + more
     try:
         with db.transaction(con):
             run = state.get_run(con, run_id)
@@ -197,6 +215,20 @@ def _prune_one(con, run_id: str) -> str | None:
         return f"locked: {exc}"
     problems = []
     for wt in _worktrees(run):
+        # A worktree the engine could not judge (deferred run) still gets its
+        # commits saved as a .patch before removal; no patch, no removal.
+        dirty = subprocess.run(["git", "-C", str(wt), "status", "--porcelain", "--untracked-files=no"],
+                               capture_output=True, text=True)
+        if dirty.returncode == 0 and dirty.stdout.strip():
+            problems.append(f"worktree {wt.name} kept: uncommitted tracked edits")
+            continue
+        head = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], capture_output=True, text=True)
+        if head.returncode == 0:
+            try:
+                cleanup.save_patch(run, wt, head.stdout.strip(), None)
+            except (OSError, subprocess.SubprocessError) as exc:
+                problems.append(f"worktree {wt.name} kept: {exc}")
+                continue
         proc = subprocess.run(["git", "-C", run["repo_root"], "worktree", "remove", "--force", str(wt)],
                               capture_output=True, text=True)
         if proc.returncode != 0 and wt.exists():
@@ -215,7 +247,8 @@ def _prune_one(con, run_id: str) -> str | None:
         except OSError:
             problems.append(f"binding {b.name} not removed")
     wt_root = paths.worktrees_dir() / run_id[:8]
-    shutil.rmtree(wt_root, ignore_errors=True)
+    if not problems:
+        shutil.rmtree(wt_root, ignore_errors=True)
     sdir = Path(run["state_dir"]) if run.get("state_dir") else None
     if sdir and sdir.exists():
         # Recheck before the recursive deletion as well: close may have kept

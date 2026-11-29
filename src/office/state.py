@@ -444,6 +444,21 @@ def packet_envelope(run: dict, kind: str, body: dict) -> dict:
     return packet
 
 
+# The size helpers live in task_descriptors, which imports nothing from office: route_learning reads them, and
+# scripts/routing_evidence_report.py imports route_learning without site-packages (no yaml for paths.py).
+from office.task_descriptors import TASK_SIZES, UNSIZED, largest_size, recorded_size, task_size  # noqa: E402,F401
+
+
+def size_record(run: dict, sizes: dict[str, str]) -> dict:
+    """The size fields every dispatch packet carries (#1363): the size of the task, or the largest size of the
+    tasks a lane review covers, the per-task sizes, the run's pinned gear and whether fastlane leads it.
+    The run's intake size_class is recorded beside it, never substituted for a missing task size."""
+    from office import fastlane
+    return {"task_size": largest_size(sizes.values()), "task_sizes": dict(sorted(sizes.items())),
+            "run_gear": run.get("gear"), "run_size_class": (run.get("risk") or {}).get("size_class"),
+            "fastlane": fastlane.gate(run) is not None}
+
+
 def check_packet(run: dict, packet: dict) -> None:
     """Reject a packet whose Office version is not the run's pinned version,
     and refuse to process any packet under a different runtime."""
