@@ -238,6 +238,8 @@ def test_hard_blockers_keep_unproven_work_without_saving_it(env, monkeypatch):
     env.git("worktree", "lock", str(locked))
     used = _leftover(env, rid, "TU")
     _commit(env, used, "w.txt", "w\n", "TU: unmerged")
+    free = _leftover(env, rid, "TF")  # the same pass still saves and removes an unblocked sibling
+    _commit(env, free, "w.txt", "w\n", "TF: unmerged")
     code, out = env.office("start", "still working", "--planner", "inline")
     assert code == 0, out
     con = env.con()
@@ -250,6 +252,7 @@ def test_hard_blockers_keep_unproven_work_without_saving_it(env, monkeypatch):
     assert "Git worktree is locked" in out and "in use by a different active run" in out, out
     saved = env.state / "worktree-patches" / rid[:8]
     assert not list(saved.glob("TL-*")) and not list(saved.glob("TU-*")), list(saved.glob("*"))
+    assert not free.exists() and list(saved.glob("TF-*.patch")), out
 
 
 def test_work_written_after_the_save_keeps_the_worktree(env, monkeypatch):
