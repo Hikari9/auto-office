@@ -77,6 +77,10 @@ def test_legacy_wins_when_both_exist(agy, tmp_path):
     assert "refresh_token=legacy-rt" in agy.seen["body"]
 
 
+def _flat(text):
+    return text.replace("\\", "/")
+
+
 def test_neither_present_names_every_path(agy, tmp_path):
     access, err = agy.get_refreshed_access_token()
     assert access is None
@@ -100,7 +104,7 @@ def test_unrecognised_shape_names_file(agy, tmp_path, payload):
     path = put(tmp_path, NEW, payload)
     access, err = agy.get_refreshed_access_token()
     assert access is None
-    assert str(path) in err
+    assert _flat(str(path)) in _flat(err)
     assert "unrecognised format" in err
     assert "body" not in agy.seen
 
@@ -116,7 +120,7 @@ def test_unrecognised_shape_exits_2_with_json_error(agy, tmp_path, capsys):
 def test_unreadable_json_names_file(agy, tmp_path):
     path = put(tmp_path, NEW, "{not json")
     _, err = agy.get_refreshed_access_token()
-    assert str(path) in err
+    assert _flat(str(path)) in _flat(err)
 
 
 def test_docstring_names_both_paths(agy):
@@ -304,7 +308,7 @@ def test_keychain_item_missing_names_every_location(agy, tmp_path, monkeypatch, 
     _keychain(agy, monkeypatch, **kw)
     access, err = agy.get_refreshed_access_token()
     assert access is None
-    assert str(tmp_path / LEGACY) in err and str(tmp_path / NEW) in err
+    assert _flat(str(tmp_path / LEGACY)) in _flat(err) and _flat(str(tmp_path / NEW)) in _flat(err)
     assert "keychain gemini/antigravity" in err and "log in" in err
     assert "body" not in agy.seen
 
@@ -312,7 +316,7 @@ def test_keychain_item_missing_names_every_location(agy, tmp_path, monkeypatch, 
 def test_off_macos_never_runs_security(agy, tmp_path, monkeypatch):
     calls = _keychain(agy, monkeypatch, platform="linux")
     _, err = agy.get_refreshed_access_token()
-    assert not calls and str(tmp_path / NEW) in err
+    assert not calls and _flat(str(tmp_path / NEW)) in _flat(err)
 
 
 SECRET_VALUE = "SECRET-DO-NOT-LEAK"
