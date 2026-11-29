@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.31.24
+
+Office stops worktrees piling up (#1393). Close, in any end state, now removes the run's own worktrees instead of keeping every one it cannot prove merged: unmerged commits, tracked edits and untracked files are saved first (`.patch`, `.diff`, `.wip-*.diff` under `worktree-patches/`, untracked files minus regenerable dependency and build caches under `worktree-patches/<run>/untracked/`). Live panes, active runs, live agents and locked worktrees still keep theirs. `office gc --max-gb GB` caps total worktree size, removing the oldest finished runs first; gc reads origin once per repository and sizes with `du` (#1387). `office install` adds a daily launchd sweep (`office gc --older-than 2 --max-gb 50`; `office gc --schedule install|remove|status`). `office update` and `office upgrade --apply` recommend pruning leftover worktrees: a TTY is asked (default Yes), anything else gets the command printed.
+
 ## 3.31.23
 
 Opt-in auto permission mode for Claude executors (#1391). `claude.executor_permission_mode` (user config only, default `bypass`) set to `auto` launches the Claude worker's headless and pane forms with `--permission-mode auto` instead of `bypassPermissions`; the swap happens at launch, so the seed adapter and run pins are unchanged. The executor monitor reads the Claude session transcript and raises each auto-mode classifier denial as a `blocked-by-classifier` blocker on the `office raise` path (status line, `office wait` exit 5, root wake), naming the task, the denied action and the reason; an identical denial is raised once while its raise is open.

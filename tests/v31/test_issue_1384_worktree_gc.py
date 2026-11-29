@@ -76,13 +76,13 @@ def test_squash_merged_branch_worktree_is_removed_with_patch_and_branch_deleted(
 
 
 def test_unmerged_commits_are_kept_and_a_patch_is_saved(env, monkeypatch):
+    # #1393: the worktree is removed once its patch is saved; the branch and patch keep the commits.
     rid = _closed(env, monkeypatch)
     _no_panes(monkeypatch)
     wt = _leftover(env, rid, "T8")
     head = _commit(env, wt, "private.txt", "unmerged work\n", "T8: work nobody merged")
     code, out = env.office("gc")
-    assert code == 0 and wt.is_dir() and (wt / "private.txt").exists(), out
-    assert "unmerged commits (patch saved:" in out, out
+    assert code == 0 and not wt.exists(), out
     patch = env.state / "worktree-patches" / rid[:8] / f"T8-{head[:12]}.patch"
     assert patch.is_file() and "T8: work nobody merged" in patch.read_text(), out
     assert env.git("branch", "--list", f"office/{rid[:8]}/T8").strip(), "an unmerged branch is kept"
@@ -102,14 +102,16 @@ def test_live_run_worktree_is_never_touched(env, monkeypatch):
 
 
 def test_dirty_tree_with_real_changes_is_kept(env, monkeypatch):
+    # #1393: tracked edits are saved as a .wip diff, then the worktree is removed.
     rid = _closed(env, monkeypatch)
     _no_panes(monkeypatch)
     wt = _leftover(env, rid, "T9", branch=False)
     tracked = next(p for p in wt.iterdir() if p.is_file() and p.name != ".git")
     tracked.write_text("uncommitted real change\n")
     code, out = env.office("gc")
-    assert code == 0 and "local tracked edits not archived" in out, out
-    assert tracked.read_text() == "uncommitted real change\n"
+    assert code == 0 and not wt.exists(), out
+    wip = list((env.state / "worktree-patches" / rid[:8]).glob("T9-*.wip-*.diff"))
+    assert len(wip) == 1 and "uncommitted real change" in wip[0].read_text(), out
 
 
 def test_live_herdr_pane_cwd_inside_a_worktree_keeps_it(env, monkeypatch):
@@ -156,13 +158,14 @@ def test_prune_saves_a_patch_for_unmerged_work_and_keeps_dirty_trees(env, monkey
     tracked = next(p for p in dirty.iterdir() if p.is_file() and p.name != ".git")
     tracked.write_text("uncommitted\n")
     code, out = env.office("prune", "-f", "--run", rid)
+    # prune keeps its own stricter guard: a tree with unrecorded changes skips the run.
     assert "pruned 0" in out and "T3d" in out and tracked.read_text() == "uncommitted\n", out
     env.git("-C", str(dirty), "checkout", "--", tracked.name)
     wt = _leftover(env, rid, "T3")
     _commit(env, wt, "keep.txt", "keep\n", "T3: unmerged")
     code, out = env.office("prune", "-f", "--run", rid)
-    assert "worktrees kept, nothing pruned" in out and "unmerged commits" in out, out
-    assert wt.is_dir() and (wt / "keep.txt").exists(), out
+    # #1393: unmerged work is saved as a .patch and removed, so prune proceeds.
+    assert code == 0 and not wt.exists(), out
     patches = list((env.state / "worktree-patches" / rid[:8]).glob("T3-*.patch"))
     assert patches and "T3: unmerged" in patches[0].read_text(), out
 
@@ -173,9 +176,12 @@ def test_title_match_alone_never_proves_a_merge(env, monkeypatch):
     wt = _leftover(env, rid, "T2")
     env.git("-C", str(wt), "reset", "-q", "--hard", "origin/main~1")  # the title is then after the merge-base
     title = env.git("log", "-1", "--format=%s", "origin/main").strip()
-    _commit(env, wt, "different.txt", "content main never had\n", title)
+    head = _commit(env, wt, "different.txt", "content main never had\n", title)
     code, out = env.office("gc")
-    assert code == 0 and wt.is_dir() and "unmerged commits (patch saved:" in out, out
+    # Not proven merged, so its commits are saved before removal (#1393).
+    patch = env.state / "worktree-patches" / rid[:8] / f"T2-{head[:12]}.patch"
+    assert code == 0 and not wt.exists() and patch.is_file(), out
+    assert "content main never had" in patch.read_text(), out
 
 
 def test_dry_run_mutates_nothing_and_remote_office_branches_survive(env, monkeypatch):
@@ -352,10 +358,13 @@ def test_unmerged_merge_only_worktree_keeps_its_resolution_in_a_full_diff(env, m
     (wt / "resolution.txt").write_text("resolution only in the merge\n")
     env.git("-C", str(wt), "add", "resolution.txt")
     env.git("-C", str(wt), "commit", "-qm", "T5m: merge with resolution")
-    code, out = env.office("gc")
-    assert code == 0 and wt.is_dir() and "patch saved" in out, out
+    head = env.git("-C", str(wt), "rev-parse", "HEAD").strip()
+    from office import state as _state
+    run = _state.get_run(env.con(), rid)
+    cleanup.save_patch(run, wt, head, None)  # an earlier attempt saved the .patch ...
     diffs = list((env.state / "worktree-patches" / rid[:8]).glob("T5m-*.diff"))
-    assert diffs and "resolution only in the merge" in diffs[0].read_text(), out
-    diffs[0].unlink()  # a retry that finds the .patch still writes the missing .diff
+    assert diffs and "resolution only in the merge" in diffs[0].read_text()
+    diffs[0].unlink()  # ... and its .diff went missing: the removal still writes it first
     code, out = env.office("gc")
-    assert code == 0 and diffs[0].is_file() and "resolution only in the merge" in diffs[0].read_text(), out
+    assert code == 0 and not wt.exists(), out
+    assert diffs[0].is_file() and "resolution only in the merge" in diffs[0].read_text(), out
