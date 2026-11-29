@@ -305,6 +305,23 @@ WINDOWS_LIMITS = {
         'test_cli_smokes::test_cli_smokes_only_the_scripted_fake_harness',
         'test_cli_smokes::test_cli_model_registration_and_policy_allow_are_read_back',
     },
+    'The hc launcher line is a POSIX sh command line; hc (herdr-core) is untested on Windows (listed Windows limit)': {
+        'test_hc_launcher::test_hc_line_runs_the_supervisor_tails_its_log_and_exits_with_its_code',
+        'test_hc_launcher::test_hc_line_missing_env_file_exits_without_starting_the_supervisor',
+    },
+    'The data-file revert proof runs its restored-tree command through cmd.exe, which cannot run the sh test command (cmd.exe plan-check limit)': {
+        'test_issue_1373_proof_data_files::test_a_loader_changed_with_its_data_is_reverted_together_and_fails_by_a_test_failure',
+        'test_issue_1373_proof_data_files::test_a_fix_in_a_data_file_is_proven',
+        'test_issue_1373_proof_data_files::test_an_added_doc_does_not_exempt_a_test_that_passes_without_the_fix',
+        'test_issue_1373_proof_data_files::test_a_fixture_under_tests_keeps_the_submitted_version',
+        'test_issue_1373_proof_data_files::test_a_fix_in_pyproject_toml_is_reverted',
+        'test_issue_1373_proof_data_files::test_a_stale_test_brought_in_line_with_a_yaml_change_is_proven',
+    },
+    'Worktree gc is a macOS launchd feature; these tests fake gh, herdr and du as sh scripts that Windows cannot run (listed Windows limit)': {
+        'test_issue_1384_worktree_gc::test_pr_proof_requires_the_default_branch_as_base',
+        'test_issue_1384_worktree_gc::test_pane_without_cwd_fails_closed_and_the_pane_list_is_cached',
+        'test_issue_1393_worktree_lifecycle::test_size_gives_up_on_a_slow_du_without_walking',
+    },
 }
 
 
