@@ -79,7 +79,8 @@ def test_untracked_environment_file_gets_verifiable_durable_archive(env, monkeyp
     (wt / ".env").write_text("env-data-that-must-survive\n")
     code, out = env.office("close")
     assert code == 0 and not wt.exists(), out
-    paths = list((env.state / "deploy-artifacts" / rid).glob("T1-*/files/.env"))
+    # #1393: a run worktree's untracked files are archived beside its patches.
+    paths = list((env.state / "worktree-patches" / rid[:8] / "untracked").glob("T1-*/files/.env"))
     assert len(paths) == 1, paths
     assert paths[0].read_text() == "env-data-that-must-survive\n"
     record = json.loads((paths[0].parent.parent / "manifest.json").read_text())

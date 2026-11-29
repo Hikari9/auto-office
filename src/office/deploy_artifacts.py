@@ -117,7 +117,7 @@ def _sync_dir(path: Path) -> None:
         os.close(fd)
 
 
-def preserve(run: dict, checkout: Path, *, skip_caches: bool = False) -> dict | None:
+def preserve(run: dict, checkout: Path, *, skip_caches: bool = False, root: Path | None = None) -> dict | None:
     """Verify all copies before atomic publication. Any failure keeps the source.
 
     A changing file or file inventory refuses cleanup. Private ancestor modes
@@ -127,7 +127,7 @@ def preserve(run: dict, checkout: Path, *, skip_caches: bool = False) -> dict | 
     files = _files(checkout, skip_caches=skip_caches)
     if not files:
         return None
-    root = _root(run)
+    root = root or _root(run)
     _safe_storage_path(root)
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(root.parent, 0o700)
@@ -159,7 +159,7 @@ def preserve(run: dict, checkout: Path, *, skip_caches: bool = False) -> dict | 
             entries[name] = before
         if _files(checkout, skip_caches=skip_caches) != files or any(_entry(checkout / name) != entry for name, entry in entries.items()):
             raise OSError("rollback output changed while archiving; retry when deployment writers have stopped")
-        for previous in receipt(run):
+        for previous in receipt(run, root):
             if previous.get("checkout") != str(checkout) or previous.get("files") != entries:
                 continue
             saved = Path(previous["archive"])
@@ -187,8 +187,8 @@ def preserve(run: dict, checkout: Path, *, skip_caches: bool = False) -> dict | 
             shutil.rmtree(stage)
 
 
-def receipt(run: dict) -> list[dict]:
-    root = _root(run)
+def receipt(run: dict, root: Path | None = None) -> list[dict]:
+    root = root or _root(run)
     _safe_storage_path(root)
     manifests = sorted(root.glob("*/manifest.json"))
     for path in manifests:
@@ -196,9 +196,10 @@ def receipt(run: dict) -> list[dict]:
     return [json.loads(p.read_text(encoding="utf-8")) for p in manifests]
 
 
-def preserve_or_refuse(run: dict, checkout: Path, *, skip_caches: bool = False) -> dict | None:
+def preserve_or_refuse(run: dict, checkout: Path, *, skip_caches: bool = False,
+                       root: Path | None = None) -> dict | None:
     try:
-        return preserve(run, checkout, skip_caches=skip_caches)
+        return preserve(run, checkout, skip_caches=skip_caches, root=root)
     except (OSError, ValueError) as exc:
         detail = f"deploy checkout {checkout} kept: rollback output could not be archived ({exc})"
         raise Refused("deploy-artifacts-unpreserved", detail, preserved="the checkout and all rollback files",

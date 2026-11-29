@@ -334,6 +334,12 @@ def patch_dir(run: dict) -> Path:
     return paths.state_home() / "worktree-patches" / run["id"][:8]
 
 
+def untracked_dir(run: dict) -> Path:
+    """Untracked and ignored files of removed run worktrees, beside their patches.
+    Deploy checkouts keep their rollback output under deploy-artifacts/."""
+    return patch_dir(run) / "untracked"
+
+
 def _save_full_diff(repo: Path, target: Path, head: str, base: str | None) -> None:
     """format-patch omits merge commits; a full diff from the merge-base keeps
     conflict-resolution content too. Written once, beside the .patch."""
@@ -667,7 +673,8 @@ def sweep(con, run: dict, *, override_decline: bool = False, refresh: bool = Tru
                 # they are what removal is meant to reclaim. Deploy checkouts keep
                 # every file (rollback output).
                 caches = not _is_deploy_checkout(current, wt)
-                backup = deploy_artifacts.preserve_or_refuse(current, wt, skip_caches=caches)
+                where = untracked_dir(current) if caches else None
+                backup = deploy_artifacts.preserve_or_refuse(current, wt, skip_caches=caches, root=where)
                 # Re-check immediately: writers, panes or commits could change
                 # while the saving was being done.
                 recent = _registered(repo)
@@ -683,7 +690,7 @@ def sweep(con, run: dict, *, override_decline: bool = False, refresh: bool = Tru
                     continue
                 # A post-archive untracked/ignored change must not go unnoticed,
                 # including one that appeared after an initially empty inventory.
-                after = deploy_artifacts.preserve_or_refuse(current, wt, skip_caches=caches)
+                after = deploy_artifacts.preserve_or_refuse(current, wt, skip_caches=caches, root=where)
                 if after != backup:
                     kept.append({"path": str(wt), "reason": "local evidence changed since archive"})
                     continue
@@ -950,8 +957,18 @@ def leftovers(con, *, older_than: float = LEFTOVER_DAYS) -> dict:
             candidates = _candidates(con, run, registered[repo])
         except (OSError, ValueError, subprocess.SubprocessError):
             continue
-        found.extend(wt for wt in candidates if wt.is_dir() and not _active_run_blocker(con, run, wt)
-                     and not _pane_cwd_blocker(wt))
+        # The same eligibility a sweep applies, minus the origin proof: a hard
+        # blocker (live pane or agent, active run, lock, identity) excludes it;
+        # anything a sweep would remove, merged or saved first, counts.
+        for wt in candidates:
+            if not wt.is_dir():
+                continue
+            try:
+                reason = _safe_candidate(con, run, wt, registered[repo], [], None)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                continue
+            if reason is None or reason in SAVE_THEN_REMOVE:
+                found.append(wt)
     # Sizing hundreds of dependency-laden worktrees can take many minutes; an
     # update never waits on it. Past the budget the total is a lower bound.
     import time

@@ -46,12 +46,15 @@ def test_unproven_worktree_is_saved_whole_then_removed_without_its_caches(env, m
     assert "T1: unmerged work" in (patches / f"T1-{head[:12]}.patch").read_text()
     wip = list(patches.glob(f"T1-{head[:12]}.wip-*.diff"))
     assert wip and "plus an edit" in wip[0].read_text()
-    archived = [p.relative_to(a / "files").as_posix()
-                for a in (env.state / "deploy-artifacts" / rid).iterdir() if (a / "files").is_dir()
+    def files(root):
+        return [p.relative_to(a / "files").as_posix()
+                for a in root.iterdir() if (a / "files").is_dir()
                 for p in (a / "files").rglob("*") if p.is_file()]
+    archived = files(patches / "untracked")  # beside the run's patches
     assert "notes.txt" in archived and ".env" in archived, archived
     assert "node_modules/pkg/index.js" not in archived, archived
-    assert "node_modules/built.js" in archived and not deploy.exists(), archived
+    rollback = files(env.state / "deploy-artifacts" / rid)
+    assert "node_modules/built.js" in rollback and not deploy.exists(), rollback
     ref = env.git("rev-parse", f"refs/office-saved/{rid[:8]}/T1-{head[:12]}").strip()
     assert ref == head, "the saved HEAD stays reachable after removal"
 
@@ -211,6 +214,10 @@ def test_prune_offer_skips_recent_runs_and_live_panes(env, monkeypatch):
     rid, wt = _old_leftover(env, monkeypatch)
     _no_panes(monkeypatch, {wt})
     assert cleanup.prune_offer(env.con(), interactive=False) == []
+    _no_panes(monkeypatch)
+    env.git("worktree", "lock", str(wt))  # every hard blocker, not only panes, keeps it out
+    assert cleanup.prune_offer(env.con(), interactive=False) == []
+    env.git("worktree", "unlock", str(wt))
     _no_panes(monkeypatch)
     _age(env, rid, 1)
     assert cleanup.prune_offer(env.con(), interactive=False) == []
