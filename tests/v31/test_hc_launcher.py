@@ -156,12 +156,18 @@ def test_pane_backend_prefers_herdr_and_honours_forcing(env, monkeypatch):
     monkeypatch.setenv("HERDR_ENV", "1")
     assert dispatch.pane_backend() == "herdr"  # a herdr session behaves as before
     monkeypatch.setenv("OFFICE_LAUNCHER", "hc")
-    assert dispatch.pane_backend() == "hc"
+    assert dispatch.pane_backend() == "herdr"  # the orchestrator's own terminal first, the override second
     monkeypatch.setenv("OFFICE_LAUNCHER", "herdr")
     assert dispatch.pane_backend() == "herdr"
     monkeypatch.delenv("HERDR_ENV")
-    assert dispatch.pane_backend() is None
+    assert dispatch.pane_backend() == "hc"  # an hc terminal is still an hc terminal under OFFICE_LAUNCHER=herdr
+    monkeypatch.delenv("HC_TERMINAL_ID")
+    monkeypatch.setenv("OFFICE_LAUNCHER", "hc")
+    assert dispatch.pane_backend() == "hc"  # no terminal names one: the override applies
+    monkeypatch.setenv("OFFICE_LAUNCHER", "herdr")
+    assert dispatch.pane_backend() is None  # herdr still needs a herdr session
     monkeypatch.setenv("OFFICE_LAUNCHER", "sync")
+    monkeypatch.setenv("HERDR_ENV", "1")
     assert dispatch.pane_backend() is None
 
 
@@ -682,3 +688,117 @@ def test_wait_settles_a_launching_dispatch_whose_claimed_supervisor_died(env, mo
     con.commit()
     con.close()
     assert dispatch._wait_terminal("Dhc", timeout=10)["terminal"] == "lost"
+
+
+
+def _fake_herdr_binary(env):
+    herdr = env.bin / "herdr"
+    herdr.write_text("#!/bin/sh\nexit 0\n")
+    herdr.chmod(0o755)
+
+
+def _agent_env(monkeypatch, run, did="Dagent0001"):
+    """This process is one of the run's own agents (a worker's submit, a supervisor's relaunch)."""
+    monkeypatch.setenv("OFFICE_DISPATCH_ID", did)
+    monkeypatch.setenv("OFFICE_RUN_ID", run["id"])
+
+
+@pytest.mark.approved
+def test_orchestrator_terminal_is_recorded_and_agents_follow_it_not_their_own(env, monkeypatch):
+    """Journey 5703672e: an hc-hosted worker's office command launched the next dispatch in hc while the
+    orchestrator sat in a herdr pane. The orchestrator's record decides; the agent's own terminal does not."""
+    from office import dispatch, paths
+    install_hc(env, monkeypatch)
+    _fake_herdr_binary(env)
+    run, d = _live_dispatch(env, monkeypatch)
+    monkeypatch.setenv("OFFICE_LAUNCHER", "auto")
+    monkeypatch.setenv("HERDR_ENV", "1")
+    monkeypatch.setenv("HERDR_PANE_ID", "wWR:p1")
+    monkeypatch.setenv("HERDR_SOCKET_PATH", str(env.tmp / "herdr.sock"))
+    monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
+    assert dispatch.pane_backend(run) == "herdr"
+    rec = json.loads((paths.run_dir(run["id"]) / dispatch.LAUNCHER_RECORD).read_text())
+    assert rec["backend"] == "herdr" and rec["herdr_pane"] == "wWR:p1"
+    # The same run, from inside an hc-hosted agent: no herdr env, an hc terminal of its own.
+    monkeypatch.delenv("HERDR_ENV")
+    monkeypatch.delenv("HERDR_PANE_ID")
+    monkeypatch.setenv("HC_TERMINAL_ID", "t22")
+    _agent_env(monkeypatch, run)
+    assert dispatch.pane_backend(run) == "herdr"
+    assert dispatch._herdr_anchor(run) == "wWR:p1"  # split beside the orchestrator, not the agent
+    assert json.loads((paths.run_dir(run["id"]) / dispatch.LAUNCHER_RECORD).read_text()) == rec  # agents never rewrite it
+    # Another run's agent is an orchestrator for this one (a nested run starts from inside a worker).
+    monkeypatch.setenv("OFFICE_RUN_ID", "other-run")
+    assert dispatch.pane_backend(run) == "hc"
+
+
+@pytest.mark.approved
+def test_hc_orchestrator_record_places_agents_in_its_space_and_tab(env, monkeypatch):
+    """An hc orchestrator's space and tab are recorded; a launch started from inside a herdr-hosted agent of the
+    same run still lands in hc, labelled with that space and tab."""
+    from office import dispatch, paths
+    state = install_hc(env, monkeypatch, {ORCH: {"address": ORCH, "name": None, "state": "live",
+                                                 "labels": {"herdr.space": SPACE, "herdr.tab": "tab-7"}}})
+    _fake_herdr_binary(env)
+    run, d = _live_dispatch(env, monkeypatch)
+    monkeypatch.setenv("OFFICE_LAUNCHER", "auto")
+    monkeypatch.delenv("HERDR_ENV", raising=False)
+    monkeypatch.setenv("HC_TERMINAL_ID", ORCH)
+    assert dispatch.pane_backend(run) == "hc"
+    rec = json.loads((paths.run_dir(run["id"]) / dispatch.LAUNCHER_RECORD).read_text())
+    assert rec == {"backend": "hc", "hc_terminal": ORCH, "hc_space": SPACE, "hc_tab": "tab-7"}
+    monkeypatch.delenv("HC_TERMINAL_ID")
+    monkeypatch.setenv("HERDR_ENV", "1")
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:pAgent")
+    _agent_env(monkeypatch, run)
+    assert dispatch.pane_backend(run) == "hc"
+    assert dispatch._hc_placement(run) == {"herdr.space": SPACE, "herdr.tab": "tab-7"}
+    gets = [c for c in hc_calls(state) if c[0] == "get"]
+    dispatch._hc_placement(run)
+    assert [c for c in hc_calls(state) if c[0] == "get"] == gets  # read from the record, no hc lookup
+
+
+@pytest.mark.approved
+def test_launch_in_hc_copies_the_orchestrator_tab_label(env, monkeypatch):
+    state, run, d, ddir, res = launch_in_hc(env, monkeypatch, terminals={
+        ORCH: {"address": ORCH, "name": None, "state": "live", "labels": {"herdr.space": SPACE, "herdr.tab": "tab-7"}}})
+    assert res["launcher"] == "hc"
+    labels = [a for i, a in enumerate(run_call(state)) if i and run_call(state)[i - 1] == "--label"]
+    assert f"herdr.space={SPACE}" in labels and "herdr.tab=tab-7" in labels
+
+
+@pytest.mark.approved
+def test_legacy_run_without_a_record_follows_its_herdr_layout(env, monkeypatch):
+    """Runs started before the record (Journey 5703672e) are steered by the herdr layout they already have."""
+    from office import dispatch, paths
+    install_hc(env, monkeypatch)
+    _fake_herdr_binary(env)
+    run, d = _live_dispatch(env, monkeypatch)
+    (paths.run_dir(run["id"]) / "herdr-tab.json").write_text(json.dumps({"anchor": "wWR:p1", "mode": "split", "panes": []}))
+    monkeypatch.setenv("OFFICE_LAUNCHER", "auto")
+    monkeypatch.delenv("HERDR_ENV", raising=False)
+    monkeypatch.setenv("HERDR_SOCKET_PATH", str(env.tmp / "herdr.sock"))
+    monkeypatch.setenv("HC_TERMINAL_ID", "t22")
+    _agent_env(monkeypatch, run)
+    assert dispatch.pane_backend(run) == "herdr"
+    assert dispatch._herdr_anchor(run) == "wWR:p1"
+    assert not (paths.run_dir(run["id"]) / dispatch.LAUNCHER_RECORD).exists()
+
+
+@pytest.mark.approved
+def test_agent_launch_from_an_hc_terminal_splits_beside_the_herdr_orchestrator(env, monkeypatch):
+    """End to end through launch(): the relaunch an hc-hosted agent triggers opens a herdr pane split from the
+    orchestrator's recorded pane, and hc is never called."""
+    from test_herdr_agent_launch import launch_in_herdr
+    from office import dispatch
+    install_hc(env, monkeypatch)
+    monkeypatch.setattr(dispatch, "_agent_process", lambda run: True)
+    monkeypatch.setattr(dispatch, "read_launcher_record", lambda run: {"backend": "herdr", "herdr_pane": "w1:pORCH"})
+    state_file, run, d, ddir, res = launch_in_herdr(env, monkeypatch, settings={
+        "OFFICE_LAUNCHER": "auto", "HERDR_ENV": "0", "HERDR_PANE_ID": "w1:pAGENT", "HC_TERMINAL_ID": "t22",
+        "HERDR_SOCKET_PATH": str(env.tmp / "herdr.sock")})
+    assert res["launcher"] == "herdr"
+    assert hc_calls(env.tmp / "hc-state.json") == []
+    calls = json.loads(state_file.read_text()).get("calls") or []
+    splits = [c for c in calls if c[:2] == ["pane", "split"]]
+    assert splits and splits[0][splits[0].index("--pane") + 1] == "w1:pORCH"

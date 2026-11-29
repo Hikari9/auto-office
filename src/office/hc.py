@@ -1,7 +1,8 @@
 """herdr-core (hc) launcher backend: hosts a dispatch's headless supervisor in a visible hc terminal.
 
-hc runs beside the older herdr. herdr stays the default; hc is used only when herdr is not usable and the
-orchestrator itself runs in an hc terminal (HC_TERMINAL_ID) or OFFICE_LAUNCHER=hc. The supervisor is the same
+hc runs beside the older herdr. Each run follows its orchestrator: an orchestrator in a herdr pane launches into
+herdr, one in an hc terminal (HC_TERMINAL_ID) launches into hc, and the agents it starts follow the run's record
+(dispatch.pane_backend). OFFICE_LAUNCHER=hc applies only when neither names a backend. The supervisor is the same
 process the detached path starts, so Office's liveness, reply and wall-cap handling are unchanged: the terminal is
 a window onto it, labelled so herdr-app shows it in the orchestrator's space.
 
@@ -19,6 +20,7 @@ LABEL_RUN = "office.run"
 LABEL_DISPATCH = "office.dispatch"
 LABEL_SPACE = "herdr.space"
 LABEL_TITLE = "herdr.title"
+LABEL_TAB = "herdr.tab"
 NAME_PREFIX = "ao-"
 _SYSTEM_PATH = {"/usr/bin", "/bin", "/usr/sbin", "/sbin"}
 
@@ -63,12 +65,17 @@ def terminal_name(dispatch_id: str, kind: str) -> str:
     return re.sub(r"[^a-z0-9_-]", "-", raw)[:32]
 
 
+def placement(address: str | None) -> dict[str, str]:
+    """The herdr-app space and tab labels of terminal `address`, so a child labelled the same shows beside it.
+    {} when there is no address or hc cannot say."""
+    info = call_json(["get", address]) if address else None
+    labels = (info or {}).get("labels") or {}
+    return {k: labels[k] for k in (LABEL_SPACE, LABEL_TAB) if isinstance(labels.get(k), str) and labels[k]}
+
+
 def own_space() -> str | None:
     """The herdr-app space of the terminal this process runs in, so a child shows in the same space."""
-    me = os.environ.get("HC_TERMINAL_ID")
-    info = call_json(["get", me]) if me else None
-    space = ((info or {}).get("labels") or {}).get(LABEL_SPACE)
-    return space or None
+    return placement(os.environ.get("HC_TERMINAL_ID")).get(LABEL_SPACE)
 
 
 def run_argv(name: str, cwd: str, labels: dict[str, str], program: list[str]) -> list[str]:
@@ -185,6 +192,7 @@ def doctor_lines() -> list[str]:
                      "(running terminals keep going)")
     else:
         lines.append(f"hc core PATH: {core}")
-    lines.append("launcher: hc terminals are used when herdr is not (OFFICE_LAUNCHER=auto|hc, HC_TERMINAL_ID set)"
-                 if usable() else "launcher: hc is not selected here (herdr, or no HC_TERMINAL_ID; OFFICE_LAUNCHER=hc forces it)")
+    lines.append("launcher: decided per run by the orchestrator's own terminal (a herdr pane: herdr; an hc terminal: hc); "
+                 "its agents follow that record, and OFFICE_LAUNCHER=herdr|hc applies only when neither names one"
+                 + ("; this terminal is an hc terminal" if os.environ.get("HC_TERMINAL_ID") else ""))
     return lines
