@@ -802,3 +802,19 @@ def test_agent_launch_from_an_hc_terminal_splits_beside_the_herdr_orchestrator(e
     calls = json.loads(state_file.read_text()).get("calls") or []
     splits = [c for c in calls if c[:2] == ["pane", "split"]]
     assert splits and splits[0][splits[0].index("--pane") + 1] == "w1:pORCH"
+
+
+@pytest.mark.approved
+def test_agent_never_falls_back_to_its_own_terminal_when_the_recorded_backend_is_unreachable(env, monkeypatch):
+    """Review R1: a run recorded as herdr whose herdr cannot be reached launches detached, not in the agent's hc."""
+    from office import dispatch, paths
+    install_hc(env, monkeypatch)
+    run, d = _live_dispatch(env, monkeypatch)
+    which = dispatch.shutil.which
+    monkeypatch.setattr(dispatch.shutil, "which", lambda name, *a, **k: None if name == "herdr" else which(name, *a, **k))
+    (paths.run_dir(run["id"]) / dispatch.LAUNCHER_RECORD).write_text(json.dumps({"backend": "herdr", "herdr_pane": "w1:p1"}))
+    monkeypatch.setenv("OFFICE_LAUNCHER", "hc")
+    monkeypatch.delenv("HERDR_ENV", raising=False)
+    monkeypatch.setenv("HC_TERMINAL_ID", "t22")
+    _agent_env(monkeypatch, run)
+    assert dispatch.pane_backend(run) is None

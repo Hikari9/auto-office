@@ -2683,8 +2683,10 @@ def pane_backend(run: dict | None = None) -> str | None:
             _record_orchestrator(run, own)
         return own
     rec = read_launcher_record(run) if agent and run is not None else {}
-    if rec.get("backend") and _backend_reachable(rec["backend"], rec):
-        return rec["backend"]
+    if rec.get("backend"):
+        # The run's backend stays authoritative for its agents: when it is unreachable the launch runs detached,
+        # never in the agent's own terminal or a forced other backend.
+        return rec["backend"] if _backend_reachable(rec["backend"], rec) else None
     if mode == "herdr" and herdr_usable():
         return "herdr"
     if mode == "hc" and hc.binary():
