@@ -21,6 +21,15 @@ from office.state import Refused
 from office.util import now_iso, pid_alive, short
 
 
+
+def clip(text: str, limit: int = 600) -> str:
+    """Shorten a reason from the middle: the head names the path, the tail
+    usually carries why (a failed archive), so both survive a long path."""
+    if len(text) <= limit:
+        return text
+    keep = (limit - 3) // 2
+    return text[:keep] + "..." + text[-keep:]
+
 def _git(repo: Path, *argv: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(repo), *argv], capture_output=True, text=True,
                           timeout=45, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
@@ -701,7 +710,7 @@ def sweep(con, run: dict, *, override_decline: bool = False, refresh: bool = Tru
                     removed.append(str(wt))
                     bytes_reclaimed += size
             except (OSError, ValueError, Refused, subprocess.SubprocessError) as exc:
-                kept.append({"path": str(wt), "reason": str(exc)[:600]})
+                kept.append({"path": str(wt), "reason": clip(str(exc))})
             finally:
                 # A crash after deleting some paths does not erase which ones
                 # succeeded: the next invocation resumes from Git registration.

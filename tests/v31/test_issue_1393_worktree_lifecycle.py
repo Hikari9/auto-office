@@ -370,3 +370,11 @@ def test_schedule_remove_is_a_no_op_under_pytest_without_override(env, tmp_path,
     plist.parent.mkdir(parents=True)
     plist.write_text("keep")
     assert "skipped under tests" in gc_schedule.remove() and plist.read_text() == "keep"
+
+
+def test_clip_keeps_the_reason_tail_of_a_long_path():
+    from office import cleanup
+    reason = "deploy checkout /" + "x" * 900 + " kept: rollback output could not be archived (archive disk full)"
+    out = cleanup.clip(reason)
+    assert len(out) <= 600 and out.startswith("deploy checkout /") and out.endswith("(archive disk full)")
+    assert cleanup.clip("short") == "short"

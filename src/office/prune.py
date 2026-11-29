@@ -193,7 +193,8 @@ def _prune_one(con, run_id: str) -> str | None:
     if held:
         # Cap each entry, not the joined line: a long path must not cut off
         # the reason (a failed archive) that tells the user why.
-        shown = "; ".join(f"{k['path']}: {k['reason']}"[:600] for k in held[:3])
+        shown = "; ".join(cleanup.clip(k["reason"] if k["path"] and k["path"] in k["reason"]
+                                       else f"{k['path']}: {k['reason']}") for k in held[:3])
         more = f" (+{len(held) - 3} more)" if len(held) > 3 else ""
         return "worktrees kept, nothing pruned: " + shown + more
     try:
