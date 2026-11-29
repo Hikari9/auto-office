@@ -4,7 +4,7 @@ from __future__ import annotations
 import plistlib
 from datetime import datetime, timedelta, timezone
 
-from office import cleanup, gc_schedule, state
+from office import cleanup, state
 from office.result import Result
 from test_issue_1384_worktree_gc import _closed, _commit, _leftover, _no_panes
 
@@ -34,6 +34,12 @@ def test_unproven_worktree_is_saved_whole_then_removed_without_its_caches(env, m
     (wt / ".env").write_text("SECRET=1\n")
     (wt / "node_modules" / "pkg").mkdir(parents=True)
     (wt / "node_modules" / "pkg" / "index.js").write_text("// regenerable\n")
+    # A deploy checkout keeps every ignored file: its build output is rollback output.
+    deploy = env.state / "runs" / rid / "checkouts" / "deploy-x"
+    deploy.parent.mkdir(parents=True, exist_ok=True)
+    env.git("worktree", "add", "-q", "--detach", str(deploy), "origin/main")
+    (deploy / "node_modules").mkdir()
+    (deploy / "node_modules" / "built.js").write_text("// rollback output\n")
     code, out = env.office("gc")
     assert code == 0 and not wt.exists(), out
     patches = env.state / "worktree-patches" / rid[:8]
@@ -44,7 +50,10 @@ def test_unproven_worktree_is_saved_whole_then_removed_without_its_caches(env, m
                 for a in (env.state / "deploy-artifacts" / rid).iterdir() if (a / "files").is_dir()
                 for p in (a / "files").rglob("*") if p.is_file()]
     assert "notes.txt" in archived and ".env" in archived, archived
-    assert not any(p.startswith("node_modules") for p in archived), archived
+    assert "node_modules/pkg/index.js" not in archived, archived
+    assert "node_modules/built.js" in archived and not deploy.exists(), archived
+    ref = env.git("rev-parse", f"refs/office-saved/{rid[:8]}/T1-{head[:12]}").strip()
+    assert ref == head, "the saved HEAD stays reachable after removal"
 
 
 def test_unproven_worktree_under_a_live_pane_is_still_kept(env, monkeypatch):
@@ -140,11 +149,12 @@ esac
 
 
 def test_daily_schedule_install_remove_and_status_are_idempotent(env, tmp_path, monkeypatch):
+    from office import gc_schedule
     log = _fake_launchctl(tmp_path, monkeypatch)
     first = gc_schedule.ensure()
     assert "installed" in first, first
     plist = plistlib.loads(gc_schedule.plist_path().read_bytes())
-    assert plist["StartInterval"] == 86400 and plist["Label"] == "com.auto-office.gc"
+    assert plist["StartCalendarInterval"] == {"Hour": 3, "Minute": 30} and plist["Label"] == "com.auto-office.gc"
     assert plist["ProgramArguments"][1:] == ["gc", "--older-than", "2", "--max-gb", "50"]
     assert "already current" in gc_schedule.ensure()
     assert log.read_text().count("bootstrap") == 1
@@ -156,6 +166,7 @@ def test_daily_schedule_install_remove_and_status_are_idempotent(env, tmp_path, 
 
 
 def test_schedule_never_calls_launchctl_under_pytest_without_override(env, tmp_path, monkeypatch):
+    from office import gc_schedule
     monkeypatch.delenv("OFFICE_LAUNCHCTL", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setattr("sys.platform", "darwin")
@@ -217,3 +228,135 @@ def test_office_update_and_upgrade_print_the_recommendation(env, monkeypatch):
     code, out = env.office("upgrade", rid)  # a dry run upgrades nothing, so no offer
     assert "recommended: prune" not in out, out
     assert wt.is_dir()
+
+
+def test_hard_blockers_keep_unproven_work_without_saving_it(env, monkeypatch):
+    rid = _closed(env, monkeypatch)
+    _no_panes(monkeypatch)
+    locked = _leftover(env, rid, "TL")
+    _commit(env, locked, "w.txt", "w\n", "TL: unmerged")
+    env.git("worktree", "lock", str(locked))
+    used = _leftover(env, rid, "TU")
+    _commit(env, used, "w.txt", "w\n", "TU: unmerged")
+    code, out = env.office("start", "still working", "--planner", "inline")
+    assert code == 0, out
+    con = env.con()
+    live = con.execute("SELECT id FROM runs WHERE id<>?", (rid,)).fetchone()[0]
+    con.execute("INSERT INTO dispatches(id, run_id, task_id, role, status, worktree, started_at) "
+                "VALUES('d-live', ?, 'T1', 'executor', 'running', ?, '2026-11-29')", (live, str(used)))
+    con.commit()
+    code, out = env.office("gc")
+    assert code == 0 and locked.is_dir() and used.is_dir(), out
+    assert "Git worktree is locked" in out and "in use by a different active run" in out, out
+    saved = env.state / "worktree-patches" / rid[:8]
+    assert not list(saved.glob("TL-*")) and not list(saved.glob("TU-*")), list(saved.glob("*"))
+
+
+def test_work_written_after_the_save_keeps_the_worktree(env, monkeypatch):
+    rid = _closed(env, monkeypatch)
+    _no_panes(monkeypatch)
+    wt = _leftover(env, rid, "TW")
+    _commit(env, wt, "w.txt", "w\n", "TW: unmerged")
+    from office import deploy_artifacts
+    original = deploy_artifacts.preserve_or_refuse
+    calls = []
+
+    def late_writer(run, checkout, **kw):
+        calls.append(checkout)
+        if len(calls) == 1:  # a writer commits right after the save
+            _commit(env, wt, "late.txt", "late\n", "TW: written after the save")
+        return original(run, checkout, **kw)
+
+    monkeypatch.setattr(deploy_artifacts, "preserve_or_refuse", late_writer)
+    code, out = env.office("gc")
+    assert code == 0 and wt.is_dir() and (wt / "late.txt").exists(), out
+    assert "changed since archive" in out, out
+
+
+def test_size_is_measured_before_the_save_not_between_check_and_removal(env, monkeypatch):
+    rid = _closed(env, monkeypatch)
+    _no_panes(monkeypatch)
+    wt = _leftover(env, rid, "TS")
+    _commit(env, wt, "w.txt", "w\n", "TS: unmerged")
+    from office import deploy_artifacts
+    order = []
+    real_size, real_preserve = cleanup._size, deploy_artifacts.preserve_or_refuse
+    monkeypatch.setattr(cleanup, "_size", lambda p, **kw: order.append("size") or real_size(p, **kw))
+    monkeypatch.setattr(deploy_artifacts, "preserve_or_refuse",
+                        lambda run, c, **kw: order.append("preserve") or real_preserve(run, c, **kw))
+    code, out = env.office("gc")
+    assert code == 0 and not wt.exists(), out
+    assert order[:3] == ["size", "preserve", "preserve"], order
+
+
+def test_size_gives_up_on_a_slow_du_without_walking(tmp_path, monkeypatch):
+    import time
+    from test_issue_1384_worktree_gc import _fake_bin
+    _fake_bin(tmp_path, monkeypatch, "du", "sleep 5")
+    (tmp_path / "tree").mkdir()
+    (tmp_path / "tree" / "f").write_text("x" * 4096)
+    start = time.monotonic()
+    assert cleanup._size(tmp_path / "tree", timeout=0.5) == 0
+    assert time.monotonic() - start < 3
+
+
+def test_gc_max_gb_flag_runs_the_cap_and_validates(env, monkeypatch):
+    rid = _closed(env, monkeypatch)
+    _no_panes(monkeypatch)
+    _age(env, rid, 1)
+    wt = _leftover(env, rid, "TC", branch=False)
+    code, out = env.office("gc", "--older-than", "30", "--max-gb", "0.000001", "--dry-run")
+    assert code == 0 and wt.is_dir() and "cap 0 GB" in out and "would remove" in out, out
+    code, out = env.office("gc", "--older-than", "30", "--max-gb", "0.000001")
+    assert code == 0 and not wt.exists() and "cap 0 GB" in out, out
+    code, out = env.office("gc", "--max-gb", "-1")
+    assert code == 2 and "--max-gb must be a positive number" in out, out
+    code, out = env.office("gc", "--schedule", "status", "--dry-run")
+    assert code == 2 and "--schedule takes no other gc flags" in out, out
+
+
+def test_gc_reads_origin_once_per_repository(env, monkeypatch):
+    rid = _closed(env, monkeypatch)
+    _no_panes(monkeypatch)
+    _clone_runs(env, rid, 2)
+    calls = []
+    real = cleanup._remote_tips
+    monkeypatch.setattr(cleanup, "_remote_tips", lambda repo, refresh=False: calls.append(repo) or real(repo, refresh=refresh))
+    cleanup.gc(env.con())
+    assert len(calls) == 1, calls
+
+
+def test_schedule_plist_is_independent_of_the_callers_path_and_carries_state_home(env, tmp_path, monkeypatch):
+    from office import gc_schedule
+    from test_issue_1384_worktree_gc import _fake_bin
+    _fake_launchctl(tmp_path, monkeypatch)
+    herdr = _fake_bin(tmp_path, monkeypatch, "herdr", "exit 0")
+    monkeypatch.setenv("OFFICE_STATE_HOME", str(env.state))
+    assert "installed" in gc_schedule.ensure()
+    env_vars = plistlib.loads(gc_schedule.plist_path().read_bytes())["EnvironmentVariables"]
+    assert env_vars["OFFICE_STATE_HOME"] == str(env.state)
+    assert str(herdr.parent) in env_vars["PATH"].split(":")
+    junk = tmp_path / "junk-bin"
+    junk.mkdir()
+    monkeypatch.setenv("PATH", f"{junk}:{__import__('os').environ['PATH']}")
+    assert "already current" in gc_schedule.ensure(), "a different caller PATH must not rewrite the job"
+    assert str(junk) not in env_vars["PATH"]
+
+
+def test_schedule_never_raises_when_launchctl_is_broken(env, tmp_path, monkeypatch):
+    from office import gc_schedule
+    monkeypatch.setenv("OFFICE_LAUNCHCTL", str(tmp_path / "no-such-launchctl"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    line = gc_schedule.ensure()
+    assert line.startswith("daily worktree sweep: skipped ("), line
+
+
+def test_schedule_remove_is_a_no_op_under_pytest_without_override(env, tmp_path, monkeypatch):
+    from office import gc_schedule
+    monkeypatch.delenv("OFFICE_LAUNCHCTL", raising=False)
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    plist = gc_schedule.plist_path()
+    plist.parent.mkdir(parents=True)
+    plist.write_text("keep")
+    assert "skipped under tests" in gc_schedule.remove() and plist.read_text() == "keep"

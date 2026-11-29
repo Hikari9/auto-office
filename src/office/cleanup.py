@@ -89,16 +89,20 @@ def _candidates(con, run: dict, registered: dict[Path, dict]) -> list[Path]:
     return sorted(found)
 
 
-def _size(directory: Path) -> int:
+def _size(directory: Path, *, timeout: float = 900.0) -> int:
     """Bytes under a directory. du is far faster than a Python walk over
-    node_modules-sized trees (#1387); the walk is the fallback."""
+    node_modules-sized trees (#1387). The walk is the fallback only when du is
+    unusable; a du that outlives `timeout` yields 0 (a lower bound), never a
+    second, unbounded walk."""
     if not directory.exists():
         return 0
     try:
-        proc = subprocess.run(["du", "-sk", str(directory)], capture_output=True, text=True, timeout=900)
+        proc = subprocess.run(["du", "-sk", str(directory)], capture_output=True, text=True, timeout=timeout)
         first = proc.stdout.split()[:1]
         if proc.returncode == 0 and first and first[0].isdigit():
             return int(first[0]) * 1024
+    except subprocess.TimeoutExpired:
+        return 0
     except (OSError, subprocess.SubprocessError):
         pass
     total = 0
@@ -363,6 +367,13 @@ def save_work(run: dict, wt: Path, facts: dict, base: str | None) -> list[str]:
     plus a full .diff, and uncommitted tracked edits as a .wip.diff. Untracked
     and ignored files go to the deploy-artifacts archive separately."""
     saved = [str(save_patch(run, wt, facts["head"], base))]
+    # A .patch omits merge commits, and a detached HEAD's commits become
+    # unreachable once its worktree goes: pin HEAD under a ref office prune
+    # never deletes, so the exact commits stay recoverable.
+    ref = f"refs/office-saved/{run['id'][:8]}/{wt.name.replace('/', '_')}-{facts['head'][:12]}"
+    pin = _git(Path(run["repo_root"]), "update-ref", ref, facts["head"])
+    if pin.returncode:
+        raise OSError(f"cannot pin {facts['head'][:12]} under {ref}: " + pin.stderr.strip()[:160])
     if facts.get("wip"):
         target = patch_dir(run) / f"{wt.name.replace('/', '_')}-{facts['head'][:12]}.wip-{facts['wip'][:12]}.diff"
         if not (target.is_file() and target.stat().st_size):
@@ -641,6 +652,9 @@ def sweep(con, run: dict, *, override_decline: bool = False, refresh: bool = Tru
                 if reason and reason not in SAVE_THEN_REMOVE:
                     kept.append({"path": str(wt), "reason": reason})
                     continue
+                # Sized now: du over a cache-heavy tree can take minutes, and
+                # nothing slow may sit between the last re-check and removal.
+                size = _size(wt)
                 saved = reason is not None or facts.get("proof") != "reachable from the default branch"
                 if saved:
                     # Unmerged, unverifiable, or merged only by content, PR or
@@ -673,7 +687,6 @@ def sweep(con, run: dict, *, override_decline: bool = False, refresh: bool = Tru
                 if after != backup:
                     kept.append({"path": str(wt), "reason": "local evidence changed since archive"})
                     continue
-                size = _size(wt)
                 proc = _git(repo, "worktree", "remove", "--force", str(wt))
                 if proc.returncode or wt.exists():
                     kept.append({"path": str(wt), "reason": "Git refused removal: " + proc.stderr.strip()[:160]})
@@ -944,9 +957,10 @@ def leftovers(con, *, older_than: float = LEFTOVER_DAYS) -> dict:
     import time
     start, total, sized = time.monotonic(), 0, 0
     for wt in found:
-        if time.monotonic() - start > LEFTOVER_SIZE_SECONDS:
+        left = LEFTOVER_SIZE_SECONDS - (time.monotonic() - start)
+        if left <= 0:
             break
-        total += _size(wt)
+        total += _size(wt, timeout=max(1.0, min(left, 10.0)))
         sized += 1
     return {"worktrees": [str(p) for p in found], "count": len(found), "bytes": total, "sized": sized}
 

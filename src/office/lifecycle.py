@@ -788,7 +788,7 @@ def abandon(con, run: dict, reason: str) -> Result:
         _release_all(con, run["id"], "abandoned")
         _end_bindings(con, run["id"])
     stopped_jobs = _finish_terminal(con, run, live, cancelled_jobs)
-    res = Result(lines=[f"{short(run['id'])} abandoned | unmerged work stays in its worktrees, with a .patch saved"])
+    res = Result(lines=[f"{short(run['id'])} abandoned | worktrees are removed after unmerged work is saved (.patch, .diff, untracked archive)"])
     _append_cancelled_jobs(res, cancelled_jobs, stopped_jobs)
     from office import cleanup
     res.lines.extend(cleanup.auto_gc(con, run, sweep_own=not res.data.get("own_swept")))

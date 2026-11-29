@@ -187,7 +187,9 @@ def _prune_one(con, run_id: str) -> str | None:
     except (Refused, OSError, ValueError, subprocess.SubprocessError) as exc:
         return f"worktree cleanup failed, nothing pruned: {exc}"
     # Anything the engine kept (live, locked, in use) skips this run.
-    held = [k for k in swept["kept"] if k.get("path")]
+    # A path-less entry is a deferral (no archive receipt, a shared prefix):
+    # the engine judged nothing, so nothing is force-removed either.
+    held = swept["kept"]
     if held:
         return "worktrees kept, nothing pruned: " + "; ".join(f"{k['path']}: {k['reason']}" for k in held)[:400]
     try:

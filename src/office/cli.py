@@ -958,9 +958,16 @@ def _run(args, unknown) -> int:
             con.close()
     if cmd == "gc":
         from office import cleanup
+        import math
         if args.schedule:
+            if args.dry_run or args.older_than is not None or args.max_gb is not None:
+                raise OfficeError("usage", "--schedule takes no other gc flags", exit_code=2)
             from office import gc_schedule
             return emit(gc_schedule.command(args.schedule), args)
+        if args.max_gb is not None and not (math.isfinite(args.max_gb) and args.max_gb > 0):
+            raise OfficeError("usage", "--max-gb must be a positive number", exit_code=2)
+        if args.older_than is not None and not (math.isfinite(args.older_than) and args.older_than >= 0):
+            raise OfficeError("usage", "--older-than must be zero or more days", exit_code=2)
         con = _con()
         try:
             return emit(cleanup.gc_command(con, dry_run=args.dry_run, older_than=args.older_than,
