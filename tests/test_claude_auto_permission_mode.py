@@ -171,6 +171,10 @@ def test_denial_reason(text, reason):
     assert cd.denial_reason(text) == reason
 
 
+def _bare(found):
+    return [{k: v for k, v in f.items() if k != "at"} for f in found]
+
+
 def _jsonl(*rows):
     return [json.dumps(r) for r in rows]
 
@@ -190,13 +194,19 @@ def test_parse_records_names_the_denied_action_and_reason():
         _use("t1", "Bash", {"command": "gh pr merge 12 --squash", "description": "merge"}),
         _result("t1", DENIAL, is_error=True),
         _use("t2", "Edit", {"file_path": "/w/x.py", "old_string": "a", "new_string": "b"}),
-        _result("t2", [{"type": "text", "text": DENIAL.replace("Merge Without Review", "Modify Shared Resources")}]),
+        _result("t2", [{"type": "text", "text": DENIAL.replace("Merge Without Review", "Modify Shared Resources")}],
+                is_error=True),
         _use("t3", "Bash", {"command": "ls"}),
         _result("t3", "a.txt\nb.txt"),
         _use("t4", "Bash", {"command": "cat x"}),
-        _result("t4", "The server-side auto mode classifier gave no verdict for Bash: transient"),
+        _result("t4", "The server-side auto mode classifier gave no verdict for Bash: transient", is_error=True),
+        # ordinary output that happens to start with the sentence (a fixture, a printf) is not a denial
+        _use("t5", "Bash", {"command": "head -1 fixture.txt"}),
+        _result("t5", DENIAL, is_error=False),
+        _use("t6", "Read", {"file_path": "/w/fixture.txt"}),
+        _result("t6", DENIAL),
     )
-    assert cd.parse_records(lines) == [
+    assert _bare(cd.parse_records(lines)) == [
         {"action": "Bash: gh pr merge 12 --squash", "reason": "Merge Without Review"},
         {"action": "Edit: /w/x.py", "reason": "Modify Shared Resources"},
     ]
@@ -205,9 +215,11 @@ def test_parse_records_names_the_denied_action_and_reason():
 def test_parse_records_keeps_tool_calls_across_chunks_and_collapses_repeats():
     tools: dict = {}
     assert cd.parse_records(_jsonl(_use("t1", "Bash", {"command": "git push --force"})), tools) == []
-    again = _jsonl(_result("t1", DENIAL), _result("t1", DENIAL)) + ["not json", "{\"tool_result\": 1}"]
-    assert cd.parse_records(again, tools) == [{"action": "Bash: git push --force", "reason": "Merge Without Review"}]
-    assert cd.parse_records(_jsonl(_result("gone", DENIAL))) == [
+    again = _jsonl({**_result("t1", DENIAL, is_error=True), "timestamp": "2026-11-29T04:00:00Z"},
+                   {**_result("t1", DENIAL, is_error=True), "timestamp": "2026-11-29T05:00:00Z"})
+    assert cd.parse_records(again + ["not json", "{\"tool_result\": 1}"], tools) == [
+        {"action": "Bash: git push --force", "reason": "Merge Without Review", "at": "2026-11-29T05:00:00Z"}]
+    assert _bare(cd.parse_records(_jsonl(_result("gone", DENIAL, is_error=True)))) == [
         {"action": "an unrecorded tool call", "reason": "Merge Without Review"}]
 
 
@@ -221,8 +233,9 @@ def test_parse_text_reads_a_pane_screen_and_a_plain_log():
         "⏺ Bash(ls)",
         "  ⎿  a.txt",
     ])
-    assert cd.parse_text(pane) == [{"action": "Bash: gh pr merge 12 --squash", "reason": "Merge Without Review"}]
-    assert cd.parse_text(DENIAL + "\nother output") == [{"action": "an unrecorded tool call", "reason": "Merge Without Review"}]
+    assert _bare(cd.parse_text(pane)) == [{"action": "Bash: gh pr merge 12 --squash", "reason": "Merge Without Review"}]
+    assert _bare(cd.parse_text(DENIAL + "\nother output")) == [
+        {"action": "an unrecorded tool call", "reason": "Merge Without Review"}]
     assert cd.parse_text("all good\nThe worker said: " + DENIAL) == []
     assert cd.parse_text(None) == []
 
@@ -235,22 +248,72 @@ def test_long_actions_and_reasons_are_clipped_to_one_line():
     assert len(reason) <= cd.MAX_REASON and "\n" not in reason
 
 
+def _denial_lines(tid="t1", command="rm -rf build"):
+    return _jsonl(_use(tid, "Bash", {"command": command}), _result(tid, DENIAL, is_error=True))
+
+
+MERGE = {"action": "Bash: rm -rf build", "reason": "Merge Without Review"}
+
+
 def test_the_transcript_cursor_reads_only_new_complete_lines(tmp_path):
     f = tmp_path / "s.jsonl"
-    use, denial = json.dumps(_use("t1", "Bash", {"command": "rm -rf build"})), json.dumps(_result("t1", DENIAL))
+    use, denial = _denial_lines()
     f.write_text(use + "\n" + denial[:40])
     cur = cd.Cursor(transcript=f)
     assert cur.read({}) == []  # the denial line is not complete yet
     f.write_text(use + "\n" + denial + "\n")
-    assert cur.read({}) == [{"action": "Bash: rm -rf build", "reason": "Merge Without Review"}]
+    assert _bare(cur.read({})) == [MERGE]
     assert cur.read({}) == []  # read once
 
 
-def test_without_a_transcript_the_headless_log_is_read(tmp_path):
+def test_the_cursor_reads_subagent_transcripts_too(tmp_path):
+    main = tmp_path / "s.jsonl"
+    main.write_text("\n".join(_jsonl(_use("t0", "Bash", {"command": "ls"}), _result("t0", "ok"))) + "\n")
+    sub = tmp_path / "s" / "subagents" / "agent-1.jsonl"
+    sub.parent.mkdir(parents=True)
+    sub.write_text("\n".join(_denial_lines("t9")) + "\n")
+    cur = cd.Cursor(transcript=main)
+    assert _bare(cur.read({})) == [MERGE]
+    assert cur.read({}) == []
+
+
+def test_a_chunk_resumes_at_its_last_newline_and_an_oversized_line_is_skipped(tmp_path, monkeypatch):
+    lines = _denial_lines()
+    f = tmp_path / "s.jsonl"
+    f.write_text("\n".join(lines) + "\n")
+    monkeypatch.setattr(cd, "MAX_READ", len(lines[1]) + 10)  # one poll reads the tool call, the next its denial
+    cur = cd.Cursor(transcript=f)
+    found = [x for _ in range(4) for x in cur.read({})]
+    assert _bare(found) == [MERGE]
+    g = tmp_path / "g.jsonl"
+    g.write_text("x" * (3 * cd.MAX_READ) + "\n" + "\n".join(lines) + "\n")
+    cur = cd.Cursor(transcript=g)
+    found = [x for _ in range(6) for x in cur.read({})]
+    assert _bare(found) == [MERGE]
+
+
+def test_without_a_transcript_the_headless_log_is_read_until_the_transcript_appears(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    session = "0b1c2d3e-aaaa-bbbb-cccc-1234567890ab"
     log = tmp_path / "worker.log"
     log.write_text("starting\n" + DENIAL + "\n")
-    assert cd.Cursor().read({"session_id": None, "log_path": str(log)}) == [
-        {"action": "an unrecorded tool call", "reason": "Merge Without Review"}]
+    d = {"session_id": session, "log_path": str(log)}
+    cur = cd.Cursor()
+    assert _bare(cur.read(d)) == [{"action": "an unrecorded tool call", "reason": "Merge Without Review"}]
+    transcript = tmp_path / "claude" / "projects" / "-w" / f"{session}.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text("\n".join(_denial_lines()) + "\n")
+    assert _bare(cur.read(d)) == [MERGE]
+    assert cur.transcript == transcript.resolve()
+
+
+def _run_monitor(stop):
+    """Run the monitor until the stub stops it, or 5 s: a monitor that never scans fails the test, not hangs it."""
+    worker = threading.Thread(target=executor_context.monitor, args=("D1", stop), daemon=True)
+    worker.start()
+    worker.join(5)
+    stop.set()
+    worker.join(5)
 
 
 def test_the_executor_monitor_scans_for_denials_each_poll_even_when_the_context_check_fails(monkeypatch):
@@ -268,5 +331,22 @@ def test_the_executor_monitor_scans_for_denials_each_poll_even_when_the_context_
     monkeypatch.setattr(executor_context, "POLL_SECONDS", 0.01)
     monkeypatch.setattr(executor_context, "check", boom)
     monkeypatch.setattr(cd, "scan", scan)
-    executor_context.monitor("D1", stop)
+    _run_monitor(stop)
     assert [c[0] for c in calls] == ["D1", "D1"] and calls[0][1] is calls[1][1]  # one cursor across polls
+
+
+def test_a_failing_denial_scan_does_not_stop_the_monitor(monkeypatch):
+    checks, scans = [], []
+    stop = threading.Event()
+
+    def scan(dispatch_id, cursor):
+        scans.append(dispatch_id)
+        if len(scans) == 1:
+            raise RuntimeError("database is locked")
+        stop.set()
+        return 0
+    monkeypatch.setattr(executor_context, "POLL_SECONDS", 0.01)
+    monkeypatch.setattr(executor_context, "check", checks.append)
+    monkeypatch.setattr(cd, "scan", scan)
+    _run_monitor(stop)
+    assert scans == ["D1", "D1"] and checks == ["D1", "D1"]

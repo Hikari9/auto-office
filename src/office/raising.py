@@ -182,17 +182,20 @@ def raise_issue(con, run: dict, *, cwd: Path, kind: str, text: str, files: list[
 
 
 def record(con, run: dict, task: dict, d: dict, *, kind: str, text: str, files: list[str] | None = None,
-           extra: dict | None = None, also: tuple[str, str, dict] | None = None) -> tuple[int | None, dict | None]:
+           extra: dict | None = None, also: tuple[str, str, dict] | None = None,
+           dedup: bool = True) -> tuple[int | None, dict | None]:
     """Record a raise for dispatch `d` and self-block its task, in one transaction: (seq, None), or (None, the
     earlier raise) when this dispatch already raised the same kind and text (nothing is recorded). `also` is
-    one more event (kind, summary, payload) emitted with a new raise. Caller holds no transaction; a revoked or
-    superseded holder is refused inside it."""
+    one more event (kind, summary, payload) emitted with a new raise. `dedup=False`: the caller already decided
+    this is news (a classifier denial repeated after its raise was answered). Caller holds no transaction; a
+    revoked or superseded holder is refused inside it."""
     files = files or []
     key = dedup_key(kind, text)
     reason = (f"scope requested: {', '.join(files)}: {_shown(text)}" if kind == "scope-request"
               else f"raised {kind}: {_shown(text)}")
     with db.transaction(con):
-        prior = next((r for r in history(con, run["id"], dispatch_id=d["id"]) if r["dedup"] == key and r["kind"] == kind), None)
+        prior = next((r for r in history(con, run["id"], dispatch_id=d["id"]) if r["dedup"] == key and r["kind"] == kind),
+                     None) if dedup else None
         if prior is not None:
             return None, prior
         submit._record_block(con, run, task, d, reason, "raised", {"kind": kind, "files": files}, keep_id=True)

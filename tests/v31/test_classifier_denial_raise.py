@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 from conftest import approved_run, task_row
-from office import classifier_denials as cd
+from office import classifier_denials as cd, state
 
 EXTERNAL = {"OFFICE_WORKER_LAUNCHER": "external"}
 SESSION = "0b1c2d3e-aaaa-bbbb-cccc-1234567890ab"
@@ -34,11 +35,16 @@ def _claude_executor(env):
     return did, transcript
 
 
-def _append(transcript: Path, tid: str, command: str, result: str = DENIAL):
-    rows = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": tid, "name": "Bash",
-                                                           "input": {"command": command}}]}},
-            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "content": result,
-                                                      "is_error": True}]}}]
+def _now(**delta):
+    return (datetime.now(timezone.utc) + timedelta(**delta)).isoformat()
+
+
+def _append(transcript: Path, tid: str, command: str, result: str = DENIAL, at: str | None = None):
+    at = at or _now()
+    rows = [{"type": "assistant", "timestamp": at, "message": {"content": [
+                {"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": command}}]}},
+            {"type": "user", "timestamp": at, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": tid, "content": result, "is_error": True}]}}]
     with transcript.open("a", encoding="utf-8") as f:
         f.write("".join(json.dumps(r) + "\n" for r in rows))
 
@@ -83,12 +89,54 @@ def test_repeated_identical_denials_notify_once_and_a_different_one_notifies_aga
 
 
 @pytest.mark.approved
-def test_no_denial_and_a_non_claude_or_ended_executor_raise_nothing(env):
+def test_the_same_denial_after_its_raise_was_answered_notifies_again_but_a_reread_does_not(env):
+    did, transcript = _claude_executor(env)
+    _append(transcript, "t1", "gh pr merge 12 --squash")
+    cur = cd.Cursor()
+    assert cd.scan(did, cur) == 1
+    code, out = env.office("answer", "T1", "--", "approved: retry it once", env=EXTERNAL)
+    assert code == 0 and task_row(env)["status"] == "running", out
+    assert cd.scan(did, cd.Cursor()) == 0  # the answered denial, reread after a restart, is old news
+    _append(transcript, "t2", "gh pr merge 12 --squash", at=_now(seconds=5))
+    assert cd.scan(did, cur) == 1
+    assert len(_events(env, "task.raised")) == 2 and task_row(env)["status"] == "blocked"
+
+
+@pytest.mark.approved
+def test_a_resumed_sessions_earlier_denials_are_not_raised(env):
+    did, transcript = _claude_executor(env)
+    _append(transcript, "t1", "gh pr merge 12 --squash", at=_now(days=-1))  # written by the session's previous dispatch
+    assert cd.scan(did, cd.Cursor()) == 0
+    assert _events(env, "task.raised") == []
+
+
+@pytest.mark.approved
+def test_a_denial_while_the_orchestrator_holds_the_task_is_raised_once_it_is_released(env):
+    did, transcript = _claude_executor(env)
+    con = env.con()
+    run_id = task_row(env)["run_id"]
+    con.execute("UPDATE tasks SET status='paused', pause_reason='orchestrator pause' WHERE run_id=? AND id='T1'", (run_id,))
+    con.commit()
+    _append(transcript, "t1", "gh pr merge 12 --squash")
+    cur = cd.Cursor()
+    assert cd.scan(did, cur) == 0 and len(cur.pending) == 1
+    con.execute("UPDATE tasks SET status='running', pause_reason=NULL WHERE run_id=? AND id='T1'", (run_id,))
+    con.commit()
+    assert cd.scan(did, cur) == 1 and cur.pending == []
+
+
+@pytest.mark.approved
+def test_no_denial_and_a_non_claude_superseded_or_ended_executor_raise_nothing(env):
     did, transcript = _claude_executor(env)
     _append(transcript, "t1", "ls", result="a.txt")
     _append(transcript, "t2", "cat x", result="The server-side auto mode classifier gave no verdict for Bash: transient")
     assert cd.scan(did, cd.Cursor()) == 0
     con = env.con()
+    d = state.get_dispatch(con, did)
+    run = state.get_run(con, d["run_id"])
+    denial = {"action": "Bash: gh pr merge 12", "reason": "Merge Without Review", "at": _now()}
+    assert cd.record(con, run, {**d, "id": "D-other"}, denial) is False  # no longer the task's holder
+    assert cd.record(con, run, {**d, "task_id": "T-missing"}, denial) is False
     _append(transcript, "t3", "gh pr merge 12 --squash")
     con.execute("UPDATE dispatches SET harness='codex' WHERE id=?", (did,))
     con.commit()
