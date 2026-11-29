@@ -530,6 +530,7 @@ def close(con, run: dict, *, handoff: str | None = None) -> Result:
     from office import dispatch, rerun
     rerun.reclaim_all(run)  # snapshot, then close each dispatch pane
     dispatch.close_herdr_tab(run)
+    dispatch.close_hc_terminals(run)
     planpath.remove(Path(run["repo_root"]), run)
     from office import board_card
     board_card.publish_terminal(con, run["id"])
@@ -765,6 +766,7 @@ def _finish_terminal(con, run: dict, live: list, cancelled_jobs: list[dict]) -> 
     from office import dispatch, rerun
     rerun.reclaim_all(run)  # snapshot, then close each dispatch pane
     dispatch.close_herdr_tab(run)
+    dispatch.close_hc_terminals(run)
     planpath.remove(Path(run["repo_root"]), run)
     from office import board_card
     board_card.publish_terminal(con, run["id"])

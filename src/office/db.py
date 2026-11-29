@@ -79,6 +79,9 @@ SHARED_COLUMNS = {
         "context_handoff_json TEXT",
         # #701/#722: passive progress-watchdog state; not lifecycle authority.
         "watchdog_progress_hash TEXT", "watchdog_progress_since TEXT",
+        # The pid of the one supervisor process that took this dispatch (a compare-and-set in supervise(), so a
+        # late second supervisor, such as one in an hc terminal the launch gave up on, exits without acting).
+        "supervisor_claim TEXT",
     ],
     # #723 remediation: action signature is a wake-suppression cursor, not authority.
     "root_wake_bindings": ["last_action_signature TEXT"],

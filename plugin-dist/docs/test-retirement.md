@@ -310,6 +310,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_haiku_5_5.py` | retire | pinned Haiku catalog scores, prices and dates, which are catalog facts owned by the TSV files; structure and gates covered by retained catalog, alias and floor tests |
 | `tests/v31/test_harness_model_cli.py` | keep |  |
 | `tests/v31/test_harness_version_memo.py` | keep |  |
+| `tests/v31/test_hc_launcher.py` | keep |  |
 | `tests/v31/test_headless_agent_env.py` | keep |  |
 | `tests/v31/test_headless_fallback.py` | keep |  |
 | `tests/v31/test_herdr_agent_launch.py` | keep |  |

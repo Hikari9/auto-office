@@ -759,7 +759,7 @@ def _idle_executors(con, run: dict, acts: dict | None = None) -> list[str]:
     for row in con.execute("SELECT d.* FROM dispatches d JOIN tasks t ON t.run_id=d.run_id AND t.id=d.task_id "
                            "AND t.current_dispatch_id=d.id WHERE d.run_id=? AND d.role='executor' "
                            "AND d.status IN ('launching','running') AND d.ended_at IS NULL "
-                           "AND d.launcher IN ('herdr','process','process-fallback') "
+                           "AND d.launcher IN ('herdr','process','process-fallback','hc') "
                            "AND t.status IN ('launching','running','changes_required')", (run["id"],)).fetchall():
         d = dict(row)
         act = acts[d["id"]] if acts is not None and d["id"] in acts else rerun.agent_activity(d)

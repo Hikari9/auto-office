@@ -212,7 +212,7 @@ Executor routing (AA v5, `catalog/executor-policy.yaml`): size floors use the Ar
 
 Inside Herdr, each dispatch is a real interactive agent in a pane beside yours, closed once accepted (`office dismiss` closes kept panes). Message a
 live worker only with `office prompt <T2|dispatch> -- "<message>"`, never `herdr pane run` or `pane send-text`. A `launch` notice in `office status`
-means the agent never started or the prompt never landed; a worker with no pane runs headless and queues prompts. Detail: `docs/orchestrator-reference.md`.
+means the agent never started or the prompt never landed; a worker with no pane runs headless and queues prompts. Herdr and herdr-core (`hc`, `HC_TERMINAL_ID`) are both detected: Herdr as above, hc as a labelled terminal hosting the headless supervisor (`OFFICE_LAUNCHER=herdr|hc` forces one). Detail: `docs/orchestrator-reference.md`.
 Each run shows on a display-only herdr-projects board card (key from rico-mode, else Office adds its own when the board is installed); Office updates it by itself and answers still come through rico-mode, not the board: `docs/orchestrator-reference.md` (Board card).
 
 ## Land and close

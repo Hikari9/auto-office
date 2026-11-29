@@ -55,7 +55,7 @@ SKILL_LINE_BUDGETS = {
     # Vendored from external sources in 9a59305, not authored to this repo's
     # context-load convention: every skill above fits in 64 lines, these two do not.
     # Budgeted at their actual size so the gate registers rather than ignores them.
-    'skills/herdr/SKILL.md': 240,
+    'skills/herdr/SKILL.md': 244,  # +4 lines naming both launcher backends (herdr, herdr-core)
     'skills/herdr-close-panes/SKILL.md': 115,
     # Steps 1-2 are pinned by tests (tiers, lenses, ledger format) and #421 will add self-review
     # evidence to step 2, so the file was compressed in steps 3-6 only (116 -> 106) and the budget is
