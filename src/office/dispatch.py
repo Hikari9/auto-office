@@ -2579,13 +2579,129 @@ def hc_usable() -> bool:
     return hc.usable()
 
 
-def pane_backend() -> str | None:
-    """Which terminal multiplexer hosts a launch: "herdr" (HERDR_ENV=1 inside a herdr pane), "hc" (inside a
-    herdr-core terminal, or OFFICE_LAUNCHER=hc), or None for a detached process. herdr is checked first, so a
-    herdr session behaves exactly as before; OFFICE_LAUNCHER=herdr|hc forces one, sync|other forces neither."""
-    if herdr_usable():
+LAUNCHER_RECORD = "launcher.json"
+
+
+def _own_backend() -> str | None:
+    """The multiplexer this process itself runs in: herdr (HERDR_ENV=1) before hc (HC_TERMINAL_ID), or None."""
+    if os.environ.get("HERDR_ENV") == "1" and shutil.which("herdr"):
         return "herdr"
-    return "hc" if hc_usable() else None
+    if os.environ.get("HC_TERMINAL_ID") and hc.binary():
+        return "hc"
+    return None
+
+
+def _agent_process(run: dict | None) -> bool:
+    """True when this process belongs to one of the run's own dispatches: an agent, its supervisor, or an office
+    command or job it started. Its terminal is that agent's, never the orchestrator's, so it must not pick the
+    backend (an hc-hosted worker's submit would otherwise launch the next review in hc beside a herdr orchestrator)."""
+    if not os.environ.get("OFFICE_DISPATCH_ID"):
+        return False
+    return run is None or os.environ.get("OFFICE_RUN_ID") == run["id"]
+
+
+def read_launcher_record(run: dict) -> dict:
+    """The orchestrator's terminal as the run last recorded it ({} when none). Runs from before the record
+    existed fall back to what they left: a herdr layout means herdr, an hc dispatch means hc."""
+    rdir = paths.run_dir(run["id"])
+    try:
+        rec = json.loads((rdir / LAUNCHER_RECORD).read_text())
+        if isinstance(rec, dict) and rec.get("backend") in ("herdr", "hc"):
+            return rec
+    except (OSError, ValueError):
+        pass
+    try:
+        layout = json.loads((rdir / "herdr-tab.json").read_text())
+        if isinstance(layout, dict):
+            return {"backend": "herdr", "herdr_pane": layout.get("anchor"), "legacy": True}
+    except (OSError, ValueError):
+        pass
+    try:
+        con = db.connect()
+        try:
+            used = con.execute("SELECT 1 FROM dispatches WHERE run_id=? AND launcher='hc' LIMIT 1", (run["id"],)).fetchone()
+        finally:
+            con.close()
+    except Exception:
+        used = None
+    return {"backend": "hc", "legacy": True} if used else {}
+
+
+def _record_orchestrator(run: dict, backend: str) -> dict:
+    """Record the orchestrator's own terminal on the run, so launches its agents start land beside it too."""
+    rec: dict = {"backend": backend}
+    if backend == "herdr":
+        rec.update({"herdr_pane": os.environ.get("HERDR_PANE_ID") or None,
+                    "herdr_workspace": os.environ.get("HERDR_WORKSPACE_ID") or None,
+                    "herdr_socket": os.environ.get("HERDR_SOCKET_PATH") or _default_herdr_socket()})
+    else:
+        placement = hc.placement(os.environ.get("HC_TERMINAL_ID"))
+        rec.update({"hc_terminal": os.environ.get("HC_TERMINAL_ID") or None,
+                    "hc_space": placement.get(hc.LABEL_SPACE), "hc_tab": placement.get(hc.LABEL_TAB)})
+    target = paths.run_dir(run["id"]) / LAUNCHER_RECORD
+    try:
+        old = json.loads(target.read_text())
+    except (OSError, ValueError):
+        old = None
+    if old != rec:
+        try:
+            atomic_write_json(target, rec)
+        except OSError:
+            pass  # the record steers later launches; failing to write it never fails this one
+    return rec
+
+
+def _default_herdr_socket() -> str | None:
+    """herdr's default server socket when it exists, so a record always names the orchestrator's server (review R3)."""
+    sock = Path("~/.config/herdr/herdr.sock").expanduser()
+    return str(sock) if sock.exists() else None
+
+
+def _backend_reachable(backend: str, rec: dict | None = None) -> bool:
+    if backend == "hc":
+        return bool(hc.binary())
+    if not shutil.which("herdr"):
+        return False
+    sock = (rec or {}).get("herdr_socket")
+    if sock:
+        # The orchestrator's server, not whichever one this agent's environment inherited (review R2).
+        if not Path(sock).exists():
+            return False
+        os.environ["HERDR_SOCKET_PATH"] = sock
+        return True
+    if os.environ.get("HERDR_ENV") == "1" or os.environ.get("HERDR_SOCKET_PATH"):
+        return True
+    return _default_herdr_socket() is not None
+
+
+def pane_backend(run: dict | None = None) -> str | None:
+    """Which terminal multiplexer hosts a launch: "herdr", "hc", or None for a detached process.
+
+    Decided per orchestrator, not per process. The orchestrator's own terminal picks it: a herdr pane
+    (HERDR_ENV=1) means herdr, an hc terminal (HC_TERMINAL_ID) means hc, and that choice is recorded on the run.
+    A process that belongs to one of the run's dispatches (a worker's submit, a supervisor's relaunch) uses that
+    record instead of its own terminal. An orchestrator outside both runs detached. An explicit
+    OFFICE_LAUNCHER=herdr|hc comes second: it applies when neither names a backend. OFFICE_LAUNCHER=sync|process|other
+    selects no multiplexer at all."""
+    mode = os.environ.get("OFFICE_LAUNCHER", "auto")
+    if mode not in ("auto", "herdr", "hc"):
+        return None
+    own = _own_backend()
+    agent = _agent_process(run)
+    if own and not agent:
+        if run is not None:
+            _record_orchestrator(run, own)
+        return own
+    rec = read_launcher_record(run) if agent and run is not None else {}
+    if rec.get("backend"):
+        # The run's backend stays authoritative for its agents: when it is unreachable the launch runs detached,
+        # never in the agent's own terminal or a forced other backend.
+        return rec["backend"] if _backend_reachable(rec["backend"], rec) else None
+    if mode == "herdr" and herdr_usable():
+        return "herdr"
+    if mode == "hc" and hc.binary():
+        return "hc"
+    return own
 
 
 def launch(run: dict, dispatch: dict, kind: str, ddir: Path, *, cwd: Path, wait: bool = False,
@@ -2615,7 +2731,7 @@ def launch(run: dict, dispatch: dict, kind: str, ddir: Path, *, cwd: Path, wait:
     env.pop(frontdoor.HOP_ENV, None)
     env.pop(_WORKER_TAG, None)  # only the agent carries a dispatch's id (worker_env): it names the processes to stop
     launcher = os.environ.get("OFFICE_LAUNCHER", "auto")
-    backend = pane_backend()
+    backend = pane_backend(run)
     use_herdr, use_hc = backend == "herdr", backend == "hc"
     if cli and not use_herdr:
         _launch_notice(run, dispatch, f"--cli needs a herdr session; left external instead. Start it by hand: {cli}")
@@ -2731,6 +2847,19 @@ def _pane_supervise(run: dict, dispatch: dict, spec: dict, sup: list[str], pane:
     return {"launcher": "herdr", "pane": pane, "supervisor": "pane"}
 
 
+def _hc_placement(run: dict) -> dict[str, str]:
+    """The herdr-app space and tab labels an hc launch copies so it shows beside the orchestrator: read from the
+    orchestrator's own terminal when this process is it, else from the run's launcher record."""
+    rec = read_launcher_record(run)  # pane_backend(run) has just recorded the orchestrator's terminal when it is this one
+    if rec.get("backend") == "hc" and not rec.get("legacy"):
+        found = {hc.LABEL_SPACE: rec.get("hc_space"), hc.LABEL_TAB: rec.get("hc_tab")}
+    elif not _agent_process(run) and os.environ.get("HC_TERMINAL_ID"):
+        found = hc.placement(os.environ.get("HC_TERMINAL_ID"))
+    else:
+        found = {}
+    return {k: v for k, v in found.items() if isinstance(v, str) and v}
+
+
 def _hc_line(env_file: Path, cwd: Path, sup: list[str], log: str) -> str:
     """The shell line an hc terminal runs: source the dispatch identity, run the supervisor beside a tail of its
     output log (so the terminal shows progress), and exit with the supervisor's code. A hangup or TERM stops the
@@ -2777,10 +2906,7 @@ def _hc_supervise(run: dict, dispatch: dict, spec: dict, sup: list[str], extra: 
     the process's, exactly as for a detached launch. None when hc did not start it: the caller then runs the same
     supervisor as a detached process. The core's PATH is minimal, so the program is env with the caller's PATH."""
     env_file = write_agent_env(run, dispatch, ddir, worker=spec["kind"] == "worker", harness_env=_harness_env(run, dispatch, spec))
-    labels = {}
-    space = hc.own_space()  # the orchestrator's herdr-app space; none, no label
-    if space:
-        labels[hc.LABEL_SPACE] = space
+    labels = _hc_placement(run)  # the orchestrator's herdr-app space and tab; none, no label
     labels.update({hc.LABEL_TITLE: pane_label(run, dispatch, kind), hc.LABEL_RUN: run["id"], hc.LABEL_DISPATCH: dispatch["id"]})
     carried = [f"PATH={os.environ.get('PATH', '/usr/bin:/bin')}",
                *(f"{k}={v}" for k, v in extra.items() if k != frontdoor.HOP_ENV)]
@@ -4486,6 +4612,20 @@ def _reserved_panes(run: dict, open_ids: set) -> set:
     return {pane for pane, did in _read_reservations(run).items() if did in open_ids}
 
 
+def _herdr_anchor(run: dict) -> str | None:
+    """The orchestrator's herdr pane to split beside: OFFICE_HERDR_ANCHOR, else this process's own pane when it is
+    the orchestrator, else the pane the run's launcher record names (an agent's own pane is never the anchor
+    unless nothing else is known)."""
+    explicit = os.environ.get("OFFICE_HERDR_ANCHOR")
+    if explicit:
+        return explicit
+    own = os.environ.get("HERDR_PANE_ID")
+    if own and not _agent_process(run):
+        return own
+    rec = read_launcher_record(run)
+    return (rec.get("herdr_pane") if rec.get("backend") == "herdr" else None) or own
+
+
 def _herdr_pick_pane(run: dict, cwd: Path) -> str | None:
     """A visible Herdr pane for a dispatch, split beside the caller's own pane.
 
@@ -4496,7 +4636,7 @@ def _herdr_pick_pane(run: dict, cwd: Path) -> str | None:
     never run in or closed. Without a caller pane, the run gets its own tab."""
     tab_file = paths.run_dir(run["id"]) / "herdr-tab.json"
     layout = json.loads(tab_file.read_text()) if tab_file.is_file() else None
-    anchor = os.environ.get("OFFICE_HERDR_ANCHOR") or os.environ.get("HERDR_PANE_ID")
+    anchor = _herdr_anchor(run)
     if layout and layout.get("mode") != "split" or (layout is None and not anchor):
         pane = _herdr_own_tab_pane(run, cwd, tab_file, layout)
     else:
@@ -4628,7 +4768,7 @@ def _herdr_split_pane(run: dict, cwd: Path, tab_file: Path, layout: dict | None,
         # The recorded anchor is gone (the orchestrator's pane was closed): split from the
         # caller's pane instead, else give the run its own tab. Splitting a gone pane failed
         # every later launch into headless.
-        caller = os.environ.get("OFFICE_HERDR_ANCHOR") or os.environ.get("HERDR_PANE_ID")
+        caller = _herdr_anchor(run)
         if caller and caller != anchor and _pane_exists(caller):
             anchor = layout["anchor"] = caller
         else:
@@ -4660,7 +4800,8 @@ def _herdr_own_tab_pane(run: dict, cwd: Path, tab_file: Path, tab: dict | None) 
             orphans.append(tab["tab_id"])
             tab = None
     if tab is None:
-        workspace = (os.environ.get("HERDR_WORKSPACE_ID") or os.environ.get("HERDR_PANE_ID") or "").split(":")[0]
+        workspace = ((None if _agent_process(run) else os.environ.get("HERDR_WORKSPACE_ID"))
+                     or _herdr_anchor(run) or "").split(":")[0]
         args = ["tab", "create", "--label", f"office-{run['id'][:8]}", "--cwd", str(cwd), "--no-focus"]
         if workspace:
             args[2:2] = ["--workspace", workspace]
@@ -4695,7 +4836,7 @@ def close_hc_terminals(run: dict) -> list[str]:
     con = db.connect()
     try:
         used = con.execute("SELECT 1 FROM dispatches WHERE run_id=? AND launcher='hc' LIMIT 1", (run["id"],)).fetchone()
-        if not used and pane_backend() != "hc":
+        if not used and pane_backend(run) != "hc":
             return []  # this run never used hc and this is not an hc session: nothing of Office's to look for
         kept = {r["id"] for r in con.execute("SELECT id FROM dispatches WHERE run_id=? AND keep_pane=1", (run["id"],))}
     except Exception:
@@ -4741,7 +4882,7 @@ def _orchestrator_pane(run: dict) -> str | None:
     else the anchor the run's split layout recorded (a relaunch from a detached
     job has no pane of its own)."""
     pane = os.environ.get("HERDR_PANE_ID")
-    if pane:
+    if pane and not _agent_process(run):
         return pane
     tab_file = paths.run_dir(run["id"]) / "herdr-tab.json"
     try:
