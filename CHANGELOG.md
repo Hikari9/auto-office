@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.33.1
+
+- S executor canary (#1360) lost and is reverted (#1372 backed out): Haiku 5.5 xhigh scored 37.0% first-try accept (27 tasks) against Sonnet medium's 34.9% (149), but 1.89 vs 1.63 rework dispatches per task, 1.37 vs 1.17 RECHECK rounds per task and 1147 s vs 462 s first-dispatch wall time. The S slate is Sonnet medium, Terra medium, Hydrogen medium (conditional) again.
+
 ## 3.33.0
 
 - fix(windows): the `office` CLI runs natively on Windows (#915). New `office.portable` replaces `fcntl`, `killpg`, `os.kill(pid, 0)` (which kills on Windows), `start_new_session`, `os.uname` and `os.getloadavg`; binary-safe `os.open` flags; README documents the git install (the PyPI `auto-office` is a different project), Python pinning and Windows notes; D142-7 superseded.
