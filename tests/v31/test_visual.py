@@ -97,7 +97,7 @@ def _setup(env, page: str, *, port: int, reference: str | None = "design/prototy
     (env.repo / "design" / "prototype.html").write_text(PAGE)
     env.git("add", "-A")
     env.git("commit", "-qm", "reference")
-    env.script(probe=[{"reply": probe}],
+    env.script(probe=[{"reply": probe}], code_reviewer=[{"reply": "VERDICT: PASS"}],
                visual_reviewer=[{"reply": visual_reply or "EVIDENCE_STATUS: COMPARABLE\nVERDICT: PASS"}])
     code, out = env.office("start", "header", "--gear", "XS", "--planner", "inline")
     assert code == 0, out
