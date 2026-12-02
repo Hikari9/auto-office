@@ -201,3 +201,45 @@ def test_route_policy_without_any_probe_keeps_the_plain_reason(home):
     rows = routecmd.policy(role="executor", effective=True, size="S").data["effective"]
     reason = next(r for r in rows if r["route"] == "agy/gemini-4-hydrogen@medium")["dispatch_reason"]
     assert reason.endswith("cannot dispatch until a fresh exact probe passes") and "stale" not in reason
+
+
+def _neon_row(role, size=None, route="agy/gemini-4-neon@high"):
+    rows = routecmd.policy(role=role, effective=True, size=size).data["effective"]
+    return next(r for r in rows if r["route"] == route)
+
+
+@pytest.mark.parametrize("size", ["L", "XL"])
+def test_route_policy_names_a_stale_probe_on_the_shipped_neon_executor_row(home, size):
+    with db.connect() as con:
+        _seed_pass(con, NEON_HIGH, OLD)
+    row = _neon_row("executor", size)
+    assert row["state"] == "allow" and row["dispatches"] is True, row
+    assert (f"the probe is stale for agy {OLD} vs {INSTALLED}; run office doctor --probe-route {NEON_HIGH}"
+            ) in row["dispatch_reason"], row
+    with db.connect() as con:
+        _seed_pass(con, NEON_HIGH, INSTALLED)
+    fresh = _neon_row("executor", size)
+    assert fresh["dispatches"] is True and fresh["dispatch_reason"] == "ready", fresh
+
+
+@pytest.mark.parametrize("role", ["code_reviewer", "plan_reviewer"])
+def test_route_policy_names_a_stale_probe_on_a_user_allowed_neon_reviewer_row(home, role):
+    _write_user_allow(home, (role, NEON_HIGH))
+    with db.connect() as con:
+        _seed_pass(con, NEON_HIGH, OLD)
+    row = _neon_row(role)
+    assert row["state"] == "allow" and row["source"] == "user" and row["dispatches"] is True, row
+    assert (f"the probe is stale for agy {OLD} vs {INSTALLED}; run office doctor --probe-route {NEON_HIGH}"
+            ) in row["dispatch_reason"], row
+    # The text matches what doctor prints for the same route.
+    assert any(f"last exact conformance pass on agy {OLD}, installed agy {INSTALLED}; re-probe: "
+               f"office doctor --probe-route {NEON_HIGH}" in line for line in _stale_lines_for(home)), _stale_lines_for(home)
+
+
+def _stale_lines_for(home):
+    with db.connect() as con:
+        return doctor.stale_gemini_probe_lines(con)
+
+
+def test_route_policy_keeps_the_plain_neon_reason_without_a_probe(home):
+    assert _neon_row("executor", "L")["dispatch_reason"] == "ready"

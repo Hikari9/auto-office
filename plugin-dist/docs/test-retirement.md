@@ -218,6 +218,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_issue_1166_hydrogen_user_allow_candidates.py` | keep |  |
 | `tests/test_issue_1168_hydrogen_canary.py` | keep |  |
 | `tests/test_issue_1282_hydrogen_gate.py` | keep |  |
+| `tests/test_issue_1414_gemini_reviewers_stale_probes.py` | keep |  |
 | `tests/test_issue_927_onboarding_wording.py` | keep |  |
 | `tests/test_landings.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
 | `tests/test_monitor.py` | historical-diagnostic | exercises `scripts/office_monitor.py` and the pane-closer gate it feeds; kept because `scripts/hooks/close_finished_panes.mjs` trusts the events that script writes |

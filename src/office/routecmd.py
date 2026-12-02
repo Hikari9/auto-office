@@ -115,10 +115,23 @@ def _dispatch_view(row: dict, state: dict, installed: bool = True, has_profile: 
     if row.get("dispatchable") is False:
         if state["state"] == "allow":
             was = "your catalog overlay disabled it" if row.get("user_disabled") else "its catalog row is not dispatchable"
-            return True, f"your allow overrides this ({was})"
+            return True, f"your allow overrides this ({was})" + _stale_note(candidate, probe, stale)
         was = "your catalog overlay disables it" if row.get("user_disabled") else "its catalog row is not dispatchable"
         return False, f"{was}; `office route allow` makes it dispatch"
-    return True, "ready"
+    return True, "ready" + _stale_note(candidate, probe, stale)
+
+
+def _is_probed_gemini(c: dict) -> bool:
+    """An agy Hydrogen or Neon route: the exact-probe models office doctor reports stale passes for (#1414)."""
+    from office import doctor
+    return c.get("harness") == "agy" and c.get("model_id") in doctor.GEMINI_PROBED_MODELS
+
+
+def _stale_note(candidate: dict | None, probe: dict | None, stale: dict | None) -> str:
+    """Neon's dispatch verdict does not depend on a probe here; name a stale last pass and the re-probe command anyway."""
+    if not (candidate and stale) or (probe and probe.get("result") == "pass"):
+        return ""
+    return "; " + route_probe.stale_text(stale, candidate)
 
 
 def _by_size(cand: dict, role: str, policies: list[dict], unsized: dict) -> dict | None:
@@ -210,7 +223,7 @@ def policy(*, role: str | None = None, effective: bool = False, size: str | None
                  "alias_resolved_to": row.get("alias_resolved_to"), "effort": row["effort"]}
             state = route_policy.effective_role_state(c, r, [seed, p], size)
             probe = stale = None
-            if hydrogen_trials.is_hydrogen(c):
+            if hydrogen_trials.is_hydrogen(c) or _is_probed_gemini(c):
                 from office import paths
                 if not probe_db_checked:
                     probe_db_checked = True
