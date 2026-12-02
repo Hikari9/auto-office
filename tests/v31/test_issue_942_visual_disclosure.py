@@ -392,6 +392,8 @@ def test_every_closeout_path_puts_disclosures_in_the_final_line(tmp_path, monkey
     monkeypatch.setattr(closeout, "docs_warning", lambda *_a, **_k: None)
     monkeypatch.setattr(closeout, "mark_ready", lambda *_a, **_k: None)
     monkeypatch.setattr(closeout, "finish", lambda *_a, **_k: (["cleanup"], None, "merged"))
+    # A handoff or unmerged close sweeps its own worktrees (#1393): this run has no row, so stub the sweep.
+    monkeypatch.setattr(closeout, "remove_worktrees", lambda *_a, **_k: {"removed": [], "branches": [], "kept": []})
     kwargs = {"merged": {"pr": "#1"}, "handoff": {"handoff": "#1"}, "unmerged": {}}[path]
     landing = {} if path == "unmerged" else {"target": "main"}
     res = Result()

@@ -313,6 +313,18 @@ round spent. Follow its printed command to install the matching browser, verify 
 capture again. The required screenshots still block landing; changing reviewers or amending the visual contract does not install
 the browser. Browser installation and a live capture remain host-dependent verification, never inferred from a synthetic test.
 
+A capture that lands on a sign-in wall (a sign-in route such as /login, /signin or /auth, or a visible password field) or on a blank
+page (a near-uniform screenshot) is never COMPARABLE. It is retried with exponential backoff (`visual.capture_attempts`, default 3;
+`visual.backoff_base_seconds`, default 2), each attempt is recorded in the capture receipt, and a wall that outlasts the retries reports
+`INVALID_COMPARISON` with reason `auth_wall` or `blank` and no further blind recapture. To capture a signed-in page, set
+`visual.storage_state` (or `OFFICE_VISUAL_STORAGE_STATE`, which wins) to a Playwright storage-state JSON for a test persona: a path
+from the repo, absolute, or with `~` and `$VAR`. Office loads it into the candidate browser context only; a missing, unreadable or
+invalid file reports `CAPTURE_BLOCKED`, and the receipt keeps a path digest, never the file. Office never types a password: a
+`type` step into a password field is refused at plan submit and at capture. Every visual gate also records whether a visual reviewer
+launched, and if not why (`auth_wall`, `blank`, `storage_state`, `capture_blocked`, `route_denied`, `no_vision_proof`, `quota_reserve`, `no_route`),
+as a `visual_reviewer_launched` or `visual_reviewer_not_launched` evidence row (`office inspect evidence <gate>`); a visual waiver
+states that reason.
+
 `office context [--json] [--since SEQ]` prints a bounded, read-only snapshot of the run for a root that restarted or compacted: goal,
 requirements and plan versions with hashes, open tasks, pending gates, blocking findings, recent amendments and authorizations,
 referenced evidence with its hash status, the `next:` action, and the event cursor (`--since` lists up to 20 later events). It is
