@@ -6,6 +6,10 @@ One line or short list per version, newest first. The version itself lives only 
 
 - Test fixes: the v12 additive-schema allowlists now name the nullable `dispatches.supervisor_claim` column, and `cleanup.sweep` reports a run missing from the DB as kept instead of raising `AttributeError`.
 
+## 3.33.3
+
+- Visual gate (#1415): sign-in and blank captures are detected and retried, signed-in storage state is used for capture, and the reviewer launch is recorded.
+
 ## 3.33.2
 
 - `claude.auto_trust` (default true, #1350): Office answers Claude Code folder-trust and add-directory prompts for its own run dirs and the guidance dirs it passes with `--add-dir` (fixes panes stalled on `~/.claude/rules`), records each as a `trust.auto_answered` event, and with it off answers none and lists the folders at `office start` for an intake question. Per run: `office config --run <id> claude.auto_trust true|false --quote "<words>"`.
