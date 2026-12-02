@@ -215,13 +215,15 @@ def _merged_by_content(repo: Path, head: str, base: str) -> str | None:
     # be lost. Plain git diff, so it holds on any git version (merge-tree
     # --write-tree below needs git 2.38+; Apple Git 2.37 lacks it).
     changed = _git(repo, "diff", "--name-only", "--no-renames", "-z", mb, head)
+    if changed.returncode:
+        return None  # an unread diff proves nothing, even with partial output
     touched = [p for p in changed.stdout.split("\0") if p]
     if touched and len(touched) <= 5000 and \
             _git(repo, "diff", "--quiet", "--no-renames", head, base, "--", *touched).returncode == 0:
         return "its changed files match the default branch"
-    if not commits and not touched and changed.returncode == 0:
-        # Only merge commits and the same tree as the merge-base (the diff ran
-        # and listed nothing): merging it into the default branch changes nothing.
+    if not commits and not touched:
+        # Only merge commits and the same tree as the merge-base: merging it
+        # into the default branch changes nothing.
         return "merging it into the default branch changes nothing"
     if not commits:
         # Only merge commits beyond the base (a composed convergence or
