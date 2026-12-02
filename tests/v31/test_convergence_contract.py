@@ -1211,3 +1211,86 @@ def test_contract_amend_holds_a_changed_dependent_of_a_changed_accepted_parent(e
     assert code == 0, out
     assert task_row(env, "T1")["status"] in ("running", "launching"), out
     assert task_row(env, "T2")["status"] == "changes_required", out
+
+# ------------------------------------------------------------------ visual sign-in wall, session and reviewer launch (lane gate)
+
+def _visual_launch_record(env, gate_id):
+    from office import visual
+    con = env.con()
+    try:
+        return visual.reviewer_launch(con, gate_id)
+    finally:
+        con.close()
+
+
+def test_a_sign_in_wall_after_retries_is_not_recaptured_and_the_waiver_states_why_no_reviewer_ran(env, monkeypatch):
+    """A wall was already retried with backoff inside the capture: the gate reports it once (INVALID_COMPARISON, reason
+    auth_wall), launches no reviewer, and the waiver and the landing lines say so."""
+    from office import convergence, visual
+    calls = []
+
+    def capture_all(con, run, task, rev, gate, worktree):
+        calls.append(gate["id"])
+        return {"evidence_status": "INVALID_COMPARISON", "reason": "auth_wall", "product_failures": [],
+                "attempts": [{"attempt": n, "reason": "auth_wall"} for n in (1, 2, 3)],
+                "cause": "sign-in wall (auth_wall): final url path /login is a sign-in route"}
+
+    monkeypatch.setattr(visual, "capture_all", capture_all)
+    monkeypatch.setattr(visual, "preflight", lambda tasks: ([], []))
+    _start(env, plan=PLAN_VISUAL, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}],
+           convergence_reviewer=[{"reply": APPROVED}], probe=[{"reply": "auto"}])
+    env.office("dispatch", "T1", "--as", "claude/claude-opus-5-5@medium", check=0)
+    gate = _gates(env, "visual")[0]
+    assert gate["evidence_status"] == "INVALID_COMPARISON" and gate["verdict"] is None, gate
+    assert gate["recaptures"] == 0 and len(calls) == 1, "a retried wall is not captured again blind"
+    assert "after 3 capture attempts" in gate["summary"] and "auth_wall" in gate["summary"]
+    record = _visual_launch_record(env, gate["id"])
+    assert record["launched"] is False and record["code"] == "auth_wall", record
+    assert not _q(env, "SELECT 1 FROM dispatches WHERE role='visual_reviewer' AND gate_id=?", (gate["id"],))
+    assert [e["kind"] for e in _q(env, "SELECT kind FROM evidence WHERE gate_id=?", (gate["id"],))
+            ] == ["visual_reviewer_not_launched"]
+    code, out = env.office("approve", "waive", "L-T1:visual", "--quote", "ship it anyway", "--reason", "deadline")
+    assert code == 0 and "visual reviewer not launched: auth_wall" in out, out
+    waiver = _q(env, "SELECT envelope_json FROM authorizations WHERE kind='waiver'")[0]
+    assert json.loads(waiver["envelope_json"])["reviewer_launch"]["code"] == "auth_wall"
+    con = env.con()
+    try:
+        lines = convergence.waiver_lines(con, state.get_run(con, _run_row(env)["id"]))
+    finally:
+        con.close()
+    assert any("visual reviewer not launched: auth_wall" in line for line in lines), lines
+
+
+def test_a_launched_visual_reviewer_is_recorded_with_its_dispatch(env, monkeypatch, tmp_path):
+    _fake_capture(monkeypatch, tmp_path)
+    vis = "EVIDENCE_STATUS: COMPARABLE\nOBSERVATION desktop-default.png | the page renders its content\n" + APPROVED
+    _start(env, plan=PLAN_VISUAL, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}],
+           convergence_reviewer=[{"reply": APPROVED}], visual_reviewer=[{"reply": vis}], probe=[{"reply": "auto"}])
+    env.office("dispatch", "T1", "--as", "claude/claude-opus-5-5@medium", check=0)
+    gate = _gates(env, "visual")[0]
+    record = _visual_launch_record(env, gate["id"])
+    dispatch = _q(env, "SELECT id FROM dispatches WHERE gate_id=? AND kind='reviewer'", (gate["id"],))
+    assert record["launched"] is True and dispatch and record["dispatch_id"] == dispatch[-1]["id"], record
+    assert [e["kind"] for e in _q(env, "SELECT kind FROM evidence WHERE gate_id=? AND kind LIKE 'visual_reviewer_%'",
+                                  (gate["id"],))] == ["visual_reviewer_launched"]
+
+
+def test_a_denied_visual_route_is_recorded_as_why_no_reviewer_launched(env, monkeypatch, tmp_path):
+    from office import gates
+    _fake_capture(monkeypatch, tmp_path)
+    real = gates.run_reviewer
+
+    def run_reviewer(con, run, gate, role, *args, **kwargs):
+        if role != "visual_reviewer":
+            return real(con, run, gate, role, *args, **kwargs)
+        return gates.reviewer_outcome(True, "unavailable", summary="every eligible reviewer route failed: no qualifying "
+                                      "visual_reviewer route (no_candidate); rejected: codex/m@high: visual_reviewer is "
+                                      "denied by user policy")
+
+    monkeypatch.setattr(gates, "run_reviewer", run_reviewer)
+    _start(env, plan=PLAN_VISUAL, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}],
+           convergence_reviewer=[{"reply": APPROVED}], probe=[{"reply": "auto"}])
+    env.office("dispatch", "T1", "--as", "claude/claude-opus-5-5@medium", check=0)
+    record = _visual_launch_record(env, _gates(env, "visual")[0]["id"])
+    assert record["launched"] is False and record["code"] == "route_denied", record
+    assert "denied by user policy" in record["reason"]

@@ -323,6 +323,15 @@ ad_hoc_review_max_rounds: 2
 # and environment/adapter failures never spend implementation rounds; they have
 # their own small bound. environment_retry_max is provisional until the
 # matched-fixture evaluation measures it.
+visual:
+  # A capture that lands on a sign-in wall or a blank page is retried with exponential backoff
+  # (backoff_base_seconds * 2^n between tries) before the gate reports INVALID_COMPARISON.
+  capture_attempts: 3
+  backoff_base_seconds: 2
+  # A Playwright storage-state JSON (a signed-in test persona's session) loaded into the capture browser context.
+  # Relative paths are from the repo; ~ and $VAR expand. OFFICE_VISUAL_STORAGE_STATE overrides it. A named file
+  # that is missing or unreadable reports CAPTURE_BLOCKED. Office never types a password and never copies the file.
+  storage_state: ""
 verification:
   environment_retry_max: 2
   recapture_max: 1
