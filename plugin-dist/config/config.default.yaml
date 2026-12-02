@@ -425,5 +425,15 @@ executor_context:
 # raises every classifier denial to the orchestrator as a blocker. User config only (a repo or --set
 # value is ignored); read at each launch. Other harnesses and Claude reviewer/vision forms ignore it.
 # Enable with `office config --user claude.executor_permission_mode auto`.
+# auto_trust (#1350): when true, Office answers Claude Code's folder-trust and "Adding a new directory"
+# prompts in the panes it launches, but only for directories it owns for the run (run dir, task worktrees)
+# and the guidance directories it passes with --add-dir (~/.claude/rules, ~/.claude/skills); never another
+# --add-dir such as the user's repo or $HOME. A value that is not true or false is refused.
+# Each answer is recorded as a `trust.auto_answered` run event (folder, pane, dispatch). No other prompt
+# (hook trust, tool approvals, auto-mode classifier blocks, settings, updates) is ever answered. When
+# false, Office answers no trust prompt and `office start` lists the folders so the orchestrator asks the
+# user once at intake. User config only; a run pins it at start and
+# `office config --run <id> claude.auto_trust true|false --quote "<words>"` changes one run.
 claude:
   executor_permission_mode: bypass
+  auto_trust: true

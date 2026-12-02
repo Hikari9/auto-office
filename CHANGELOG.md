@@ -4,7 +4,7 @@ One line or short list per version, newest first. The version itself lives only 
 
 ## 3.33.2
 
-- `claude.auto_trust` (default true, #1350): Office answers Claude Code folder-trust and add-directory prompts for its own run dirs and the exact `--add-dir` dirs it passed a launch (fixes panes stalled on `~/.claude/rules`), records each as a `trust.auto_answered` event, and with it off answers none and lists the folders at `office start` for an intake question. Per run: `office config --run <id> claude.auto_trust true|false --quote "<words>"`.
+- `claude.auto_trust` (default true, #1350): Office answers Claude Code folder-trust and add-directory prompts for its own run dirs and the guidance dirs it passes with `--add-dir` (fixes panes stalled on `~/.claude/rules`), records each as a `trust.auto_answered` event, and with it off answers none and lists the folders at `office start` for an intake question. Per run: `office config --run <id> claude.auto_trust true|false --quote "<words>"`.
 
 ## 3.33.1
 

@@ -98,13 +98,7 @@ For new work (a new project, or a new component with nothing it must fit into), 
 - A dispatch failure is a recovery checkpoint, not permission to abandon the run: read the launch notice, `office inspect task <T> --verbose`
   and any pane Office names, then follow the printed `next:` (re-prompt, `office resume`, `office rerun <task> --resume|--fresh`,
   `office dispatch <task> --reroute`). Never approve hook trust, other directories, credentials, irreversible actions or user authority for
-  the user. Close a pane only by the id Office names, never your own (`$HERDR_PANE_ID`). Detail: `docs/orchestrator-reference.md`.
-- Folder trust (`claude.auto_trust`, default true, #1350): Office itself answers Claude Code's folder-trust and "Adding a new directory"
-  prompts in panes it launches, for its own run and worktree dirs and the exact dirs it passed with `--add-dir` (such as `~/.claude/rules`),
-  and records each as a `trust.auto_answered` event (`office inspect events`). A folder-trust prompt for one of those dirs that still reaches
-  you while it is on may be answered with its trust option; nothing else (hook trust, tool approvals, classifier blocks, settings, updates).
-  When `office start` prints `auto-trust: off`, ask the user once at intake whether Office may trust the folders it lists; on yes,
-  `office config --run <id> claude.auto_trust true --quote "<words>"`; otherwise never answer a trust prompt yourself: take it to the user.
+  the user, except folder trust under `claude.auto_trust` (default true, #1350): Office answers Claude's folder-trust and add-directory prompts for its run dirs, worktrees and the guidance dirs it passes with `--add-dir` (`~/.claude/rules`, `~/.claude/skills`), logging each as `trust.auto_answered`; one such prompt that still reaches you while it is on you answer with its trust option, and nothing else. When `office start` prints `auto-trust: off`, ask the user once at intake about the folders it lists (on yes: `office config --run <id> claude.auto_trust true --quote "<words>"`), and never answer a trust prompt yourself. Close a pane only by the id Office names, never your own (`$HERDR_PANE_ID`). Detail: `docs/orchestrator-reference.md`.
 - Office types into a pane only once Herdr's own record shows it is that dispatch's (cwd, agent kind and name, session) and no other dispatch holds it.
   A mismatch sends nothing, starts no headless copy and prints a `pane-mismatch` notice: inspect the pane, then `office revoke <task>`. Revoke
   restores a task to accepted only when an amendment alone demoted it; one reopened for owed work (RECHECK or cleanup findings, a restack, a hold) stays reopened.

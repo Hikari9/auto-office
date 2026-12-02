@@ -4094,28 +4094,29 @@ def _office_owned(run: dict, cwd: Path | str | None) -> bool:
 
 
 def _launch_add_dirs(args: list[str], cwd: Path | str | None = None) -> list[str]:
-    """The directories a launch argv passes with `--add-dir <dir>` or `--add-dir=<dir>`, minus the launch's own
-    `cwd`: Claude's worker form adds its cwd too, and a cwd Office does not own (the user's repo) must never be
-    trusted on its behalf; an owned cwd is trusted as Office-owned anyway."""
+    """The directories a launch argv passes with `--add-dir <dir>` or `--add-dir=<dir>` that Office itself adds
+    for every reader (read_scope guidance dirs, e.g. ~/.claude/rules), minus the launch's own `cwd`. Any other
+    added dir (the launch cwd, a plan's reference-image folder that may be the user's repo or $HOME) is never
+    trusted on the user's behalf; Office-owned dirs are trusted as such anyway."""
     out: list[str] = []
     for i, arg in enumerate(args):
         if arg == "--add-dir" and i + 1 < len(args):
             out.append(args[i + 1])
         elif arg.startswith("--add-dir="):
             out.append(arg.split("=", 1)[1])
-    if cwd is None:
-        return out
     try:
-        here = Path(cwd).resolve()
-        return [d for d in out if Path(d).expanduser().resolve() != here]
+        guidance = {d.resolve() for d in read_scope.guidance_dirs()}
+        here = Path(cwd).resolve() if cwd else None
+        return [d for d in out if d and Path(d).expanduser().is_absolute()
+                and Path(d).expanduser().resolve() in guidance and Path(d).expanduser().resolve() != here]
     except OSError:
         return []
 
 
 def _trustable(run: dict, folder: Path | str | None, add_dirs: list[str] | tuple[str, ...] = ()) -> bool:
     """Office may answer a folder-trust prompt for `folder` (#1350): only while the run's claude.auto_trust is
-    on, and only for a directory Office owns for the run or one this launch passed with --add-dir exactly
-    (a directory below an added one is not covered: the prompt names the added directory itself)."""
+    on, and only for a directory Office owns for the run or one of `add_dirs` (`_launch_add_dirs`: the guidance
+    dirs this launch passed) exactly; a directory below an added one is not covered."""
     if not folder or not office_config.auto_trust(run):
         return False
     if _office_owned(run, folder):

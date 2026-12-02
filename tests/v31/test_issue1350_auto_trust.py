@@ -61,12 +61,16 @@ def test_the_user_config_turns_it_off_and_a_repo_value_is_ignored(env, tmp_path)
         configcmd._check_key("claude.auto_trust", "repo", False)
 
 
-def test_a_non_boolean_value_is_ignored_and_reads_as_the_default(env):
-    _user_config({"claude": {"auto_trust": "sometimes"}})
-    effective, warnings = cfg.resolve(None)
-    assert effective["claude"]["auto_trust"] is True
-    assert any(w["key"] == "claude.auto_trust" and w["reason"] == "type-mismatch-ignored" for w in warnings)
-    assert cfg.auto_trust(_run()) is True
+def test_a_non_boolean_value_is_refused_and_fails_closed(env):
+    """A mistyped off switch (0, "false") must not leave Office answering trust prompts."""
+    for bad in (0, "false"):
+        _user_config({"claude": {"auto_trust": bad}})
+        with pytest.raises(ValueError, match="claude.auto_trust must be true or false"):
+            cfg.resolve(None)
+        assert cfg.auto_trust(_run()) is False
+    assert cfg.auto_trust({"id": "r", "policy": {"claude": {"auto_trust": "yes"}}}) is False
+    with pytest.raises(OfficeError):
+        configcmd.config(key="claude.auto_trust", value="0", tier="user")
 
 
 def test_a_run_value_outranks_the_user_config(env):
@@ -76,11 +80,14 @@ def test_a_run_value_outranks_the_user_config(env):
     assert cfg.auto_trust(_run(False)) is False
 
 
-def test_launch_add_dirs_reads_both_spellings():
-    argv = ["--add-dir", "/a", "--model", "x", "--add-dir=/b", "--add-dir"]
-    assert dispatch._launch_add_dirs(argv) == ["/a", "/b"]
-    assert dispatch._launch_add_dirs(["--add-dir", "/repo", "--add-dir", "/b"], "/repo") == ["/b"], \
-        "the launch's own cwd is never an added dir: a repo Office does not own stays the user's to trust"
+def test_launch_add_dirs_keeps_only_officess_own_guidance_dirs(env):
+    rules, skills = (str(d) for d in read_scope.guidance_dirs())
+    home, repo = str(Path.home()), str(env.repo)
+    argv = ["--add-dir", rules, "--model", "x", f"--add-dir={skills}", "--add-dir", repo, "--add-dir", home,
+            "--add-dir", "", "--add-dir", ".claude/rules", "--add-dir"]
+    assert dispatch._launch_add_dirs(argv, "/elsewhere") == [rules, skills], \
+        "the user's repo, $HOME (a reference-image folder), empty and relative entries are never trusted"
+    assert dispatch._launch_add_dirs(["--add-dir", rules], rules) == [], "the launch cwd is never an added dir"
 
 
 def test_trustable_covers_owned_dirs_and_the_exact_add_dirs_only_while_on(env):
@@ -213,3 +220,77 @@ def test_a_launch_with_auto_trust_on_records_the_answer(env, monkeypatch):
     assert res["launcher"] == "herdr", res
     row = env.con().execute("SELECT payload_json FROM events WHERE kind='trust.auto_answered'").fetchone()
     assert row is not None and yaml.safe_load(row[0])["folder"] == str(ddir), row
+
+
+def _capture(monkeypatch, name):
+    """Record the keyword arguments a launch passes to dispatch.<name>, and answer False (nothing landed)."""
+    seen = []
+    monkeypatch.setattr(dispatch, name, lambda *a, **k: seen.append(k) or False)
+    return seen
+
+
+@pytest.mark.approved
+def test_a_reviewer_launch_trusts_its_own_add_dirs_and_records_through_on_trust(env, monkeypatch):
+    """The ~/.claude/rules stall, end to end: the dirs the launch argv passes with --add-dir reach the trust check
+    at the agent_not_ready branch, a dir the argv does not pass does not, and answers are recorded."""
+    from test_herdr_agent_launch import launch_in_herdr
+    rules = read_scope.guidance_dirs()[0]
+    rules.mkdir(parents=True, exist_ok=True)
+    image_dir = Path(env.repo)  # a plan's reference screenshot in the user's repo (visual reviewer include dir)
+    seen = _capture(monkeypatch, "_answer_startup_trust")
+    monkeypatch.setenv("FAKE_HERDR_TRUST_DIALOG", "1")
+    launch_in_herdr(env, monkeypatch, adapter="claude", model="fake-model", effort="high", role="reviewer",
+                    output=True, owned_cwd=True, include_dirs=[rules, image_dir])
+    assert seen, "the startup trust branch ran"
+    owned, on_trust = seen[0]["owned"], seen[0]["on_trust"]
+    assert owned(str(rules)), "a guidance dir the launch passed with --add-dir is trusted"
+    assert not owned(str(image_dir)), "the user's repo, though passed with --add-dir, is not"
+    assert not owned(str(Path.home())), "nor $HOME"
+    on_trust(str(rules))
+    payload = yaml.safe_load(env.con().execute(
+        "SELECT payload_json FROM events WHERE kind='trust.auto_answered'").fetchone()[0])
+    assert payload["folder"] == str(rules) and payload["prompt"] == "add-directory" and payload["harness"] == "claude"
+
+
+@pytest.mark.approved
+@pytest.mark.parametrize("on", [True, False])
+def test_the_prompt_delivery_path_follows_auto_trust(env, monkeypatch, on):
+    """agent start succeeded and a dialog shows later: `_deliver_prompt` gets the gate and the recorder too."""
+    from test_herdr_agent_launch import launch_in_herdr
+    con = env.con()
+    configcmd.run_set(con, con.execute("SELECT id FROM runs").fetchone()[0], "claude.auto_trust", str(on).lower(), "q")
+    seen = _capture(monkeypatch, "_deliver_prompt")
+    state_file, run, d, ddir, res = launch_in_herdr(env, monkeypatch, gets=["idle"], adapter="claude",
+                                                    model="fake-model", effort="high", owned_cwd=True)
+    assert seen and seen[0]["answer_trust"] is on
+    assert seen[0]["on_trust"] is not None and seen[0]["owned"](str(ddir)) is on
+    seen[0]["on_trust"](None)
+    row = env.con().execute("SELECT payload_json FROM events WHERE kind='trust.auto_answered'").fetchone()
+    assert yaml.safe_load(row[0])["prompt"] == "folder" and yaml.safe_load(row[0])["folder"] == str(ddir)
+
+
+def test_a_late_dialog_in_prompt_delivery_is_answered_with_the_gate_and_recorded(monkeypatch):
+    """The dialog appears only after the pointer was sent (`got == 'trust'`)."""
+    calls = []
+    monkeypatch.setattr(dispatch, "_land_timeout", lambda: 0)
+    monkeypatch.setattr(dispatch, "_await_agent_ui", lambda *a, **k: "ready")
+    monkeypatch.setattr(dispatch, "_pane_view", lambda name: "screen")
+    results = iter(["trust", "landed"])
+    monkeypatch.setattr(dispatch, "_prompt_landed", lambda *a, **k: next(results))
+    monkeypatch.setattr(dispatch, "_confirm_trust", lambda *a, **k: calls.append(k) or True)
+    owned, on_trust = (lambda p: True), (lambda f: None)
+    assert dispatch._deliver_prompt("n", "w1:p1", "ptr", answer_trust=True, owned=owned, on_trust=on_trust)
+    assert calls == [{"owned": owned, "on_trust": on_trust}]
+
+
+def test_run_set_refusals(env, monkeypatch):
+    start_inline(env)
+    con = env.con()
+    rid = con.execute("SELECT id FROM runs").fetchone()[0]
+    with pytest.raises(OfficeError, match="--quote"):
+        configcmd.run_set(con, rid[:8], "claude.auto_trust", "false", "   ")
+    with pytest.raises(OfficeError, match="no run"):
+        configcmd.run_set(con, "nosuchrun", "claude.auto_trust", "false", "q")
+    monkeypatch.setenv("OFFICE_DISPATCH_ID", "D1")
+    with pytest.raises(Refused):
+        configcmd.run_set(con, rid[:8], "claude.auto_trust", "false", "q")

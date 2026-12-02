@@ -1012,6 +1012,8 @@ def _run(args, unknown) -> int:
         con = _con()
         try:
             if args.value is not None:
+                if args.list_ or args.edit or args.path or args.force or args.origin or args.all_:
+                    raise OfficeError("usage", "office config --run <id> <key> <value> takes only --quote", exit_code=2)
                 return emit(configcmd.run_set(con, args.run_arg, args.key, args.value, args.quote), args)
             return emit(configcmd.run_get(con, args.run_arg, args.key, args.origin, cwd), args)
         finally:
