@@ -642,6 +642,9 @@ def sweep(con, run: dict, *, override_decline: bool = False, refresh: bool = Tru
             return {"removed": [], "kept": [{"path": "", "reason": "previously declined; use "
                     "office cleanup --run <id> --apply to opt in"}],
                     "branches": [], "branches_kept": [], "bytes": 0}
+        if current is None:
+            return {"removed": [], "kept": [{"path": "", "reason": "run is not recorded"}],
+                    "branches": [], "branches_kept": [], "bytes": 0}
         reason = _eligible(con, current)
         if reason:
             report = {"removed": [], "kept": [{"path": "", "reason": reason}],
