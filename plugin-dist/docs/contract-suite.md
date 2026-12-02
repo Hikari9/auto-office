@@ -62,6 +62,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_catalog_archival.py` | keep |
 | `tests/test_check_ecosystem.py` | keep |
 | `tests/test_checks_stale.py` | keep |
+| `tests/test_claude_auto_permission_mode.py` | keep |
 | `tests/test_db_connect.py` | keep |
 | `tests/test_derived_routing.py` | retire |
 | `tests/test_dogfood.py` | retire |
@@ -128,6 +129,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_board_card.py` | keep |
 | `tests/v31/test_bug_hint.py` | keep |
 | `tests/v31/test_cap_diff.py` | keep |
+| `tests/v31/test_classifier_denial_raise.py` | keep |
 | `tests/v31/test_cli_override_harness.py` | keep |
 | `tests/v31/test_cli_runtimes.py` | keep |
 | `tests/v31/test_cli_usage_hints.py` | keep |
@@ -191,6 +193,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_intelligence_floor.py` | keep |
 | `tests/v31/test_issue1297_fastlane.py` | keep |
 | `tests/v31/test_issue1300_greenfield_detection.py` | keep |
+| `tests/v31/test_issue1350_auto_trust.py` | keep |
 | `tests/v31/test_issue502_strategy_efficiency.py` | keep |
 | `tests/v31/test_issue809_executor_slates.py` | retire |
 | `tests/v31/test_issue809_inline_dispatch.py` | keep |
@@ -223,6 +226,9 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_issue_1106_reprompt_submitted.py` | keep |
 | `tests/v31/test_issue_1143_hydrogen_trials.py` | keep |
 | `tests/v31/test_issue_1186_reviewer_shell.py` | keep |
+| `tests/v31/test_issue_1373_proof_data_files.py` | keep |
+| `tests/v31/test_issue_1384_worktree_gc.py` | keep |
+| `tests/v31/test_issue_1393_worktree_lifecycle.py` | keep |
 | `tests/v31/test_issue_267.py` | keep |
 | `tests/v31/test_issue_268.py` | keep |
 | `tests/v31/test_issue_399_dispatch_recovery.py` | keep |
@@ -371,6 +377,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_route_discovery_consumer_contract.py` | keep |
 | `tests/v31/test_route_discovery_routing.py` | keep |
 | `tests/v31/test_route_learning_discovery.py` | keep |
+| `tests/v31/test_route_override_partial_1378.py` | keep |
 | `tests/v31/test_route_override_quoted.py` | keep |
 | `tests/v31/test_route_policy_config.py` | keep |
 | `tests/v31/test_route_probe_live_shape.py` | keep |
@@ -407,6 +414,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_visual.py` | keep |
 | `tests/v31/test_visual_port_conflict.py` | keep |
 | `tests/v31/test_visual_preflight.py` | keep |
+| `tests/v31/test_visual_session.py` | keep |
 | `tests/v31/test_wait.py` | keep |
 | `tests/v31/test_wake_coalesce.py` | keep |
 | `tests/v31/test_worktree_setup.py` | keep |

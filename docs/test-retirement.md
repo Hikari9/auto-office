@@ -180,7 +180,7 @@ Node counts are collected pytest nodes at base for that function.
 
 ## Module inventory
 
-Every test module under `tests/` except `tests/contracts/`: the base commit's modules, the nine modules main added after the inventory base, the modules main added after that, including `test_issue_1002_unknown_is_unlimited.py`, `test_issue_1030_submit_grant.py`, `test_issue_656_model_verify.py` and `test_issue_755_apply_verification.py` added after `9f809b6c` (rows labelled `keep`, added on main after the inventory base), and the three modules this change adds: `tests/v31/test_policy_data_contracts.py` and `tests/test_test_retirement_inventory.py` came with the first task, and `tests/test_test_retirement_record.py` with this one. `keep` means no change; the reason column is filled for every other disposition. `historical-diagnostic` is a classification only: nothing was moved, marked or skipped.
+Every test module under `tests/` except `tests/contracts/`: the base commit's modules, the nine modules main added after the inventory base, the modules main added after that, including `test_issue_1002_unknown_is_unlimited.py`, `test_issue_1030_submit_grant.py`, `test_issue_656_model_verify.py` and `test_issue_755_apply_verification.py` added after `9f809b6c` (rows labelled `keep`, added on main after the inventory base), the eight modules main added after that (`keep`, no change), and the three modules this change adds: `tests/v31/test_policy_data_contracts.py` and `tests/test_test_retirement_inventory.py` came with the first task, and `tests/test_test_retirement_record.py` with this one. `keep` means no change; the reason column is filled for every other disposition. `historical-diagnostic` is a classification only: nothing was moved, marked or skipped.
 
 | Module | Disposition | Reason |
 |---|---|---|
@@ -197,6 +197,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_catalog_archival.py` | keep |  |
 | `tests/test_check_ecosystem.py` | keep |  |
 | `tests/test_checks_stale.py` | keep |  |
+| `tests/test_claude_auto_permission_mode.py` | keep |  |
 | `tests/test_db_connect.py` | keep |  |
 | `tests/test_derived_routing.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
 | `tests/test_dogfood.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
@@ -265,6 +266,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_board_card.py` | keep |  |
 | `tests/v31/test_bug_hint.py` | keep |  |
 | `tests/v31/test_cap_diff.py` | keep |  |
+| `tests/v31/test_classifier_denial_raise.py` | keep |  |
 | `tests/v31/test_cli_override_harness.py` | keep |  |
 | `tests/v31/test_cli_runtimes.py` | keep |  |
 | `tests/v31/test_cli_usage_hints.py` | keep |  |
@@ -327,6 +329,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_install_drift.py` | keep |  |
 | `tests/v31/test_integrated_review.py` | keep |  |
 | `tests/v31/test_intelligence_floor.py` | keep |  |
+| `tests/v31/test_issue1350_auto_trust.py` | keep |  |
 | `tests/v31/test_issue502_strategy_efficiency.py` | keep |  |
 | `tests/v31/test_issue809_executor_slates.py` | retire | every node pinned shipped floors, slates, restrictions or exceptions; replaced by data-driven tests in `PDC` |
 | `tests/v31/test_issue809_inline_dispatch.py` | keep |  |
@@ -359,6 +362,9 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1106_reprompt_submitted.py` | keep |  |
 | `tests/v31/test_issue_1143_hydrogen_trials.py` | keep |  |
 | `tests/v31/test_issue_1186_reviewer_shell.py` | keep |  |
+| `tests/v31/test_issue_1373_proof_data_files.py` | keep |  |
+| `tests/v31/test_issue_1384_worktree_gc.py` | keep |  |
+| `tests/v31/test_issue_1393_worktree_lifecycle.py` | keep |  |
 | `tests/v31/test_issue_267.py` | keep |  |
 | `tests/v31/test_issue_268.py` | keep |  |
 | `tests/v31/test_issue_399_dispatch_recovery.py` | keep |  |
@@ -507,6 +513,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_route_discovery_consumer_contract.py` | keep |  |
 | `tests/v31/test_route_discovery_routing.py` | keep |  |
 | `tests/v31/test_route_learning_discovery.py` | keep |  |
+| `tests/v31/test_route_override_partial_1378.py` | keep |  |
 | `tests/v31/test_route_override_quoted.py` | keep |  |
 | `tests/v31/test_route_policy_config.py` | keep |  |
 | `tests/v31/test_route_probe_live_shape.py` | keep |  |
@@ -543,6 +550,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_visual.py` | keep |  |
 | `tests/v31/test_visual_port_conflict.py` | keep |  |
 | `tests/v31/test_visual_preflight.py` | keep |  |
+| `tests/v31/test_visual_session.py` | keep |  |
 | `tests/v31/test_wait.py` | keep |  |
 | `tests/v31/test_wake_coalesce.py` | keep | added on main after the inventory base; untouched by this change |
 | `tests/v31/test_worktree_setup.py` | keep |  |
@@ -599,7 +607,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_858_quoted_amend_route.py` | keep |  |
 | `tests/v31/test_plan_requires_task_size.py` | keep |  |
 
-Totals: {'keep': 374, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 382, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 
