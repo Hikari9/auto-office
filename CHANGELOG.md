@@ -5,6 +5,7 @@ One line or short list per version, newest first. The version itself lives only 
 ## 3.33.2
 
 - `claude.auto_trust` (default true, #1350): Office answers Claude Code folder-trust and add-directory prompts for its own run dirs and the guidance dirs it passes with `--add-dir` (fixes panes stalled on `~/.claude/rules`), records each as a `trust.auto_answered` event, and with it off answers none and lists the folders at `office start` for an intake question. Per run: `office config --run <id> claude.auto_trust true|false --quote "<words>"`.
+- Closeout cleanup proves a merge-only convergence branch merged on git older than 2.38 (no `merge-tree --write-tree`, e.g. Apple Git 2.37) by comparing contents, so `office close` no longer keeps it.
 
 ## 3.33.1
 
