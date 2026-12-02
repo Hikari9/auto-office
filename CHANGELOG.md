@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.34.0
+
+- Planner eligibility by model + effort, never harness (#1420): `office start --orchestrator <harness>/<model>@<effort>` declares the orchestrator route, an accepted planner (gear planner table at that effort or higher, planner preference, planner-role allow, minus a planner-role deny) plans inline with no question, an unlisted one gets a `planner-consent` refusal before any run exists, and `--planner dedicated` now needs `--quote` (a gear preset no longer queues a planner).
+
 ## 3.33.2
 
 - `claude.auto_trust` (default true, #1350): Office answers Claude Code folder-trust and add-directory prompts for its own run dirs and the guidance dirs it passes with `--add-dir` (fixes panes stalled on `~/.claude/rules`), records each as a `trust.auto_answered` event, and with it off answers none and lists the folders at `office start` for an intake question. Per run: `office config --run <id> claude.auto_trust true|false --quote "<words>"`.
