@@ -1251,7 +1251,9 @@ def test_s12_db_changes_are_additive_and_the_previous_runtime_keeps_working_on_t
            # v14 (#701/#722): passive progress-watchdog state on dispatches.
            "watchdog_progress_hash", "watchdog_progress_since",
            # v20 (#939): per-executor context-cap handoff on dispatches.
-           "context_handoff_json"}
+           "context_handoff_json",
+           # supervisor ownership claim on dispatches (nullable).
+           "supervisor_claim"}
     for table, (cols, rows) in now_dump.items():
         keep = [c[0] for c in cols if c[1] in v12]
         now_dump[table] = ([c for c in cols if c[1] not in v12],
