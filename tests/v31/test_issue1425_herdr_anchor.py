@@ -231,3 +231,15 @@ def test_own_tab_workspace_and_orchestrator_pane_come_from_bound_root(env, monke
     dispatch._herdr_own_tab_pane(run, env.repo, _layout_file(run), None)
     create = _calls(state, "tab", "create")[-1]
     assert create[create.index("--workspace") + 1] == "wY4"
+
+
+def test_gone_stored_anchor_in_bound_workspace_is_replaced_and_live_panes_kept(env, monkeypatch):
+    state = _fake(env, monkeypatch, closed=["wY4:p9"])
+    run = _run(env)
+    _store_layout(run, anchor="wY4:p9", panes=["wY4:p20"])
+    monkeypatch.setattr(dispatch, "_busy_panes", lambda _run: {"wY4:p20"})
+    dispatch._herdr_pane(run, env.repo)
+    layout = json.loads(_layout_file(run).read_text())
+    assert layout["anchor"] == ROOT
+    assert layout["panes"][0] == "wY4:p20" and "foreign_panes" not in layout
+    assert _split_target(state) == "wY4:p20"
