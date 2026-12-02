@@ -2661,7 +2661,7 @@ def _record_orchestrator(run: dict, backend: str) -> dict:
     except (OSError, ValueError):
         old = None
     bound = _bound_root_pane(run)
-    if backend == "herdr" and bound and os.environ.get("HERDR_PANE_ID") != bound:
+    if backend == "herdr" and bound and os.environ.get("HERDR_PANE_ID") != bound and _pane_exists(bound):
         if isinstance(old, dict) and old.get("backend") in ("herdr", "hc"):
             return old
         return {
@@ -4872,23 +4872,44 @@ def _pane_is_shell(pane: str) -> bool:
     return bool(info) and not info.get("agent")
 
 
+def _retire_foreign_panes(layout: dict, keep_ws: str = "") -> bool:
+    """Move panes outside `keep_ws` (or all panes when empty) into `foreign_panes`. True when changed."""
+    panes = layout.get("panes") or []
+    foreign = [p for p in panes if not keep_ws or _pane_workspace(p) != keep_ws]
+    if not foreign:
+        return False
+    foreign_set = set(foreign)
+    layout["foreign_panes"] = list(dict.fromkeys([*(layout.get("foreign_panes") or []), *foreign]))
+    layout["panes"] = [p for p in panes if p not in foreign_set]
+    return True
+
+
 def _herdr_split_pane(run: dict, cwd: Path, tab_file: Path, layout: dict | None, anchor: str | None) -> str | None:
     fallback_anchor = anchor
     layout = layout or {"mode": "split", "anchor": anchor, "panes": []}
-    bound = None if os.environ.get("OFFICE_HERDR_ANCHOR") else _bound_root_pane(run)
+    explicit = os.environ.get("OFFICE_HERDR_ANCHOR")
     stored_anchor = layout.get("anchor")
-    if bound and _pane_exists(bound):
-        # A stored anchor in another workspace (or gone) is replaced by the bound root; the panes split
-        # there stay on record as foreign_panes so the run still closes them but never reuses them.
-        bound_ws = _pane_workspace(bound)
-        if not stored_anchor or _pane_workspace(stored_anchor) != bound_ws or not _pane_exists(stored_anchor):
-            layout["anchor"] = bound
-            panes = layout.get("panes") or []
-            foreign = [p for p in panes if _pane_workspace(p) != bound_ws]
-            if foreign:
-                layout["foreign_panes"] = list(dict.fromkeys([*(layout.get("foreign_panes") or []), *foreign]))
-                layout["panes"] = [p for p in panes if p not in foreign]
+    if explicit:
+        # Explicit OFFICE_HERDR_ANCHOR outranks any stored split anchor; retire old panes so reuse cannot defeat it.
+        explicit_ws = _pane_workspace(explicit)
+        anchor_changed = stored_anchor != explicit
+        if anchor_changed:
+            layout["anchor"] = explicit
+        panes_changed = _retire_foreign_panes(layout, "" if anchor_changed else explicit_ws) if (anchor_changed or explicit_ws) else False
+        if anchor_changed or panes_changed:
             atomic_write_json(tab_file, layout)
+    else:
+        bound = _bound_root_pane(run)
+        if bound and _pane_exists(bound):
+            # A stored anchor in another workspace (or gone) is replaced by the bound root; the panes split
+            # there stay on record as foreign_panes so the run still closes them but never reuses them.
+            bound_ws = _pane_workspace(bound)
+            anchor_changed = not stored_anchor or _pane_workspace(stored_anchor) != bound_ws or not _pane_exists(stored_anchor)
+            if anchor_changed:
+                layout["anchor"] = bound
+            panes_changed = _retire_foreign_panes(layout, bound_ws) if (anchor_changed or bound_ws) else False
+            if anchor_changed or panes_changed:
+                atomic_write_json(tab_file, layout)
     anchor = layout.get("anchor") or fallback_anchor
     live = _live_panes(layout.get("panes") or [])  # the user may close panes
     busy = _busy_panes(run)
@@ -5012,11 +5033,12 @@ def close_herdr_tab(run: dict) -> None:
             panes = list(tab.get("panes") or []) if tab.get("mode") == "split" else []
             panes.extend(tab.get("foreign_panes") or [])
             for pane in dict.fromkeys(panes):
-                if _pane_exists(pane):
+                if pane and _pane_exists(pane):
                     subprocess.run(["herdr", "pane", "close", pane], capture_output=True, timeout=30)
             if tab.get("mode") != "split":
-                for tab_id in [*(tab.get("orphan_tabs") or []), tab["tab_id"]]:
-                    subprocess.run(["herdr", "tab", "close", tab_id], capture_output=True, timeout=30)
+                for tab_id in [*(tab.get("orphan_tabs") or []), tab.get("tab_id")]:
+                    if tab_id:
+                        subprocess.run(["herdr", "tab", "close", tab_id], capture_output=True, timeout=30)
         except (OSError, ValueError, subprocess.SubprocessError, KeyError):
             pass
 
