@@ -18,35 +18,42 @@ def slate(size):
             for r in executor_slates.load_policy()["executor_preferred"][size]]
 
 
-def test_xs_slate_is_haiku_then_terra_then_conditional_hydrogen():
-    assert slate("XS") == [(1, "claude", "claude-haiku-5-5", "high", False), (2, "codex", "gpt-6.1-terra", "low", False),
-                           (3, "agy", "gemini-4-hydrogen", "low", True)]
+def test_xs_slate_is_haiku_and_conditional_hydrogen_peers_then_terra():
+    assert slate("XS") == [(1, "claude", "claude-haiku-5-5", "high", False), (1, "agy", "gemini-4-hydrogen", "low", True),
+                           (2, "codex", "gpt-6.1-terra", "low", False)]
 
 
-def test_s_slate_is_sonnet_then_terra_then_conditional_hydrogen():
-    assert slate("S") == [(1, "claude", "claude-sonnet-5-5", "medium", False), (2, "codex", "gpt-6.1-terra", "medium", False),
-                          (3, "agy", "gemini-4-hydrogen", "medium", True)]
+def test_s_slate_is_sonnet_and_conditional_hydrogen_peers_then_terra():
+    assert slate("S") == [(1, "claude", "claude-sonnet-5-5", "medium", False), (1, "agy", "gemini-4-hydrogen", "medium", True),
+                          (2, "codex", "gpt-6.1-terra", "medium", False)]
 
 
-def test_m_slate_is_unchanged():
-    assert slate("M") == [(1, "claude", "claude-sonnet-5-5", "high", False), (2, "agy", "gemini-4-hydrogen", "high", True),
-                          (3, "codex", "gpt-6.1-terra", "high", False)]
+def test_m_slate_is_sonnet_and_conditional_hydrogen_peers_then_terra():
+    assert slate("M") == [(1, "claude", "claude-sonnet-5-5", "high", False), (1, "agy", "gemini-4-hydrogen", "high", True),
+                          (2, "codex", "gpt-6.1-terra", "high", False)]
 
 
-def test_l_slate_is_sonnet_high_on_claude_hermes_agy_then_terra_with_no_opus():
+def test_neon_is_on_no_slate_below_l():
+    """Rico 2026-12-02: Neon is for larger tasks; Hydrogen is for small and medium ones."""
+    for size in ("XS", "S", "M"):
+        assert not any("neon" in model for _, _, model, _, _ in slate(size)), size
+
+
+def test_l_slate_is_sonnet_high_then_neon_high_then_hermes_agy_sonnet_then_terra_with_no_opus():
     rows = slate("L")
-    assert rows == [(1, "claude", "claude-sonnet-5-5", "high", False), (2, "hermes", "claude-sonnet-5-5", "high", False),
-                    (3, "agy", "claude-sonnet-5-5", "high", False), (4, "codex", "gpt-6.1-terra", "high", False)]
-    assert not any("opus" in model or "sol" in model or "neon" in model for _, _, model, _, _ in rows)
+    assert rows == [(1, "claude", "claude-sonnet-5-5", "high", False), (2, "agy", "gemini-4-neon", "high", False),
+                    (3, "hermes", "claude-sonnet-5-5", "high", False), (4, "agy", "claude-sonnet-5-5", "high", False),
+                    (5, "codex", "gpt-6.1-terra", "high", False)]
+    assert not any("opus" in model or "sol" in model for _, _, model, _, _ in rows)
 
 
-def test_xl_slate_is_the_previous_opus_sol_neon_ladder():
-    assert slate("XL") == [(1, "claude", "claude-opus-5-5", "high", False), (2, "codex", "gpt-6.2-sol", "high", False),
-                           (3, "agy", "gemini-4-neon", "high", False)]
+def test_xl_slate_is_opus_then_neon_then_sol():
+    assert slate("XL") == [(1, "claude", "claude-opus-5-5", "high", False), (2, "agy", "gemini-4-neon", "high", False),
+                           (3, "codex", "gpt-6.2-sol", "high", False)]
     assert executor_slates.ideal_seed("XL") == [
         {"model_id": "claude-opus-5-5", "effort": "high", "harness": "claude", "rung": 1},
-        {"model_id": "gpt-6.2-sol", "effort": "high", "harness": "codex", "rung": 2},
-        {"model_id": "gemini-4-neon", "effort": "high", "harness": "agy", "rung": 3}]
+        {"model_id": "gemini-4-neon", "effort": "high", "harness": "agy", "rung": 2},
+        {"model_id": "gpt-6.2-sol", "effort": "high", "harness": "codex", "rung": 3}]
 
 
 @pytest.mark.parametrize("size", ["XS", "S", "M", "L", "XL"])
@@ -91,6 +98,15 @@ def test_opus_restriction_is_xl_only(size, passes):
     ("codex", "gpt-6-luna", "high", "XL", "neutral"),
     ("codex", "gpt-6.1-terra", "high", "L", "allow"),
     ("codex", "gpt-6.1-terra", "high", "M", "allow"),
+    ("agy", "gemini-4-neon", "high", "L", "allow"),
+    ("agy", "gemini-4-neon", "high", "XL", "allow"),
+    ("agy", "gemini-4-neon", "low", "L", "deny"),
+    ("agy", "gemini-4-neon", "high", "XS", "deny"),
+    ("agy", "gemini-4-neon", "high", "S", "deny"),
+    ("agy", "gemini-4-neon", "high", "M", "deny"),
+    ("agy", "gemini-4-neon", "medium", "S", "deny"),
+    ("agy", "gemini-4-neon", "medium", "M", "deny"),
+    ("agy", "gemini-4-neon", "medium", "L", "allow"),
     ("claude", "claude-haiku-5-5", "medium", "L", "deny"),
     ("claude", "claude-sonnet-5-5", "medium", "M", "deny"),
     ("hermes", "claude-sonnet-5-5", "medium", "L", "deny"),

@@ -9,22 +9,24 @@ from office import candidates, executor_slates as slates, routing
 # Literal independent expected owner-approved executor slates (AA v5 table),
 # not derived from policy YAML. Planner rows remain unchanged from main.
 MAIN_ROUTE_MATRIX = {
+    # Rico 2026-12-02 (#1414): conditional Hydrogen is a rung 1 peer at XS-M; Neon is the L and XL rung 2.
     ("executor", "XS"): [("claude", "claude-haiku-5-5", "high"),
-                         ("codex", "gpt-6.1-terra", "low"),
-                         ("agy", "gemini-4-hydrogen", "low")],
+                         ("agy", "gemini-4-hydrogen", "low"),
+                         ("codex", "gpt-6.1-terra", "low")],
     ("executor", "S"): [("claude", "claude-sonnet-5-5", "medium"),
-                        ("codex", "gpt-6.1-terra", "medium"),
-                        ("agy", "gemini-4-hydrogen", "medium")],
+                        ("agy", "gemini-4-hydrogen", "medium"),
+                        ("codex", "gpt-6.1-terra", "medium")],
     ("executor", "M"): [("claude", "claude-sonnet-5-5", "high"),
                         ("agy", "gemini-4-hydrogen", "high"),
                         ("codex", "gpt-6.1-terra", "high")],
     ("executor", "L"): [("claude", "claude-sonnet-5-5", "high"),
+                        ("agy", "gemini-4-neon", "high"),
                         ("hermes", "claude-sonnet-5-5", "high"),
                         ("agy", "claude-sonnet-5-5", "high"),
                         ("codex", "gpt-6.1-terra", "high")],
     ("executor", "XL"): [("claude", "claude-opus-5-5", "high"),
-                         ("codex", "gpt-6.2-sol", "high"),
-                         ("agy", "gemini-4-neon", "high")],
+                         ("agy", "gemini-4-neon", "high"),
+                         ("codex", "gpt-6.2-sol", "high")],
     ("planner", "XS"): [(None, "opus", "medium"), (None, "astra", "low")],
     ("planner", "S"): [(None, "opus", "medium"), (None, "astra", "low")],
     ("planner", "M"): [
@@ -120,7 +122,7 @@ def test_haiku_high_has_no_m_floor_exception_but_clears_xs():
 def test_conditional_hydrogen_m_and_planner_routes_remain_unqualified():
     executor = slates.ideal_seed("M", slates.POLICY)
     planner = slates.planner_seed("M", slates.POLICY)
-    assert executor[1] == {"model_id": "gemini-4-hydrogen", "effort": "high", "harness": "agy", "rung": 2}
+    assert executor[1] == {"model_id": "gemini-4-hydrogen", "effort": "high", "harness": "agy", "rung": 1}
     assert planner[-1] == {"model_id": "gemini-4-argon", "effort": "low"}
     assert slates.POLICY["executor_preferred"]["M"][1]["_resolved_routes"]
     assert slates.POLICY["executor_preferred"]["M"][1]["_dispatchable_routes"] == []

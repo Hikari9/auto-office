@@ -89,11 +89,11 @@ def test_refusals_open_plan_review_only_under_the_exact_allow():
                                                    size=None, manual=False, user_allowed=True)
 
 
-@pytest.mark.parametrize("role", ["integration_reviewer", "planner", "worker", "code_reviewer"])
+@pytest.mark.parametrize("role", ["integration_reviewer", "planner", "worker"])
 def test_other_roles_stay_vetoed(role):
     why = hydrogen_trials.route_refusal(CAND, role=role, size=None, manual=True, user_allowed=True)
     assert "(never a worker, planner or other reviewer)" in why, role
-    assert "code review left Hydrogen" in why, role
+    assert "an executor, a code, plan or visual reviewer only" in why, role
 
 
 def test_visual_reviewer_builds_hydrogen_only_under_the_exact_allow(env):
@@ -138,7 +138,7 @@ def test_route_policy_names_the_voting_review_role():
     ok, why = routecmd._dispatch_view(row, state, True, True, candidate=dict(CAND), role="plan_reviewer",
                                       probe={"result": "pass"})
     assert ok is True and why.startswith("user allow; exact probe passed; a voting plan reviewer"), why
-    assert "reviews plans (@high) and visuals (@low) only" in why
+    assert "reviews code and plans (@high) and visuals (@low) only" in why
     ok, why = routecmd._dispatch_view(row, state, True, True, candidate=dict(CAND), role="plan_reviewer")
     assert ok is False and why.startswith("user allow as a plan reviewer")
     low_row = {**row, "effort": "low"}

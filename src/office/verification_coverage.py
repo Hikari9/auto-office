@@ -134,9 +134,9 @@ _SCOPED_GATE_SHA256 = {
     "tests/v31/test_verification_coverage.py": "bf29fd9cc81d84dbeffbeb21d042d1e42b592eca20e9022a2795eb397c0d283e",
     "tests/v31/test_issue_563_artifact_integrity.py": "5829d9ae9bce96cade8dab0b8ec7c239d48d4a214d26773f3ab1eb2526525c8b",
     ".githooks/pre-push": "56374f2e62e8bf67242b8ec91eace602e55bf880cce06751022de50124502072",
-    "tests/contracts/test_executor_policy.py": "574cac5b9a4c83e01742202a736b6e46b24b0bd29bdb07605cf6f24af7d8b45d",
+    "tests/contracts/test_executor_policy.py": "e8a4c12a459c500de35e1fd56d385d291be2287d4529c39acf8f6d8047395ecc",
     "tests/contracts/test_plugin_distribution.py": "0d3178f088e954a59a1b8de9fb2b4e7a2117324ce74dcd0ce00a27875034d7b4",
-    "tests/contracts/test_route_parity.py": "494e92e7b424097de7fa98aa7512cb0d82f659373a7cc6f5eba53d3c9cbb0f36",
+    "tests/contracts/test_route_parity.py": "94fe94e97835abc35ffba948952f1178773ba1173148e809e3f2e95256c9a676",
     "tests/contracts/test_standalone_review_rounds.py": "306c183190a5ea81ceb92b0fb4ff7c669ca44b85768b117511f72c24d2249f19",
     "tests/contracts/core/test_cli_smokes.py": "8b6b508995b8f41751f7ccb9224f2bc6ad49d4f45622438fec4816659f7d6a61",
     "tests/contracts/core/test_configuration_integrity.py": "c78a2dd1ac6431d0118d16f9a81acf55b99f666cb5b6c34f657bb110afa79d2d",
@@ -145,7 +145,7 @@ _SCOPED_GATE_SHA256 = {
     "tests/contracts/core/test_receipts_replay.py": "b68f18a9a44c2303fcf3c56daca4bda9e7f3452bc502eda97a9c0fef687bcdb9",
     "tests/contracts/core/test_runtime_selection.py": "14504c923f75b69a66f5a38763abe99ed387a53507bc89c979a5c6902ed7254f",
     "tests/contracts/core/test_safety_invariants.py": "e5c921b7259299858f45b8b3a820bdaadbaf92f803bf724ce70e6e23acf084fc",
-    "tests/contracts/test_route_policy_effective.py": "a19889bb493c3056e32ff8f22505ebc2aa2c12c4fc6e872f953d6f44265c614e",
+    "tests/contracts/test_route_policy_effective.py": "5b03bfb679a30a0dd55879877169edce744a75240a6716c7396f0a1d050e3d78",
 }
 
 

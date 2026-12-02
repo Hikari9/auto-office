@@ -16,7 +16,7 @@ def test_unsized_hydrogen_requires_proof(enabled, state):
         ROW, {"state": state, "source": "user"}, candidate=CANDIDATE,
         config={"routing": {"hydrogen_trials": {"enabled": enabled}}})
     assert dispatches is False
-    for text in ("depends on task size", "reviews plans (@high) and visuals (@low) only as the exact user-allowed", "S/medium", "3 per rolling 20", "one per run",
+    for text in ("depends on task size", "reviews code and plans (@high) and visuals (@low) only as the exact user-allowed", "S/medium", "3 per rolling 20", "one per run",
                  "manual --as", "fresh exact conformance probe pass",
                  "cannot dispatch until a fresh exact probe passes"):
         assert text in reason
@@ -34,10 +34,10 @@ def test_reviewer_and_sized_canary_reasons():
     dispatches, visual = routecmd._dispatch_view(ROW, state, candidate=CANDIDATE, role="visual_reviewer")
     assert dispatches is False
     assert "Hydrogen reviews only as the exact agy/gemini-4-hydrogen@low route" in visual
-    # Code review left Hydrogen (AA v5): it is not a Hydrogen review role at any effort.
+    # Code review is a Hydrogen role again (#1414), at the same exact @high as plan review.
     dispatches, code = routecmd._dispatch_view(ROW, state, candidate=CANDIDATE, role="code_reviewer")
     assert dispatches is False
-    assert "code review left Hydrogen" in code
+    assert "Hydrogen reviews only as the exact agy/gemini-4-hydrogen@high route" in code
     config = {"routing": {"hydrogen_trials": {"enabled": True}}}
     dispatches, sized = routecmd._dispatch_view(ROW, state, candidate=CANDIDATE, size="S", config=config,
                                                 probe={"result": "pass"})

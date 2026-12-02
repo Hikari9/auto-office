@@ -209,6 +209,33 @@ def status(con, cand: dict, *, adapter: dict | None = None, ttl_days: float | No
     return {**rec, "fresh": True}
 
 
+def stale_pass(con, cand: dict, adapter: dict | None = None) -> dict | None:
+    """{"old", "new"} harness versions when this exact route has no fresh pass for the installed harness version but
+    last passed on another one (the version is part of the key, so an upgrade orphans the pass), else None.
+
+    None when the route is fresh, never passed, was last proved on the installed version, or the installed version
+    cannot be read."""
+    new = cand.get("harness_version")
+    if not new or new == "unknown" or status(con, cand, adapter=adapter) is not None:
+        return None
+    model = cand.get("invocation_model_id") or cand.get("model_id")
+    try:
+        cur = con.execute("SELECT harness_version FROM route_probes WHERE harness=? AND invocation_model_id=? "
+                          "AND effort=? AND result='pass' ORDER BY probed_at DESC LIMIT 1",
+                          (cand.get("harness"), model, cand.get("effort") or "none"))
+        row = _row_dict(cur, cur.fetchone())
+    except sqlite3.DatabaseError:
+        return None  # an older or unreadable runs.db has no probe evidence to be stale
+    old = (row or {}).get("harness_version")
+    return {"old": old, "new": new} if old and old != new else None
+
+
+def stale_text(stale: dict, cand: dict) -> str:
+    """For example: the probe is stale for agy 1.5.9 vs 1.5.12; run office doctor --probe-route agy/model@effort."""
+    return (f"the probe is stale for {cand.get('harness')} {stale['old']} vs {stale['new']}; "
+            f"run office doctor --probe-route {cand.get('harness')}/{cand.get('model_id')}@{cand.get('effort')}")
+
+
 # ------------------------------------------------------------------ allocation
 
 def rolling(con, settings: dict) -> dict:

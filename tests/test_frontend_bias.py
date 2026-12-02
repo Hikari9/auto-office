@@ -53,13 +53,9 @@ def test_shared_marker_blank_and_duplicate_paths_do_not_skew_the_ratio():
 
 
 @pytest.mark.parametrize("size, first, order", [
-    ("XS", ("agy", "gemini-4-hydrogen", "low"),
-     [("agy", "gemini-4-hydrogen", "low"), ("claude", "claude-haiku-5-5", "high"), ("codex", "gpt-6.1-terra", "low")]),
-    ("S", ("agy", "gemini-4-hydrogen", "medium"),
-     [("agy", "gemini-4-hydrogen", "medium"), ("claude", "claude-sonnet-5-5", "medium"),
-      ("codex", "gpt-6.1-terra", "medium")]),
-    ("M", ("agy", "gemini-4-hydrogen", "high"),
-     [("agy", "gemini-4-hydrogen", "high"), ("claude", "claude-sonnet-5-5", "high"), ("codex", "gpt-6.1-terra", "high")]),
+    ("L", ("agy", "gemini-4-neon", "high"),
+     [("agy", "gemini-4-neon", "high"), ("claude", "claude-sonnet-5-5", "high"), ("hermes", "claude-sonnet-5-5", "high"),
+      ("agy", "claude-sonnet-5-5", "high"), ("codex", "gpt-6.1-terra", "high")]),
     ("XL", ("agy", "gemini-4-neon", "high"),
      [("agy", "gemini-4-neon", "high"), ("claude", "claude-opus-5-5", "high"), ("codex", "gpt-6.2-sol", "high")]),
 ])
@@ -68,20 +64,27 @@ def test_bias_moves_the_gemini_rung_to_rung_one_and_adds_no_route(size, first, o
     biased = slates.frontend_bias(seed, {"domain": "ui"}, [])
     assert [(r["harness"], r["model_id"], r["effort"]) for r in biased] == order
     assert (biased[0]["harness"], biased[0]["model_id"], biased[0]["effort"]) == first
-    assert [r["rung"] for r in biased] == [1, 2, 3]
+    assert [r["rung"] for r in biased] == list(range(1, len(order) + 1))
     assert biased[0]["frontend_bias"] == "descriptor domain is ui"
     assert sorted(map(str, ((r["harness"], r["model_id"], r["effort"]) for r in biased))) == sorted(
         map(str, ((r["harness"], r["model_id"], r["effort"]) for r in seed))), "no route added or removed"
     assert all("frontend_bias" not in r for r in biased[1:])
 
 
+@pytest.mark.parametrize("size", ["XS", "S", "M"])
+def test_bias_has_nothing_to_move_where_conditional_hydrogen_is_already_rung_one(size):
+    """Rico 2026-12-02: Hydrogen is a rung 1 peer at XS-M, so a frontend-heavy task has no lower gemini rung to lift."""
+    assert [r["model_id"] for r in slates.ideal_seed(size) if r["harness"] == "agy"] == ["gemini-4-hydrogen"]
+    assert slates.frontend_bias(slates.ideal_seed(size), {"domain": "ui"}, []) is None
+
+
 def test_bias_leaves_a_non_frontend_task_and_the_shared_slate_alone():
-    seed = slates.ideal_seed("S")
+    seed = slates.ideal_seed("L")
     snapshot = [dict(r) for r in seed]
     assert slates.frontend_bias(seed, {"domain": "backend"}, _paths(1, 4)) is None
     assert slates.frontend_bias(seed, {"domain": "ui"}, []) is not None
     assert seed == snapshot, "the bias returns a new list: the shipped slate is never mutated"
-    assert slates.ideal_seed("S") == snapshot, "the next task starts from the unbiased slate"
+    assert slates.ideal_seed("L") == snapshot, "the next task starts from the unbiased slate"
 
 
 def test_bias_without_a_gemini_rung_does_nothing():
@@ -138,18 +141,19 @@ def _first(request):
 
 
 def test_route_role_biases_a_frontend_heavy_task_and_leaves_a_backend_task_on_the_plain_slate(monkeypatch, tmp_path):
-    # M keeps an agy gemini-* rung (conditional Hydrogen), so the bias applies there.
-    heavy = _route_request(monkeypatch, tmp_path, ["web/a.tsx", "web/b.css", "src/office/m.py"], size="M")
-    assert _first(heavy) == ("agy", "gemini-4-hydrogen", "2 of 3 declared file paths are frontend files")
-    plain = _route_request(monkeypatch, tmp_path, ["web/a.tsx", "src/office/m.py", "src/office/n.py"], size="M")
+    # L keeps Neon high at rung 2 (Rico 2026-12-02), so the bias lifts it to rung 1 there.
+    heavy = _route_request(monkeypatch, tmp_path, ["web/a.tsx", "web/b.css", "src/office/m.py"], size="L")
+    assert _first(heavy) == ("agy", "gemini-4-neon", "2 of 3 declared file paths are frontend files")
+    plain = _route_request(monkeypatch, tmp_path, ["web/a.tsx", "src/office/m.py", "src/office/n.py"], size="L")
     assert _first(plain) == ("claude", "claude-sonnet-5-5", None)
-    assert [r["model_id"] for r in plain["preferred_seed"]] == ["claude-sonnet-5-5", "gemini-4-hydrogen", "gpt-6.1-terra"], (
+    assert [r["model_id"] for r in plain["preferred_seed"]] == [
+        "claude-sonnet-5-5", "gemini-4-neon", "claude-sonnet-5-5", "claude-sonnet-5-5", "gpt-6.1-terra"], (
         "the plain slate keeps the table order")
 
 
-def test_route_role_has_no_frontend_bias_at_l_because_the_l_slate_has_no_gemini_rung(monkeypatch, tmp_path):
-    # AA v5 scoreboard (#1356): L is Sonnet high on claude, hermes and agy, then Terra. No agy gemini-* rung to move.
-    heavy = _route_request(monkeypatch, tmp_path, ["web/a.tsx", "web/b.css", "src/office/m.py"], size="L")
+def test_route_role_has_no_frontend_bias_at_m_because_hydrogen_is_already_rung_one(monkeypatch, tmp_path):
+    # Rico 2026-12-02: M is Sonnet high and conditional Hydrogen high as rung 1 peers, then Terra. No lower gemini rung.
+    heavy = _route_request(monkeypatch, tmp_path, ["web/a.tsx", "web/b.css", "src/office/m.py"], size="M")
     assert _first(heavy) == ("claude", "claude-sonnet-5-5", None)
     assert all("frontend_bias" not in row for row in heavy["preferred_seed"])
 
