@@ -2,6 +2,14 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.33.4
+
+- Docs: backfill the missing 3.33.3 changelog entry below.
+
+## 3.33.3
+
+- Visual gate (#1413): capture can load a configured storage-state/session file (a missing or unreadable file reports CAPTURE_BLOCKED, no password is ever typed); a capture that lands on a sign-in wall or blank page is classified and retried with bounded backoff instead of reaching the reviewer as comparable evidence; every visual gate records whether a visual reviewer launched and why not, so a waiver says why.
+
 ## 3.33.2
 
 - `claude.auto_trust` (default true, #1350): Office answers Claude Code folder-trust and add-directory prompts for its own run dirs and the guidance dirs it passes with `--add-dir` (fixes panes stalled on `~/.claude/rules`), records each as a `trust.auto_answered` event, and with it off answers none and lists the folders at `office start` for an intake question. Per run: `office config --run <id> claude.auto_trust true|false --quote "<words>"`.
