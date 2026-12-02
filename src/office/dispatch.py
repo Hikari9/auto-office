@@ -54,8 +54,9 @@ IDENTITY_ENV = ("OFFICE_WORKER_TAG", "OFFICE_RUN_ID", "OFFICE_TASK_ID", "OFFICE_
 PLANNER_TASK = "P1"
 
 # Startup screens that can hold a harness before Herdr sees it ready. Office
-# answers only a folder-trust dialog, and only for a directory it created for
-# the run (`_office_owned`); hook trust, imports and updates stay the user's (#399).
+# answers only a folder-trust dialog, only while the run's claude.auto_trust is on,
+# and only for a directory it created for the run or passed that launch with
+# --add-dir (`_trustable`, #1350); hook trust, imports and updates stay the user's (#399).
 TRUST_SCREEN = "folder-trust 'Trust this folder'"
 EXTERNAL_IMPORTS_SCREEN = "external CLAUDE.md imports dialog"
 _STARTUP_SCREEN_MARKERS = (
@@ -3470,8 +3471,14 @@ def _herdr_agent_start(run: dict, dispatch: dict, spec: dict, env: dict, inter: 
     except (OSError, subprocess.SubprocessError) as exc:
         _herdr_fallback_notice(run, dispatch, spec, ddir, pane, "herdr agent start failed", str(exc))
         return None
-    if proc.returncode != 0 and _office_owned(run, cwd) and "agent_not_ready" in (proc.stdout or "") + (proc.stderr or "") \
-            and _answer_startup_trust(pane, name, _land_timeout(), owned=lambda p: _office_owned(run, p)):
+    add_dirs = _launch_add_dirs(args, cwd)
+    trusted = lambda p: _trustable(run, p, add_dirs)  # noqa: E731
+
+    def on_trust(folder: str | None) -> None:
+        _record_auto_trust(run, dispatch, pane, folder or str(cwd), "add-directory" if folder else "folder")
+
+    if proc.returncode != 0 and trusted(cwd) and "agent_not_ready" in (proc.stdout or "") + (proc.stderr or "") \
+            and _answer_startup_trust(pane, name, _land_timeout(), owned=trusted, on_trust=on_trust):
         # The harness opened Office's own worktree on its folder-trust dialog and Herdr
         # stopped waiting; the dialog is answered and the agent is up (330605a8).
         proc = subprocess.CompletedProcess(proc.args, 0, "", "")
@@ -3563,8 +3570,8 @@ def _herdr_agent_start(run: dict, dispatch: dict, spec: dict, env: dict, inter: 
     enter_budget = [1] if codex_reviewer else None
     if not mismatch:
         try:
-            landed = _deliver_prompt(name, pane, pointer, answer_trust=_office_owned(run, cwd), seen=seen_cb,
-                                     owned=lambda p: _office_owned(run, p),
+            landed = _deliver_prompt(name, pane, pointer, answer_trust=trusted(cwd), seen=seen_cb,
+                                     owned=trusted, on_trust=on_trust,
                                      guard=guard, max_enter_tries=1 if codex_reviewer else None,
                                      enter_budget=enter_budget)
         except PaneMismatch as exc:
@@ -3857,6 +3864,8 @@ def _add_dir_target(text: str | None) -> str | None:
             break
         parts.append(ln)
     path = "".join(parts)
+    if path.startswith("~/"):
+        path = str(Path.home()) + path[1:]  # Claude Code may abbreviate the home directory
     return path if path.startswith("/") else None
 
 
@@ -3934,7 +3943,8 @@ def _prompt_landed(name: str, timeout: float, *, baseline_ctx: float | None = No
 MAX_TRUST_ANSWERS = 4
 
 
-def _await_agent_ui(name: str, pane: str, timeout: float, *, answer_trust: bool, herdr, owned=None) -> str:
+def _await_agent_ui(name: str, pane: str, timeout: float, *, answer_trust: bool, herdr, owned=None,
+                    on_trust=None) -> str:
     """Wait for the agent's UI before anything is sent. 'ready' once herdr sees
     the agent in the pane; 'trust' when a folder-trust dialog is up that Office
     may not answer; 'down' when no agent appeared by the deadline. A dialog on
@@ -3951,7 +3961,7 @@ def _await_agent_ui(name: str, pane: str, timeout: float, *, answer_trust: bool,
                 if time.time() >= deadline:
                     return "trust"
             else:
-                if not _confirm_trust(pane, lambda: _pane_view(name), herdr, text, owned=owned):
+                if not _confirm_trust(pane, lambda: _pane_view(name), herdr, text, owned=owned, on_trust=on_trust):
                     return "trust"  # no trust option could be selected
                 answered += 1
         elif _agent_up(pane, name):
@@ -3982,13 +3992,14 @@ def _trust_selected(option: str | None, *, add_dir: bool = False) -> bool:
     return bool(low) and bool(ok) and not _DECLINE.search(low)
 
 
-def _confirm_trust(pane: str, read, herdr, text: str | None = None, *, owned=None) -> bool:
+def _confirm_trust(pane: str, read, herdr, text: str | None = None, *, owned=None, on_trust=None) -> bool:
     """Move a folder-trust dialog's selection onto its trust option and confirm it.
     Current Claude Code preselects "No, exit", so a bare Enter would quit the
     agent; Enter is pressed only once the selected option is the trust one.
     `text` is a screen the caller already read. An added-directory prompt (#1239)
     is answered only when `owned(<the directory it names>)` is true: never for a
-    directory Office does not own for this run, such as its state home."""
+    directory Office does not own for this run, such as its state home. `on_trust(<directory or None>)` is
+    called once Enter confirms the trust option (None: the workspace dialog), to record it (#1350)."""
     if text is None or _selected_option(text) is None or not _trust_dialog(text):
         # The first frame may be blank, unreadable or half-drawn too (R3-11).
         text = _settled(read, None)
@@ -4008,6 +4019,8 @@ def _confirm_trust(pane: str, read, herdr, text: str | None = None, *, owned=Non
             if (_trust_dialog(again) and _trust_selected(_selected_option(again), add_dir=add_dir)
                     and (not add_dir or _add_dir_target(again) == target)):
                 herdr("pane", "send-keys", pane, "Enter")
+                if on_trust is not None:
+                    on_trust(target if add_dir else None)
                 return True
             text = again
             continue
@@ -4038,21 +4051,22 @@ def _settled(read, before: str | None) -> str:
         time.sleep(0.2)
 
 
-def _answer_startup_trust(pane: str, name: str, timeout: float, owned=None) -> bool:
+def _answer_startup_trust(pane: str, name: str, timeout: float, owned=None, on_trust=None) -> bool:
     """`herdr agent start` gave up on an agent held by a folder-trust dialog
     (`agent_not_ready`): answer it, and each further trust dialog up to
     MAX_TRUST_ANSWERS (an added-directory prompt only for a directory `owned`
     accepts, #1239), then wait until Herdr reports the agent ready. True when
     the agent is up past the dialogs."""
     read = lambda: _pane_visible(pane)  # noqa: E731  the screen now, not scrollback (review F4)
-    if not _confirm_trust(pane, read, _herdr_quiet, owned=owned):
+    if not _confirm_trust(pane, read, _herdr_quiet, owned=owned, on_trust=on_trust):
         return False
     answered = 1
     deadline = time.time() + timeout
     while True:
         text = read()
         if _trust_dialog(text) and _selected_option(text) is not None:
-            if answered >= MAX_TRUST_ANSWERS or not _confirm_trust(pane, read, _herdr_quiet, text, owned=owned):
+            if answered >= MAX_TRUST_ANSWERS or not _confirm_trust(pane, read, _herdr_quiet, text, owned=owned,
+                                                                   on_trust=on_trust):
                 return False
             answered += 1
             continue
@@ -4077,6 +4091,60 @@ def _office_owned(run: dict, cwd: Path | str | None) -> bool:
     except OSError:
         return False
     return any(where == r or r in where.parents for r in roots)
+
+
+def _launch_add_dirs(args: list[str], cwd: Path | str | None = None) -> list[str]:
+    """The directories a launch argv passes with `--add-dir <dir>` or `--add-dir=<dir>` that Office itself adds
+    for every reader (read_scope guidance dirs, e.g. ~/.claude/rules), minus the launch's own `cwd`. Any other
+    added dir (the launch cwd, a plan's reference-image folder that may be the user's repo or $HOME) is never
+    trusted on the user's behalf; Office-owned dirs are trusted as such anyway."""
+    out: list[str] = []
+    for i, arg in enumerate(args):
+        if arg == "--add-dir" and i + 1 < len(args):
+            out.append(args[i + 1])
+        elif arg.startswith("--add-dir="):
+            out.append(arg.split("=", 1)[1])
+    try:
+        guidance = {d.resolve() for d in read_scope.guidance_dirs()}
+        here = Path(cwd).resolve() if cwd else None
+        return [d for d in out if d and Path(d).expanduser().is_absolute()
+                and Path(d).expanduser().resolve() in guidance and Path(d).expanduser().resolve() != here]
+    except OSError:
+        return []
+
+
+def _trustable(run: dict, folder: Path | str | None, add_dirs: list[str] | tuple[str, ...] = ()) -> bool:
+    """Office may answer a folder-trust prompt for `folder` (#1350): only while the run's claude.auto_trust is
+    on, and only for a directory Office owns for the run or one of `add_dirs` (`_launch_add_dirs`: the guidance
+    dirs this launch passed) exactly; a directory below an added one is not covered."""
+    if not folder or not office_config.auto_trust(run):
+        return False
+    if _office_owned(run, folder):
+        return True
+    try:
+        where = Path(folder).resolve()
+        return any(where == Path(d).expanduser().resolve() for d in add_dirs)
+    except OSError:
+        return False
+
+
+def _record_auto_trust(run: dict, dispatch: dict, pane: str, folder: str, prompt: str) -> None:
+    """Audit one folder-trust prompt Office answered (#1350). A failed write never aborts the launch."""
+    tid = dispatch.get("task_id") or dispatch["id"]
+    try:
+        con = db.connect()
+        try:
+            with db.transaction(con):
+                state.emit(con, run, "trust.auto_answered",
+                           f"{tid}: Office answered Claude Code's {prompt} trust prompt for {folder} in pane {pane} "
+                           "(claude.auto_trust)", audience="runtime", task_id=dispatch.get("task_id"),
+                           dispatch_id=dispatch["id"],
+                           payload={"folder": folder, "pane": pane, "prompt": prompt, "run": run["id"],
+                                    "dispatch": dispatch["id"], "harness": dispatch.get("harness")})
+        finally:
+            con.close()
+    except Exception:  # noqa: BLE001  the audit row must never break a launch already under way
+        pass
 
 
 def _herdr_quiet(*args: str) -> None:
@@ -4290,7 +4358,8 @@ def submit_prompt(name: str, text: str, *, pane: str | None = None, guard=None,
 
 
 def _deliver_prompt(name: str, pane: str, pointer: str, *, answer_trust: bool = False, seen=None, guard=None,
-                    max_enter_tries: int | None = None, enter_budget: list[int] | None = None, owned=None) -> bool:
+                    max_enter_tries: int | None = None, enter_budget: list[int] | None = None, owned=None,
+                    on_trust=None) -> bool:
     """Wait for the agent UI, send the one-line pointer and confirm it landed.
     A pointer left in the composer is submitted with Enter; a lost one is typed
     into the pane once and submitted (agy can drop a prompt sent right after
@@ -4299,7 +4368,7 @@ def _deliver_prompt(name: str, pane: str, pointer: str, *, answer_trust: bool = 
     send and may raise PaneMismatch."""
     timeout = _land_timeout()
     herdr = _guarded_herdr(guard)
-    ui = _await_agent_ui(name, pane, timeout, answer_trust=answer_trust, herdr=herdr, owned=owned)
+    ui = _await_agent_ui(name, pane, timeout, answer_trust=answer_trust, herdr=herdr, owned=owned, on_trust=on_trust)
     if ui == "trust":
         return False
     screen = _pane_view(name)
@@ -4311,7 +4380,8 @@ def _deliver_prompt(name: str, pane: str, pointer: str, *, answer_trust: bool = 
     if got == "trust":
         # The dialog came up after the prompt was sent (a slow start): answer
         # it if Office may, then send the pointer again.
-        if not answer_trust or not _confirm_trust(pane, lambda: _pane_view(name), herdr, _pane_view(name)):
+        if not answer_trust or not _confirm_trust(pane, lambda: _pane_view(name), herdr, _pane_view(name),
+                                                  owned=owned, on_trust=on_trust):
             return False
         if _await_agent_ui(name, pane, timeout, answer_trust=False, herdr=herdr) != "ready":
             return False

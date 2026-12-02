@@ -368,3 +368,49 @@ def test_unmerged_merge_only_worktree_keeps_its_resolution_in_a_full_diff(env, m
     code, out = env.office("gc")
     assert code == 0 and not wt.exists(), out
     assert diffs[0].is_file() and "resolution only in the merge" in diffs[0].read_text(), out
+
+
+def test_a_merge_only_branch_with_the_merge_base_tree_is_merged_without_merge_tree(tmp_path, monkeypatch):
+    """The composed convergence branch after landing: merge commits only, tree equal to its
+    merge-base with main. Proven merged on a git without `merge-tree --write-tree`."""
+    repo = _repo(tmp_path)
+    earlier = _g(repo, "rev-parse", "main")
+    (repo / "m.txt").write_text("main work\n")
+    _g(repo, "add", "m.txt")
+    _g(repo, "commit", "-qm", "main work")
+    base_tip = _g(repo, "rev-parse", "main")
+    head = _g(repo, "commit-tree", _g(repo, "rev-parse", "main^{tree}"), "-p", base_tip, "-p", earlier,
+              "-m", "compose nothing new")
+    assert len(_g(repo, "rev-list", "--parents", "-n1", head).split()) == 3
+    real = cleanup.subprocess.run
+
+    def old_git(cmd, *a, **kw):
+        if "merge-tree" in cmd:
+            return cleanup.subprocess.CompletedProcess(cmd, 129, "", "usage: git merge-tree")
+        return real(cmd, *a, **kw)
+
+    monkeypatch.setattr(cleanup.subprocess, "run", old_git)
+    assert cleanup._merged_by_content(repo, head, "main") == "merging it into the default branch changes nothing"
+
+
+def test_a_failed_merge_base_diff_proves_nothing_even_with_partial_output(tmp_path, monkeypatch):
+    """Git printed some paths and then failed: the partial list must not prove a merge."""
+    repo = _repo(tmp_path)
+    _g(repo, "checkout", "-qb", "side")
+    (repo / "s.txt").write_text("side\n")
+    _g(repo, "add", "s.txt")
+    _g(repo, "commit", "-qm", "side work")
+    head = _g(repo, "rev-parse", "HEAD")
+    _g(repo, "checkout", "-q", "main")
+    (repo / "s.txt").write_text("side\n")  # main holds s.txt's content, but not the unlisted path
+    _g(repo, "add", "s.txt")
+    _g(repo, "commit", "-qm", "main has s.txt")
+    real = cleanup._git
+
+    def flaky(r, *argv):
+        if argv[:2] == ("diff", "--name-only"):
+            return cleanup.subprocess.CompletedProcess(argv, 128, "s.txt\0", "fatal: read error")
+        return real(r, *argv)
+
+    monkeypatch.setattr(cleanup, "_git", flaky)
+    assert cleanup._merged_by_content(repo, head, "main") is None

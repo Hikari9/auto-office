@@ -41,7 +41,11 @@ An answer that opens another screen is recorded as a new round with a new finger
 (`OFFICE_STARTUP_PROMPT_WAIT`, default 900s), a closed pane or a dead launcher ends in an attributed headless fallback, or in
 no relaunch when the dispatch was revoked meanwhile. `office inspect startup [dispatch]` lists every prompt and how it ended.
 Office never answers one on its own: choosing Update now, trusting a folder, logging in or granting permissions is the
-user's decision. Office answers a folder-trust dialog only for worktrees and dispatch directories it created. Never approve hook trust, other
+user's decision. With `claude.auto_trust` on (the default, #1350), Office answers a folder-trust or "Adding a new directory" dialog
+only for the run's own dirs (run and dispatch dirs, task worktrees) and the guidance directories it passes with `--add-dir`
+(`~/.claude/rules`, `~/.claude/skills`; never another added dir such as the user's repo or `$HOME`), and records each as a `trust.auto_answered` event naming folder, pane and dispatch.
+With it off (`office config --user claude.auto_trust false`, or one run: `office config --run <id> claude.auto_trust false --quote
+"<words>"`) Office answers none, and `office start` lists the folders to ask the user about once at intake. Never approve hook trust, other
 directories, credentials, irreversible actions, or user authority on the user's behalf. Close a pane only by the id Office
 names, never by matching screen text, and never your own (`$HERDR_PANE_ID`). Then follow the printed `next:`: re-prompt a live
 pane, `office resume`, `office rerun <task> --resume|--fresh`, `office dispatch <task> --reroute`, or the documented

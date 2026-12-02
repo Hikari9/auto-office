@@ -30,6 +30,8 @@ SIZE_CLASSES = RUN_GEARS
 # --set cannot move how unattended a Claude executor runs.
 CLAUDE_PERMISSION_KEY = "claude"
 CLAUDE_PERMISSION_MODES = ("bypass", "auto")
+# claude.auto_trust (#1350): Office answers Claude Code's folder-trust prompts for its own launches.
+AUTO_TRUST_KEY = "auto_trust"
 
 
 def require_supported_gear(gear: str | None) -> None:
@@ -149,6 +151,10 @@ def resolve(repo_root: Path | None, sets: list[str] | None = None,
                 # Do not silently grant a repository authority over the user's
                 # firewall-style role policy. Refuse rather than discard a deny.
                 raise ValueError("repository routing.user_policy.role_rules/strict_allow_roles is not authoritative; move role rules into the user config")
+            elif tier == "user" and k == CLAUDE_PERMISSION_KEY and isinstance(v, dict) and AUTO_TRUST_KEY in v \
+                    and not isinstance(v[AUTO_TRUST_KEY], bool):
+                # A mistyped off switch must not silently leave Office answering trust prompts (#1350).
+                raise ValueError(f"claude.auto_trust must be true or false, not {v[AUTO_TRUST_KEY]!r}")
             elif tier != "user" and k == CLAUDE_PERMISSION_KEY:
                 # How unattended a Claude executor runs is the user's choice, never a repo's or a run's.
                 warnings.append({"tier": tier, "key": k, "reason": "user-level-key-not-repo-configurable"})
@@ -187,6 +193,24 @@ def _validate_claude_permission(effective: dict) -> list[str]:
     if mode not in CLAUDE_PERMISSION_MODES:
         return [f"claude.executor_permission_mode must be one of {', '.join(CLAUDE_PERMISSION_MODES)}, not {mode!r}"]
     return []
+
+
+def auto_trust(run: dict | None) -> bool:
+    """Whether Office may answer Claude Code folder-trust prompts for this run's launches (#1350): the value
+    the run pinned (or set with `office config --run`), else the user config read now, else the shipped
+    default (true). A run pinned before the key existed reads the user config."""
+    block = ((run or {}).get("policy") or {}).get(CLAUDE_PERMISSION_KEY)
+    if isinstance(block, dict) and AUTO_TRUST_KEY in block:
+        return block[AUTO_TRUST_KEY] is True  # a value that is not a boolean fails closed
+    try:
+        data = yaml.safe_load(read_files(None).get("user") or "") or {}
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        data = {}
+    user = data.get(CLAUDE_PERMISSION_KEY) if isinstance(data, dict) else None
+    if isinstance(user, dict) and AUTO_TRUST_KEY in user:
+        return user[AUTO_TRUST_KEY] is True
+    shipped = ((load_yaml(default_config_path()) or {}).get(CLAUDE_PERMISSION_KEY) or {}).get(AUTO_TRUST_KEY)
+    return shipped if isinstance(shipped, bool) else True
 
 
 def claude_executor_permission_mode() -> str:

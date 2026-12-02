@@ -210,6 +210,21 @@ def _merged_by_content(repo: Path, head: str, base: str) -> str | None:
         return None
     mb = mb.stdout.strip()
     commits = _git(repo, "rev-list", "--no-merges", f"{mb}..{head}").stdout.split()
+    # Every path HEAD changed holds HEAD's exact content on the default branch
+    # tip: the work is there however it was squashed or composed. Nothing would
+    # be lost. Plain git diff, so it holds on any git version (merge-tree
+    # --write-tree below needs git 2.38+; Apple Git 2.37 lacks it).
+    changed = _git(repo, "diff", "--name-only", "--no-renames", "-z", mb, head)
+    if changed.returncode:
+        return None  # an unread diff proves nothing, even with partial output
+    touched = [p for p in changed.stdout.split("\0") if p]
+    if touched and len(touched) <= 5000 and \
+            _git(repo, "diff", "--quiet", "--no-renames", head, base, "--", *touched).returncode == 0:
+        return "its changed files match the default branch"
+    if not commits and not touched:
+        # Only merge commits and the same tree as the merge-base: merging it
+        # into the default branch changes nothing.
+        return "merging it into the default branch changes nothing"
     if not commits:
         # Only merge commits beyond the base (a composed convergence or
         # integration branch): merged when merging it into base changes nothing.
@@ -226,13 +241,6 @@ def _merged_by_content(repo: Path, head: str, base: str) -> str | None:
         if tree.returncode == 0 and tree.stdout.split()[:1] == [base_tree]:
             return "merging it into the default branch changes nothing"
         return None
-    # Every path HEAD changed holds HEAD's exact content on the default branch
-    # tip: the work is there however it was squashed. Nothing would be lost.
-    touched = _git(repo, "diff", "--name-only", "--no-renames", "-z", mb, head).stdout.split("\0")
-    touched = [p for p in touched if p]
-    if touched and len(touched) <= 5000 and \
-            _git(repo, "diff", "--quiet", "--no-renames", head, base, "--", *touched).returncode == 0:
-        return "its changed files match the default branch"
     tip = _git(repo, "rev-parse", base + "^{commit}").stdout.strip()
     key = (str(repo), mb, tip)
     if key not in _BASE_IDS:
