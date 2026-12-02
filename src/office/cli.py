@@ -495,7 +495,8 @@ def _parser() -> argparse.ArgumentParser:
                    help="with --run: re-pin roles, routing and quota from the current config files into that run")
     s.add_argument("--apply-verification", action="store_true",
                    help="with --run: re-pin the check timeouts and check concurrency from the current config files")
-    s.add_argument("--quote", help="with --apply-routing or --apply-verification: the user's words authorizing the re-pin")
+    s.add_argument("--quote", help="with --apply-routing, --apply-verification or a --run <key> <value> set: "
+                                   "the user's words authorizing it")
     s = sp.add_parser("queue", parents=[common])
     s.add_argument("action", choices=["list", "add", "pause", "resume", "priority", "demote", "auto"])
     s.add_argument("target", nargs="?", help="queue item id, issue ref (add), priority (priority) or on|off|status (auto)")
@@ -1005,11 +1006,13 @@ def _run(args, unknown) -> int:
             con.close()
     if cmd == "config" and getattr(args, "run_arg", None) and args.key:
         from office import configcmd
-        if args.value is not None or args.unset or args.tier:
+        if args.unset or args.tier:
             raise OfficeError("usage", "a run's pinned config is read-only: office config --run <id> <key> reads it; "
                               "--apply-routing or --apply-verification re-pins from the config files", exit_code=2)
         con = _con()
         try:
+            if args.value is not None:
+                return emit(configcmd.run_set(con, args.run_arg, args.key, args.value, args.quote), args)
             return emit(configcmd.run_get(con, args.run_arg, args.key, args.origin, cwd), args)
         finally:
             con.close()

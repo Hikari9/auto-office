@@ -90,6 +90,19 @@ def greenfield_detection(new_work) -> dict | None:
     return {"judged_by": "orchestrator", "new_work": value == "yes", "why": why}
 
 
+def auto_trust_notice(run_id: str, config: dict) -> str | None:
+    """With claude.auto_trust off (#1350), the folders the run's Claude panes will ask to trust, so the
+    orchestrator asks the user once at intake instead of answering a prompt later."""
+    if ((config or {}).get(cfg.CLAUDE_PERMISSION_KEY) or {}).get(cfg.AUTO_TRUST_KEY, True) is not False:
+        return None
+    from office import read_scope
+    folders = [paths.run_dir(run_id), paths.worktrees_dir() / run_id[:8], *read_scope.guidance_dirs()]
+    return ("auto-trust: off (claude.auto_trust false): Office will answer no Claude Code folder-trust prompt. "
+            f"Ask the user once now whether Office may trust: {', '.join(str(f) for f in folders)}. "
+            f"On yes: office config --run {run_id[:8]} claude.auto_trust true --quote \"<words>\"; "
+            "on no, every such prompt holds the pane until the user answers it")
+
+
 def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbook: str = "Change",
           blast_radius: str | None = None, size_class: str | None = None, irreversible: bool = False,
           volume: bool = False, interview: bool = False, adversarial: bool = False,
@@ -318,6 +331,9 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
         if risk["classification"] == "unknown":
             res.notices.append("risk is unclassified: independent code review is required until the plan declares "
                                "`blast_radius` (or `office start --blast-radius ...`); unknown risk is never low")
+        trust_note = auto_trust_notice(run_id, config)
+        if trust_note:
+            res.notices.append(trust_note)
         if planner_mode == "dedicated":
             res.next = "no action; the plan will return here (office status)"
         else:

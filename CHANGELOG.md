@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.33.2
+
+- `claude.auto_trust` (default true, #1350): Office answers Claude Code folder-trust and add-directory prompts for its own run dirs and the exact `--add-dir` dirs it passed a launch (fixes panes stalled on `~/.claude/rules`), records each as a `trust.auto_answered` event, and with it off answers none and lists the folders at `office start` for an intake question. Per run: `office config --run <id> claude.auto_trust true|false --quote "<words>"`.
+
 ## 3.33.1
 
 - S executor canary (#1360) lost and is reverted (#1372 backed out): Haiku 5.5 xhigh scored 37.0% first-try accept (27 tasks) against Sonnet medium's 34.9% (149), but 1.89 vs 1.63 rework dispatches per task, 1.37 vs 1.17 RECHECK rounds per task and 1147 s vs 462 s first-dispatch wall time. The S slate is Sonnet medium, Terra medium, Hydrogen medium (conditional) again.

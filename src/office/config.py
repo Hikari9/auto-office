@@ -30,6 +30,8 @@ SIZE_CLASSES = RUN_GEARS
 # --set cannot move how unattended a Claude executor runs.
 CLAUDE_PERMISSION_KEY = "claude"
 CLAUDE_PERMISSION_MODES = ("bypass", "auto")
+# claude.auto_trust (#1350): Office answers Claude Code's folder-trust prompts for its own launches.
+AUTO_TRUST_KEY = "auto_trust"
 
 
 def require_supported_gear(gear: str | None) -> None:
@@ -187,6 +189,24 @@ def _validate_claude_permission(effective: dict) -> list[str]:
     if mode not in CLAUDE_PERMISSION_MODES:
         return [f"claude.executor_permission_mode must be one of {', '.join(CLAUDE_PERMISSION_MODES)}, not {mode!r}"]
     return []
+
+
+def auto_trust(run: dict | None) -> bool:
+    """Whether Office may answer Claude Code folder-trust prompts for this run's launches (#1350): the value
+    the run pinned (or set with `office config --run`), else the user config read now, else the shipped
+    default (true). A run pinned before the key existed reads the user config."""
+    block = ((run or {}).get("policy") or {}).get(CLAUDE_PERMISSION_KEY)
+    if isinstance(block, dict) and isinstance(block.get(AUTO_TRUST_KEY), bool):
+        return block[AUTO_TRUST_KEY]
+    try:
+        data = yaml.safe_load(read_files(None).get("user") or "") or {}
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        data = {}
+    user = data.get(CLAUDE_PERMISSION_KEY) if isinstance(data, dict) else None
+    if isinstance(user, dict) and isinstance(user.get(AUTO_TRUST_KEY), bool):
+        return user[AUTO_TRUST_KEY]
+    shipped = ((load_yaml(default_config_path()) or {}).get(CLAUDE_PERMISSION_KEY) or {}).get(AUTO_TRUST_KEY)
+    return shipped if isinstance(shipped, bool) else True
 
 
 def claude_executor_permission_mode() -> str:
