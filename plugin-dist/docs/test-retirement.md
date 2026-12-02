@@ -582,6 +582,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue1268_claude_submit_wording.py` | keep |  |
 | `tests/v31/test_issue1297_fastlane.py` | keep |  |
 | `tests/v31/test_issue1300_greenfield_detection.py` | keep |  |
+| `tests/v31/test_issue1425_herdr_anchor.py` | keep |  |
 | `tests/v31/test_issue_1113_combine_deterministic.py` | keep |  |
 | `tests/v31/test_issue_1115_review_pin_actor.py` | keep |  |
 | `tests/v31/test_issue_1116_reserve_display.py` | keep |  |
@@ -599,7 +600,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_858_quoted_amend_route.py` | keep |  |
 | `tests/v31/test_plan_requires_task_size.py` | keep |  |
 
-Totals: {'keep': 374, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 375, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

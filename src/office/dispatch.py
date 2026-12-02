@@ -2628,8 +2628,48 @@ def read_launcher_record(run: dict) -> dict:
     return {"backend": "hc", "legacy": True} if used else {}
 
 
+def _pane_workspace(pane: str | None) -> str:
+    """The Herdr workspace prefix of a pane id (before ':'), or '' when absent."""
+    return pane.split(":", 1)[0] if isinstance(pane, str) and ":" in pane else ""
+
+
+def _bound_root_pane(run: dict | None) -> str | None:
+    """The run's open herdr session binding pane id, or None on missing row or DB error."""
+    if not run or not run.get("id"):
+        return None
+    try:
+        con = db.connect()
+        try:
+            row = con.execute(
+                "SELECT session_id FROM session_bindings "
+                "WHERE run_id=? AND harness='herdr' AND ended_at IS NULL "
+                "ORDER BY bound_at DESC, rowid DESC LIMIT 1",
+                (run["id"],),
+            ).fetchone()
+        finally:
+            con.close()
+        return (row["session_id"].strip() or None) if row else None
+    except Exception:
+        return None
+
+
 def _record_orchestrator(run: dict, backend: str) -> dict:
     """Record the orchestrator's own terminal on the run, so launches its agents start land beside it too."""
+    target = paths.run_dir(run["id"]) / LAUNCHER_RECORD
+    try:
+        old = json.loads(target.read_text())
+    except (OSError, ValueError):
+        old = None
+    bound = _bound_root_pane(run)
+    if backend == "herdr" and bound and os.environ.get("HERDR_PANE_ID") != bound:
+        if isinstance(old, dict) and old.get("backend") in ("herdr", "hc"):
+            return old
+        return {
+            "backend": "herdr",
+            "herdr_pane": bound,
+            "herdr_workspace": _pane_workspace(bound) or None,
+            "herdr_socket": os.environ.get("HERDR_SOCKET_PATH") or _default_herdr_socket(),
+        }
     rec: dict = {"backend": backend}
     if backend == "herdr":
         rec.update({"herdr_pane": os.environ.get("HERDR_PANE_ID") or None,
@@ -2639,11 +2679,6 @@ def _record_orchestrator(run: dict, backend: str) -> dict:
         placement = hc.placement(os.environ.get("HC_TERMINAL_ID"))
         rec.update({"hc_terminal": os.environ.get("HC_TERMINAL_ID") or None,
                     "hc_space": placement.get(hc.LABEL_SPACE), "hc_tab": placement.get(hc.LABEL_TAB)})
-    target = paths.run_dir(run["id"]) / LAUNCHER_RECORD
-    try:
-        old = json.loads(target.read_text())
-    except (OSError, ValueError):
-        old = None
     if old != rec:
         try:
             atomic_write_json(target, rec)
@@ -3232,9 +3267,15 @@ def _close_abandoned_pane(run: dict, dispatch: dict, pane: str) -> bool:
             layout = json.loads(tab_file.read_text()) if tab_file.is_file() else None
         except (OSError, ValueError):
             layout = None
-        if layout and pane in (layout.get("panes") or []):
-            layout["panes"] = [p for p in layout["panes"] if p != pane]
-            atomic_write_json(tab_file, layout)
+        if layout:
+            changed = False
+            for key in ("panes", "foreign_panes"):
+                items = layout.get(key)
+                if isinstance(items, list) and pane in items:
+                    layout[key] = [p for p in items if p != pane]
+                    changed = True
+            if changed:
+                atomic_write_json(tab_file, layout)
         _unreserve_pane(run, pane)
     return True
 
@@ -4683,13 +4724,21 @@ def _reserved_panes(run: dict, open_ids: set) -> set:
 
 
 def _herdr_anchor(run: dict) -> str | None:
-    """The orchestrator's herdr pane to split beside: OFFICE_HERDR_ANCHOR, else this process's own pane when it is
-    the orchestrator, else the pane the run's launcher record names (an agent's own pane is never the anchor
-    unless nothing else is known)."""
+    """The orchestrator's herdr pane to split beside: OFFICE_HERDR_ANCHOR, else the run's live
+    bound root pane, else this process's own pane when it is the orchestrator, else the pane
+    the run's launcher record names (an agent's own pane is never the anchor unless nothing else is known)."""
     explicit = os.environ.get("OFFICE_HERDR_ANCHOR")
     if explicit:
         return explicit
     own = os.environ.get("HERDR_PANE_ID")
+    bound = _bound_root_pane(run)
+    if bound and _pane_exists(bound):
+        if own and own != bound and not _agent_process(run):
+            print(
+                f"office: HERDR_PANE_ID {own} is not run {run['id'][:8]}'s bound root {bound}; placing beside {bound}",
+                file=sys.stderr,
+            )
+        return bound
     if own and not _agent_process(run):
         return own
     rec = read_launcher_record(run)
@@ -4824,9 +4873,24 @@ def _pane_is_shell(pane: str) -> bool:
 
 
 def _herdr_split_pane(run: dict, cwd: Path, tab_file: Path, layout: dict | None, anchor: str | None) -> str | None:
+    fallback_anchor = anchor
     layout = layout or {"mode": "split", "anchor": anchor, "panes": []}
-    anchor = layout.get("anchor") or anchor
-    live = _live_panes(layout["panes"])  # the user may close panes
+    bound = None if os.environ.get("OFFICE_HERDR_ANCHOR") else _bound_root_pane(run)
+    stored_anchor = layout.get("anchor")
+    if bound and _pane_exists(bound):
+        # A stored anchor in another workspace (or gone) is replaced by the bound root; the panes split
+        # there stay on record as foreign_panes so the run still closes them but never reuses them.
+        bound_ws = _pane_workspace(bound)
+        if not stored_anchor or _pane_workspace(stored_anchor) != bound_ws or not _pane_exists(stored_anchor):
+            layout["anchor"] = bound
+            panes = layout.get("panes") or []
+            foreign = [p for p in panes if _pane_workspace(p) != bound_ws]
+            if foreign:
+                layout["foreign_panes"] = list(dict.fromkeys([*(layout.get("foreign_panes") or []), *foreign]))
+                layout["panes"] = [p for p in panes if p not in foreign]
+            atomic_write_json(tab_file, layout)
+    anchor = layout.get("anchor") or fallback_anchor
+    live = _live_panes(layout.get("panes") or [])  # the user may close panes
     busy = _busy_panes(run)
     for pane in live:
         if pane not in busy and _pane_is_shell(pane):
@@ -4838,7 +4902,7 @@ def _herdr_split_pane(run: dict, cwd: Path, tab_file: Path, layout: dict | None,
         # The recorded anchor is gone (the orchestrator's pane was closed): split from the
         # caller's pane instead, else give the run its own tab. Splitting a gone pane failed
         # every later launch into headless.
-        caller = _herdr_anchor(run)
+        caller = fallback_anchor or _herdr_anchor(run)
         if caller and caller != anchor and _pane_exists(caller):
             anchor = layout["anchor"] = caller
         else:
@@ -4870,8 +4934,11 @@ def _herdr_own_tab_pane(run: dict, cwd: Path, tab_file: Path, tab: dict | None) 
             orphans.append(tab["tab_id"])
             tab = None
     if tab is None:
-        workspace = ((None if _agent_process(run) else os.environ.get("HERDR_WORKSPACE_ID"))
-                     or _herdr_anchor(run) or "").split(":")[0]
+        explicit_ws = _pane_workspace(os.environ.get("OFFICE_HERDR_ANCHOR"))
+        bound = None if explicit_ws else _bound_root_pane(run)
+        bound_ws = _pane_workspace(bound) if bound and _pane_exists(bound) else ""
+        ambient_ws = None if _agent_process(run) else os.environ.get("HERDR_WORKSPACE_ID")
+        workspace = explicit_ws or bound_ws or (ambient_ws.split(":")[0] if ambient_ws else "") or _pane_workspace(_herdr_anchor(run))
         args = ["tab", "create", "--label", f"office-{run['id'][:8]}", "--cwd", str(cwd), "--no-focus"]
         if workspace:
             args[2:2] = ["--workspace", workspace]
@@ -4937,7 +5004,7 @@ def close_herdr_tab(run: dict) -> None:
         try:
             tab = json.loads(tab_file.read_text())
             if tab.get("mode") == "split":
-                for pane in tab.get("panes") or []:
+                for pane in dict.fromkeys([*(tab.get("panes") or []), *(tab.get("foreign_panes") or [])]):
                     if _pane_exists(pane):
                         subprocess.run(["herdr", "pane", "close", pane], capture_output=True, timeout=30)
             else:
@@ -4948,9 +5015,12 @@ def close_herdr_tab(run: dict) -> None:
 
 
 def _orchestrator_pane(run: dict) -> str | None:
-    """The pane of the orchestrator that owns this dispatch: its HERDR_PANE_ID,
-    else the anchor the run's split layout recorded (a relaunch from a detached
-    job has no pane of its own)."""
+    """The pane of the orchestrator that owns this dispatch: the run's live bound
+    root pane, else its HERDR_PANE_ID, else the anchor the run's split layout
+    recorded (a relaunch from a detached job has no pane of its own)."""
+    bound = _bound_root_pane(run)
+    if bound and _pane_exists(bound):
+        return bound
     pane = os.environ.get("HERDR_PANE_ID")
     if pane and not _agent_process(run):
         return pane
