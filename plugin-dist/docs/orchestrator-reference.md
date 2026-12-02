@@ -321,7 +321,7 @@ page (a near-uniform screenshot) is never COMPARABLE. It is retried with exponen
 from the repo, absolute, or with `~` and `$VAR`. Office loads it into the candidate browser context only; a missing, unreadable or
 invalid file reports `CAPTURE_BLOCKED`, and the receipt keeps a path digest, never the file. Office never types a password: a
 `type` step into a password field is refused at plan submit and at capture. Every visual gate also records whether a visual reviewer
-launched, and if not why (`auth_wall`, `blank`, `capture_blocked`, `route_denied`, `no_vision_proof`, `quota_reserve`, `no_route`),
+launched, and if not why (`auth_wall`, `blank`, `storage_state`, `capture_blocked`, `route_denied`, `no_vision_proof`, `quota_reserve`, `no_route`),
 as a `visual_reviewer_launched` or `visual_reviewer_not_launched` evidence row (`office inspect evidence <gate>`); a visual waiver
 states that reason.
 
