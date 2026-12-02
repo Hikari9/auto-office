@@ -4906,7 +4906,8 @@ def _herdr_split_pane(run: dict, cwd: Path, tab_file: Path, layout: dict | None,
         if caller and caller != anchor and _pane_exists(caller):
             anchor = layout["anchor"] = caller
         else:
-            return _herdr_own_tab_pane(run, cwd, tab_file, None)
+            return _herdr_own_tab_pane(run, cwd, tab_file, None,
+                                       extra_foreign=layout.get("foreign_panes") or None)
     # Split the caller's pane vertically (side by side); stack further agents in that column.
     target, direction = (live[-1], "down") if live else (anchor, "right")
     res = _herdr_json(["pane", "split", "--pane", target, "--direction", direction, "--cwd", str(cwd), "--no-focus"])
@@ -4920,9 +4921,11 @@ def _herdr_split_pane(run: dict, cwd: Path, tab_file: Path, layout: dict | None,
     return pane
 
 
-def _herdr_own_tab_pane(run: dict, cwd: Path, tab_file: Path, tab: dict | None) -> str | None:
+def _herdr_own_tab_pane(run: dict, cwd: Path, tab_file: Path, tab: dict | None,
+                        *, extra_foreign: list | None = None) -> str | None:
     """No caller pane to split (or a run begun before split mode): a tab owned by the run."""
     orphans: list = list((tab or {}).get("orphan_tabs") or [])  # carried whenever the record is replaced
+    foreign: list = list(dict.fromkeys([*((tab or {}).get("foreign_panes") or []), *(extra_foreign or [])]))
     if tab and not _tab_exists(tab["tab_id"]):
         tab = None  # the user closed it (an unreachable herdr keeps it)
     if tab is not None:
@@ -4934,8 +4937,9 @@ def _herdr_own_tab_pane(run: dict, cwd: Path, tab_file: Path, tab: dict | None) 
             orphans.append(tab["tab_id"])
             tab = None
     if tab is None:
-        explicit_ws = _pane_workspace(os.environ.get("OFFICE_HERDR_ANCHOR"))
-        bound = None if explicit_ws else _bound_root_pane(run)
+        explicit = os.environ.get("OFFICE_HERDR_ANCHOR")
+        explicit_ws = _pane_workspace(explicit)
+        bound = None if explicit else _bound_root_pane(run)
         bound_ws = _pane_workspace(bound) if bound and _pane_exists(bound) else ""
         ambient_ws = None if _agent_process(run) else os.environ.get("HERDR_WORKSPACE_ID")
         workspace = explicit_ws or bound_ws or (ambient_ws.split(":")[0] if ambient_ws else "") or _pane_workspace(_herdr_anchor(run))
@@ -4949,6 +4953,8 @@ def _herdr_own_tab_pane(run: dict, cwd: Path, tab_file: Path, tab: dict | None) 
         tab = {"mode": "tab", "tab_id": (res.get("tab") or {}).get("tab_id"), "panes": [root]}
         if orphans:
             tab["orphan_tabs"] = orphans
+        if foreign:
+            tab["foreign_panes"] = foreign
         atomic_write_json(tab_file, tab)
         return root
     busy = _busy_panes(run)
@@ -5003,11 +5009,12 @@ def close_herdr_tab(run: dict) -> None:
     if tab_file.is_file():
         try:
             tab = json.loads(tab_file.read_text())
-            if tab.get("mode") == "split":
-                for pane in dict.fromkeys([*(tab.get("panes") or []), *(tab.get("foreign_panes") or [])]):
-                    if _pane_exists(pane):
-                        subprocess.run(["herdr", "pane", "close", pane], capture_output=True, timeout=30)
-            else:
+            panes = list(tab.get("panes") or []) if tab.get("mode") == "split" else []
+            panes.extend(tab.get("foreign_panes") or [])
+            for pane in dict.fromkeys(panes):
+                if _pane_exists(pane):
+                    subprocess.run(["herdr", "pane", "close", pane], capture_output=True, timeout=30)
+            if tab.get("mode") != "split":
                 for tab_id in [*(tab.get("orphan_tabs") or []), tab["tab_id"]]:
                     subprocess.run(["herdr", "tab", "close", tab_id], capture_output=True, timeout=30)
         except (OSError, ValueError, subprocess.SubprocessError, KeyError):

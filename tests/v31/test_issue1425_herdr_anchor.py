@@ -96,14 +96,16 @@ def test_watcher_env_splits_beside_bound_root_and_keeps_launcher_record(env, mon
     monkeypatch.setenv("HERDR_PANE_ID", WATCHER)
     run = _run(env)
     _store_layout(run, anchor=WATCHER, panes=["wSD:p77"])
-    _launcher(run).write_text(json.dumps({"backend": "herdr", "herdr_pane": ROOT, "herdr_workspace": "wY4"}))
+    existing = {"backend": "herdr", "herdr_pane": ROOT, "herdr_workspace": "wY4", "herdr_socket": "/tmp/custom.sock"}
+    _launcher(run).write_text(json.dumps(existing))
     assert dispatch.pane_backend(run) == "herdr"
+    assert dispatch._record_orchestrator(run, "herdr") == existing
     pane = dispatch._herdr_pane(run, env.repo)
     assert _split_target(state) == ROOT
     assert pane.startswith("wY4:")
     err = capsys.readouterr().err
     assert f"office: HERDR_PANE_ID {WATCHER} is not run r-1425-r's bound root {ROOT}; placing beside {ROOT}\n" in err
-    assert json.loads(_launcher(run).read_text())["herdr_pane"] == ROOT
+    assert json.loads(_launcher(run).read_text()) == existing
     layout = json.loads(_layout_file(run).read_text())
     assert layout["anchor"] == ROOT
     assert layout["panes"] == [pane]
@@ -187,11 +189,16 @@ def test_office_herdr_anchor_still_wins(env, monkeypatch, capsys):
 def test_gone_bound_root_falls_back_to_todays_logic(env, monkeypatch, capsys):
     state = _fake(env, monkeypatch, closed=[ROOT])
     monkeypatch.setenv("HERDR_PANE_ID", WATCHER)
+    monkeypatch.setenv("HERDR_WORKSPACE_ID", "wSD")
     run = _run(env)
     assert dispatch._herdr_anchor(run) == WATCHER
+    assert dispatch._orchestrator_pane(run) == WATCHER
     dispatch._herdr_pane(run, env.repo)
     assert _split_target(state) == WATCHER
     assert "is not run" not in capsys.readouterr().err
+    dispatch._herdr_own_tab_pane(run, env.repo, _layout_file(run), None)
+    create = _calls(state, "tab", "create")[-1]
+    assert create[create.index("--workspace") + 1] == "wSD"
 
 
 def test_close_herdr_tab_closes_foreign_panes(env, monkeypatch):
@@ -211,7 +218,9 @@ def test_abandoned_foreign_pane_leaves_the_layout(env, monkeypatch):
     data["closed"] = ["wSD:p77"]
     state.write_text(json.dumps(data))
     assert dispatch._close_abandoned_pane(run, {"id": "Dx"}, "wSD:p77")
-    assert json.loads(_layout_file(run).read_text())["foreign_panes"] == []
+    layout = json.loads(_layout_file(run).read_text())
+    assert layout["foreign_panes"] == []
+    assert layout["panes"] == ["wY4:p101"]
 
 
 def test_database_error_never_raises_into_a_launch(env, monkeypatch):
@@ -223,14 +232,22 @@ def test_database_error_never_raises_into_a_launch(env, monkeypatch):
 
 
 def test_own_tab_workspace_and_orchestrator_pane_come_from_bound_root(env, monkeypatch):
+    from office import paths
     state = _fake(env, monkeypatch)
     monkeypatch.setenv("HERDR_PANE_ID", WATCHER)
     monkeypatch.setenv("HERDR_WORKSPACE_ID", "wSD")
     run = _run(env)
     assert dispatch._orchestrator_pane(run) == ROOT
+    dispatch._pane_ledger(run, {"id": "Dx", "pane_id": "wY4:p101", "role": "executor"}, "wY4:p101")
+    ledger_row = json.loads((paths.run_dir(run["id"]) / "panes.jsonl").read_text().splitlines()[-1])
+    assert ledger_row["orchestrator_pane_id"] == ROOT
     dispatch._herdr_own_tab_pane(run, env.repo, _layout_file(run), None)
     create = _calls(state, "tab", "create")[-1]
     assert create[create.index("--workspace") + 1] == "wY4"
+    monkeypatch.setenv("OFFICE_HERDR_ANCHOR", "wZ9:p3")
+    dispatch._herdr_own_tab_pane(run, env.repo, _layout_file(run), None)
+    override = _calls(state, "tab", "create")[-1]
+    assert override[override.index("--workspace") + 1] == "wZ9"
 
 
 def test_gone_stored_anchor_in_bound_workspace_is_replaced_and_live_panes_kept(env, monkeypatch):
@@ -243,3 +260,64 @@ def test_gone_stored_anchor_in_bound_workspace_is_replaced_and_live_panes_kept(e
     assert layout["anchor"] == ROOT
     assert layout["panes"][0] == "wY4:p20" and "foreign_panes" not in layout
     assert _split_target(state) == "wY4:p20"
+
+
+def test_bound_root_pane_ignores_non_herdr_and_closed_bindings(env, monkeypatch):
+    from office import db
+    _fake(env, monkeypatch)
+    run = _run(env, bound=None)
+    con = db.connect()
+    try:
+        con.execute("INSERT INTO session_bindings(harness, session_id, run_id, bound_at, bound_by) "
+                    "VALUES('claude', 'sess-1', ?, '2026-12-02T00:00:00Z', 'test')", (run["id"],))
+        con.execute("INSERT INTO session_bindings(harness, session_id, run_id, bound_at, ended_at, bound_by) "
+                    "VALUES('herdr', 'wOLD:p9', ?, '2026-12-02T00:00:00Z', '2026-12-02T01:00:00Z', 'test')", (run["id"],))
+        con.commit()
+    finally:
+        con.close()
+    assert dispatch._bound_root_pane(run) is None
+    con = db.connect()
+    try:
+        con.execute("INSERT INTO session_bindings(harness, session_id, run_id, bound_at, bound_by) "
+                    "VALUES('herdr', ?, ?, '2026-12-02T02:00:00Z', 'test')", (ROOT, run["id"]))
+        con.commit()
+    finally:
+        con.close()
+    assert dispatch._bound_root_pane(run) == ROOT
+
+
+def test_agent_process_suppresses_bound_root_mismatch_warning(env, monkeypatch, capsys):
+    _fake(env, monkeypatch)
+    run = _run(env)
+    monkeypatch.setenv("HERDR_PANE_ID", WATCHER)
+    monkeypatch.setenv("OFFICE_DISPATCH_ID", "D1")
+    monkeypatch.setenv("OFFICE_RUN_ID", run["id"])
+    assert dispatch._herdr_anchor(run) == ROOT
+    assert "is not run" not in capsys.readouterr().err
+
+
+def test_mixed_panes_keep_bound_workspace_and_append_foreign_panes(env, monkeypatch):
+    state = _fake(env, monkeypatch)
+    run = _run(env)
+    _store_layout(run, anchor=WATCHER, panes=["wY4:p20", "wSD:p77"], foreign_panes=["wSD:p70"])
+    monkeypatch.setattr(dispatch, "_busy_panes", lambda _run: {"wY4:p20"})
+    dispatch._herdr_pane(run, env.repo)
+    layout = json.loads(_layout_file(run).read_text())
+    assert layout["anchor"] == ROOT
+    assert layout["panes"][0] == "wY4:p20"
+    assert layout["foreign_panes"] == ["wSD:p70", "wSD:p77"]
+    assert _split_target(state) == "wY4:p20"
+
+
+def test_own_tab_fallback_carries_foreign_panes_and_closes_them(env, monkeypatch):
+    state = _fake(env, monkeypatch, closed=[ROOT])
+    run = _run(env)
+    _store_layout(run, anchor=ROOT, panes=[], foreign_panes=["wSD:p77"])
+    pane = dispatch._herdr_pane(run, env.repo)
+    assert pane == "wY4:p900"
+    layout = json.loads(_layout_file(run).read_text())
+    assert layout["mode"] == "tab"
+    assert layout["foreign_panes"] == ["wSD:p77"]
+    dispatch.close_herdr_tab(run)
+    assert [c[2] for c in _calls(state, "pane", "close")] == ["wSD:p77"]
+    assert [c[2] for c in _calls(state, "tab", "close")] == ["wY4:t9"]
