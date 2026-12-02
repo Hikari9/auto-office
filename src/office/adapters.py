@@ -298,7 +298,7 @@ def profile_for(adapter: dict | None, kind: str, model: str | None, effort: str 
 
     `model` is the invocation model id (the string Office passes as `{model}`). A profile that declares
     `routes` launches only those exact `<invocation model>@<effort>` routes, so a harness can open one
-    route for a role without opening every model it serves (H4, #1178: agy reviews only as Hydrogen@high)."""
+    route for a role without opening every model it serves (H4, #1178: agy reviews as Hydrogen@high, and since #1414 Neon medium and high, each under the user's own allow)."""
     prof = profile(adapter or {}, kind)
     if not prof or not isinstance(prof, dict):
         return prof or None

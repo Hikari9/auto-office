@@ -129,9 +129,15 @@ def test_manual_and_automatic_agree_only_on_the_user_visible_size_rules():
     assert wrong[0] == "hydrogen-wrong-harness"
 
 
-def test_visual_reviewer_hydrogen_runs_at_low_only_and_code_reviewer_is_not_a_hydrogen_role():
-    assert h.REVIEW_EFFORTS == {"plan_reviewer": "high", "visual_reviewer": "low"}
-    assert "code_reviewer" not in h.REVIEW_ROLES
+def test_visual_reviewer_hydrogen_runs_at_low_only_and_code_and_plan_review_at_high():
+    # #1414 restored code_reviewer (removed by #1282) at the same exact @high as plan review.
+    assert h.REVIEW_EFFORTS == {"code_reviewer": "high", "plan_reviewer": "high", "visual_reviewer": "low"}
+    assert "code_reviewer" in h.REVIEW_ROLES
+    code = dict(role="code_reviewer", size=None, manual=False, user_allowed=True)
+    assert h.route_refusal(_cand("high"), **code) is None
+    for effort in ("low", "medium"):
+        assert "agy/gemini-4-hydrogen@high" in h.route_refusal(_cand(effort), **code)
+    assert "needs the user's exact allow" in h.route_refusal(_cand("high"), **{**code, "user_allowed": False})
     allowed = dict(role="visual_reviewer", size=None, manual=False, user_allowed=True)
     assert h.route_refusal(_cand("low"), **allowed) is None
     for effort in ("medium", "high"):
@@ -139,8 +145,8 @@ def test_visual_reviewer_hydrogen_runs_at_low_only_and_code_reviewer_is_not_a_hy
     plan = dict(role="plan_reviewer", size=None, manual=False, user_allowed=True)
     assert h.route_refusal(_cand("high"), **plan) is None
     assert "agy/gemini-4-hydrogen@high" in h.route_refusal(_cand("low"), **plan)
-    assert "code review left Hydrogen" in h.route_refusal(_cand("high"), role="code_reviewer", size=None,
-                                                          manual=True, user_allowed=True)
+    assert "never a worker, planner or other reviewer" in h.route_refusal(
+        _cand("high"), role="integration_reviewer", size=None, manual=True, user_allowed=True)
 
 
 @pytest.mark.parametrize("effort", ["low", "medium", "high"])
@@ -195,9 +201,12 @@ def test_manual_denial_refuses_a_review_role_for_its_own_cause_and_needs_a_recei
     with db.connect() as con:
         visual = h.manual_denial(con, _cand("low"), role="visual_reviewer", size=None, user_allowed=False)
         assert visual[0] == "hydrogen-role-refused" and "exact allow" in visual[1]
-        code_review = h.manual_denial(con, _cand("high"), role="code_reviewer", size=None, user_allowed=True)
-        assert code_review[0] == "hydrogen-role-refused" and "code review left Hydrogen" in code_review[1]
-        # An allowed visual review and an XS-L executor both still need the fresh exact receipt.
+        code_review = h.manual_denial(con, _cand("high"), role="code_reviewer", size=None, user_allowed=False)
+        assert code_review[0] == "hydrogen-role-refused" and "exact allow" in code_review[1]
+        integration = h.manual_denial(con, _cand("high"), role="integration_reviewer", size=None, user_allowed=True)
+        assert integration[0] == "hydrogen-role-refused" and "never a worker, planner or other reviewer" in integration[1]
+        # An allowed code or visual review and an XS-L executor all still need the fresh exact receipt.
+        assert h.manual_denial(con, _cand("high"), role="code_reviewer", size=None, user_allowed=True)[0] == "hydrogen-no-probe"
         assert h.manual_denial(con, _cand("low"), role="visual_reviewer", size=None, user_allowed=True)[0] == "hydrogen-no-probe"
         assert h.manual_denial(con, _cand("high"), role="executor", size="S")[0] == "hydrogen-no-probe"
     no_db = h.manual_denial(None, _cand("high"), role="executor", size="S")

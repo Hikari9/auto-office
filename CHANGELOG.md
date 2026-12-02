@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.33.3
+
+- Gemini routing (#1414): the exact user-allowed `agy/gemini-4-hydrogen@high` is a voting code reviewer again (removed by #1282); the agy reviewer launch profile also covers Neon medium and high (still denied for review until the user allows them); executor slates put Hydrogen at rung 1 for XS (low), S (medium) and M (high) beside the Claude route and Neon high at rung 2 for L and XL (Neon is denied as an XS-M executor); `office doctor` names an allowed agy Hydrogen or Neon route whose last passing probe was on an older agy, with the re-probe command, and `office route policy` says the same on a row blocked only by a stale probe.
+
 ## 3.33.2
 
 - `claude.auto_trust` (default true, #1350): Office answers Claude Code folder-trust and add-directory prompts for its own run dirs and the guidance dirs it passes with `--add-dir` (fixes panes stalled on `~/.claude/rules`), records each as a `trust.auto_answered` event, and with it off answers none and lists the folders at `office start` for an intake question. Per run: `office config --run <id> claude.auto_trust true|false --quote "<words>"`.

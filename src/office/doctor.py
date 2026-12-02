@@ -235,6 +235,7 @@ def doctor(fix: bool = False, probe_vision: bool = False, probe_route: str | Non
                 res.add(f"vision proof {p['harness']}/{p['model']}@{p['effort']}: {p['result']} ({p['proved_at'][:10]})")
         else:
             res.add("vision proofs: none yet (the first visual gate probes; or office doctor --probe-vision)")
+        res.lines.extend(stale_gemini_probe_lines(con))
         if probe_vision:
             res.lines.extend(_probe_all(con))
     finally:
@@ -249,6 +250,59 @@ def doctor(fix: bool = False, probe_vision: bool = False, probe_route: str | Non
     res.next = "office doctor --fix" if problems and not fix else None
     res.exit_code = 1 if problems else 0
     return res
+
+
+GEMINI_PROBED_MODELS = ("gemini-4-hydrogen", "gemini-4-neon")
+_PROBED_ROLES = ("executor", "code_reviewer", "plan_reviewer", "visual_reviewer")
+
+
+def stale_gemini_probe_lines(con) -> list[str]:
+    """One line per allowed agy Hydrogen or Neon route whose last passing exact probe was recorded on an older agy.
+
+    A probe key includes the harness version, so an agy upgrade silently orphans the pass; this names the route, the
+    two versions and the exact re-probe command. A route counts as allowed under a user or shipped allow for any probed
+    role. A route that never passed, or whose last pass is on the installed version, prints nothing."""
+    from office import candidates, route_policy, route_probe
+    sources = adapters.load_sources()
+    adapter = (sources.get("agy") or (None,))[0]
+    if not adapter or not adapters.installed(adapter):
+        return []
+    version = adapters.route_version("agy", adapter, sources)
+    if not version or version == "unknown":
+        return []
+    policies = candidates.current_user_policies()
+    lines = []
+    for row in candidates.catalog_rows():
+        if row.get("invocation_harness") != "agy" or row.get("model_id") not in GEMINI_PROBED_MODELS or not row.get("effort"):
+            continue
+        cand = {"harness": "agy", "harness_version": version, "model_id": row["model_id"],
+                "invocation_model_id": row.get("invocation_model_id") or row["model_id"],
+                "alias_resolved_to": row.get("alias_resolved_to"), "effort": row["effort"]}
+        allowed = [role for role in _PROBED_ROLES if any(
+            (state := route_policy.effective_role_state(cand, role, policies, size))["state"] == "allow"
+            and state["source"] in ("user", "shipped") for size in (None, *route_policy.SIZES))]
+        if not allowed:
+            continue
+        route = f"agy/{cand['model_id']}@{cand['effort']}"
+        if stale := route_probe.stale_pass(con, cand, adapter):
+            lines.append(f"stale probe {route} (allowed for {', '.join(allowed)}): last exact conformance pass on agy "
+                         f"{stale['old']}, installed agy {stale['new']}; re-probe: office doctor --probe-route {route}")
+        if "visual_reviewer" in allowed and (old := _stale_vision_version(con, cand, adapter)):
+            lines.append(f"stale probe {route} vision proof (allowed for visual_reviewer): last pass on agy {old}, "
+                         f"installed agy {version}; re-probe: office doctor --probe-vision")
+    return lines
+
+
+def _stale_vision_version(con, cand: dict, adapter: dict) -> str | None:
+    """The older harness version of this route's last passing vision proof when none passed on the installed one."""
+    from office import conformance
+    if conformance.proof_status(con, cand, adapter, "vision") == "pass":
+        return None
+    row = con.execute("SELECT harness_version FROM capability_proofs WHERE capability='vision' AND harness=? AND model=? "
+                      "AND effort=? AND result='pass' ORDER BY proved_at DESC LIMIT 1",
+                      (cand["harness"], cand["invocation_model_id"], cand["effort"])).fetchone()
+    old = row["harness_version"] if row else None
+    return old if old and old != cand["harness_version"] else None
 
 
 def probe_route_record(spec: str, *, run: dict | None = None) -> Result:

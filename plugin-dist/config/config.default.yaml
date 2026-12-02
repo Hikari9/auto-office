@@ -190,7 +190,8 @@ roles:
       min_effort: low
       allowed_sources: ["local-evidence:", "documented:"]
   code_reviewer:
-    # Rico 2026-11-19: Luna high then Opus low only. Hydrogen and the rest leave code review.
+    # Rico 2026-11-19: Luna high then Opus low. Rico 2026-12-02 (#1414): the exact user-allowed
+    # agy/gemini-4-hydrogen@high is a voting code reviewer again; a seed entry is not a user allow, so it is not seeded.
     preferred_seed:
       - {model_id: luna, harness: codex, effort: high}
       - {model_id: opus, harness: claude, effort: low}
