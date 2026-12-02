@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 
-from office import config as cfg, executor_slates, route_policy, shipped_catalog
+from office import candidates, config as cfg, executor_slates, route_policy
 from office.state import Refused, Usage
 
 _ORCHESTRATOR = re.compile(r"(?P<harness>[A-Za-z0-9_.-]+)/(?P<model>[^@\s/][^@\s]*)@(?P<effort>[a-z]+)\Z")
@@ -39,19 +39,28 @@ def _bare(model: str | None) -> str:
 
 
 def _rows() -> list[dict]:
-    return list(shipped_catalog.load().get("models") or [])
+    return candidates.catalog_rows()
 
 
 def canonical_model(model: str, rows: list[dict] | None = None) -> str | None:
     """The catalog's concrete model id for a route's model, or None when the catalog does not know it.
 
-    A row matches on its `model_id` or its `invocation_model_id`; an alias row (`claude/opus`) resolves to its
-    invocation model, so a Hermes, a Claude and an alias route for one model compare equal.
+    A row matches on its `model_id` or its `invocation_model_id`; concrete rows take precedence over
+    alias rows, and an alias row (`claude/opus`) resolves to its target concrete model so a Hermes, a
+    Claude and an alias route for one model compare equal.
     """
     bare = _bare(model)
-    for row in _rows() if rows is None else rows:
-        if bare in (_bare(row.get("model_id")), _bare(row.get("invocation_model_id"))):
-            return _bare(row.get("invocation_model_id") or row.get("model_id"))
+    if not bare:
+        return None
+    data = _rows() if rows is None else rows
+    for alias_ok in (False, True):
+        for row in data:
+            if bool(row.get("alias_family")) is not alias_ok:
+                continue
+            if bare in (_bare(row.get("model_id")), _bare(row.get("invocation_model_id"))):
+                if row.get("alias_family"):
+                    return _bare(row.get("alias_resolved_to") or row.get("invocation_model_id") or row.get("model_id"))
+                return _bare(row.get("model_id") or row.get("invocation_model_id"))
     return None
 
 
@@ -66,11 +75,116 @@ def _user_seed(config: dict) -> list[dict]:
     return [] if seed == (default.get("preferred_seed") or []) else [e for e in seed if isinstance(e, dict)]
 
 
-def _accepted(table: list[dict], seed: list[dict], policies: list[dict]) -> list[str]:
-    out = [f"{row['model_id']}@{row['effort']} or higher" for row in table]
-    out += [f"{e['harness']}/{e['model_id']}@{e['effort']}" for e in seed
-            if e.get("harness") and e.get("model_id") and e.get("effort")]
-    out += route_policy.allow_specs("planner", policies[1:])
+def _gear_size(gear: str) -> str | None:
+    return gear if gear in route_policy.SIZES else ("XL" if gear == "greenfield" else None)
+
+
+def _cands_by_canonical(rows: list[dict]) -> dict[str, list[dict]]:
+    """Catalog candidates keyed by canonical model id, deduplicated across effort rows."""
+    grouped: dict[str, list[dict]] = {}
+    seen: set[tuple[str, str | None, str | None, str]] = set()
+    for row in rows:
+        canonical = canonical_model(row.get("model_id"), rows)
+        if canonical is None:
+            continue
+        inv = _bare(row.get("invocation_model_id"))
+        key = (canonical, row.get("invocation_harness"), row.get("model_id"), inv)
+        if key in seen:
+            continue
+        seen.add(key)
+        cand = {
+            "harness": row.get("invocation_harness"),
+            "model_id": row.get("model_id"),
+            "invocation_model_id": inv,
+        }
+        if row.get("alias_resolved_to"):
+            cand["alias_resolved_to"] = row["alias_resolved_to"]
+        grouped.setdefault(canonical, []).append(cand)
+    return grouped
+
+
+def _states(canonical: str | None, effort: str, grouped: dict[str, list[dict]],
+            policies: list[dict], size: str | None) -> list[dict]:
+    if canonical is None or effort not in route_policy.EFFORTS:
+        return []
+    # The harness never counts: judge the model+effort on every harness the catalog has it under.
+    # The bare invocation id keeps Hermes' provider-credential probe out of a question about policy.
+    return [route_policy.effective_role_state({**cand, "effort": effort}, "planner", policies, size)
+            for cand in grouped.get(canonical, ())]
+
+
+def _first_deny(states: list[dict]) -> dict | None:
+    return next((s for s in states if s["state"] == "deny"), None)
+
+
+def _first_user_allow(states: list[dict]) -> dict | None:
+    return next((s for s in states if s["state"] == "allow" and s.get("source") not in ("shipped", "default")), None)
+
+
+def _effectively_allowed(canonical: str | None, efforts: tuple[str, ...], grouped: dict[str, list[dict]],
+                         policies: list[dict], size: str | None) -> bool:
+    for eff in efforts:
+        st = _states(canonical, eff, grouped, policies, size)
+        if not _first_deny(st) and _first_user_allow(st):
+            return True
+    return False
+
+
+def _eval_user_policy(raw_policy: dict) -> dict:
+    """Strip `@major` on canonical user rules so planner eligibility evaluates model+effort harness-agnostically."""
+    rules = []
+    for rule in raw_policy.get("role_rules") or ():
+        route = rule.get("route")
+        if isinstance(route, str) and "@" in route.split("/", 1)[0]:
+            h, m, e = route_policy.spec_parts(route)
+            if h and m and e:
+                rule = {**rule, "route": f"{h}/{m}@{e}"}
+        rules.append(rule)
+    return {**raw_policy, "role_rules": rules}
+
+
+def _seed_policy(seed: list[dict], rows: list[dict], grouped: dict[str, list[dict]]) -> dict:
+    """Expand harness-less `model_id@effort` planner preference entries across catalog harnesses."""
+    expanded: list[dict] = []
+    for entry in seed:
+        model, effort = entry.get("model_id"), entry.get("effort")
+        if not (model and effort):
+            continue
+        if entry.get("harness"):
+            expanded.append(entry)
+            continue
+        canonical = canonical_model(model, rows)
+        for cand in grouped.get(canonical or "", ()):
+            if cand.get("harness") and cand.get("model_id"):
+                expanded.append({"harness": cand["harness"], "model_id": cand["model_id"], "effort": effort})
+    return route_policy.preferred_seed_policy("planner", expanded)
+
+
+def _accepted(table: list[dict], seed: list[dict], eval_policies: list[dict], raw_user_policy: dict,
+              rows: list[dict], grouped: dict[str, list[dict]], size: str | None) -> list[str]:
+    out: list[str] = []
+    for row in table:
+        canonical = canonical_model(row["model_id"], rows)
+        if canonical is not None and not _first_deny(_states(canonical, row["effort"], grouped, eval_policies, size)):
+            out.append(f"{row['model_id']}@{row['effort']} or higher")
+    for entry in seed:
+        harness, model, effort = entry.get("harness"), entry.get("model_id"), entry.get("effort")
+        if model and effort and _effectively_allowed(
+                canonical_model(model, rows), (effort,), grouped, eval_policies, size):
+            out.append(f"{harness}/{model}@{effort}" if harness else f"{model}@{effort}")
+    for spec in route_policy.allow_specs("planner", [raw_user_policy]):
+        _, model, effort = route_policy.spec_parts(spec)
+        if model is None:
+            if spec.startswith("harness:"):
+                harness = spec.split(":", 1)[-1]
+                if any(_effectively_allowed(canonical, route_policy.EFFORTS, grouped, eval_policies, size)
+                       for canonical, cands in grouped.items()
+                       if any(c.get("harness") == harness for c in cands)):
+                    out.append(spec)
+            continue
+        efforts = (effort,) if effort else route_policy.EFFORTS
+        if _effectively_allowed(canonical_model(model, rows), efforts, grouped, eval_policies, size):
+            out.append(spec)
     return list(dict.fromkeys(out))
 
 
@@ -82,26 +196,23 @@ def check(config: dict, gear: str, orchestrator: str) -> dict:
     """The eligibility record of a declared orchestrator route on this gear. ValueError on an unparseable route."""
     harness, model, effort = parse_orchestrator(orchestrator)
     rows = _rows()
+    grouped = _cands_by_canonical(rows)
     canonical = canonical_model(model, rows)
     table_gear = _TABLE_GEAR.get(gear, gear)
     table = executor_slates.planner_seed(table_gear)
     seed = _user_seed(config)
-    policies = [route_policy.preferred_seed_policy("planner", seed), route_policy.user_policy(config)]
+    raw_user = route_policy.user_policy(config)
+    policies = [_seed_policy(seed, rows, grouped), _eval_user_policy(raw_user)]
+    size = _gear_size(gear)
     record = {"declared": True, "orchestrator": f"{harness}/{model}@{effort}", "harness": harness, "model": model,
               "canonical_model": canonical, "effort": effort, "gear": gear, "table_gear": table_gear,
               "listed": False, "matched": None, "reason": None,
-              "accepted": _accepted(table, seed, policies)}
+              "accepted": _accepted(table, seed, policies, raw_user, rows, grouped, size)}
     if canonical is None:
         record["reason"] = f"model {model} is not in the catalog"
         return record
-    size = gear if gear in route_policy.SIZES else ("XL" if gear == "greenfield" else None)
-    # The harness never counts: judge the model+effort on every harness the catalog has it under.
-    # The bare invocation id keeps Hermes' provider-credential probe out of a question about policy.
-    cands = [{"harness": row.get("invocation_harness"), "model_id": row.get("model_id"),
-              "invocation_model_id": _bare(row.get("invocation_model_id")), "effort": effort}
-             for row in rows if canonical_model(row.get("model_id"), rows) == canonical]
-    states = [route_policy.effective_role_state(c, "planner", policies, size) for c in cands]
-    if deny := next((s for s in states if s["state"] == "deny"), None):
+    states = _states(canonical, effort, grouped, policies, size)
+    if deny := _first_deny(states):
         record["reason"] = ("denied for the planner role by " + str(deny.get("source")) + " policy "
                             + str(deny.get("rule") or deny.get("reason") or ""))
         return record
@@ -109,7 +220,7 @@ def check(config: dict, gear: str, orchestrator: str) -> dict:
         if canonical_model(row["model_id"], rows) == canonical and _effort_at_least(effort, row["effort"]):
             record.update(listed=True, matched=f"{row['model_id']}@{row['effort']} (gear {table_gear} planner table)")
             return record
-    if allow := next((s for s in states if s["state"] == "allow" and s.get("source") not in ("shipped", "default")), None):
+    if allow := _first_user_allow(states):
         where = "planner preference" if allow["source"] == "preferred_seed" else "planner-role allow"
         record.update(listed=True, matched=f"{allow.get('rule')} ({where})")
         return record

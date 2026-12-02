@@ -199,7 +199,7 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
     # consents to a dedicated one. Decided before any run row, board card or plan directory exists.
     from office import planner_eligibility
     try:
-        eligibility = (planner_eligibility.check(config, gear, orchestrator) if orchestrator
+        eligibility = (planner_eligibility.check(config, gear, orchestrator) if orchestrator is not None
                        else planner_eligibility.undeclared())
     except ValueError as exc:
         raise Usage("bad-orchestrator", str(exc),
