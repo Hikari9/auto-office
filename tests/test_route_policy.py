@@ -140,7 +140,9 @@ def test_additive_migration_fresh_and_prechange_copy(tmp_path, historical):
            # v14 (#701/#722): passive progress-watchdog state on dispatches.
            "watchdog_progress_hash", "watchdog_progress_since",
            # v20 (#939): per-executor context-cap handoff on dispatches.
-           "context_handoff_json"}
+           "context_handoff_json",
+           # supervisor ownership claim on dispatches (nullable).
+           "supervisor_claim"}
     assert all([col for col in columns[table] if col[1] not in v12] == info for table, info in old_columns.items())
     assert {"route_probes", "route_probe_reservations", "route_trials", "route_discovery_events"} <= columns.keys()
     expected = {

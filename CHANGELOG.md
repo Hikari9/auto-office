@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.33.4
+
+- Test fixes: the v12 additive-schema allowlists now name the nullable `dispatches.supervisor_claim` column, and `cleanup.sweep` reports a run missing from the DB as kept instead of raising `AttributeError`.
+
 ## 3.33.2
 
 - `claude.auto_trust` (default true, #1350): Office answers Claude Code folder-trust and add-directory prompts for its own run dirs and the guidance dirs it passes with `--add-dir` (fixes panes stalled on `~/.claude/rules`), records each as a `trust.auto_answered` event, and with it off answers none and lists the folders at `office start` for an intake question. Per run: `office config --run <id> claude.auto_trust true|false --quote "<words>"`.
