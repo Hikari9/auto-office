@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 
 from conftest import PLAN_ONE
-from office import config as cfg, planner_eligibility
+from office import config as cfg
+from office import planner_eligibility
 
 HERMES_OPUS = "hermes/anthropic:claude-opus-5-5@medium"
 OPUS_LOW = "claude/claude-opus-5-5@low"
