@@ -2,7 +2,7 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
-## 3.33.5
+## 3.33.6
 
 - A run's bound root pane now outranks ambient Herdr env for placement (#1425): a watcher or detached job carrying another workspace's `HERDR_PANE_ID` splits beside the bound root, never rewrites `launcher.json`, and panes split in another workspace move to `foreign_panes` and still close with the run.
 
