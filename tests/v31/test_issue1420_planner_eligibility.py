@@ -383,7 +383,7 @@ def test_listed_hermes_opus_plans_inline_and_a_dedicated_planner_is_refused(env)
     board_log = env.tmp / "board-calls-listed.log"
     board_bin = env.tmp / "herdr-projects-listed"
     board_bin.write_text(
-        f"#!/bin/sh\necho \"$*\" >> {str(board_log)!r}\n"
+        f"#!/bin/sh\nprintf 'CALL:%s\\n' \"$*\" >> {str(board_log)!r}\n"
         'echo \'{"id":"CARD-1","cards":[{"id":"CARD-1","key":"CARD-1"}]}\'\n'
     )
     board_bin.chmod(0o755)
@@ -392,7 +392,6 @@ def test_listed_hermes_opus_plans_inline_and_a_dedicated_planner_is_refused(env)
     code, out = env.office("start", GOAL, "--gear", "L", "--orchestrator", HERMES_OPUS, env=board_env)
     assert code == 0 and "plan inline" in out and "planner P1" not in out, out
     assert board_log.exists(), "board CLI should run on accepted start"
-    board_calls_after_first = len(board_log.read_text().splitlines())
     shown = _inspect(env)
     assert "planner inline" in shown and "listed: yes" in shown and "claude-opus-5-5@medium" in shown, shown
     pe = _latest_started_eligibility(env)
@@ -400,11 +399,12 @@ def test_listed_hermes_opus_plans_inline_and_a_dedicated_planner_is_refused(env)
 
     dirs = lambda: sorted(str(p) for p in env.tmp.rglob("*") if p.is_dir())  # noqa: E731
     tree = dirs()
+    before_refusal = board_log.read_text()
     code, out = env.office("start", "second goal", "--gear", "L", "--orchestrator", HERMES_OPUS,
                            "--planner", "dedicated", "--quote", "use a planner", env=board_env)
     assert code == 4 and "planner-listed" in out and "claude-opus-5-5@medium (gear L planner table)" in out, out
     assert dirs() == tree
-    assert len(board_log.read_text().splitlines()) == board_calls_after_first
+    assert board_log.read_text() == before_refusal
     assert "second goal" not in _runs(env)
 
 
