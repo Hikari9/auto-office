@@ -220,7 +220,11 @@ def test_route_role_without_weights_leaves_the_request_unchanged(tmp_path, monke
 
 @pytest.mark.parametrize("roles, message", [
     ("executor", "must be a list of routing roles"),
+    (None, "must be a list of routing roles"),
     (["executor", "nonesuch"], "unknown role 'nonesuch'"),
+    (["executor", {}], "unknown role {}"),
+    (["executor", []], "unknown role []"),
+    (["executor", 1], "unknown role 1"),
 ])
 def test_roles_validation_rejects_bad_values(roles, message):
     config = {"routing": {"harness_preference": WEIGHTS, "harness_preference_roles": roles}}

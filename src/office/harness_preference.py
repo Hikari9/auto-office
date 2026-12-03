@@ -46,15 +46,16 @@ def applies_to(config: dict | None, role: str) -> bool:
 
 
 def _validate_roles(config: dict) -> list[str]:
-    raw = ((config or {}).get("routing") or {}).get(ROLES_KEY)
-    if raw is None:
+    routing = (config or {}).get("routing") or {}
+    if ROLES_KEY not in routing:
         return []
+    raw = routing[ROLES_KEY]
     if not isinstance(raw, list):
         return [f"routing.{ROLES_KEY} must be a list of routing roles, got {raw!r}"]
     from office import route_policy
     known = sorted(route_policy.POLICY_ROLES)
     return [f"routing.{ROLES_KEY}: unknown role {r!r} (known: {', '.join(known)})"
-            for r in raw if r not in route_policy.POLICY_ROLES]
+            for r in raw if not isinstance(r, str) or r not in route_policy.POLICY_ROLES]
 
 
 def validate(config: dict) -> list[str]:
