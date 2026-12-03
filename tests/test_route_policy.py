@@ -461,3 +461,17 @@ def test_user_named_free_route_is_selected_under_its_gates_and_consent(pair, key
     refused = routing.route({**request, "allow_free_models": False})
     assert refused["selected"] is None
     assert categories(refused) == {FREE: "free-model-opt-in"}
+
+
+def test_effective_role_state_preserves_allow_sizes_only_when_scoped():
+    cand = {"harness": "claude", "harness_version": "2.1.329", "model_id": "claude-haiku-5-5",
+            "invocation_model_id": "claude-haiku-5-5", "effort": "high"}
+    unscoped = {"role_rules": [{"role": "executor", "route": "claude/claude-haiku-5-5@high", "state": "allow"}],
+                "denied": [], "overkill": [], "ceilings": {}, "sources": {"role_rules": "user"}}
+    scoped = {"role_rules": [{"role": "executor", "route": "claude/claude-haiku-5-5@high", "state": "allow",
+                              "sizes": ["M"]}],
+              "denied": [], "overkill": [], "ceilings": {}, "sources": {"role_rules": "user"}}
+    res_unscoped = policy.effective_role_state(cand, "executor", [unscoped], "M")
+    assert res_unscoped["state"] == "allow" and "sizes" not in res_unscoped
+    res_scoped = policy.effective_role_state(cand, "executor", [scoped], "M")
+    assert res_scoped["state"] == "allow" and res_scoped["sizes"] == ["M"]
