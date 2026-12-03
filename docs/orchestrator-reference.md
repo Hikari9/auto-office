@@ -57,6 +57,10 @@ Read [route discovery](route-discovery.md) when inspecting a probe/trial decisio
 
 For a trial launch failure before meaningful work, confirm the entire failed worker process tree has exited before releasing its lease/session and starting the recorded fallback. An unconfirmed exit blocks replacement; preserve work already started for explicit recovery. Manual pins skip discovery and never silently fall back. Use `office inspect route <task>` and `--json` for immutable attempt evidence, cap state, preference source and recovered launches. Config edits affect future runs; changing a live run's pinned routing remains an explicit opt-in.
 
+## Route floors
+
+Every executor and worker pick holds to the task size's intelligence floor, including a user allow with no `--size`, a fallback after a runtime failure, `--reroute`, a reused route on `rerun`, best-fit ranking and exploration. An allow skips the floor only for the sizes it names (`office route allow <route> --role executor --size M`). Only the user's own quoted route (`--as ... --quote`, `amend route`) and Hydrogen's own gate are exempt. Reviewer floors, pins and fastlane are listed path by path in [routing floor audit](routing-floor-audit.md). Read it before changing any route-selection code, and add a row and a test for any new path.
+
 ## Waiting, questions, stalls
 
 `dispatch --as` and `rerun --as` record orchestrator choices with ordinary routing safety gates. Add `--quote "<user's words>"` only for actual user authority. `amend route` can record an accepted task's future route without rewriting its submitted producer; its next legal reopen uses that route. Revoking new acceptance work does not mark the new criteria satisfied.
