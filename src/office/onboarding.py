@@ -45,7 +45,8 @@ DISCLAIMER = ("Office favors this route according to its routing policy, but may
 # (answer flag, question, config roles it writes, what the preference does)
 QUESTIONS = (
     ("planner", "Default external planner", ("planner",),
-     "Used when a run queues a dedicated planner. When you plan inline, the orchestrator (this session) plans."),
+     "Used when a run queues a dedicated planner, and it also makes this model+effort an accepted planner, so an "
+     "orchestrator running it plans itself. Otherwise the orchestrator (this session) plans inline."),
     ("executor", "Preferred executor", ("executor",),
      "Weighted evidence in adaptive routing (preference weight 10% by default, capped at 25%); "
      "task fit, capability, effectiveness, cost, speed, quota and gear policy still apply."),

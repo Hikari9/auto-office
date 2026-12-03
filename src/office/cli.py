@@ -277,6 +277,10 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--set", action="append", help="config override key.path=value")
     s.add_argument("--base", help="Git ref to start from (use with --no-prs for an existing PR branch)")
     s.add_argument("--planner", choices=["dedicated", "inline"], help="override who writes the plan")
+    s.add_argument("--orchestrator", metavar="HARNESS/MODEL@EFFORT",
+                   help="the orchestrator's own route; Office plans nothing separately when its model+effort is an "
+                        "accepted planner (the harness never counts)")
+    s.add_argument("--quote", help="the user's verbatim answer to the planner question, with --planner")
     s.add_argument("--issue", help="the tracking GitHub issue (number or URL)")
     s.add_argument("--no-prs", action="store_true", help="keep task work local: no pushes or per-task PRs")
     card_opt = s.add_mutually_exclusive_group()
@@ -916,7 +920,7 @@ def _run(args, unknown) -> int:
                               benchmark_refresh=args.benchmark_refresh, from_run=args.from_run,
                               plan_review_rounds=args.plan_review_rounds, review_rounds=args.review_rounds,
                               card=args.card, no_card=args.no_card, fastlane=args.fastlane,
-                              new_work=args.new_work,
+                              new_work=args.new_work, orchestrator=args.orchestrator, quote=args.quote,
                               deploy={k: v for k in ("preview", "prod", "verify")
                                       if (v := getattr(args, f"deploy_{k}"))})
         return emit(res, args)

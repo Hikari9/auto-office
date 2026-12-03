@@ -24,7 +24,7 @@ An answer is `office` (Let Office decide), `keep`, or a full `harness/model@effo
 
 | Question | Writes | Routing semantics (unchanged) |
 |---|---|---|
-| Default external planner | `roles.planner.preferred_seed` | Stronger advisory seed. Used when a run queues a dedicated planner. Inline planning is the orchestrator's. |
+| Default external planner | `roles.planner.preferred_seed` | Stronger advisory seed. Used when a run queues a dedicated planner. It also makes that model+effort an accepted planner for the orchestrator (harness ignored, #1420), so an orchestrator running it plans itself. |
 | Preferred executor | `roles.executor.preferred_seed` | Weighted evidence in adaptive routing: preference weight 10% by default, capped at 25%. |
 | Preferred reviewer | `roles.plan_reviewer.preferred_seed` and `roles.code_reviewer.preferred_seed` | Stronger advisory seed. `visual_reviewer` is not written, so visual review keeps its own capability-checked routes. |
 
