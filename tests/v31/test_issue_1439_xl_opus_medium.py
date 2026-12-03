@@ -71,13 +71,31 @@ def test_automatic_xl_pick_is_claude_opus_medium():
     assert res["selected"].startswith("claude@") and res["selected"].endswith("claude-opus-5-5@medium")
 
 
-def test_xl_task_declaring_sonnet_high_reports_source_declared():
+# Verified source of run 9f2d47e3 T3's "(declared)" route (#1439), from runs.db as read by the orchestrator:
+# tasks.route_json had route_source "override" and route_authority {actor: user, flag: --as,
+# quote: "Claude Sonnet high (Recommended)"}, selected_route claude@2/claude-sonnet-5-5@high. The first Sonnet
+# dispatch was 2026-12-03 06:33 UTC, after two agy gemini-4-neon-high dispatches. It was a user-quoted --as pin,
+# not a plan `route:` line, so the rung change does not override it.
+RUN_9F2D47E3_T3_ROUTE = {
+    "route_source": "override", "declared": True, "override": True,
+    "route_authority": {"actor": "user", "flag": "--as", "quote": "Claude Sonnet high (Recommended)"},
+}
+
+
+def test_user_quoted_as_override_on_xl_task_shows_declared_and_keeps_the_pinned_route():
     sonnet = _cand("claude-sonnet-5-5", "high", 46.1934013528139)
-    plan = {"chooser": "declared", "primary": routing.candidate_id(sonnet)}
-    text = guide._route_text({"decision": {"candidate": sonnet, "planned": plan}, "planned": True},
-                             {"declared": True})
+    recorded = {**RUN_9F2D47E3_T3_ROUTE, "candidate": sonnet}
+    # the recorded route has no plan slate: status reads it as a reused declared route
+    text = guide._route_text({"decision": {**recorded, "planned": None}, "planned": False}, {})
     assert text == "claude@2/claude-sonnet-5-5@high (declared)"
     assert "claude-opus-5-5" not in text
+    assert routing.candidate_id(recorded["candidate"]) == "claude@2/claude-sonnet-5-5@high"
+    assert recorded["route_authority"]["actor"] == "user"
+    assert recorded["route_authority"]["flag"] == "--as"
+    # the same XL task routed automatically gets the new rung 1: the pin is the user's, not the policy's
+    pool = [_opus("medium", OPUS_MEDIUM_XL_SCORE), sonnet]
+    res = routing.route(_request("XL", pool))
+    assert res["selected"].endswith("claude-opus-5-5@medium"), res
 
 
 @pytest.mark.parametrize("size", ["XS", "S", "M", "L"])
