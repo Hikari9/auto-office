@@ -1025,11 +1025,13 @@ def declared_candidate(harness: str, model: str, effort: str | None = None, *, r
     if block := route_policy.fable_role_block(named, role):
         raise Refused("route-denied", block, scope=role,
                       next_step="complete exact Claude Code planner-role qualification before Fable activation")
-    active_policy = route_policy.effective_role_state(named, role, required_user_policies(repo_root))
+    # The task's size, so a size-scoped allow or deny reads here as it does at routing time (#850, #1428).
+    task_size = _recorded_task_size(run_id, scope)
+    active_policy = route_policy.effective_role_state(named, role, required_user_policies(repo_root), task_size)
     policy_override = None
     if active_policy["state"] == "deny":
         from office import route_override
-        receipt = route_override.find_valid(run_id, role, named, size=_recorded_task_size(run_id, scope))
+        receipt = route_override.find_valid(run_id, role, named, size=task_size)
         context = f"{role} {harness}/{named['model_id']}@{named['effort']}"
         # Validation only checks the receipt is free for this scope; a launch (claim=True) takes it atomically.
         if receipt and (route_override.record_use(receipt, context, scope=scope) if claim
