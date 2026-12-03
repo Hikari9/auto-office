@@ -1226,6 +1226,7 @@ def job_review_supervise(con, run: dict, job: dict) -> dict:
     gate = con.execute("SELECT status FROM gates WHERE id=?", (p["gate_id"],)).fetchone()
     if gate is None or gate["status"] not in ("queued", "running"):
         release_launched_review(con, run, p["gate_id"], p["dispatch_id"])
+        _reclaim_ended_reviewer(con, run, p["dispatch_id"])
         return {"skipped": gate["status"] if gate else "missing"}
     from office import dispatch as dispatch_mod
     ended = dispatch_mod._wait_terminal(p["dispatch_id"])
@@ -1235,7 +1236,19 @@ def job_review_supervise(con, run: dict, job: dict) -> dict:
     result = jobs.handler(origin["kind"])(con, run, inner) or {}
     if "skipped" in result:  # the origin job found its gate or composition gone: nothing will settle the reviewer
         release_launched_review(con, run, p["gate_id"], p["dispatch_id"])
+        _reclaim_ended_reviewer(con, run, p["dispatch_id"])
     return {"ended": ended.get("terminal"), **result}
+
+
+def _reclaim_ended_reviewer(con, run: dict, dispatch_id: str) -> None:
+    """Close the pane of a reviewer whose gate no settle will reach (#1443): the settled paths in run_reviewer
+    reclaim it, a skipped one never does. Only an ended dispatch is reclaimed; a live reviewer keeps its pane."""
+    row = con.execute("SELECT status FROM dispatches WHERE id=?", (dispatch_id,)).fetchone()
+    if row is None or row["status"] not in ("exited", "failed", "cancelled"):
+        return
+    from office import dispatch as dispatch_mod
+    with contextlib.suppress(Exception):  # a failed close leaves the pane as it was; the skip still stands
+        dispatch_mod.reclaim_pane(run, dispatch_id)
 
 
 def job_review_fallback(con, run: dict, job: dict) -> dict:

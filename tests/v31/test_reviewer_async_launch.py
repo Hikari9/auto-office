@@ -723,6 +723,59 @@ def test_a_stale_gate_frees_what_a_launched_reviewer_held(scratch, monkeypatch):
     assert con.execute("SELECT released_at FROM leases WHERE id='L1'").fetchone()[0], "its lease is released"
 
 
+def _reclaim_spy(monkeypatch):
+    reclaimed = []
+    monkeypatch.setattr(dispatch, "reclaim_pane", lambda run_, did, **k: (reclaimed.append(did), "closed")[1])
+    monkeypatch.setattr(gates, "release_launched_review", lambda *a, **k: None)
+    return reclaimed
+
+
+@pytest.mark.parametrize("gate_status", ["stale", "accepted", None])
+def test_a_skipped_gate_reclaims_an_ended_reviewers_pane(scratch, monkeypatch, gate_status):
+    """#1443: no settle reaches a reviewer whose gate went stale, closed or missing, so its pane is reclaimed here."""
+    con, run, tmp = scratch
+    if gate_status:
+        _gate_row(con, "G5", status=gate_status)
+    con.execute("INSERT INTO dispatches(id, run_id, route_json, status) VALUES('D5','R1','{}','exited')")
+    reclaimed = _reclaim_spy(monkeypatch)
+    job = {"payload": {"gate_id": "G5", "dispatch_id": "D5", "origin": {"kind": "convergence_review", "payload": {}}}}
+    assert gates.job_review_supervise(con, run, job) == {"skipped": gate_status or "missing"}
+    assert reclaimed == ["D5"]
+
+
+def test_a_skipped_gate_keeps_a_live_reviewers_pane(scratch, monkeypatch):
+    con, run, tmp = scratch
+    _gate_row(con, "G6", status="stale")
+    con.execute("INSERT INTO dispatches(id, run_id, route_json, status) VALUES('D6','R1','{}','running')")
+    reclaimed = _reclaim_spy(monkeypatch)
+    job = {"payload": {"gate_id": "G6", "dispatch_id": "D6", "origin": {"kind": "convergence_review", "payload": {}}}}
+    assert gates.job_review_supervise(con, run, job) == {"skipped": "stale"}
+    assert reclaimed == [], "a reviewer still running keeps its pane"
+
+
+def test_an_origin_job_that_skips_reclaims_the_ended_reviewers_pane(scratch, monkeypatch):
+    """#1443: the gate was live when supervise started, but the origin job found it stale once the reviewer ended."""
+    con, run, tmp = scratch
+    _gate_row(con, "G7", status="running")
+    con.execute("INSERT INTO dispatches(id, run_id, route_json, status) VALUES('D7','R1','{}','exited')")
+    reclaimed = _reclaim_spy(monkeypatch)
+    monkeypatch.setattr(dispatch, "_wait_terminal", lambda did, timeout=None: {"terminal": "success"})
+    monkeypatch.setattr(jobs, "handler", lambda kind: lambda con_, run_, job_: {"skipped": "stale"})
+    job = {"payload": {"gate_id": "G7", "dispatch_id": "D7", "origin": {"kind": "convergence_review", "payload": {}}}}
+    assert gates.job_review_supervise(con, run, job) == {"ended": "success", "skipped": "stale"}
+    assert reclaimed == ["D7"]
+
+
+def test_a_failed_pane_close_does_not_fail_the_skip(scratch, monkeypatch):
+    con, run, tmp = scratch
+    _gate_row(con, "G8", status="stale")
+    con.execute("INSERT INTO dispatches(id, run_id, route_json, status) VALUES('D8','R1','{}','failed')")
+    monkeypatch.setattr(gates, "release_launched_review", lambda *a, **k: None)
+    monkeypatch.setattr(dispatch, "reclaim_pane", lambda *a, **k: (_ for _ in ()).throw(OSError("herdr gone")))
+    job = {"payload": {"gate_id": "G8", "dispatch_id": "D8", "origin": {"kind": "convergence_review", "payload": {}}}}
+    assert gates.job_review_supervise(con, run, job) == {"skipped": "stale"}
+
+
 def test_a_retried_settle_records_the_attempts_environment_failure_once(scratch):
     con, run, tmp = scratch
     gate = _gate_row(con, "G2")
