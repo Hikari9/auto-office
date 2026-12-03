@@ -197,9 +197,25 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
         gates["visual_review_max_rounds"] = gates["convergence_max_rounds"]
     # #1420: the orchestrator plans unless its own model+effort is not an accepted planner and the user
     # consents to a dedicated one. Decided before any run row, board card or plan directory exists.
+    # Ignore `--set` overrides on roles/routing.user_policy so a launch cannot self-authorize via roles.planner.preferred_seed.
     from office import planner_eligibility
+    eligibility_config = config
+    if sets:
+        non_auth_sets = [
+            s for s in sets
+            if "=" not in s or (
+                (k := s.split("=", 1)[0].strip()) not in ("roles", "routing", "routing.user_policy")
+                and not k.startswith(("roles.", "routing.user_policy."))
+            )
+        ]
+        if len(non_auth_sets) != len(sets):
+            try:
+                eligibility_config = cfg.resolve(caller_top, non_auth_sets, files=files)[0]
+            except ValueError as exc:
+                raise Usage("bad-config", f"config is invalid: {exc}",
+                            next_step="fix ~/.config/auto-office/config.yaml or .auto-office/config.yaml, then retry")
     try:
-        eligibility = (planner_eligibility.check(config, gear, orchestrator) if orchestrator is not None
+        eligibility = (planner_eligibility.check(eligibility_config, gear, orchestrator) if orchestrator is not None
                        else planner_eligibility.undeclared())
     except ValueError as exc:
         raise Usage("bad-orchestrator", str(exc),

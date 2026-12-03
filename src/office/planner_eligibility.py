@@ -35,7 +35,7 @@ def parse_orchestrator(text: str) -> tuple[str, str, str]:
 
 def _bare(model: str | None) -> str:
     """A model id without its `provider:` prefix (`anthropic:claude-opus-5-5` -> `claude-opus-5-5`)."""
-    return (model or "").rsplit(":", 1)[-1]
+    return model.rsplit(":", 1)[-1] if isinstance(model, str) else ""
 
 
 def _rows() -> list[dict]:
@@ -53,12 +53,14 @@ def canonical_model(model: str, rows: list[dict] | None = None) -> str | None:
     if not bare:
         return None
     data = _rows() if rows is None else rows
-    for alias_ok in (False, True):
+    for kind in ("concrete", "resolved_alias", "alias"):
         for row in data:
-            if bool(row.get("alias_family")) is not alias_ok:
+            is_alias = bool(row.get("alias_family"))
+            row_kind = ("resolved_alias" if row.get("alias_resolved_to") else "alias") if is_alias else "concrete"
+            if row_kind != kind:
                 continue
             if bare in (_bare(row.get("model_id")), _bare(row.get("invocation_model_id"))):
-                if row.get("alias_family"):
+                if is_alias:
                     return _bare(row.get("alias_resolved_to") or row.get("invocation_model_id") or row.get("model_id"))
                 return _bare(row.get("model_id") or row.get("invocation_model_id"))
     return None
@@ -103,88 +105,149 @@ def _cands_by_canonical(rows: list[dict]) -> dict[str, list[dict]]:
     return grouped
 
 
-def _states(canonical: str | None, effort: str, grouped: dict[str, list[dict]],
-            policies: list[dict], size: str | None) -> list[dict]:
+def _state(canonical: str | None, effort: str, grouped: dict[str, list[dict]],
+           policies: list[dict], size: str | None) -> dict:
     if canonical is None or effort not in route_policy.EFFORTS:
-        return []
-    # The harness never counts: judge the model+effort on every harness the catalog has it under.
-    # The bare invocation id keeps Hermes' provider-credential probe out of a question about policy.
-    return [route_policy.effective_role_state({**cand, "effort": effort}, "planner", policies, size)
-            for cand in grouped.get(canonical, ())]
+        return {"state": "neutral", "source": "default", "reason": "unknown"}
+    # Judge canonical model+effort on one harness-agnostic candidate so specificity across user rules resolves
+    # before merging; fall back to catalog harnesses only for shipped rules when no user rule matched.
+    cand = {"harness": "any", "model_id": canonical, "invocation_model_id": canonical, "effort": effort}
+    state = route_policy.effective_role_state(cand, "planner", policies, size)
+    if state["source"] == "default":
+        for c in grouped.get(canonical, ()):
+            shipped = route_policy.effective_role_state(
+                {**c, "invocation_model_id": canonical, "effort": effort}, "planner", [], size)
+            if shipped["state"] == "deny":
+                return shipped
+    return state
 
 
-def _first_deny(states: list[dict]) -> dict | None:
-    return next((s for s in states if s["state"] == "deny"), None)
+def _is_deny(state: dict) -> bool:
+    return state["state"] == "deny"
 
 
-def _first_user_allow(states: list[dict]) -> dict | None:
-    return next((s for s in states if s["state"] == "allow" and s.get("source") not in ("shipped", "default")), None)
+def _is_user_allow(state: dict) -> bool:
+    return state["state"] == "allow" and state.get("source") not in ("shipped", "default")
 
 
 def _effectively_allowed(canonical: str | None, efforts: tuple[str, ...], grouped: dict[str, list[dict]],
                          policies: list[dict], size: str | None) -> bool:
-    for eff in efforts:
-        st = _states(canonical, eff, grouped, policies, size)
-        if not _first_deny(st) and _first_user_allow(st):
-            return True
-    return False
+    return any(
+        _is_user_allow(_state(canonical, eff, grouped, policies, size))
+        for eff in efforts
+    )
 
 
-def _eval_user_policy(raw_policy: dict) -> dict:
-    """Strip `@major` on canonical user rules so planner eligibility evaluates model+effort harness-agnostically."""
+def _canonical_spec(spec: str, rows: list[dict], *, keep_effort_specificity: bool) -> str | None:
+    if spec.startswith("harness:"):
+        return None
+    h, m, e = route_policy.spec_parts(spec)
+    if not m:
+        return spec
+    target = canonical_model(m, rows) or _bare(m)
+    if keep_effort_specificity and h and e:
+        return f"any/{target}@{e}"
+    return f"{target}@{e}" if e else target
+
+
+def _active_harness_allows(raw_policy: dict, size: str | None) -> dict[str, dict]:
+    """Harness-only allow rules active at `size` after resolving role and size specificity."""
+    by_harness: dict[str, list[dict]] = {}
+    for rule in raw_policy.get("role_rules") or ():
+        route = rule.get("route")
+        if isinstance(route, str) and route.startswith("harness:"):
+            by_harness.setdefault(route.split(":", 1)[-1], []).append(rule)
+    active: dict[str, dict] = {}
+    for harness, hrules in by_harness.items():
+        state = route_policy.effective_role_state(
+            {"harness": harness, "model_id": "*", "invocation_model_id": "*", "effort": "medium"},
+            "planner", [{"role_rules": hrules}], size)
+        if _is_user_allow(state):
+            active[harness] = {"role": state.get("role", "planner"), "state": "allow", "wildcard": True}
+    return active
+
+
+def _eval_user_policy(raw_policy: dict, rows: list[dict], grouped: dict[str, list[dict]],
+                      active_harnesses: dict[str, dict]) -> dict:
+    """Normalize user rules to canonical model+effort with harness ignored."""
     rules = []
     for rule in raw_policy.get("role_rules") or ():
         route = rule.get("route")
-        if isinstance(route, str) and "@" in route.split("/", 1)[0]:
-            h, m, e = route_policy.spec_parts(route)
-            if h and m and e:
-                rule = {**rule, "route": f"{h}/{m}@{e}"}
-        rules.append(rule)
-    return {**raw_policy, "role_rules": rules}
+        if not isinstance(route, str):
+            rules.append(rule)
+            continue
+        if route.startswith("harness:"):
+            continue
+        norm = _canonical_spec(route, rows, keep_effort_specificity=True)
+        if norm is not None:
+            rules.append({**rule, "route": norm})
+    for harness, hrule in active_harnesses.items():
+        for canonical, cands in grouped.items():
+            if any(c.get("harness") == harness for c in cands):
+                rules.append({**hrule, "route": canonical})
+    denied = [norm for spec in raw_policy.get("denied") or ()
+              if isinstance(spec, str) and (norm := _canonical_spec(spec, rows, keep_effort_specificity=False))]
+    return {**raw_policy, "role_rules": rules, "denied": denied}
 
 
-def _seed_policy(seed: list[dict], rows: list[dict], grouped: dict[str, list[dict]]) -> dict:
-    """Expand harness-less `model_id@effort` planner preference entries across catalog harnesses."""
-    expanded: list[dict] = []
+def _seed_policy(seed: list[dict], rows: list[dict]) -> dict:
+    """Normalize planner preference entries to canonical model+effort."""
+    expanded = []
     for entry in seed:
         model, effort = entry.get("model_id"), entry.get("effort")
-        if not (model and effort):
-            continue
-        if entry.get("harness"):
-            expanded.append(entry)
-            continue
-        canonical = canonical_model(model, rows)
-        for cand in grouped.get(canonical or "", ()):
-            if cand.get("harness") and cand.get("model_id"):
-                expanded.append({"harness": cand["harness"], "model_id": cand["model_id"], "effort": effort})
+        if isinstance(model, str) and isinstance(effort, str) and model and effort:
+            target = canonical_model(model, rows) or _bare(model)
+            expanded.append({"harness": "any", "model_id": target, "effort": effort})
     return route_policy.preferred_seed_policy("planner", expanded)
 
 
+def _accepted_table_entries(row: dict, canonical: str | None, grouped: dict[str, list[dict]],
+                            eval_policies: list[dict], size: str | None) -> list[str]:
+    if canonical is None:
+        return []
+    efforts = [e for e in route_policy.EFFORTS if _effort_at_least(e, row["effort"])]
+    allowed = [e for e in efforts if not _is_deny(_state(canonical, e, grouped, eval_policies, size))]
+    if not allowed:
+        return []
+    # Only claim "or higher" when every effort from allowed[0] upward is undenied.
+    if len(allowed) > 1 and allowed == [e for e in efforts if _effort_at_least(e, allowed[0])]:
+        return [f"{row['model_id']}@{allowed[0]} or higher"]
+    return [f"{row['model_id']}@{e}" for e in allowed]
+
+
 def _accepted(table: list[dict], seed: list[dict], eval_policies: list[dict], raw_user_policy: dict,
-              rows: list[dict], grouped: dict[str, list[dict]], size: str | None) -> list[str]:
+              rows: list[dict], grouped: dict[str, list[dict]], size: str | None,
+              active_harnesses: dict[str, dict]) -> list[str]:
     out: list[str] = []
     for row in table:
-        canonical = canonical_model(row["model_id"], rows)
-        if canonical is not None and not _first_deny(_states(canonical, row["effort"], grouped, eval_policies, size)):
-            out.append(f"{row['model_id']}@{row['effort']} or higher")
+        out.extend(_accepted_table_entries(row, canonical_model(row["model_id"], rows), grouped, eval_policies, size))
     for entry in seed:
         harness, model, effort = entry.get("harness"), entry.get("model_id"), entry.get("effort")
-        if model and effort and _effectively_allowed(
+        if isinstance(model, str) and isinstance(effort, str) and model and effort and _effectively_allowed(
                 canonical_model(model, rows), (effort,), grouped, eval_policies, size):
-            out.append(f"{harness}/{model}@{effort}" if harness else f"{model}@{effort}")
+            out.append(f"{harness}/{model}@{effort}" if isinstance(harness, str) and harness else f"{model}@{effort}")
     for spec in route_policy.allow_specs("planner", [raw_user_policy]):
         _, model, effort = route_policy.spec_parts(spec)
         if model is None:
             if spec.startswith("harness:"):
                 harness = spec.split(":", 1)[-1]
-                if any(_effectively_allowed(canonical, route_policy.EFFORTS, grouped, eval_policies, size)
-                       for canonical, cands in grouped.items()
-                       if any(c.get("harness") == harness for c in cands)):
+                if harness in active_harnesses and any(
+                        _effectively_allowed(canonical, route_policy.EFFORTS, grouped, eval_policies, size)
+                        for canonical, cands in grouped.items()
+                        if any(c.get("harness") == harness for c in cands)):
                     out.append(spec)
             continue
-        efforts = (effort,) if effort else route_policy.EFFORTS
-        if _effectively_allowed(canonical_model(model, rows), efforts, grouped, eval_policies, size):
-            out.append(spec)
+        canonical = canonical_model(model, rows)
+        if effort:
+            if _effectively_allowed(canonical, (effort,), grouped, eval_policies, size):
+                out.append(spec)
+        else:
+            allowed_efforts = [e for e in route_policy.EFFORTS
+                               if _effectively_allowed(canonical, (e,), grouped, eval_policies, size)]
+            if len(allowed_efforts) == len(route_policy.EFFORTS):
+                out.append(spec)
+            else:
+                out.extend(f"{spec}@{e}" for e in allowed_efforts)
     return list(dict.fromkeys(out))
 
 
@@ -202,27 +265,29 @@ def check(config: dict, gear: str, orchestrator: str) -> dict:
     table = executor_slates.planner_seed(table_gear)
     seed = _user_seed(config)
     raw_user = route_policy.user_policy(config)
-    policies = [_seed_policy(seed, rows, grouped), _eval_user_policy(raw_user)]
     size = _gear_size(gear)
+    active_harnesses = _active_harness_allows(raw_user, size)
+    policies = [_seed_policy(seed, rows), _eval_user_policy(raw_user, rows, grouped, active_harnesses)]
     record = {"declared": True, "orchestrator": f"{harness}/{model}@{effort}", "harness": harness, "model": model,
               "canonical_model": canonical, "effort": effort, "gear": gear, "table_gear": table_gear,
               "listed": False, "matched": None, "reason": None,
-              "accepted": _accepted(table, seed, policies, raw_user, rows, grouped, size)}
+              "accepted": _accepted(table, seed, policies, raw_user, rows, grouped, size, active_harnesses)}
     if canonical is None:
         record["reason"] = f"model {model} is not in the catalog"
         return record
-    states = _states(canonical, effort, grouped, policies, size)
-    if deny := _first_deny(states):
-        record["reason"] = ("denied for the planner role by " + str(deny.get("source")) + " policy "
-                            + str(deny.get("rule") or deny.get("reason") or ""))
+    state = _state(canonical, effort, grouped, policies, size)
+    if _is_deny(state):
+        rule = str(state.get("rule") or state.get("reason") or "").removeprefix("any/")
+        record["reason"] = f"denied for the planner role by {state.get('source')} policy {rule}"
         return record
     for row in table:
         if canonical_model(row["model_id"], rows) == canonical and _effort_at_least(effort, row["effort"]):
             record.update(listed=True, matched=f"{row['model_id']}@{row['effort']} (gear {table_gear} planner table)")
             return record
-    if allow := _first_user_allow(states):
-        where = "planner preference" if allow["source"] == "preferred_seed" else "planner-role allow"
-        record.update(listed=True, matched=f"{allow.get('rule')} ({where})")
+    if _is_user_allow(state):
+        where = "planner preference" if state["source"] == "preferred_seed" else "planner-role allow"
+        rule = str(state.get("rule") or "").removeprefix("any/")
+        record.update(listed=True, matched=f"{rule} ({where})")
         return record
     record["reason"] = f"{canonical}@{effort} is not in the accepted planner list for gear {gear}"
     return record
