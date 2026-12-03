@@ -15,6 +15,7 @@ from office import dispatch
 
 ROOT = "wY4:p1"
 WATCHER = "wSD:p5E"
+RUN_ID = "9f2d47e3"
 
 FAKE_HERDR = r'''#!{python}
 import json, os, sys
@@ -65,9 +66,9 @@ def _calls(state: Path, *prefix: str) -> list:
     return [c for c in calls if c[: len(prefix)] == list(prefix)]
 
 
-def _run(env, bound: str | None = ROOT) -> dict:
+def _run(env, bound: str | None = ROOT, run_id: str = RUN_ID) -> dict:
     from office import db, paths
-    run = {"id": "r-1425-run"}
+    run = {"id": run_id}
     paths.run_dir(run["id"]).mkdir(parents=True, exist_ok=True)
     if bound:
         con = db.connect()
@@ -103,7 +104,7 @@ def test_watcher_env_splits_beside_bound_root_and_keeps_launcher_record(env, mon
     state = _fake(env, monkeypatch)
     monkeypatch.setenv("HERDR_PANE_ID", WATCHER)
     run = _run(env)
-    _store_layout(run, anchor=WATCHER, panes=["wSD:p77"])
+    _store_layout(run, tab_id="wSD:t1", anchor=WATCHER, panes=["wSD:p6G"])
     existing = {"backend": "herdr", "herdr_pane": ROOT, "herdr_workspace": "wY4", "herdr_socket": "/tmp/custom.sock"}
     _launcher(run).write_text(json.dumps(existing))
     assert dispatch.pane_backend(run) == "herdr"
@@ -112,12 +113,12 @@ def test_watcher_env_splits_beside_bound_root_and_keeps_launcher_record(env, mon
     assert _split_target(state) == ROOT
     assert pane.startswith("wY4:")
     err = capsys.readouterr().err
-    assert f"office: HERDR_PANE_ID {WATCHER} is not run r-1425-r's bound root {ROOT}; placing beside {ROOT}\n" in err
+    assert f"office: HERDR_PANE_ID {WATCHER} is not run {RUN_ID}'s bound root {ROOT}; placing beside {ROOT}\n" in err
     assert json.loads(_launcher(run).read_text()) == existing
     layout = json.loads(_layout_file(run).read_text())
     assert layout["anchor"] == ROOT
     assert layout["panes"] == [pane]
-    assert layout["foreign_panes"] == ["wSD:p77"]
+    assert layout["foreign_panes"] == ["wSD:p6G"]
 
 
 def test_watcher_env_without_launcher_record_does_not_record_itself(env, monkeypatch):
@@ -137,18 +138,29 @@ def test_bound_root_itself_is_recorded_normally(env, monkeypatch):
     assert json.loads(_launcher(run).read_text())["herdr_pane"] == ROOT
 
 
+def test_hc_orchestrator_records_hc_even_with_active_herdr_binding(env, monkeypatch):
+    _fake(env, monkeypatch)
+    monkeypatch.setenv("HC_TERMINAL_ID", "hc-term-1")
+    monkeypatch.setattr(dispatch.hc, "placement", lambda _tid=None: {})
+    run = _run(env)
+    rec = dispatch._record_orchestrator(run, "hc")
+    assert rec["backend"] == "hc"
+    assert rec["hc_terminal"] == "hc-term-1"
+    assert json.loads(_launcher(run).read_text()) == rec
+
+
 def test_detached_job_without_pane_env_reanchors_to_bound_root(env, monkeypatch, capsys):
     state = _fake(env, monkeypatch)
     run = _run(env)
-    _store_layout(run, anchor=WATCHER, panes=["wSD:p77", "wSD:p78"])
+    _store_layout(run, tab_id="wSD:t1", anchor=WATCHER, panes=["wSD:p6G"])
     pane = dispatch._herdr_pane(run, env.repo)
     assert _split_target(state) == ROOT
     layout = json.loads(_layout_file(run).read_text())
     assert layout["anchor"] == ROOT
     assert layout["panes"] == [pane]
-    assert layout["foreign_panes"] == ["wSD:p77", "wSD:p78"]
+    assert layout["foreign_panes"] == ["wSD:p6G"]
     assert "is not run" not in capsys.readouterr().err
-    assert not any(c[2] in ("wSD:p77", "wSD:p78") for c in _calls(state, "pane", "split"))
+    assert not any(c[2] == "wSD:p6G" for c in _calls(state, "pane", "split"))
 
 
 def test_stored_anchor_in_bound_workspace_is_kept_without_warning(env, monkeypatch, capsys):
@@ -172,7 +184,7 @@ def test_run_without_binding_keeps_ambient_placement(env, monkeypatch, capsys):
     run = _run(env, bound=None)
     assert dispatch._bound_root_pane(run) is None
     _store_layout(run, anchor="wOLD:p1", panes=["wOLD:p2"])
-    dispatch._herdr_pane(run, env.repo)
+    assert dispatch._herdr_pane(run, env.repo) == "wOLD:p2"
     layout = json.loads(_layout_file(run).read_text())
     assert layout["anchor"] == "wOLD:p1" and "foreign_panes" not in layout
     assert "is not run" not in capsys.readouterr().err
@@ -251,10 +263,11 @@ def test_gone_bound_root_falls_back_to_todays_logic(env, monkeypatch, capsys):
 def test_close_herdr_tab_closes_foreign_panes(env, monkeypatch):
     state = _fake(env, monkeypatch)
     run = _run(env)
-    _store_layout(run, anchor=ROOT, panes=["wY4:p101"], foreign_panes=["wSD:p77"])
+    _store_layout(run, tab_id="wSD:t1", anchor=ROOT, panes=["wY4:p101"], foreign_panes=["wSD:p6G"])
     dispatch.close_herdr_tab(run)
     closed = [c[2] for c in _calls(state, "pane", "close")]
-    assert sorted(closed) == ["wSD:p77", "wY4:p101"]
+    assert sorted(closed) == ["wSD:p6G", "wY4:p101"]
+    assert not _calls(state, "tab", "close")
 
 
 def test_abandoned_foreign_pane_leaves_the_layout(env, monkeypatch):
@@ -333,12 +346,18 @@ def test_bound_root_pane_ignores_non_herdr_and_closed_bindings(env, monkeypatch)
                     "VALUES('claude', 'sess-1', ?, '2026-12-02T00:00:00Z', 'test')", (run["id"],))
         con.execute("INSERT INTO session_bindings(harness, session_id, run_id, bound_at, ended_at, bound_by) "
                     "VALUES('herdr', 'wOLD:p9', ?, '2026-12-02T00:00:00Z', '2026-12-02T01:00:00Z', 'test')", (run["id"],))
+        con.execute("INSERT INTO session_bindings(harness, session_id, run_id, bound_at, bound_by) "
+                    "VALUES('herdr', '   ', ?, '2026-12-02T00:30:00Z', 'test')", (run["id"],))
         con.commit()
     finally:
         con.close()
     assert dispatch._bound_root_pane(run) is None
     con = db.connect()
     try:
+        con.execute("INSERT INTO session_bindings(harness, session_id, run_id, bound_at, bound_by) "
+                    "VALUES('herdr', 'wOLD:p1', ?, '2026-12-02T01:30:00Z', 'test')", (run["id"],))
+        con.execute("INSERT INTO session_bindings(harness, session_id, run_id, bound_at, bound_by) "
+                    "VALUES('herdr', 'wOLD:p2', ?, '2026-12-02T02:00:00Z', 'test')", (run["id"],))
         con.execute("INSERT INTO session_bindings(harness, session_id, run_id, bound_at, bound_by) "
                     "VALUES('herdr', ?, ?, '2026-12-02T02:00:00Z', 'test')", (ROOT, run["id"]))
         con.commit()
