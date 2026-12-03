@@ -10,7 +10,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from office import adapters, candidates, config as cfg, configcmd, executor_slates, hydrogen_trials, route_policy, scoring
+from office import adapters, candidates, config as cfg, configcmd, executor_slates, hydrogen_trials, route_policy, route_probe, scoring
 from office.result import Result
 
 
@@ -53,12 +53,12 @@ def _canonicalize(spec: str) -> str:
 def _dispatch_view(row: dict, state: dict, installed: bool = True, has_profile: bool = True, *,
                    candidate: dict | None = None, role: str = "executor", size: str | None = None,
                    config: dict | None = None, probe: dict | None = None,
-                   canary: dict | None = None) -> tuple[bool | None, str]:
+                   canary: dict | None = None, stale: dict | None = None) -> tuple[bool | None, str]:
     """(dispatches, why) for one catalog route under one role, including the Hydrogen exception."""
     if hydrogen_trials.is_hydrogen(candidate or row):
         candidate = candidate or {**row, "harness": row.get("invocation_harness")}
-        rules = ("Hydrogen executes XS-L tasks and reviews plans (@high) and visuals (@low) only as the exact user-allowed "
-                 "agy/gemini-4-hydrogen route for that role; never code review or XL; "
+        rules = ("Hydrogen executes XS-L tasks and reviews code and plans (@high) and visuals (@low) only as the exact "
+                 "user-allowed agy/gemini-4-hydrogen route for that role; never XL; "
                  "automatic effort per size (XS/low, S/medium, M/high, none for L); "
                  "automatic only for bounded, reversible, low-risk S/M tasks when routing.hydrogen_trials.enabled "
                  "is true, at most 3 per rolling 20 and one per run; a manual --as takes any effort for XS-L; "
@@ -87,9 +87,11 @@ def _dispatch_view(row: dict, state: dict, installed: bool = True, has_profile: 
         elif not has_profile:
             refusal = f"{candidate.get('harness')} has no launch profile for this role"
         proof = "" if probe and probe.get("result") == "pass" else "; cannot dispatch until a fresh exact probe passes"
+        if proof and stale:
+            proof += ": " + route_probe.stale_text(stale, candidate)
         if refusal is None and allowed and role in hydrogen_trials.REVIEW_ROLES:
-            # H5, visual (Rico 2026-11-19): the exact user-allowed route is a voting reviewer, never a canary trial.
-            kind = {"plan_reviewer": "plan", "visual_reviewer": "visual"}[role]
+            # H3, H5, visual: the exact user-allowed route is a voting reviewer, never a canary trial.
+            kind = {"code_reviewer": "code", "plan_reviewer": "plan", "visual_reviewer": "visual"}[role]
             if not proof:
                 return True, f"user allow; exact probe passed; a voting {kind} reviewer; " + rules
             return False, f"user allow as a {kind} reviewer; {rules}{proof}"
@@ -113,10 +115,23 @@ def _dispatch_view(row: dict, state: dict, installed: bool = True, has_profile: 
     if row.get("dispatchable") is False:
         if state["state"] == "allow":
             was = "your catalog overlay disabled it" if row.get("user_disabled") else "its catalog row is not dispatchable"
-            return True, f"your allow overrides this ({was})"
+            return True, f"your allow overrides this ({was})" + _stale_note(candidate, probe, stale)
         was = "your catalog overlay disables it" if row.get("user_disabled") else "its catalog row is not dispatchable"
         return False, f"{was}; `office route allow` makes it dispatch"
-    return True, "ready"
+    return True, "ready" + _stale_note(candidate, probe, stale)
+
+
+def _is_probed_gemini(c: dict) -> bool:
+    """An agy Hydrogen or Neon route: the exact-probe models office doctor reports stale passes for (#1414)."""
+    from office import doctor
+    return c.get("harness") == "agy" and c.get("model_id") in doctor.GEMINI_PROBED_MODELS
+
+
+def _stale_note(candidate: dict | None, probe: dict | None, stale: dict | None) -> str:
+    """Neon's dispatch verdict does not depend on a probe here; name a stale last pass and the re-probe command anyway."""
+    if not (candidate and stale) or (probe and probe.get("result") == "pass"):
+        return ""
+    return "; " + route_probe.stale_text(stale, candidate)
 
 
 def _by_size(cand: dict, role: str, policies: list[dict], unsized: dict) -> dict | None:
@@ -207,9 +222,9 @@ def policy(*, role: str | None = None, effective: bool = False, size: str | None
                  "model_id": row["model_id"], "invocation_model_id": row.get("invocation_model_id"),
                  "alias_resolved_to": row.get("alias_resolved_to"), "effort": row["effort"]}
             state = route_policy.effective_role_state(c, r, [seed, p], size)
-            probe = None
-            if hydrogen_trials.is_hydrogen(c):
-                from office import paths, route_probe
+            probe = stale = None
+            if hydrogen_trials.is_hydrogen(c) or _is_probed_gemini(c):
+                from office import paths
                 if not probe_db_checked:
                     probe_db_checked = True
                     try:
@@ -220,6 +235,7 @@ def policy(*, role: str | None = None, effective: bool = False, size: str | None
                 if con is not None:
                     try:
                         probe = route_probe.status(con, c, adapter=adapter)
+                        stale = None if probe else route_probe.stale_pass(con, c, adapter=adapter)
                     except sqlite3.DatabaseError:
                         pass  # Missing or unreadable probe evidence cannot qualify the route.
             canary = None
@@ -232,7 +248,7 @@ def policy(*, role: str | None = None, effective: bool = False, size: str | None
             dispatches, why = _dispatch_view(row, state, adapters.installed(adapter), bool(adapters.profile_for(
                                                  adapter, kind, row.get("invocation_model_id") or row["model_id"], row["effort"])),
                                              candidate=c, role=r, size=size, config=cfg_effective, probe=probe,
-                                             canary=canary)
+                                             canary=canary, stale=stale)
             result = {"role": r, "route": f"{harness}/{row['model_id']}" + (f"@{row['effort']}" if row.get("effort") else ""),
                       "state": state["state"], "source": state["source"],
                       "technical_dispatchable": row.get("dispatchable") is not False,

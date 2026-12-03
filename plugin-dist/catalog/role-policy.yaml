@@ -54,9 +54,10 @@ executor:
   codex@0/gpt-6.2-sol:
     allow: {medium: [L], high: [XL]}
     deny: {low: all, xhigh: all, max: all}
+  # Rico 2026-12-02 (#1414): Neon is for larger tasks only, the L and XL rung 2 at high. Hydrogen covers XS-M.
   agy@1/gemini-4-neon:
-    allow: {medium: [L], high: [XL]}
-    deny: {low: all, xhigh: all, max: all}
+    allow: {medium: [L], high: [L, XL]}
+    deny: {low: all, medium: [XS, S, M], high: [XS, S, M], xhigh: all, max: all}
   # TODO(Gemini 4 Argon registration PR): confirm the registered harness and model id; inert until then.
   agy@1/gemini-4-argon:
     allow: {medium: [L], high: [XL]}
@@ -71,7 +72,8 @@ executor:
 
 # Code review and plan review have separate rule blocks. Order is roles.<role>.preferred_seed. Opus never reviews
 # above low, and Sonnet 5.5 medium/high never reviews. Code review is Luna high then Opus low (Rico 2026-11-19);
-# Hydrogen is not a code reviewer. Plan review also admits DeepSeek max and Opus low on agy.
+# Hydrogen@high reviews code and plans, Hydrogen@low reviews visuals, only under the user's exact allow (hydrogen_trials.py;
+# Rico 2026-12-02). Plan review also admits DeepSeek max and Opus low on agy.
 code_reviewer:
   codex@0/gpt-6-luna:
     allow: {high: all}
@@ -80,6 +82,9 @@ code_reviewer:
     allow: {low: all}
     deny: {medium: all, high: all, xhigh: all, max: all}
   claude@2|agy@1/claude-sonnet-5-5:
+    deny: {medium: all, high: all}
+  # Neon has an agy reviewer launch profile (#1414), but review needs the user's own allow: a user rule outranks this.
+  agy@1/gemini-4-neon:
     deny: {medium: all, high: all}
   agy@1/gemini-3.8-flash: *retired
 plan_reviewer:
@@ -92,6 +97,8 @@ plan_reviewer:
     allow: {low: all}
     deny: {medium: all, high: all, xhigh: all, max: all}
   claude@2|agy@1/claude-sonnet-5-5:
+    deny: {medium: all, high: all}
+  agy@1/gemini-4-neon:
     deny: {medium: all, high: all}
   agy@1/gemini-3.8-flash: *retired
 

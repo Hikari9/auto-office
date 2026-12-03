@@ -125,13 +125,15 @@ def test_settle_discovery_launches_user_allowed_hydrogen_without_a_reservation(t
     assert settled["selected"] == "x" and "hydrogen_counter" not in settled
 
 
-# H5 (plan @high) and the visual reviewer (@low, AA v5): the only Hydrogen reviewer roles. Code review left Hydrogen.
-REVIEW_SPECS = {"plan_reviewer": ("high", "agy/gemini-4-hydrogen@high"), "visual_reviewer": ("low", "agy/gemini-4-hydrogen@low")}
+# H3 (#1168, restored #1414) code @high, H5 plan @high and the visual reviewer (@low, AA v5): the Hydrogen reviewer roles.
+REVIEW_SPECS = {"code_reviewer": ("high", "agy/gemini-4-hydrogen@high"), "plan_reviewer": ("high", "agy/gemini-4-hydrogen@high"),
+                "visual_reviewer": ("low", "agy/gemini-4-hydrogen@low")}
+HIGH_SPEC = REVIEW_SPECS["code_reviewer"][1]
 
 
-@pytest.mark.parametrize("role", ["plan_reviewer", "visual_reviewer"])
+@pytest.mark.parametrize("role", ["code_reviewer", "plan_reviewer", "visual_reviewer"])
 def test_exact_user_allow_makes_hydrogen_a_voting_reviewer(tmp_path, role):
-    """Plan review takes the exact @high allow, visual review the exact @low allow (Rico 2026-11-19)."""
+    """Code and plan review take the exact @high allow, visual review the exact @low allow (Rico 2026-11-19, 2026-12-02)."""
     effort, spec = REVIEW_SPECS[role]
     cand = _cand(effort)
     decision, _ = _route(tmp_path, cand, _policy(spec, role=role), role=role)
@@ -140,15 +142,15 @@ def test_exact_user_allow_makes_hydrogen_a_voting_reviewer(tmp_path, role):
     assert decision["candidate"]["hydrogen_user_allow"] is True
 
 
-@pytest.mark.parametrize("effort", ["low", "medium", "high"])
-def test_code_review_left_hydrogen_even_with_an_exact_allow_and_a_pass(tmp_path, effort):
+@pytest.mark.parametrize("effort", ["low", "medium"])
+def test_code_review_runs_only_at_the_exact_high_allow(tmp_path, effort):
     decision, _ = _route(tmp_path, _cand(effort), _policy(f"agy/gemini-4-hydrogen@{effort}", role="code_reviewer"),
                          role="code_reviewer")
     assert decision.get("selected") is None, decision
-    assert any("code review left Hydrogen" in r["reason"] for r in _hydrogen_rejections(decision)), decision
+    assert any("exact agy/gemini-4-hydrogen@high" in r["reason"] for r in _hydrogen_rejections(decision)), decision
 
 
-@pytest.mark.parametrize("role", ["plan_reviewer", "visual_reviewer"])
+@pytest.mark.parametrize("role", ["code_reviewer", "plan_reviewer", "visual_reviewer"])
 @pytest.mark.parametrize("probe", [None, "fail"])
 def test_reviewer_hydrogen_still_needs_a_fresh_probe_pass(tmp_path, probe, role):
     effort, spec = REVIEW_SPECS[role]
@@ -158,17 +160,22 @@ def test_reviewer_hydrogen_still_needs_a_fresh_probe_pass(tmp_path, probe, role)
 
 
 @pytest.mark.parametrize("name,policy,effort,role", [
-    ("no-allow", {**_policy(REVIEW_SPECS["plan_reviewer"][1], role="plan_reviewer"), "role_rules": []}, "high", "plan_reviewer"),
-    ("wildcard", _policy("agy/gemini-4-hydrogen", role="plan_reviewer"), "high", "plan_reviewer"),
-    ("seed-source", _policy(REVIEW_SPECS["plan_reviewer"][1], role="plan_reviewer", source="preferred_seed"), "high", "plan_reviewer"),
+    ("no-allow", {**_policy(HIGH_SPEC, role="code_reviewer"), "role_rules": []}, "high", "code_reviewer"),
+    ("wildcard", _policy("agy/gemini-4-hydrogen", role="code_reviewer"), "high", "code_reviewer"),
+    ("seed-source", _policy(HIGH_SPEC, role="code_reviewer", source="preferred_seed"), "high", "code_reviewer"),
+    ("code-reviewer-medium", _policy(SPEC, role="code_reviewer"), "medium", "code_reviewer"),
+    ("code-reviewer-low", _policy("agy/gemini-4-hydrogen@low", role="code_reviewer"), "low", "code_reviewer"),
+    ("plan-no-allow", {**_policy(HIGH_SPEC, role="plan_reviewer"), "role_rules": []}, "high", "plan_reviewer"),
+    ("plan-wildcard", _policy("agy/gemini-4-hydrogen", role="plan_reviewer"), "high", "plan_reviewer"),
+    ("plan-seed-source", _policy(HIGH_SPEC, role="plan_reviewer", source="preferred_seed"), "high", "plan_reviewer"),
     ("plan-reviewer-medium", _policy(SPEC, role="plan_reviewer"), "medium", "plan_reviewer"),
     ("plan-reviewer-low", _policy("agy/gemini-4-hydrogen@low", role="plan_reviewer"), "low", "plan_reviewer"),
-    ("integration-reviewer", _policy(REVIEW_SPECS["plan_reviewer"][1], role="integration_reviewer"), "high", "integration_reviewer"),
+    ("integration-reviewer", _policy(HIGH_SPEC, role="integration_reviewer"), "high", "integration_reviewer"),
     ("visual-reviewer-medium", _policy(SPEC, role="visual_reviewer"), "medium", "visual_reviewer"),
-    ("visual-reviewer-high", _policy(REVIEW_SPECS["plan_reviewer"][1], role="visual_reviewer"), "high", "visual_reviewer"),
-    ("planner", _policy(REVIEW_SPECS["plan_reviewer"][1], role="planner"), "high", "planner"),
+    ("visual-reviewer-high", _policy(HIGH_SPEC, role="visual_reviewer"), "high", "visual_reviewer"),
+    ("planner", _policy(HIGH_SPEC, role="planner"), "high", "planner"),
 ])
-def test_reviewer_promotion_is_exact_and_plan_or_visual_only(tmp_path, name, policy, effort, role):
+def test_reviewer_promotion_is_exact_and_code_plan_or_visual_only(tmp_path, name, policy, effort, role):
     decision, _ = _route(tmp_path, _cand(effort), policy, role=role)
     assert decision.get("selected") is None, (name, decision)
 
@@ -177,19 +184,19 @@ def test_reviewer_refusal_reasons():
     c = {"model_id": h.MODEL, "harness": "agy", "effort": "high"}
     low = {**c, "effort": "low"}
     # H4 (#1178): a manual --review-as is not the user's exact allow.
-    assert h.route_refusal(c, role="plan_reviewer", size=None, manual=False, user_allowed=True) is None
-    assert "exact allow" in h.route_refusal(c, role="plan_reviewer", size=None, manual=True)
-    assert h.route_refusal(c, role="plan_reviewer", size=None, manual=True, user_allowed=True) is None
-    assert "exact allow" in h.route_refusal(c, role="plan_reviewer", size=None, manual=False)
-    assert "exact agy/gemini-4-hydrogen@high" in h.route_refusal({**c, "effort": "medium"}, role="plan_reviewer",
-                                                                  size=None, manual=False, user_allowed=True)
-    # Visual review is the exact @low route (AA v5); @high is a plan-review effort only.
+    for role in ("code_reviewer", "plan_reviewer"):
+        assert h.route_refusal(c, role=role, size=None, manual=False, user_allowed=True) is None
+        assert "exact allow" in h.route_refusal(c, role=role, size=None, manual=True)
+        assert h.route_refusal(c, role=role, size=None, manual=True, user_allowed=True) is None
+        assert "exact allow" in h.route_refusal(c, role=role, size=None, manual=False)
+        assert "exact agy/gemini-4-hydrogen@high" in h.route_refusal({**c, "effort": "medium"}, role=role,
+                                                                      size=None, manual=False, user_allowed=True)
+        assert "exact agy/gemini-4-hydrogen@high" in h.route_refusal(low, role=role, size=None, manual=False,
+                                                                      user_allowed=True)
+    # Visual review is the exact @low route (AA v5); @high is a code and plan review effort only.
     assert h.route_refusal(low, role="visual_reviewer", size=None, manual=False, user_allowed=True) is None
     assert "exact agy/gemini-4-hydrogen@low" in h.route_refusal(c, role="visual_reviewer", size=None, manual=False,
                                                                  user_allowed=True)
-    assert "exact agy/gemini-4-hydrogen@high" in h.route_refusal(low, role="plan_reviewer", size=None, manual=False,
-                                                                  user_allowed=True)
-    # Code review and integration review stay vetoed.
-    for role in ("code_reviewer", "integration_reviewer"):
-        assert "never a worker, planner or other reviewer" in h.route_refusal(c, role=role, size=None, manual=True,
-                                                                               user_allowed=True)
+    # Integration review stays vetoed.
+    assert "never a worker, planner or other reviewer" in h.route_refusal(c, role="integration_reviewer", size=None,
+                                                                           manual=True, user_allowed=True)
