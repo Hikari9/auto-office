@@ -1,9 +1,11 @@
 """#1439: XL executor rung 1 is Opus 5.5 medium; L and below never get Opus."""
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 
-from office import executor_slates, guide, routing
+from office import adapters, config, dispatch, executor_slates, guide, routing
 
 ENGINEERING_INDEX = executor_slates.POLICY["benchmark_index"]
 OPUS_MEDIUM_XL_SCORE = 53.7490511363636  # catalog/benchmarks.tsv, claude/claude-opus-5-5@medium
@@ -82,9 +84,35 @@ RUN_9F2D47E3_T3_ROUTE = {
 }
 
 
-def test_user_quoted_as_override_on_xl_task_shows_declared_and_keeps_the_pinned_route():
+@pytest.fixture
+def isolated_repo(tmp_path, monkeypatch):
+    monkeypatch.setenv("OFFICE_USER_CONFIG", str(tmp_path / "my-config.yaml"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    monkeypatch.chdir(repo)
+    real = adapters.route_version
+    monkeypatch.setattr(adapters, "route_version",
+                        lambda harness, adapter, sources=None: "2.1.311" if harness == "claude"
+                        else real(harness, adapter, sources))
+    return repo
+
+
+def test_user_quoted_as_override_on_xl_task_shows_declared_and_keeps_the_pinned_route(isolated_repo):
+    repo = isolated_repo
+    live, _ = config.resolve(repo)
     sonnet = _cand("claude-sonnet-5-5", "high", 46.1934013528139)
     recorded = {**RUN_9F2D47E3_T3_ROUTE, "candidate": sonnet}
+    # the real --as selection path: a user-quoted override on an XL task keeps Sonnet, never the new Opus rung
+    decision = dispatch.named_executor_route(
+        None, {"id": "R", "repo_root": str(repo), "policy": live}, {"id": "T3", "size": "XL"},
+        "claude/claude-sonnet-5-5@high", quote=RUN_9F2D47E3_T3_ROUTE["route_authority"]["quote"])
+    assert decision["route_source"] == "override"
+    assert decision["route_authority"]["actor"] == "user"
+    assert decision["route_authority"]["flag"] == "--as"
+    assert decision["candidate"]["model_id"] == "claude-sonnet-5-5"
+    assert decision["candidate"]["effort"] == "high"
+    assert "opus" not in routing.candidate_id(decision["candidate"])
     # the recorded route has no plan slate: status reads it as a reused declared route
     text = guide._route_text({"decision": {**recorded, "planned": None}, "planned": False}, {})
     assert text == "claude@2/claude-sonnet-5-5@high (declared)"
