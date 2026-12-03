@@ -331,6 +331,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_integrated_review.py` | keep |  |
 | `tests/v31/test_intelligence_floor.py` | keep |  |
 | `tests/v31/test_issue1350_auto_trust.py` | keep |  |
+| `tests/v31/test_issue1420_planner_eligibility.py` | keep |  |
 | `tests/v31/test_issue502_strategy_efficiency.py` | keep |  |
 | `tests/v31/test_issue809_executor_slates.py` | retire | every node pinned shipped floors, slates, restrictions or exceptions; replaced by data-driven tests in `PDC` |
 | `tests/v31/test_issue809_inline_dispatch.py` | keep |  |

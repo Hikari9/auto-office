@@ -252,7 +252,7 @@ def test_dedicated_planner_revision_after_approval_is_not_reviewed(env):
     revised = PLAN_ONE.replace("scope: calc.py", "scope: calc.py, calc_helpers.py")
     env.script(planner=[{"plan": PLAN_ONE, "submit": True}, {"plan": revised, "submit": True}],
                plan_reviewer=[{"reply": APPROVED}])
-    env.office("start", "add numbers", "--gear", "L", "--planner", "dedicated", check=0)
+    env.office("start", "add numbers", "--gear", "L", "--planner", "dedicated", "--quote", "use a dedicated planner", check=0)
     assert _run(env)["plan_review"]["status"] == "approved"
     env.office("approve", "plan", "--quote", "go", check=0)
     env.office("amend", "T1", "--contract", "--", "widen the envelope", check=0)
@@ -455,7 +455,7 @@ def test_review_plan_without_as_still_refuses_while_open(env):
 def test_the_pinned_plan_reviewer_is_the_route_the_review_runs_on(env):
     env.trust()
     env.script(planner=[{"plan": PLAN_ONE, "submit": True}], plan_reviewer=[{"exit": 1}])
-    env.office("start", "add numbers", "--gear", "L", "--planner", "dedicated", check=0)
+    env.office("start", "add numbers", "--gear", "L", "--planner", "dedicated", "--quote", "use a dedicated planner", check=0)
     assert _run(env)["plan_review"]["status"] == "unavailable"
     fallbacks = [n for n in _route_notices(env) if n["kind"] == "reviewer-fallback"]
     assert fallbacks and fallbacks[0]["stage"] == "plan_reviewer" and fallbacks[0]["before"] != fallbacks[0]["after"]
