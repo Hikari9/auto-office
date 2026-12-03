@@ -1446,7 +1446,7 @@ def route_role(con: sqlite3.Connection, config: dict, run: dict, role: str, *,
         "hydrogen_descriptor": descriptor_for_route,
         "hydrogen_independent_review": (run.get("gates") or {}).get("code_review") is True,
     }
-    if prefs := harness_preference.settings(config):
+    if (prefs := harness_preference.settings(config)) and harness_preference.applies_to(config, role):
         request["harness_preference"] = prefs
     if role == "executor" and not override:
         from office import hydrogen_trials

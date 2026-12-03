@@ -24,7 +24,7 @@ MAIN_ROUTE_MATRIX = {
                         ("hermes", "claude-sonnet-5-5", "high"),
                         ("agy", "claude-sonnet-5-5", "high"),
                         ("codex", "gpt-6.1-terra", "high")],
-    ("executor", "XL"): [("claude", "claude-opus-5-5", "high"),
+    ("executor", "XL"): [("claude", "claude-opus-5-5", "medium"),
                          ("agy", "gemini-4-neon", "high"),
                          ("codex", "gpt-6.2-sol", "high")],
     ("planner", "XS"): [(None, "opus", "medium"), (None, "astra", "low")],

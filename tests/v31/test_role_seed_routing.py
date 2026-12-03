@@ -79,8 +79,9 @@ def test_route_policy_inspection_by_size(tmp_path, monkeypatch):
     from office import routecmd
     _isolated(tmp_path, monkeypatch)
     rows = {(r["route"], r["state"]) for r in routecmd.policy(role="executor", effective=True, size="XL").data["effective"]}
-    assert ("claude/claude-opus-5-5@high", "allow") in rows
-    # Scoreboard (#1356): no Opus at L. Opus high is the XL executor only.
+    assert ("claude/claude-opus-5-5@medium", "allow") in rows
+    assert ("claude/claude-opus-5-5@high", "deny") in rows  # #1442: Opus high is never an executor
+    # Scoreboard (#1356): no Opus at L. Opus medium is the XL executor only.
     rows = {(r["route"], r["state"]) for r in routecmd.policy(role="executor", effective=True, size="L").data["effective"]}
     assert ("claude/claude-opus-5-5@medium", "deny") in rows
     assert ("claude/claude-opus-5-5@high", "deny") in rows

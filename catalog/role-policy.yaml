@@ -42,10 +42,11 @@ executor:
   codex@0/gpt-6-luna:
     deny: {"*": [M, L]}
   # Claude Code only. An Opus executor on agy is never automatic, so its XL medium is denied too.
-  # Rico 2026-11-26 (#1356): no Opus at L ("remove Opus from the fallback"). XL is unchanged.
+  # Rico 2026-11-26 (#1356): no Opus at L ("remove Opus from the fallback").
+  # Rico 2026-12-03 (#1442): XL runs Opus medium; Opus high is never an executor.
   claude@2/claude-opus-5-5:
-    allow: {high: [XL]}
-    deny: {medium: [XS, S, M, L], high: [XS, S, M, L], xhigh: all, max: all}
+    allow: {medium: [XL]}
+    deny: {medium: [XS, S, M, L], high: all, xhigh: all, max: all}
   agy@1/claude-opus-5-5:
     deny: {medium: all, high: all, xhigh: all, max: all}
   codex@0/gpt-6.1-sol:

@@ -1,6 +1,6 @@
 # #871: Mutable executor/planner policy data. Runtime catalog route facts remain in TSV files.
 schema_version: 1
-policy_version: owner-hydrogen-xs-m-neon-l-xl-2026-12-02-1414
+policy_version: owner-xl-opus-medium-2026-12-03-1442
 benchmark_index: Artificial Analysis Engineering Index (2026-11)
 floors: {XS: 31, S: 37, M: 40, L: 45, XL: 52}
 # Owner-approved XS-XL advisory preference intent (not automatic model activation).
@@ -35,8 +35,9 @@ executor_preferred:
     - {rung: 3, model_id: claude-sonnet-5-5, effort: high, harness: hermes}
     - {rung: 4, model_id: claude-sonnet-5-5, effort: high, harness: agy}
     - {rung: 5, model_id: gpt-6.1-terra, effort: high, harness: codex}
+  # Rico 2026-12-03 (#1442): "XL executors: first choice Opus medium"; Opus high never runs as an executor.
   XL:
-    - {rung: 1, model_id: claude-opus-5-5, effort: high, harness: claude}
+    - {rung: 1, model_id: claude-opus-5-5, effort: medium, harness: claude}
     - {rung: 2, model_id: gemini-4-neon, effort: high, harness: agy}
     - {rung: 3, model_id: gpt-6.2-sol, effort: high, harness: codex}
 planner_preferred:
