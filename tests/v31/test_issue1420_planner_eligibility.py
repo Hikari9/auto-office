@@ -377,6 +377,11 @@ def test_undeclared_resolve_and_describe_unit_contracts():
     assert u_ded.value.category == "planner-quote"
     mode, notices = planner_eligibility.resolve(und, None, None, preset_dedicated=True)
     assert mode == "inline" and len(notices) == 2 and "dedicated_planner is ignored" in notices[1]
+    listed = planner_eligibility.check(_config(), "L", "hermes/claude-opus-5-5@medium")
+    assert listed["listed"] is True, listed
+    mode, notices = planner_eligibility.resolve(listed, None, None, preset_dedicated=True)
+    assert mode == "inline" and notices == [planner_eligibility.PRESET_IGNORED_NOTICE]
+    assert planner_eligibility.resolve(listed, None, None) == ("inline", [])
 
 
 def test_listed_hermes_opus_plans_inline_and_a_dedicated_planner_is_refused(env):
@@ -551,6 +556,7 @@ def test_gear_preset_dedicated_planner_no_longer_queues_a_planner(env):
     assert code == 0 and "plan inline" in out and "planner P1" not in out and "dedicated_planner is ignored" in out, out
     code, out = env.office("start", "listed goal", "--gear", "L", "--orchestrator", HERMES_OPUS)
     assert code == 0 and "plan inline" in out and "planner P1" not in out, out
+    assert "dedicated_planner is ignored" in out, out
     code, out = env.office("start", "unlisted goal", "--gear", "L", "--orchestrator", OPUS_LOW)
     assert code == 4 and "planner-consent" in out and "unlisted goal" not in _runs(env), out
 

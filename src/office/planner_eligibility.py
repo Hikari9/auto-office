@@ -307,11 +307,16 @@ def describe(record: dict | None) -> str | None:
     return line
 
 
+PRESET_IGNORED_NOTICE = ("the gear preset's dedicated_planner is ignored: the orchestrator plans unless "
+                         "--planner dedicated --quote is given (#1420)")
+
+
 def resolve(record: dict, planner: str | None, quote: str | None, *, preset_dedicated: bool = False
             ) -> tuple[str, list[str]]:
     """The run's planner mode and notices, or a refusal. Runs before anything is written."""
     quote = (quote or "").strip() or None
     notices: list[str] = []
+    preset_ignored = planner is None and preset_dedicated
     if planner is None and quote:
         raise Usage("quote-without-planner", "--quote records the user's answer to the planner question, so it "
                     "needs --planner inline|dedicated", next_step='office start ... --planner inline|dedicated --quote "<words>"')
@@ -320,6 +325,8 @@ def resolve(record: dict, planner: str | None, quote: str | None, *, preset_dedi
             raise Refused("planner-listed", f"the orchestrator {record['orchestrator']} is already an accepted planner "
                           f"({record['matched']}), so it plans; no dedicated planner is queued",
                           next_step="drop --planner dedicated; the orchestrator writes the plan")
+        if preset_ignored:
+            notices.append(PRESET_IGNORED_NOTICE)
         return "inline", notices
     if record["declared"]:
         if planner is None or not quote:
@@ -337,7 +344,6 @@ def resolve(record: dict, planner: str | None, quote: str | None, *, preset_dedi
                     next_step='office start ... --planner dedicated --quote "<words>"')
     notices.append("no --orchestrator declared: planner eligibility not checked; declare "
                    f"--orchestrator {EXPECTED_FORM} so Office can check it")
-    if planner is None and preset_dedicated:
-        notices.append("the gear preset's dedicated_planner is ignored: the orchestrator plans unless "
-                       "--planner dedicated --quote is given (#1420)")
+    if preset_ignored:
+        notices.append(PRESET_IGNORED_NOTICE)
     return planner or "inline", notices
