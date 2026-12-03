@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.35.0
+
+- Executor intelligence floor (#1428): a user allow means "may use" and skips the size benchmark floor only for the sizes it names; an unscoped allow, a planned fallback after a demotion, best-fit rank and adaptive exploration are all held to the floor (Haiku 5.5 high no longer passes M). Reviewer floors are unchanged by decision (follow-up #1434). `docs/routing-floor-audit.md` lists every executor and reviewer route-selection path with its floor status and proving test.
+
 ## 3.34.1
 
 - A run's bound root pane now outranks ambient Herdr env for placement (#1425): a watcher or detached job carrying another workspace's `HERDR_PANE_ID` splits beside the bound root, never rewrites `launcher.json`, and panes split in another workspace move to `foreign_panes` and still close with the run.
