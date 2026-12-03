@@ -92,7 +92,7 @@ def test_an_ambiguous_or_missing_rung_is_refused_with_the_choices():
     assert candidates.infer_route("S", "executor", family="claude")["effort"] == "medium"  # one S rung on the claude harness
     with pytest.raises(Refused) as exc:
         candidates.infer_route("XL", "executor", harness="hermes")
-    assert exc.value.category == "effort-not-inferable" and "claude/claude-opus-5-5@high" in exc.value.message
+    assert exc.value.category == "effort-not-inferable" and "claude/claude-opus-5-5@medium" in exc.value.message
     with pytest.raises(Refused) as exc:
         candidates.infer_route("S", "code_reviewer", harness="agy", model="gemini-4-hydrogen")
     assert exc.value.category == "effort-not-inferable"

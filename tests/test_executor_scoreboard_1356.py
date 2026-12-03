@@ -48,10 +48,10 @@ def test_l_slate_is_sonnet_high_then_neon_high_then_hermes_agy_sonnet_then_terra
 
 
 def test_xl_slate_is_opus_then_neon_then_sol():
-    assert slate("XL") == [(1, "claude", "claude-opus-5-5", "high", False), (2, "agy", "gemini-4-neon", "high", False),
+    assert slate("XL") == [(1, "claude", "claude-opus-5-5", "medium", False), (2, "agy", "gemini-4-neon", "high", False),
                            (3, "codex", "gpt-6.2-sol", "high", False)]
     assert executor_slates.ideal_seed("XL") == [
-        {"model_id": "claude-opus-5-5", "effort": "high", "harness": "claude", "rung": 1},
+        {"model_id": "claude-opus-5-5", "effort": "medium", "harness": "claude", "rung": 1},
         {"model_id": "gemini-4-neon", "effort": "high", "harness": "agy", "rung": 2},
         {"model_id": "gpt-6.2-sol", "effort": "high", "harness": "codex", "rung": 3}]
 
