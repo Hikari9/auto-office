@@ -10,7 +10,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from office import adapters, candidates, config as cfg, configcmd, executor_slates, hydrogen_trials, route_policy, route_probe, scoring
+from office import adapters, candidates, config as cfg, configcmd, executor_slates, harness_preference, hydrogen_trials, route_policy, route_probe, scoring
 from office.result import Result
 
 
@@ -282,6 +282,14 @@ def policy(*, role: str | None = None, effective: bool = False, size: str | None
                                  and model in (row.get("model_id"), row.get("invocation_model_id"))
                                  and (not effort or row.get("effort") == effort) for row in rows):
                 lines.append(f"  {r}: {spec}: allow -> does not dispatch (the catalog has no such route; office model add)")
+    pref_data = {}
+    if prefs := harness_preference.settings(cfg_effective):
+        scoped = harness_preference.roles(cfg_effective)
+        pref_data = {"harness_preference": {"weights": prefs, "roles": scoped}}
+        lines.append("harness preference: " + "; ".join(
+            f"{scope} " + ", ".join(f"{h}={w:g}" for h, w in weights.items()) for scope, weights in prefs.items())
+            + f" for {', '.join(scoped) if scoped is not None else 'every role'}"
+            + " (one seeded draw per run and task among routes that pass every gate; the other harness is the fallback)")
     if not show_rows:
         lines.append("use --role <role> or --effective to list every route and what it does")
     if unknown_versions:
@@ -300,7 +308,7 @@ def policy(*, role: str | None = None, effective: bool = False, size: str | None
     lines.append("reshuffle in one command: office route allow|neutral|deny|clear <route>[,<route>...] --role <role>; "
                  "order a role with office config roles.<role>.preferred_seed")
     return Result(lines=lines, data={"policy": p, "effective": output, "legacy_denied": legacy,
-                                     "catalog_overlay_disabled": overlay, **slate_data})
+                                     "catalog_overlay_disabled": overlay, **slate_data, **pref_data})
 
 
 def change(action: str, *, role: str | None, route: str | None, wildcard: bool = False,

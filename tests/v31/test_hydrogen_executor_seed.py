@@ -11,7 +11,7 @@ EXPECTED = {
     "M": [("claude-sonnet-5-5", "high", "claude"), ("gemini-4-hydrogen", "high", "agy"), ("gpt-6.1-terra", "high", "codex")],
     "L": [("claude-sonnet-5-5", "high", "claude"), ("gemini-4-neon", "high", "agy"), ("claude-sonnet-5-5", "high", "hermes"),
           ("claude-sonnet-5-5", "high", "agy"), ("gpt-6.1-terra", "high", "codex")],
-    "XL": [("claude-opus-5-5", "high", "claude"), ("gemini-4-neon", "high", "agy"), ("gpt-6.2-sol", "high", "codex")],
+    "XL": [("claude-opus-5-5", "medium", "claude"), ("gemini-4-neon", "high", "agy"), ("gpt-6.2-sol", "high", "codex")],
 }
 ENGINEERING_INDEX = "Artificial Analysis Engineering Index (2026-11)"
 # Hydrogen's published Engineering Index score per effort (research/aa-v5.0.1) and the sizes whose floor it clears.

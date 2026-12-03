@@ -97,6 +97,8 @@ routing:
   # harness_preference:
   #   anthropic: {claude: 95, hermes: 5}
   #   claude-sonnet-5-5: {claude: 50, hermes: 50}
+  # Limit the weights to some routing roles (unset: every role):
+  # harness_preference_roles: [executor]
   adaptive:
     competitive_band: 0.05
     # Cost ranks routes. Only a user ceiling is hard; the scale is ranking only.

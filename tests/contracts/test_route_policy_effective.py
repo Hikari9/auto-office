@@ -14,7 +14,7 @@ EXECUTOR_SLATES = {
     "M": f"1 claude/claude-sonnet-5-5@high > 1 agy/gemini-4-hydrogen@high {GATE} > 2 codex/gpt-6.1-terra@high",
     "L": ("1 claude/claude-sonnet-5-5@high > 2 agy/gemini-4-neon@high > 3 hermes/claude-sonnet-5-5@high"
           " > 4 agy/claude-sonnet-5-5@high > 5 codex/gpt-6.1-terra@high"),
-    "XL": "1 claude/claude-opus-5-5@high > 2 agy/gemini-4-neon@high > 3 codex/gpt-6.2-sol@high",
+    "XL": "1 claude/claude-opus-5-5@medium > 2 agy/gemini-4-neon@high > 3 codex/gpt-6.2-sol@high",
 }
 HYDROGEN_VISUAL = ("agy/gemini-4-hydrogen@low (conditional, not dispatching without the user's exact allow: "
                    "office route allow agy/gemini-4-hydrogen@low --role visual_reviewer)")

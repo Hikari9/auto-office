@@ -47,11 +47,11 @@ def test_l_slate_is_sonnet_high_then_neon_high_then_hermes_agy_sonnet_then_terra
     assert not any("opus" in model or "sol" in model for _, _, model, _, _ in rows)
 
 
-def test_xl_slate_is_opus_then_neon_then_sol():
-    assert slate("XL") == [(1, "claude", "claude-opus-5-5", "high", False), (2, "agy", "gemini-4-neon", "high", False),
+def test_xl_slate_is_opus_medium_then_neon_then_sol():
+    assert slate("XL") == [(1, "claude", "claude-opus-5-5", "medium", False), (2, "agy", "gemini-4-neon", "high", False),
                            (3, "codex", "gpt-6.2-sol", "high", False)]
     assert executor_slates.ideal_seed("XL") == [
-        {"model_id": "claude-opus-5-5", "effort": "high", "harness": "claude", "rung": 1},
+        {"model_id": "claude-opus-5-5", "effort": "medium", "harness": "claude", "rung": 1},
         {"model_id": "gemini-4-neon", "effort": "high", "harness": "agy", "rung": 2},
         {"model_id": "gpt-6.2-sol", "effort": "high", "harness": "codex", "rung": 3}]
 
@@ -92,7 +92,9 @@ def test_opus_restriction_is_xl_only(size, passes):
     ("claude", "claude-haiku-5-5", "medium", "M", "deny"),
     ("claude", "claude-opus-5-5", "medium", "L", "deny"),
     ("claude", "claude-opus-5-5", "high", "L", "deny"),
-    ("claude", "claude-opus-5-5", "high", "XL", "allow"),
+    ("claude", "claude-opus-5-5", "high", "XL", "deny"),  # #1442: Opus high is never an executor
+    ("claude", "claude-opus-5-5", "medium", "XL", "allow"),
+    ("claude", "claude-opus-5-5", "high", "M", "deny"),
     ("codex", "gpt-6-luna", "high", "XS", "neutral"),
     ("codex", "gpt-6-luna", "high", "S", "neutral"),
     ("codex", "gpt-6-luna", "high", "XL", "neutral"),

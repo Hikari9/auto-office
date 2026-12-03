@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.35.2
+
+- Scope harness preferences to selected roles and use Opus medium as the first XL executor route (#1442).
+
 ## 3.35.1
 
 - A reviewer whose gate went stale, closed or missing before its result settled now has its herdr pane reclaimed (snapshot, close, ledger row) once its dispatch has ended (#1443); a reviewer still running keeps its pane.
