@@ -152,6 +152,26 @@ mechanisms (`office amend`, `office rerun`, `office prompt`, or the report path)
 and a summary says so rather than claiming it ran. Keep it cheap: aim for about 3% of run tokens and stay under
 5%. These are targets, not measured baselines.
 
+## Planner eligibility (#1420)
+
+The orchestrator plans by default. `office start --orchestrator <harness>/<model>@<effort>` declares its own route, and Office
+decides from the canonical model and the effort alone (never the harness) whether that route is an accepted planner, before any
+run exists: `hermes/anthropic:claude-opus-5-5@medium`, `hermes/claude-opus-5-5@medium` and `claude/opus@medium` are one model at
+one effort. Accepted: a row of the run gear's `planner_preferred` table (catalog/executor-policy.yaml; XS and S read the M table,
+greenfield the XL table) at that effort or higher; a model+effort in the user's planner preference (`office onboard --planner`,
+`roles.planner.preferred_seed`, exact effort); or a model+effort allowed for the planner role (`office route allow ... --role
+planner`, exact effort). A planner-role deny matching the orchestrator's model+effort removes it, even from the table.
+
+- Listed: the orchestrator plans inline, nothing is asked, and `--planner dedicated` is refused (`planner-listed`, naming the match).
+- Unlisted, no `--planner`: `planner-consent` refusal, no run, board card or plan directory. It names the orchestrator's model+effort and
+  the accepted planners. Ask the user through the native question tool, then rerun with `--planner inline --quote "<words>"` or
+  `--planner dedicated --quote "<words>"`. An unlisted model counts as unlisted with that reason.
+- No `--orchestrator`: inline as before, with a notice to declare it; `--planner dedicated` still needs `--quote`.
+- A gear preset's `dedicated_planner: true` is ignored with a notice; only `--planner dedicated --quote` queues a planner.
+
+The decision and the quote are recorded in the run's gates (`planner_eligibility`) and the `run.started` event, and `office inspect run`
+prints them. `--quote` without `--planner` is a usage error.
+
 ## Planning inline
 
 Start from the fetched remote default branch. Office pins that commit even when the caller's local main or detached checkout

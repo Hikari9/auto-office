@@ -2,9 +2,13 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
-## 3.33.6
+## 3.34.1
 
 - A run's bound root pane now outranks ambient Herdr env for placement (#1425): a watcher or detached job carrying another workspace's `HERDR_PANE_ID` splits beside the bound root, never rewrites `launcher.json`, and panes split in another workspace move to `foreign_panes` and still close with the run.
+
+## 3.34.0
+
+- Planner eligibility by model + effort, never harness (#1420): `office start --orchestrator <harness>/<model>@<effort>` declares the orchestrator route, an accepted planner (gear planner table at that effort or higher, planner preference, planner-role allow, minus a planner-role deny) plans inline with no question, an unlisted one gets a `planner-consent` refusal before any run exists, and `--planner dedicated` now needs `--quote` (a gear preset no longer queues a planner).
 
 ## 3.33.5
 

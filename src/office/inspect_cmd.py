@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from office import adaptive, candidates, contract, harness_preference, paths, plans, route_learning, route_policy, routing, state
+from office import adaptive, candidates, contract, harness_preference, paths, plans, planner_eligibility, route_learning, route_policy, routing, state
 from office import risk as risk_mod
 from office.result import Result
 from office.state import Usage
@@ -84,6 +84,7 @@ def _run(con, run) -> Result:
     rs = plans.review_state(con, run)
     lines = [f"run {run['id']} ({run['phase']}) office {run['office_version']} | review contract {contract.of(run)}",
              f"goal: {run['goal']}", f"gear {run['gear']} | planner {run.get('planner_mode')} | base {run['base_sha'][:12]}",
+             *([pe] if (pe := planner_eligibility.describe((run.get("gates") or {}).get("planner_eligibility"))) else []),
              f"requirements r{run['requirements_version']}: {json.dumps(req['frozen'])[:300]}",
              f"plan p{run['plan_version']}" + (f" ({plan['kind']}, {plan['content_hash'][7:19]})" if plan else ""),
              f"plan review: {json.dumps({k: v for k, v in rs.items() if k != 'open_defects'})}",

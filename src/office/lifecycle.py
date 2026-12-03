@@ -112,7 +112,8 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
           benchmark_refresh: bool = False, from_run: str | None = None,
           plan_review_rounds: int | None = None, review_rounds: int | None = None,
           card: str | None = None, no_card: bool = False, fastlane: bool | None = None,
-          new_work: tuple[str, str] | list[str] | None = None) -> Result:
+          new_work: tuple[str, str] | list[str] | None = None, orchestrator: str | None = None,
+          quote: str | None = None) -> Result:
     detection = greenfield_detection(new_work)
     if detection and detection["new_work"] and gear is None:
         # #1300 G4: new work with no gear is the invoker's choice, never an Office default.
@@ -194,6 +195,35 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
                         "pins the v3.1 contract", next_step="drop --review-rounds")
         gates["convergence_max_rounds"] = contract.check_round_cap(review_rounds)
         gates["visual_review_max_rounds"] = gates["convergence_max_rounds"]
+    # #1420: the orchestrator plans unless its own model+effort is not an accepted planner and the user
+    # consents to a dedicated one. Decided before any run row, board card or plan directory exists.
+    # Ignore `--set` overrides on roles/routing.user_policy so a launch cannot self-authorize via roles.planner.preferred_seed.
+    from office import planner_eligibility
+    eligibility_config = config
+    if sets:
+        non_auth_sets = [
+            s for s in sets
+            if "=" not in s or (
+                (k := s.split("=", 1)[0].strip()) not in ("roles", "routing", "routing.user_policy")
+                and not k.startswith(("roles.", "routing.user_policy."))
+            )
+        ]
+        if len(non_auth_sets) != len(sets):
+            try:
+                eligibility_config = cfg.resolve(caller_top, non_auth_sets, files=files)[0]
+            except ValueError as exc:
+                raise Usage("bad-config", f"config is invalid: {exc}",
+                            next_step="fix ~/.config/auto-office/config.yaml or .auto-office/config.yaml, then retry")
+    try:
+        eligibility = (planner_eligibility.check(eligibility_config, gear, orchestrator) if orchestrator is not None
+                       else planner_eligibility.undeclared())
+    except ValueError as exc:
+        raise Usage("bad-orchestrator", str(exc),
+                    next_step=f"office start ... --orchestrator {planner_eligibility.EXPECTED_FORM}")
+    planner_mode, planner_notices = planner_eligibility.resolve(eligibility, planner, quote,
+                                                                 preset_dedicated=gates["dedicated_planner"])
+    gates["planner_eligibility"] = {**eligibility, "planner": planner_mode,
+                                    **({"quote": quote.strip()} if quote and quote.strip() else {})}
     # HEAD and relative refs belong to the caller, even when its linked
     # checkout is disposable. All later Git work uses the durable anchor.
     base_sha = (paths.git(caller_top, "rev-parse", f"{base or 'HEAD'}^{{commit}}")
@@ -209,7 +239,6 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
     hashes = cfg.snapshot_hashes()
     exact = version.current()
     ver = version.release_line(exact)  # the run is pinned to MAJOR.MINOR; plugin_commit keeps the exact creator
-    planner_mode = planner or ("dedicated" if gates["dedicated_planner"] else "inline")
     plan_review = {"required": bool(gates["plan_review"]), "ended": False, "lifecycle": "initial"}
     frozen = {"goal": goal.strip(), "done_criteria": [], "blast_radius": blast_radius,
               "non_goals": [], "named_actions": []}
@@ -232,6 +261,7 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
         if planner_decision.get("status") != "selected":
             planner_problem = f"no qualifying planner route ({planner_decision.get('status')}); planning inline instead"
             planner_mode, planner_decision = "inline", None
+            gates["planner_eligibility"]["planner"] = "inline"
     try:
         with root_wake.rebind_fence(con, discovery.session_keys(harness, session)), db.transaction(con):
             now = now_iso()
@@ -260,7 +290,8 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
             con.execute("INSERT INTO requirements(run_id, version, frozen_json, source, quote, created_at) "
                         "VALUES(?,?,?,?,?,?)", (run_id, 1, dumps(frozen), "start", None, now))
             run = state.get_run(con, run_id)
-            state.emit(con, run, "run.started", f"run started: {goal.strip()[:80]}")
+            state.emit(con, run, "run.started", f"run started: {goal.strip()[:80]}",
+                       payload={"planner_eligibility": gates["planner_eligibility"]})
             if gates.get("plan_review_rounds_by") == "user":
                 state.emit(con, run, "plan.review_rounds", f"the user set the initial plan review to at most "
                            f"{gates['plan_review_max_rounds']} substantive round(s)",
@@ -313,6 +344,7 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
                        "office submit)" if source.get("plan") else "no plan to carry"))
         res.add("routing policy: allow / neutral / deny per role; a new route is neutral and eligible | "
                 "office route policy --effective --role <role>")
+        res.notices += planner_notices
         if planner_problem:
             res.notices.append(planner_problem)
         if top != caller_top:

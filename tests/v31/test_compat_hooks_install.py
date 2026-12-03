@@ -87,7 +87,7 @@ def test_dedicated_planner_flow_needs_no_orchestrator_plumbing(env):
     env.trust()
     env.script(planner=[{"plan": PLAN_ONE, "submit": True}], plan_reviewer=[{"reply": "VERDICT: APPROVED\nNEXT proceed"}],
                executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}], convergence_reviewer=[{"reply": "VERDICT: APPROVED\nNEXT proceed"}])
-    code, out = env.office("start", "add numbers", "--gear", "L", "--planner", "dedicated")
+    code, out = env.office("start", "add numbers", "--gear", "L", "--planner", "dedicated", "--quote", "use a dedicated planner")
     assert code == 0 and "planner P1 queued" in out, out
     code, data = env.ojson("status")
     assert data["data"]["plan_version"] == 1 and data["data"]["plan_review"]["ended"] is True, data
