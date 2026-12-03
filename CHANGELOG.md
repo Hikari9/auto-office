@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.35.1
+
+- A reviewer whose gate went stale, closed or missing before its result settled now has its herdr pane reclaimed (snapshot, close, ledger row) once its dispatch has ended (#1443); a reviewer still running keeps its pane.
+
 ## 3.35.0
 
 - Executor intelligence floor (#1428): a user allow means "may use" and skips the size benchmark floor only for the sizes it names; an unscoped allow, a planned fallback after a demotion, best-fit rank and adaptive exploration are all held to the floor (Haiku 5.5 high no longer passes M). Reviewer floors are unchanged by decision (follow-up #1434). `docs/routing-floor-audit.md` lists every executor and reviewer route-selection path with its floor status and proving test.
