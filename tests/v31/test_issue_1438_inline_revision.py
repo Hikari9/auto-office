@@ -86,6 +86,30 @@ def test_undeclared_run_takes_the_orchestrator_at_amendment_time(env):
     assert _events(con, run["id"], "plan.orchestrator_declared")
 
 
+def test_cli_amend_orchestrator_option_plans_an_undeclared_dedicated_run_inline(env):
+    """L-planner F1: the CLI path, not only amend.amend, takes --orchestrator on a run started without one."""
+    con, run = _dedicated_run(env)
+    assert run["planner_mode"] == "dedicated" and run["gates"]["planner_eligibility"]["declared"] is False
+    before = _planners(con)
+    code, out = env.office("amend", "T1", "--contract", "--orchestrator", ELIGIBLE, "--", "Q8 answered: rename",
+                           env=MANUAL)
+    assert code == 0, out
+    assert _planners(con) == before, "an eligible orchestrator declared at the CLI gets no separate planner"
+    assert "no planner dispatched" in out and f".office/plans/{run['id'][:8]}/PLAN.md" in out.split("next:")[-1], out
+    fresh = state.get_run(con, run["id"])
+    pe = fresh["gates"]["planner_eligibility"]
+    assert fresh["planner_mode"] == "inline" and pe["declared"] is True and pe["listed"] is True
+    assert _events(con, run["id"], "plan.orchestrator_declared")
+
+
+def test_cli_amend_bad_orchestrator_option_is_a_usage_error_and_changes_nothing(env):
+    con, run = _dedicated_run(env)
+    before = _planners(con)
+    code, out = env.office("amend", "T1", "--contract", "--orchestrator", "not-a-route", "--", "x", env=MANUAL)
+    assert code != 0 and "orchestrator" in out, out
+    assert _planners(con) == before and state.get_run(con, run["id"])["planner_mode"] == "dedicated"
+
+
 def test_ineligible_orchestrator_with_intake_consent_keeps_the_dedicated_planner(env):
     con, run = _dedicated_run(env)
     run = _record(con, run, INELIGIBLE)
