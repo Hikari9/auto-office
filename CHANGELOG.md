@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.33.6
+
+- A run's bound root pane now outranks ambient Herdr env for placement (#1425): a watcher or detached job carrying another workspace's `HERDR_PANE_ID` splits beside the bound root, never rewrites `launcher.json`, and panes split in another workspace move to `foreign_panes` and still close with the run.
+
 ## 3.33.5
 
 - Gemini routing (#1414): the exact user-allowed `agy/gemini-4-hydrogen@high` is a voting code reviewer again (removed by #1282); the agy reviewer launch profile also covers Neon medium and high (still denied for review until the user allows them); executor slates put Hydrogen at rung 1 for XS (low), S (medium) and M (high) beside the Claude route and Neon high at rung 2 for L and XL (Neon is denied as an XS-M executor); `office doctor` names an allowed agy Hydrogen or Neon route whose last passing probe was on an older agy, with the re-probe command, and `office route policy` says the same on a row blocked only by a stale probe.
