@@ -2,7 +2,7 @@
 
 Rico's decision on #1428 (2026-12-03): "Minimum always applies", and the intelligence floor principle holds for every executor pick. An allow means "may use". It skips the size floor only for the sizes it names. This page lists every path that selects an executor or reviewer route and says whether the floor applies on it.
 
-Last audited at Office 3.33.5 plus the #1428 routing fix, with `gh search` over Hikari9/auto-office for floor, demotion, fallback, exploration, Sol, Haiku and #845.
+Last audited with the #1428 routing fix, with `gh search` over Hikari9/auto-office for floor, demotion, fallback, exploration, Sol, Haiku and #845.
 
 ## What the floor is
 
