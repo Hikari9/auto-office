@@ -36,7 +36,7 @@ executor_preferred:
     - {rung: 4, model_id: claude-sonnet-5-5, effort: high, harness: agy}
     - {rung: 5, model_id: gpt-6.1-terra, effort: high, harness: codex}
   XL:
-    - {rung: 1, model_id: claude-opus-5-5, effort: high, harness: claude}
+    - {rung: 1, model_id: claude-opus-5-5, effort: medium, harness: claude}
     - {rung: 2, model_id: gemini-4-neon, effort: high, harness: agy}
     - {rung: 3, model_id: gpt-6.2-sol, effort: high, harness: codex}
 planner_preferred:
