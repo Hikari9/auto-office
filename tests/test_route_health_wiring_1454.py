@@ -31,7 +31,7 @@ def decide(tmp_path, monkeypatch):
     cfg = {"routing": {"user_policy": {"role_rules": [
         {"role": "executor", "route": SPEC, "state": "allow", "sizes": ["S"]}]}}}
     monkeypatch.setattr(candidates, "required_user_policies", lambda *_: [route_policy.user_policy(cfg)])
-    con = db.connect(tmp_path / "runs.db")
+    con = db.connect()  # the default runs.db: route() opens its own connection to it outside a transaction
     con.execute("INSERT INTO runs(id, status, phase, repo_root) VALUES(?, 'active', 'executing', ?)",
                 (RUN["id"], str(tmp_path)))
     built, _ = candidates.build_candidates(con, "executor", probe=False,
