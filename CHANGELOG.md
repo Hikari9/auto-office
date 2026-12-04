@@ -2,6 +2,11 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.36.0
+
+- An eligible orchestrator plans every plan revision and amendment inline, and `office amend` takes `--orchestrator` (#1438).
+- XL executor rung 1 Opus 5.5 medium (#1439) shipped in 3.35.2 via #1442; this release aligns its tests and docs with that rung.
+
 ## 3.35.2
 
 - Scope harness preferences to selected roles and use Opus medium as the first XL executor route (#1442).
