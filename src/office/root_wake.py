@@ -396,6 +396,8 @@ def attach(con, run: dict, *, off: bool = False) -> str:
             con.execute("UPDATE root_wake_intents SET state='awaiting_attachment', token=NULL, "
                         "lease_until=NULL, last_error='binding replaced during delivery; inspect pane' "
                         "WHERE run_id=? AND state='claimed'", (run["id"],))
+        from office import supervisor
+        supervisor.record_socket(run["id"])  # the root's own Herdr server: the supervisor serving it talks to that one
         return f"auto-wake enabled for the verified Claude agent {name} in pane {pane}"
 
 
@@ -908,7 +910,8 @@ def ensure(run: dict) -> None:
             return
         if binding["harness"] == "proc":
             return  # the native Claude Stop hook is itself the async watcher
-        pid = supervisor.ensure_running()
+        # A run armed before #1460 has no record: the caller's Herdr server, as the per-run process inherited it.
+        pid = supervisor.ensure_running(supervisor.record_socket(run["id"], replace=False))
         if pid and pid != binding["supervisor_pid"]:
             with db.transaction(con):
                 con.execute("UPDATE root_wake_bindings SET supervisor_pid=? WHERE run_id=? AND generation=?",

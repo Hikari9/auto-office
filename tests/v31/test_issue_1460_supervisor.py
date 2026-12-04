@@ -20,6 +20,7 @@ PANE = "fake-workspace:p-root"
 
 def arm(env, monkeypatch):
     monkeypatch.setenv("HERDR_PANE_ID", PANE)
+    monkeypatch.delenv("HERDR_SOCKET_PATH", raising=False)
     monkeypatch.delenv("OFFICE_DISPATCH_ID", raising=False)
     con = env.con()
     run = state.get_run(con, con.execute("SELECT id FROM runs ORDER BY created_at DESC LIMIT 1").fetchone()[0])
@@ -78,12 +79,16 @@ def intent_state(con, run) -> str:
                        (run["id"],)).fetchone()[0]
 
 
-def disarm(con, run, pids):
+def disarm(con, run, pids) -> bool:
+    """Disarm and wait for each supervisor to exit by itself. False when one had to be killed."""
     root_wake.attach(con, run, off=True)
+    clean = True
     for pid in pids:
-        if not reap(pid):
+        if not reap(pid, timeout=60):
+            clean = False
             os.kill(pid, signal.SIGKILL)
             reap(pid)
+    return clean
 
 
 def test_arming_and_ensuring_reuse_one_supervisor_that_does_the_runs_work(env, monkeypatch):
@@ -103,9 +108,11 @@ def test_arming_and_ensuring_reuse_one_supervisor_that_does_the_runs_work(env, m
         # Racing starters may each spawn one; every extra exits at once on the held lock.
         assert wait_for(lambda: supervisor_children() == [first]), supervisor_children()
         assert wait_for(lambda: intent_state(con, run) == "awaiting_attachment"), "the supervisor ticked the run"
-    finally:
+    except BaseException:
         disarm(con, run, [first])
-    assert supervisor.live_pid() is None, "with no armed run left the supervisor exits"
+        raise
+    assert disarm(con, run, [first]), "with no armed run left the supervisor exits by itself"
+    assert supervisor.live_pid() is None
 
 
 def test_a_killed_supervisor_is_replaced_by_the_next_ensure_and_the_run_is_served(env, monkeypatch):
@@ -129,7 +136,7 @@ def test_a_killed_supervisor_is_replaced_by_the_next_ensure_and_the_run_is_serve
         disarm(con, run, [second])
 
 
-def test_serve_returns_at_once_while_another_holds_the_lock(env, monkeypatch):
+def test_serve_returns_while_another_holds_the_lock(env, monkeypatch):
     from office import supervisor
     started = []
     monkeypatch.setattr(supervisor.subprocess, "Popen", lambda *a, **k: started.append(a))
@@ -199,7 +206,10 @@ def test_a_run_whose_loop_ends_early_is_restarted_with_backoff_not_every_scan(en
     monkeypatch.setattr(supervisor.time, "sleep", fake_sleep)
     with pytest.raises(KeyboardInterrupt):
         supervisor.serve(scan=0.05)
-    assert 1 <= len(starts) < 10, f"{len(starts)} restarts in 40 scans"
+    assert 2 <= len(starts) < 10, f"{len(starts)} starts in 40 scans"
+    gaps = [b - a for a, b in zip(starts, starts[1:])]
+    for n, gap in enumerate(gaps, start=1):
+        assert gap >= 0.05 * 2 ** n * 0.9, f"restart {n} after {gap:.3f}s: {gaps}"
     assert supervisor.live_pid() is None
 
 
@@ -216,23 +226,30 @@ def test_a_run_held_by_a_legacy_per_run_supervisor_is_not_ticked_twice(env, monk
     assert ticks == []
 
 
-def test_the_watchdog_starts_once_per_run_in_a_process(monkeypatch):
+def test_the_watchdog_starts_once_per_run_in_a_process_and_again_after_it_ended(monkeypatch):
     stop = threading.Event()
     calls = []
 
     def loop(run_id):
         calls.append(run_id)
-        stop.wait(10)
+        stop.wait(30)
 
     monkeypatch.setattr(root_wake, "_watchdog_loop", loop)
     try:
         root_wake._start_watchdog("run-w")
+        first = root_wake._WATCHDOGS["run-w"]
         root_wake._start_watchdog("run-w")
-        time.sleep(0.1)
-        assert calls == ["run-w"]
+        assert root_wake._WATCHDOGS["run-w"] is first, "a live watchdog is not started twice"
+        assert wait_for(lambda: calls == ["run-w"], 10)
+        stop.set()
+        first.join(10)
+        stop.clear()
+        root_wake._start_watchdog("run-w")
+        assert root_wake._WATCHDOGS["run-w"] is not first
+        assert wait_for(lambda: calls == ["run-w", "run-w"], 10)
     finally:
         stop.set()
-        root_wake._WATCHDOGS["run-w"].join(5)
+        root_wake._WATCHDOGS["run-w"].join(10)
         root_wake._WATCHDOGS.pop("run-w", None)
 
 
@@ -243,3 +260,99 @@ def test_the_supervisor_command_skips_the_rebuild_probe(monkeypatch):
     monkeypatch.setattr(supervisor, "serve", lambda: 0)
     assert cli.main(["_supervisor"]) == 0
     assert probed == []
+
+
+def test_armed_runs_serves_only_live_herdr_runs_of_its_runtime_and_herdr_server(env, monkeypatch):
+    from office import supervisor
+    approved_run(env)
+    con, run = arm(env, monkeypatch)
+    assert supervisor.armed_runs() == [run["id"]]
+    assert supervisor.socket_file(run["id"]).read_text() == "", "arming records the root's Herdr server"
+
+    def without(sql, args=()):
+        with db.transaction(con):
+            con.execute(sql, args)
+        try:
+            return supervisor.armed_runs()
+        finally:
+            with db.transaction(con):
+                con.execute("UPDATE root_wake_bindings SET harness='herdr', enabled=1 WHERE run_id=?", (run["id"],))
+
+    assert without("UPDATE root_wake_bindings SET harness='proc' WHERE run_id=?", (run["id"],)) == []
+    assert without("UPDATE root_wake_bindings SET enabled=0 WHERE run_id=?", (run["id"],)) == []
+    supervisor.record_socket(run["id"], "/elsewhere/herdr.sock")
+    assert supervisor.armed_runs() == [], "a run on another Herdr server is that server's supervisor's"
+    supervisor.socket_file(run["id"]).unlink()
+    assert supervisor.armed_runs() == [], "an unrecorded run waits for root_wake.ensure to record it"
+    assert supervisor.record_socket(run["id"], replace=False) == ""
+    assert supervisor.record_socket(run["id"], "/other.sock", replace=False) == "", "an existing record is kept"
+    pinned = con.execute("SELECT office_version FROM runs WHERE id=?", (run["id"],)).fetchone()[0]
+    with db.transaction(con):
+        con.execute("UPDATE runs SET office_version='999.0.0' WHERE id=?", (run["id"],))
+    assert supervisor.armed_runs() == [], "a run this runtime may not operate is not ticked by it"
+    with db.transaction(con):
+        con.execute("UPDATE runs SET office_version=? WHERE id=?", (pinned, run["id"]))
+    with db.transaction(con):
+        con.execute("UPDATE runs SET phase=? WHERE id=?", (sorted(state.TERMINAL_PHASES)[0], run["id"]))
+    assert supervisor.armed_runs() == []
+
+
+def test_each_herdr_server_gets_its_own_supervisor_started_with_that_socket(env, monkeypatch):
+    from office import supervisor
+    monkeypatch.delenv("HERDR_SOCKET_PATH", raising=False)
+    spawned = []
+    real_popen = subprocess.Popen
+
+    def popen(argv, **kw):
+        if "_supervisor" not in argv:
+            return real_popen(argv, **kw)  # pid_gone's ps
+        spawned.append(kw["env"])
+        return type("Proc", (), {"pid": os.getpid()})()
+
+    monkeypatch.setattr(supervisor.subprocess, "Popen", popen)
+    assert supervisor.lock_path("/a.sock") != supervisor.lock_path("")
+    supervisor.ensure_running("/a.sock")
+    assert spawned[-1]["HERDR_SOCKET_PATH"] == "/a.sock"
+    assert supervisor.ensure_running("/a.sock") == os.getpid() and len(spawned) == 1, "a starting supervisor is reused"
+    monkeypatch.setenv("HERDR_SOCKET_PATH", "/b.sock")
+    supervisor.ensure_running("")
+    assert "HERDR_SOCKET_PATH" not in spawned[-1], "the default server is not the starter's own"
+    assert len(spawned) == 2
+
+
+def test_an_arm_racing_the_supervisors_exit_is_picked_up(env, monkeypatch):
+    """The scan sees no run, then a run is armed before the lock is released: the supervisor serves it."""
+    from office import supervisor
+    answers = [[], ["run-x"], ["run-x"]]
+    served = []
+    monkeypatch.setattr(supervisor, "armed_runs", lambda: answers.pop(0) if answers else [])
+    monkeypatch.setattr(root_wake, "supervise", lambda run_id: served.append(run_id) or 0)
+    assert supervisor.serve(scan=0.01) == 0
+    assert served == ["run-x"]
+
+
+def test_a_failing_scan_keeps_the_runs_it_serves(env, monkeypatch):
+    from office import supervisor
+    release = threading.Event()
+    starts = []
+    calls = {"n": 0}
+
+    def scan():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return ["run-y"]
+        if calls["n"] <= 6:
+            raise OSError("runs.db busy")
+        release.set()
+        return []
+
+    def fake_supervise(run_id):
+        starts.append(run_id)
+        release.wait(30)
+        return 0
+
+    monkeypatch.setattr(supervisor, "armed_runs", scan)
+    monkeypatch.setattr(root_wake, "supervise", fake_supervise)
+    assert supervisor.serve(scan=0.01) == 0
+    assert starts == ["run-y"], "a scan failure neither drops nor restarts the served run"
+    assert calls["n"] >= 7

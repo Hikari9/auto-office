@@ -2,8 +2,13 @@
 
 Before #1460 every armed root wake started its own long-lived `office _wake_supervise <run>` process: 17 at once on a
 busy host. Now `root_wake.ensure` starts at most one `office _supervisor` per Office state home. It holds
-`supervisor.lock` there for as long as it lives, and serves every armed run in a thread that runs the same per-run
-loop (`root_wake.supervise`), so the tick, its poll interval, its backoff and the separate stall watchdog are unchanged.
+a lock there for as long as it lives, and serves every armed run in a thread that runs the same per-run loop
+(`root_wake.supervise`), so the tick, its poll interval, its backoff and the separate stall watchdog are unchanged.
+
+A supervisor is keyed by its runtime (the Python it runs) and the Herdr server it talks to (HERDR_SOCKET_PATH), since
+both come from its process environment: one per runtime and server, normally one in all. Arming records the root's
+Herdr socket on the run (`root-wake.socket` in the run directory); a supervisor serves only runs recorded for its
+socket that its runtime may operate (`version.serves`).
 The per-run `root-wake.lock` still fences each run: a `_wake_supervise` process an older install started keeps the
 runs it holds, and the shared supervisor picks them up once it exits.
 
@@ -25,8 +30,8 @@ import time
 from pathlib import Path
 from typing import IO
 
-from office import db, paths, portable, state
-from office.util import pid_alive
+from office import db, paths, portable, state, version
+from office.util import pid_alive, pid_gone, sha256_obj
 
 # How often the supervisor looks for newly armed runs. Each run's own tick keeps root_wake.MIN_POLL.
 SCAN_SECONDS = 1.0
@@ -39,20 +44,33 @@ RESTART_CAP_SECONDS = 30.0
 # A supervisor just started may not hold the lock yet (a loaded host can take seconds to start Python). For this long
 # the pid its starter recorded stands for it, so a burst of office commands starts one process, not one each.
 STARTUP_GRACE_SECONDS = 60.0
+# A probe (`live_pid`, `ensure_running`) holds the lock for an instant; a supervisor starting just then retries
+# this long before it concludes another supervisor owns the lock.
+TAKE_RETRY_SECONDS = 2.0
 _DROP_ENV = ("OFFICE_DISPATCH_ID", "OFFICE_TASK_ID", "OFFICE_ROLE", "OFFICE_WORKER_TAG")
 
 
-def lock_path() -> Path:
-    return paths.state_home() / "supervisor.lock"
+def herdr_socket() -> str:
+    """The Herdr server this process talks to: HERDR_SOCKET_PATH, or "" for herdr's default."""
+    return os.environ.get("HERDR_SOCKET_PATH") or ""
 
 
-def pid_path() -> Path:
-    return paths.state_home() / "supervisor.pid"
+def _name(socket: str | None) -> str:
+    key = sha256_obj((sys.executable, herdr_socket() if socket is None else socket))[:12]
+    return f"supervisor-{key}"
 
 
-def _take() -> IO | None:
+def lock_path(socket: str | None = None) -> Path:
+    return paths.state_home() / "supervisors" / f"{_name(socket)}.lock"
+
+
+def pid_path(socket: str | None = None) -> Path:
+    return paths.state_home() / "supervisors" / f"{_name(socket)}.pid"
+
+
+def _take(socket: str | None = None) -> IO | None:
     """The supervisor lock, held, or None while another process holds it."""
-    path = lock_path()
+    path = lock_path(socket)
     path.parent.mkdir(parents=True, exist_ok=True)
     fh = path.open("a+")
     try:
@@ -63,59 +81,84 @@ def _take() -> IO | None:
     return fh
 
 
-def _recorded_pid() -> int | None:
+def _recorded_pid(socket: str | None = None) -> int | None:
     try:
-        pid = int(pid_path().read_text().strip())
+        pid = int(pid_path(socket).read_text().strip())
     except (OSError, ValueError):
         return None
     return pid if pid_alive(pid) else None
 
 
-def _starting_pid() -> int | None:
-    """The pid a starter recorded within the startup grace, while that process lives."""
+def _starting_pid(socket: str) -> int | None:
+    """The pid a starter recorded within the startup grace, while that process runs (a zombie has ended)."""
     try:
-        if time.time() - pid_path().stat().st_mtime > STARTUP_GRACE_SECONDS:
+        if time.time() - pid_path(socket).stat().st_mtime > STARTUP_GRACE_SECONDS:
             return None
     except OSError:
         return None
-    return _recorded_pid()
+    pid = _recorded_pid(socket)
+    return pid if pid and not pid_gone(pid) else None
 
 
-def live_pid() -> int | None:
-    """The running shared supervisor's pid, or None when no process holds the lock."""
-    fh = _take()
+def live_pid(socket: str | None = None) -> int | None:
+    """The running supervisor's pid for this runtime and Herdr server, or None when no process holds its lock."""
+    fh = _take(socket)
     if fh is not None:
         fh.close()
         return None
-    return _recorded_pid()
+    return _recorded_pid(socket)
 
 
-def ensure_running() -> int | None:
-    """Start the shared supervisor unless one holds the lock or is starting. Returns its pid (None: held, pid not
-    written yet).
+def ensure_running(socket: str | None = None) -> int | None:
+    """Start the supervisor for this runtime and Herdr `socket` (default: this process's) unless one holds its lock
+    or is starting. Returns its pid (None: held, pid not written yet).
 
     Two callers racing here may both start one; the second to run finds the lock held and exits at once."""
-    fh = _take()
+    socket = herdr_socket() if socket is None else socket
+    fh = _take(socket)
     if fh is None:
-        return _recorded_pid()
+        return _recorded_pid(socket)
     fh.close()
-    starting = _starting_pid()
+    starting = _starting_pid(socket)
     if starting:
         return starting
     home = paths.state_home()
     env = os.environ.copy()
     for key in _DROP_ENV:
         env.pop(key, None)
-    with (home / "supervisor.log").open("a") as log:
+    if socket:
+        env["HERDR_SOCKET_PATH"] = socket
+    else:
+        env.pop("HERDR_SOCKET_PATH", None)
+    with (lock_path(socket).parent / "supervisor.log").open("a") as log:
         proc = subprocess.Popen([sys.executable, "-m", "office", "_supervisor"], cwd=str(home), env=env,
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, **portable.session_kwargs(),
                                 close_fds=True)
-    _write_pid(proc.pid)
+    with contextlib.suppress(OSError):  # advisory: the lock decides, and Windows refuses a replace while it is read
+        _write_pid(proc.pid, socket)
     return proc.pid
 
 
+def socket_file(run_id: str) -> Path:
+    return paths.run_dir(run_id) / "root-wake.socket"
+
+
+def record_socket(run_id: str, socket: str | None = None, *, replace: bool = True) -> str:
+    """Record the Herdr server a run's root is on; `replace=False` keeps an existing record. Returns the record."""
+    path = socket_file(run_id)
+    if not replace:
+        with contextlib.suppress(OSError):
+            return path.read_text()
+    socket = herdr_socket() if socket is None else socket
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(socket)
+    return socket
+
+
 def armed_runs() -> list[str]:
-    """Runs with an enabled Herdr wake binding that have not ended (the native Claude hook serves its own)."""
+    """Runs this supervisor serves: an enabled Herdr wake binding (the native Claude hook serves its own), a run that
+    has not ended and that this runtime may operate, recorded for this process's Herdr server."""
+    mine, current = herdr_socket(), version.current()
     con = db.connect()
     try:
         rows = con.execute("SELECT run_id FROM root_wake_bindings WHERE enabled=1 AND harness!='proc' "
@@ -123,8 +166,14 @@ def armed_runs() -> list[str]:
         out = []
         for (run_id,) in rows:
             run = state.get_run(con, run_id)
-            if run and not state.is_terminal(run):
-                out.append(run_id)
+            if not run or state.is_terminal(run) or not version.serves(run.get("office_version"), current):
+                continue
+            try:
+                if socket_file(run_id).read_text() != mine:
+                    continue
+            except OSError:
+                continue  # armed before #1460: the next root_wake.ensure records it
+            out.append(run_id)
         return out
     finally:
         con.close()
@@ -139,10 +188,19 @@ def _serve_run(run_id: str) -> None:
             print(f"supervisor: run {run_id} loop ended: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
 
 
-def _write_pid(pid: int | None = None) -> None:
-    tmp = pid_path().with_name(f"supervisor.pid.{os.getpid()}.tmp")
+def _write_pid(pid: int | None = None, socket: str | None = None) -> None:
+    target = pid_path(socket)
+    tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
     tmp.write_text(str(pid or os.getpid()))
-    os.replace(tmp, pid_path())
+    os.replace(tmp, target)
+
+
+def _claim_pid() -> None:
+    """Keep the pid file naming the lock holder: a starter that lost a start race may have written its own."""
+    with contextlib.suppress(OSError, ValueError):
+        if int(pid_path().read_text().strip()) == os.getpid():
+            return
+    _write_pid()
 
 
 def _drop_pid() -> None:
@@ -152,16 +210,19 @@ def _drop_pid() -> None:
 
 
 def serve(*, scan: float = SCAN_SECONDS) -> int:
-    """The shared supervisor's loop. Returns 0 at once when another process holds the lock."""
-    lock = _take()
-    if lock is None:
-        return 0
+    """The shared supervisor's loop. Returns 0 when another process holds the lock."""
+    deadline = time.monotonic() + TAKE_RETRY_SECONDS
+    while (lock := _take()) is None:
+        if time.monotonic() >= deadline:
+            return 0
+        time.sleep(0.1)
     workers: dict[str, threading.Thread] = {}
+    started: dict[str, float] = {}
     restarts: dict[str, tuple[int, float]] = {}  # run -> (consecutive early ends, not before)
     failures = 0
     try:
-        _write_pid()
         while True:
+            _claim_pid()
             try:
                 runs = armed_runs()
                 failures = 0
@@ -176,7 +237,9 @@ def serve(*, scan: float = SCAN_SECONDS) -> int:
                 if run_id in alive:
                     continue
                 if run_id in workers:  # its thread ended while the run is still armed
-                    count = restarts.get(run_id, (0, 0.0))[0] + 1
+                    # Only a loop that keeps ending at once backs off; one that served a while starts over.
+                    early = now - started.get(run_id, now) < RESTART_CAP_SECONDS
+                    count = (restarts.get(run_id, (0, 0.0))[0] if early else 0) + 1
                     restarts[run_id] = (count, now + min(scan * 2 ** min(count, 16), RESTART_CAP_SECONDS))
                     del workers[run_id]
                 if now < restarts.get(run_id, (0, 0.0))[1]:
@@ -184,6 +247,7 @@ def serve(*, scan: float = SCAN_SECONDS) -> int:
                 alive[run_id] = threading.Thread(target=_serve_run, args=(run_id,), daemon=True,
                                                  name=f"office-wake-{run_id[:8]}")
                 alive[run_id].start()
+                started[run_id] = now
             if runs is not None:
                 restarts = {r: v for r, v in restarts.items() if r in runs}
             workers = alive
@@ -195,7 +259,6 @@ def serve(*, scan: float = SCAN_SECONDS) -> int:
                 lock = None
                 with contextlib.suppress(Exception):
                     if runs == [] and armed_runs() and (lock := _take()) is not None:
-                        _write_pid()
                         continue
                 return 0
             time.sleep(scan)
