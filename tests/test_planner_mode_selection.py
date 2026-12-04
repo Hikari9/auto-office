@@ -98,6 +98,7 @@ def test_repeated_requirement_lines_count_once():
 
 
 def test_inline_numbered_markers_in_a_one_line_goal_count():
+    from office import planner_eligibility as pe
     goal = "Fix routing: (1) add json output (2) add quiet flag (3) drop the legacy alias (1) see above"
     assert pe.stated_requirements(goal) == 3
     assert pe.choose_planner("L", goal)[0] == "dedicated"
