@@ -22,6 +22,10 @@ LABEL_SPACE = "herdr.space"
 LABEL_TITLE = "herdr.title"
 LABEL_TAB = "herdr.tab"
 NAME_PREFIX = "ao-"
+# What a herdr pane exports to the programs in it. An hc core started from a herdr pane passes them on to every
+# terminal it opens, where they name a pane that is not this terminal's.
+HERDR_PANE_VARS = ("HERDR_ENV", "HERDR_PANE_ID", "HERDR_WORKSPACE_ID", "HERDR_TAB_ID")
+STALE_HERDR_PANE = "OFFICE_STALE_HERDR_PANE"
 _SYSTEM_PATH = {"/usr/bin", "/bin", "/usr/sbin", "/sbin"}
 
 
@@ -66,11 +70,70 @@ def terminal_name(dispatch_id: str, kind: str) -> str:
 
 
 def placement(address: str | None) -> dict[str, str]:
-    """The herdr-app space and tab labels of terminal `address`, so a child labelled the same shows beside it.
-    {} when there is no address or hc cannot say."""
+    """The herdr-app space and tab labels of terminal `address`, so a child labelled the same shows beside it as a
+    split. A terminal with a space but no herdr.tab label sits in a tab herdr-app made for it; its id comes from
+    app_tab. {} when there is no address or hc cannot say."""
     info = call_json(["get", address]) if address else None
     labels = (info or {}).get("labels") or {}
-    return {k: labels[k] for k in (LABEL_SPACE, LABEL_TAB) if isinstance(labels.get(k), str) and labels[k]}
+    found = {k: labels[k] for k in (LABEL_SPACE, LABEL_TAB) if isinstance(labels.get(k), str) and labels[k]}
+    if address and found.get(LABEL_SPACE) and LABEL_TAB not in found:
+        tab = app_tab(address)
+        if tab:
+            found[LABEL_TAB] = tab
+    return found
+
+
+def app_tab(address: str) -> str | None:
+    """The id of the herdr-app tab showing terminal `address`. The open window says (`herdr-app ls`); None when it
+    lists the terminal in no tab. With no window to ask, the id herdr-app gives the tab it adopts for an unlabelled
+    terminal, `adopt:tb:<address>`, which a child labelled with it joins."""
+    exe = shutil.which("herdr-app")
+    data = None
+    if exe:
+        try:
+            proc = subprocess.run([exe, "ls"], capture_output=True, text=True, timeout=15)
+            data = json.loads(proc.stdout or "") if proc.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError, ValueError):
+            data = None
+    if not isinstance(data, dict):
+        return f"adopt:tb:{address}"
+    for space in data.get("spaces") or []:
+        for tab in (space or {}).get("tabs") or []:
+            if any((t or {}).get("terminal") == address for t in (tab or {}).get("terminals") or []):
+                return tab.get("id") if isinstance(tab.get("id"), str) and tab.get("id") else None
+    return None
+
+
+def herdr_env_is_stale() -> bool:
+    """True in a live hc terminal whose HERDR_PANE_ID names a pane herdr reports it does not have: the hc core was
+    started from a herdr pane and passed that pane's identity on. Only an explicit pane_not_found counts; a herdr that
+    cannot be asked leaves the environment as it is."""
+    terminal, pane = os.environ.get("HC_TERMINAL_ID"), os.environ.get("HERDR_PANE_ID")
+    if not terminal or not pane or not binary():
+        return False
+    info = call_json(["get", terminal], timeout=10)
+    if not info or info.get("state") != "live":
+        return False
+    exe = shutil.which("herdr")
+    if not exe:
+        return True
+    try:
+        proc = subprocess.run([exe, "pane", "get", pane], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode != 0 and "pane_not_found" in (proc.stdout or "") + (proc.stderr or "")
+
+
+def drop_stale_herdr_env() -> str | None:
+    """Remove a stale inherited herdr pane identity (herdr_env_is_stale) from this process and the programs it
+    starts, so an hc terminal is treated as one. Returns the dropped pane id, recorded in OFFICE_STALE_HERDR_PANE."""
+    if not herdr_env_is_stale():
+        return None
+    pane = os.environ.get("HERDR_PANE_ID", "")
+    for key in HERDR_PANE_VARS:
+        os.environ.pop(key, None)
+    os.environ[STALE_HERDR_PANE] = pane
+    return pane
 
 
 def own_space() -> str | None:
@@ -195,4 +258,8 @@ def doctor_lines() -> list[str]:
     lines.append("launcher: decided per run by the orchestrator's own terminal (a herdr pane: herdr; an hc terminal: hc); "
                  "its agents follow that record, and OFFICE_LAUNCHER=herdr|hc applies only when neither names one"
                  + ("; this terminal is an hc terminal" if os.environ.get("HC_TERMINAL_ID") else ""))
+    if os.environ.get(STALE_HERDR_PANE):
+        lines.append(f"hc: this terminal inherited HERDR_ENV and HERDR_PANE_ID={os.environ[STALE_HERDR_PANE]} from the "
+                     "process that started the hc core, and herdr has no such pane; Office ignores them here. "
+                     "Restarting the core from a normal terminal stops the inheritance")
     return lines

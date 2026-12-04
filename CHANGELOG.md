@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.35.3
+
+- hc dispatches open as splits beside the orchestrator (#1463): an orchestrator terminal with a space and no `herdr.tab` label passes the tab herdr-app shows it in. An hc terminal whose core inherited a herdr pane that herdr no longer has drops `HERDR_ENV`/`HERDR_PANE_ID` (and their workspace and tab ids), so dispatch, wake, prompt and close run as hc; `office doctor` names the stale pane. The herdr skill documents detecting either environment and the commands for each. On macOS, `office install` and the first worktree write `.metadata_never_index` in the state home and worktrees root; `office doctor` warns when it is missing.
+
 ## 3.35.2
 
 - Scope harness preferences to selected roles and use Opus medium as the first XL executor route (#1442).

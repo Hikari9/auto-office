@@ -1,21 +1,21 @@
 ---
 name: herdr
-description: "Control Herdr, a terminal multiplexer for coding agents. Use only when the user explicitly mentions Herdr or asks to use Herdr to inspect or control panes, tabs, workspaces, commands, or another agent. Do not use merely because a task could benefit from a background terminal, delegation, or parallel work. Requires HERDR_ENV=1."
+description: "Control Herdr, a terminal multiplexer for coding agents. Use only when the user explicitly mentions Herdr or asks to use Herdr to inspect or control panes, tabs, workspaces, commands, or another agent. Do not use merely because a task could benefit from a background terminal, delegation, or parallel work. Also covers herdr-core (hc, the Herdr desktop app's terminal core). Requires HERDR_ENV=1 or HC_TERMINAL_ID."
 ---
 
 # Herdr
 
 Herdr organizes terminals into workspaces, tabs, and panes, recognizes coding agents running inside panes, and exposes the current session through the `herdr` CLI.
 
-Before issuing any control command, verify that this agent is running inside a Herdr-managed pane:
+Before any control command, check which host this agent is in (`references/environments.md` explains the check and lists the commands for each):
 
 ```bash
-test "${HERDR_ENV:-}" = 1
+if [ -n "${HC_TERMINAL_ID:-}" ] && ! herdr pane get "${HERDR_PANE_ID:-none}" >/dev/null 2>&1; then echo hc
+elif [ "${HERDR_ENV:-}" = 1 ]; then echo herdr; else echo none; fi
 ```
 
-If the check fails, say that you are not running inside Herdr and stop. Do not inspect or control the focused Herdr session from outside Herdr.
-
-When the check passes, the `herdr` binary in `PATH` talks to the current session. Use it to inspect neighboring work, create terminal layout, start agents and commands, read output, and wait for state changes.
+`hc` is a herdr-core terminal: use `hc` and `herdr-app` per the reference (an hc core started from a Herdr pane passes a stale `HERDR_ENV` on, so that alone is no proof). `none`: say so and stop; never control a session from outside it.
+When the check prints `herdr`, the `herdr` binary in `PATH` talks to the current session. Use it to inspect neighboring work, create terminal layout, start agents and commands, read output, and wait for state changes.
 
 ## Learn the current CLI
 
@@ -241,4 +241,4 @@ Reusing an executor or plan_reviewer over the 272,000-token threshold: send `age
 
 ## Office launcher backends: herdr and herdr-core
 
-Auto Office detects both. Inside Herdr (`HERDR_ENV=1`) it launches agents in panes as above and wins when both are usable. Inside herdr-core (`HC_TERMINAL_ID` set, `hc` on PATH; `hc --skill` is its manual) it hosts each dispatch's headless supervisor in an hc terminal labelled `office.run`, `office.dispatch`, `herdr.title` and your `herdr.space`, launched with an explicit PATH (the core's is minimal; `hc server restart --fresh` from a normal terminal fixes it, never from an agent). Close only terminals labelled for the run; `office doctor` reports hc. The backend is decided per run by the orchestrator's own terminal, recorded in the run's `launcher.json`: agents and the office commands they run (a worker's submit, a supervisor's relaunch) follow that record, never their own terminal, so a herdr orchestrator's reviews split beside it in herdr even when a worker ran in hc. `OFFICE_LAUNCHER=herdr|hc` applies only when the orchestrator's terminal names neither.
+Auto Office detects both, with the check above. Inside Herdr (`HERDR_ENV=1` and a pane herdr knows) it launches agents in panes as above and wins when both are usable. Inside herdr-core (`HC_TERMINAL_ID` set, `hc` on PATH; `hc --skill` is its manual) it hosts each dispatch's headless supervisor in an hc terminal labelled `office.run`, `office.dispatch`, `herdr.title`, your `herdr.space` and your `herdr.tab` (the tab `herdr-app` shows you in when your terminal has no such label), so it opens as a split beside you and parallel dispatches add further splits to the same tab. The hc terminal drops any inherited herdr pane identity before the supervisor starts. Same lifecycle either way: dispatch as above; root wake uses the Herdr notifier in a pane and the Claude Stop hook in an hc terminal (`office status` prints `wake:`); `office prompt` types into a Herdr pane and queues for an hc-hosted executor (it reads the message on its next office command); close removes the run's panes or its `office.run`-labelled hc terminals and nothing else. launched with an explicit PATH (the core's is minimal; `hc server restart --fresh` from a normal terminal fixes it, never from an agent). Close only terminals labelled for the run; `office doctor` reports hc. The backend is decided per run by the orchestrator's own terminal, recorded in the run's `launcher.json`: agents and the office commands they run (a worker's submit, a supervisor's relaunch) follow that record, never their own terminal, so a herdr orchestrator's reviews split beside it in herdr even when a worker ran in hc. `OFFICE_LAUNCHER=herdr|hc` applies only when the orchestrator's terminal names neither.

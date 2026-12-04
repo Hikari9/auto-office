@@ -218,6 +218,10 @@ def install(only: list[str] | None = None, dry_run: bool = False, migrate_legacy
         # Daily finished-run worktree sweep (#1393); idempotent, macOS launchd only.
         from office import gc_schedule
         res.add(gc_schedule.ensure())
+        # macOS: keep Spotlight out of Office's worktrees and scratch checkouts.
+        from office import spotlight
+        if line := spotlight.install_line():
+            res.add(line)
     if not hooks:
         res.add("hooks: none written (--no-hooks); /auto-office onboarding offers the current harness's integration")
         res.next = "office doctor"
