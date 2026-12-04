@@ -171,7 +171,23 @@ planner`, exact effort). A planner-role deny matching the orchestrator's model+e
   the accepted planners. Ask the user through the native question tool, then rerun with `--planner inline --quote "<words>"` or
   `--planner dedicated --quote "<words>"`. An unlisted model counts as unlisted with that reason.
 - No `--orchestrator`: inline as before, with a notice to declare it; `--planner dedicated` still needs `--quote`.
-- A gear preset's `dedicated_planner: true` is ignored with a notice; only `--planner dedicated --quote` queues a planner.
+- A gear preset's `dedicated_planner: true` is ignored with a notice.
+
+Office's pick (#1459, `planner_eligibility.choose_planner`): with no `--planner` and a listed or undeclared orchestrator, Office
+picks `dedicated` when the intake size (`--size-class`, else a sized `--gear`) is XL, or L with 3 or more distinct numbered or
+bulleted requirement lines in the goal (`MIN_DEDICATED_REQUIREMENTS`); otherwise `inline`. An Office-picked dedicated is not
+refused as `planner-listed`, and with no qualifying planner route it falls back to inline as before. An unlisted orchestrator still
+gets `planner-consent`. `--planner` overrides the pick under the rules above. Gates record `planner_choice_by` (`office` or
+`user`) and `planner_choice_reason`; `office start` and `office inspect run` print them.
+
+Planner resume on amendment (#1459): a dedicated planner queued after an earlier one ended resumes that session through the
+adapter's native resume form (the one `office rerun --resume` uses) when the last planner ended `success` with a recorded session
+id, the route and model are unchanged, the adapter declares a resume form, a herdr or herdr-core pane can host it, its agent is
+verifiably gone, and the session is under the `executor_context` rotation limit. The resumed brief carries only the delta: the
+contract request, new answers, open plan-review findings and the PLAN.md path. Otherwise the planner starts fresh with the full
+brief; past the rotation limit the fresh brief carries the executor-style handoff summary. Each later planner records
+`planner.resumed` or `planner.fresh` with its reason, shown on its dispatch line by `office inspect task P1`.
+`office amend <scope> --contract --fresh -- "<delta>"` forces a fresh session (on a live planner, its follow-up revision).
 
 The decision and the quote are recorded in the run's gates (`planner_eligibility`) and the `run.started` event, and `office inspect run`
 prints them. `--quote` without `--planner` is a usage error.
