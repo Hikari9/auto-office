@@ -19,6 +19,9 @@ from office import frontdoor, paths, portable as osportable, read_scope
 from office.result import Result
 
 MARKER = "--office-managed"
+# Seconds a hook may run before the harness kills it. 5 was too tight under heavy host load, where
+# a cold `office hook` start alone could exceed it and surface as a hook failure (#1460).
+HOOK_TIMEOUT_S = 20
 
 # Portable event -> native event name, per harness with a verified JSON schema.
 EVENTS = {
@@ -66,7 +69,7 @@ def _write_shim() -> Path:
 
 
 def _entry(harness: str, portable: str, command: str) -> dict:
-    hook = {"type": "command", "command": f"{command} hook {portable} --harness {harness} {MARKER}", "timeout": 5}
+    hook = {"type": "command", "command": f"{command} hook {portable} --harness {harness} {MARKER}", "timeout": HOOK_TIMEOUT_S}
     if portable == "turn.stop" and harness == "claude":
         # Claude Code 2.1.x native idle re-entry: code 2 + stderr resumes the
         # original session, not a headless replacement. Stop hook is async.
