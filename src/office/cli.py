@@ -770,6 +770,11 @@ def main(argv: list[str] | None = None) -> int:
     if argv and argv[0] == "hook":
         from office import hooks
         return hooks.main(argv[1:])
+    if os.environ.get("HC_TERMINAL_ID") and (os.environ.get("HERDR_PANE_ID") or os.environ.get("HERDR_ENV")):
+        # An hc core started from a herdr pane passes that pane's identity to every terminal; without this an hc
+        # orchestrator would launch, wake and prompt as if it sat in a herdr pane that no longer exists.
+        from office import hc
+        hc.drop_stale_herdr_env()
     from office.state import OfficeError
     parser = _parser()
     args, unknown = parser.parse_known_args(argv)

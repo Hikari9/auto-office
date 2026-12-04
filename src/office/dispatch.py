@@ -2351,6 +2351,8 @@ def ensure_worktree(run: dict, dispatch: dict, *, restack_existing: bool = False
     if (wt / ".git").exists():
         return wt
     wt.parent.mkdir(parents=True, exist_ok=True)
+    from office import spotlight
+    spotlight.ensure()  # macOS: the first worktree on a host that never ran office install is not indexed either
     branches = paths.git(repo, "branch", "--list", dispatch["branch"])
     if branches.strip():
         from office import integration
@@ -2889,6 +2891,8 @@ def _hc_placement(run: dict) -> dict[str, str]:
     rec = read_launcher_record(run)  # pane_backend(run) has just recorded the orchestrator's terminal when it is this one
     if rec.get("backend") == "hc" and not rec.get("legacy"):
         found = {hc.LABEL_SPACE: rec.get("hc_space"), hc.LABEL_TAB: rec.get("hc_tab")}
+        if found[hc.LABEL_SPACE] and not found[hc.LABEL_TAB] and rec.get("hc_terminal"):
+            found[hc.LABEL_TAB] = hc.app_tab(rec["hc_terminal"])  # a record written before tabs were recorded
     elif not _agent_process(run) and os.environ.get("HC_TERMINAL_ID"):
         found = hc.placement(os.environ.get("HC_TERMINAL_ID"))
     else:
@@ -2897,10 +2901,11 @@ def _hc_placement(run: dict) -> dict[str, str]:
 
 
 def _hc_line(env_file: Path, cwd: Path, sup: list[str], log: str) -> str:
-    """The shell line an hc terminal runs: source the dispatch identity, run the supervisor beside a tail of its
+    """The shell line an hc terminal runs: drop any herdr pane identity the core passed on, source the dispatch identity, run the supervisor beside a tail of its
     output log (so the terminal shows progress), and exit with the supervisor's code. A hangup or TERM stops the
     supervisor, which records its own `signal` end."""
-    return (f". {shlex.quote(str(env_file))} && cd {shlex.quote(str(cwd))} || exit 97; "
+    return (f"unset {' '.join(hc.HERDR_PANE_VARS)}; "  # the core's inherited herdr pane is not this terminal's
+            f". {shlex.quote(str(env_file))} && cd {shlex.quote(str(cwd))} || exit 97; "
             f": >> {shlex.quote(log)}; {shlex.join(sup)} & sp=$!; tail -n +1 -f {shlex.quote(log)} & tp=$!; "
             "trap 'kill $sp $tp 2>/dev/null' HUP INT TERM; wait $sp; rc=$?; sleep 1; kill $tp 2>/dev/null; exit $rc")
 
