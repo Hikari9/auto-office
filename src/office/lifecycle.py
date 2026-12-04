@@ -220,9 +220,13 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
     except ValueError as exc:
         raise Usage("bad-orchestrator", str(exc),
                     next_step=f"office start ... --orchestrator {planner_eligibility.EXPECTED_FORM}")
+    # #1459: with no --planner, Office picks inline or dedicated from the intake size and the goal's requirements.
+    planner_choice = planner_eligibility.choose_planner(planner_eligibility.intake_size(size_class, gear), goal)
     planner_mode, planner_notices = planner_eligibility.resolve(eligibility, planner, quote,
-                                                                 preset_dedicated=gates["dedicated_planner"])
+                                                                 preset_dedicated=gates["dedicated_planner"],
+                                                                 choice=planner_choice)
     gates["planner_eligibility"] = {**eligibility, "planner": planner_mode,
+                                    **planner_eligibility.choice_record(planner, planner_mode, planner_choice),
                                     **({"quote": quote.strip()} if quote and quote.strip() else {})}
     # HEAD and relative refs belong to the caller, even when its linked
     # checkout is disposable. All later Git work uses the durable anchor.
@@ -262,6 +266,8 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
             planner_problem = f"no qualifying planner route ({planner_decision.get('status')}); planning inline instead"
             planner_mode, planner_decision = "inline", None
             gates["planner_eligibility"]["planner"] = "inline"
+            gates["planner_eligibility"]["planner_choice_reason"] = (
+                f"{gates['planner_eligibility']['planner_choice_reason']}; no qualifying planner route, so inline")
     try:
         with root_wake.rebind_fence(con, discovery.session_keys(harness, session)), db.transaction(con):
             now = now_iso()
@@ -331,6 +337,8 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
         res = Result()
         res.add(f"{short(run_id)} planning | gear {gear} | {planner_note} | review contract {gates['review_contract']}")
         res.add(f"run gear why: {gates['run_gear_rationale']}")
+        if choice_line := planner_eligibility.choice_line(gates["planner_eligibility"]):
+            res.add(choice_line)
         if card_line:
             res.add(card_line)
         if fastlane_line := fastlane_mod.summary({"gates": gates}):
