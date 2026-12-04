@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from conftest import PLAN_TWO
+from conftest import PLAN_TWO, start_inline
 from office import amend, dispatch, guide, planner_eligibility, plans, state
 from office.state import Usage
 
@@ -70,6 +70,34 @@ def test_eligible_orchestrator_amendment_plans_inline_and_dispatches_no_planner(
     assert con.execute("SELECT created_by FROM plans WHERE run_id=? ORDER BY version DESC LIMIT 1",
                        (run["id"],)).fetchone()[0] == "orchestrator-as-planner"
     assert guide.next_action(con, state.get_run(con, run["id"])).count("have the planner") == 0
+
+
+def test_run_started_with_the_orchestrator_route_as_its_planner_amends_inline_without_a_planner(env):
+    """The recorded planner is the orchestrator's own route (declared at start, listed, planner inline)."""
+    env.trust()
+    env.script(plan_reviewer=[{"reply": "VERDICT: APPROVED\nNEXT proceed"}])
+    start_inline(env, plan=PLAN_TWO, gear="L", extra=("--orchestrator", ELIGIBLE))
+    con = env.con()
+    run_id = con.execute("SELECT id FROM runs ORDER BY created_at DESC LIMIT 1").fetchone()[0]
+    run = state.get_run(con, run_id)
+    pe = run["gates"]["planner_eligibility"]
+    assert run["planner_mode"] == "inline" and pe["planner"] == "inline"
+    assert pe["declared"] is True and pe["listed"] is True and pe["orchestrator"] == ELIGIBLE
+    assert _planners(con) == 0
+    code, out = env.office("amend", "T1", "--contract", "--", "Q8 answered: rename and drop Desk", env=MANUAL)
+    assert code != 0 and "plan-not-edited" in out, out
+    assert _planners(con) == 0, "an orchestrator that is the recorded planner never gets a separate planner"
+    assert f".office/plans/{run_id[:8]}/PLAN.md" in out.split("next:")[-1], out
+    draft = env.repo / ".office" / "plans" / run_id[:8] / "PLAN.md"
+    draft.write_text(PLAN_TWO.replace("scope: calc.py", "scope: calc.py, calc_helpers.py"))
+    code, out = env.office("amend", "T1", "--contract", "--", "Q8 answered: rename and drop Desk", env=MANUAL)
+    assert code == 0 and "contract" in out, out
+    assert _planners(con) == 0
+    assert state.get_run(con, run_id)["plan_version"] == run["plan_version"] + 1
+    fresh = state.get_run(con, run_id)
+    assert fresh["planner_mode"] == "inline" and fresh["gates"]["planner_eligibility"]["planner"] == "inline"
+    assert "have the planner" not in guide.next_action(con, fresh)
+    assert not _events(con, run_id, "plan.revision_inline"), "no dedicated-to-inline handoff: it was inline already"
 
 
 def test_undeclared_run_takes_the_orchestrator_at_amendment_time(env):
