@@ -12,14 +12,21 @@ SPEC = f"agy@1/{MODEL}@medium"
 RUN = {"id": "run-wire1454", "gear": "S", "risk": {"size_class": "S"}}
 
 
-@pytest.fixture
-def decide(tmp_path, monkeypatch):
-    """(connection, call) with one allowed, probe-passed agy route; the usage probe is a fixture, never a process."""
+def homes(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("OFFICE_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("OFFICE_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.delenv("OFFICE_QUOTA_PROBE", raising=False)
     monkeypatch.delenv("OFFICE_DISPATCH_ID", raising=False)
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory):
+    """(connection, call, route id, home) with one allowed, probe-passed agy route; the usage probe is a fixture, never a
+    process. Built once for the module: the schema and candidate setup are the slow part under host load."""
+    tmp_path = tmp_path_factory.mktemp("wire1454")
+    monkeypatch = pytest.MonkeyPatch()
+    homes(monkeypatch, tmp_path)
     adapter = {"id": "agy", "capabilities": ["code"]}
     monkeypatch.setattr(adapters, "load_sources", lambda: {"agy": (adapter, None)})
     monkeypatch.setattr(adapters, "load_all", lambda: {"agy": adapter})
@@ -49,9 +56,21 @@ def decide(tmp_path, monkeypatch):
         candidates._QUOTA_CACHE.clear()
         return candidates.route_role(con, cfg, dict(RUN), "executor", probe=True)
 
-    yield con, call, routing.candidate_id(cand)
+    yield con, call, routing.candidate_id(cand), tmp_path
     candidates._QUOTA_CACHE.clear()
     con.close()
+    monkeypatch.undo()
+
+
+@pytest.fixture
+def decide(world, monkeypatch):
+    """The module world, its homes re-pointed (the per-test isolation resets them), with no bench or event left."""
+    con, call, route_id, tmp_path = world
+    homes(monkeypatch, tmp_path)
+    with db.transaction(con):
+        con.execute("DELETE FROM route_cooldowns")
+        con.execute("DELETE FROM events")
+    return con, call, route_id
 
 
 def bench(con, reason):
