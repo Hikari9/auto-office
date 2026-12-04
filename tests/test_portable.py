@@ -11,6 +11,9 @@ import pytest
 from office import portable, util
 
 SLEEPER = [sys.executable, "-c", "import time; time.sleep(60)"]
+# Says "ready" once the interpreter runs: from then on a console signal reaches it (on Windows a venv's
+# python.exe is a redirector that starts the interpreter as a child, and a signal sent before that is lost).
+READY_SLEEPER = [sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(60)"]
 TREE = [sys.executable, "-c",
         "import subprocess, sys, time\n"
         "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
@@ -132,15 +135,17 @@ def test_killpg_stops_the_whole_group_and_never_the_caller():
 
 
 def test_killpg_term_asks_a_group_to_stop():
-    proc = portable.popen_group(SLEEPER)  # on Windows only a known group leader gets CTRL_BREAK
+    # On Windows only a known group leader gets CTRL_BREAK.
+    proc = portable.popen_group(READY_SLEEPER, stdout=subprocess.PIPE, text=True)
     try:
-        time.sleep(0.5)  # let the interpreter install its console handler
+        assert proc.stdout.readline().strip() == "ready"
         portable.killpg(proc.pid, portable.signal.SIGTERM)
-        assert proc.wait(timeout=10) != 0
+        assert proc.wait(timeout=30) != 0
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+        proc.stdout.close()
         portable.release_group(proc.pid)
 
 
@@ -158,15 +163,17 @@ def test_killpg_term_never_breaks_the_callers_console_for_a_non_leader():
 
 
 def test_killpg_sigint_is_a_polite_stop_like_sigterm():
-    proc = portable.popen_group(SLEEPER)  # on Windows only a known group leader gets CTRL_BREAK
+    # On Windows only a known group leader gets CTRL_BREAK.
+    proc = portable.popen_group(READY_SLEEPER, stdout=subprocess.PIPE, text=True)
     try:
-        time.sleep(0.5)  # let the interpreter install its console handler
+        assert proc.stdout.readline().strip() == "ready"
         portable.killpg(proc.pid, portable.signal.SIGINT)
-        assert proc.wait(timeout=10) != 0
+        assert proc.wait(timeout=30) != 0
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+        proc.stdout.close()
         portable.release_group(proc.pid)
 
 
