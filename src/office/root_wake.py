@@ -396,6 +396,8 @@ def attach(con, run: dict, *, off: bool = False) -> str:
             con.execute("UPDATE root_wake_intents SET state='awaiting_attachment', token=NULL, "
                         "lease_until=NULL, last_error='binding replaced during delivery; inspect pane' "
                         "WHERE run_id=? AND state='claimed'", (run["id"],))
+        from office import supervisor
+        supervisor.record_socket(run["id"])  # the root's own Herdr server: the supervisor serving it talks to that one
         return f"auto-wake enabled for the verified Claude agent {name} in pane {pane}"
 
 
@@ -881,8 +883,26 @@ def _watchdog_loop(run_id: str) -> None:
         time.sleep(WATCHDOG_POLL_SECONDS)
 
 
+_WATCHDOGS: dict[str, threading.Thread] = {}
+_WATCHDOGS_LOCK = threading.Lock()
+
+
+def _start_watchdog(run_id: str) -> None:
+    """Start the run's stall watchdog unless one already runs in this process: the shared supervisor (#1460) may serve
+    a run again after its loop ended, while the old watchdog thread still sleeps."""
+    with _WATCHDOGS_LOCK:
+        current = _WATCHDOGS.get(run_id)
+        if current is not None and current.is_alive():
+            return
+        _WATCHDOGS[run_id] = thread = threading.Thread(target=_watchdog_loop, args=(run_id,), daemon=True,
+                                                       name=f"office-stall-{run_id[:8]}")
+        thread.start()
+
+
 def ensure(run: dict) -> None:
-    """Restore a non-model supervisor after a crash from a normal Office command."""
+    """Make sure the shared supervisor (office.supervisor) serves this armed run, starting it after a crash or when
+    none runs. One process serves every armed run (#1460); the binding records its pid."""
+    from office import supervisor
     con = db.connect()
     try:
         binding = _binding(con, run["id"])
@@ -890,20 +910,12 @@ def ensure(run: dict) -> None:
             return
         if binding["harness"] == "proc":
             return  # the native Claude Stop hook is itself the async watcher
-        if binding["supervisor_pid"] and pid_alive(binding["supervisor_pid"]):
-            return
-        log_path = paths.run_dir(run["id"]) / "root-wake.log"
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        env = os.environ.copy()
-        for key in ("OFFICE_DISPATCH_ID", "OFFICE_TASK_ID", "OFFICE_ROLE", "OFFICE_WORKER_TAG"):
-            env.pop(key, None)
-        with log_path.open("a") as log:
-            proc = subprocess.Popen([sys.executable, "-m", "office", "_wake_supervise", run["id"]],
-                                    cwd=run["repo_root"], env=env, stdin=subprocess.DEVNULL,
-                                    stdout=log, stderr=log, **portable.session_kwargs(), close_fds=True)
-        with db.transaction(con):
-            con.execute("UPDATE root_wake_bindings SET supervisor_pid=? WHERE run_id=? AND generation=?",
-                        (proc.pid, run["id"], binding["generation"]))
+        # A run armed before #1460 has no record: the caller's Herdr server, as the per-run process inherited it.
+        pid = supervisor.ensure_running(supervisor.record_socket(run["id"], replace=False))
+        if pid and pid != binding["supervisor_pid"]:
+            with db.transaction(con):
+                con.execute("UPDATE root_wake_bindings SET supervisor_pid=? WHERE run_id=? AND generation=?",
+                            (pid, run["id"], binding["generation"]))
     finally:
         con.close()
 
@@ -943,8 +955,7 @@ def supervise(run_id: str, *, once: bool = False) -> int:
             return 0
         # Pane/worktree stall probes can be slow or unavailable. Run them off
         # the 0.5s completion-wake critical path, with an independent cadence.
-        threading.Thread(target=_watchdog_loop, args=(run_id,), daemon=True,
-                         name=f"office-stall-{run_id[:8]}").start()
+        _start_watchdog(run_id)
         failures = 0
         while True:
             try:

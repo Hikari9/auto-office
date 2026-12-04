@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.35.4
+
+- Cut Office background load (#1460): root wake runs in one shared `office _supervisor` per runtime and Herdr server instead of one `_wake_supervise` process per armed run, with unchanged wake timing, and a killed supervisor is restarted by the next `office status`, `office wait` or arm (dispatch `_supervise` processes stay one per agent). `office install` writes a 20 s timeout for Office hooks. The deploy-artifacts `du` size scan is cached with a TTL, and an unmeasured size shows as "at least".
+
 ## 3.35.3
 
 - hc dispatches open as splits beside the orchestrator (#1463): an orchestrator terminal with a space and no `herdr.tab` label passes the tab herdr-app shows it in. Inside its own hc terminal (the terminal's program is an ancestor of the office process), Office drops the `HERDR_ENV`/`HERDR_PANE_ID` (and workspace and tab ids) its core inherited from a herdr pane, even when that pane is still open, so dispatch, wake, prompt and close run as hc; `office doctor` names the ignored pane. The herdr skill documents detecting either environment and the commands for each. On macOS, `office install` and the first worktree write `.metadata_never_index` in the state home and worktrees root; `office doctor` warns when it is missing.
