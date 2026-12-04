@@ -57,7 +57,7 @@ def test_shared_marker_blank_and_duplicate_paths_do_not_skew_the_ratio():
      [("agy", "gemini-4-neon", "high"), ("claude", "claude-sonnet-5-5", "high"), ("hermes", "claude-sonnet-5-5", "high"),
       ("agy", "claude-sonnet-5-5", "high"), ("codex", "gpt-6.1-terra", "high")]),
     ("XL", ("agy", "gemini-4-neon", "high"),
-     [("agy", "gemini-4-neon", "high"), ("claude", "claude-opus-5-5", "high"), ("codex", "gpt-6.2-sol", "high")]),
+     [("agy", "gemini-4-neon", "high"), ("claude", "claude-opus-5-5", "medium"), ("codex", "gpt-6.2-sol", "high")]),
 ])
 def test_bias_moves_the_gemini_rung_to_rung_one_and_adds_no_route(size, first, order):
     seed = slates.ideal_seed(size)

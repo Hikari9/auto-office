@@ -2,6 +2,11 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.36.0
+
+- Executor XL rung 1 is now `claude/claude-opus-5-5@medium` (#1439); rungs 2-3 are unchanged, the XL floor still applies, and a user-quoted `--as` pin still wins.
+- An eligible orchestrator plans every plan revision and amendment inline, and `office amend` takes `--orchestrator` (#1438).
+
 ## 3.35.0
 
 - Executor intelligence floor (#1428): a user allow means "may use" and skips the size benchmark floor only for the sizes it names; an unscoped allow, a planned fallback after a demotion, best-fit rank and adaptive exploration are all held to the floor (Haiku 5.5 high no longer passes M). Reviewer floors are unchanged by decision (follow-up #1434). `docs/routing-floor-audit.md` lists every executor and reviewer route-selection path with its floor status and proving test.
