@@ -120,6 +120,11 @@ def _task(con, run, tid) -> Result:
         lines.append(f"review pinned by {t['review_override'].get('by') or 'user'}: {t['review_override']['as']}"
                      + (" (external)" if t["review_override"].get("external") else "")
                      + (f"; no effect: {inert}" if inert else ""))
+    # #1459: why each later planner resumed its predecessor's session or started fresh.
+    planner_starts = {e["dispatch_id"]: (("resume: " if loads(e["payload_json"], {}).get("resumed") else "fresh: ")
+                                         + str(loads(e["payload_json"], {}).get("reason") or ""))
+                      for e in con.execute("SELECT dispatch_id, payload_json FROM events WHERE run_id=? AND task_id=? "
+                                           "AND kind IN ('planner.resumed','planner.fresh')", (run["id"], tid))}
     for d in con.execute("SELECT id, role, triple, status, terminal_classification, exit_code, applied_plan_version, worktree, "
                          "launcher, override_json, " + _optional_cols(con) + " FROM dispatches WHERE run_id=? AND task_id=? "
                          "ORDER BY started_at",
@@ -132,6 +137,7 @@ def _task(con, run, tid) -> Result:
                      + (" | user override" + (f" --cli {ov['cli']}" if ov.get("cli") else "") if ov.get("by") else "")
                      + (f" | resumed from {d['resumed_from'] or ov.get('resumed_from')}"
                         if (d["resumed_from"] or ov.get("resumed_from")) else "")
+                     + (f" | {planner_starts[d['id']]}" if d["id"] in planner_starts else "")
                      + (f" | pane {d['pane_id']}" if d['pane_id'] else "")
                      + (f" | session {d['session_id']}" if d["session_id"]
                         else f" | session unavailable: {harness or 'harness'} exposes none"))

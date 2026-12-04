@@ -98,7 +98,7 @@ def amend(con, run: dict, scope: str, delta: str, *, contract: bool = False, req
           drop_criteria: list[str] | None = None, add_criteria: list[str] | None = None,
           drop_non_goals: list[str] | None = None, add_non_goals: list[str] | None = None,
           no_review: bool = False, reason: str | None = None, edits: dict | None = None,
-          route_as: str | None = None, restart: bool = False) -> Result:
+          route_as: str | None = None, restart: bool = False, fresh: bool = False) -> Result:
     """`edits` ({add_accept, drop_accept, add_checks, drop_checks, set_fields}) change the named tasks' structured
     contract in the plan itself (`planfile.edit_task`), so the amendment is enforced, not only delivered as prose.
     `redirect` ({defect, root_cause, requirement, reviewer}) marks a contract
@@ -108,7 +108,9 @@ def amend(con, run: dict, scope: str, delta: str, *, contract: bool = False, req
     (`office amend T1,T2 --requirements ...`) forces delivery to those.
     `no_review` (with a `reason`) is the orchestrator's veto of plan review for an ordinary amendment. It
     matters only while a plan-review cycle is open: once it closes, no amendment is reviewed (#418).
-    `route_as` and `restart` are refused here: a route changes only through `office amend route` (#896)."""
+    `route_as` and `restart` are refused here: a route changes only through `office amend route` (#896).
+    `fresh` makes the dedicated planner that plans a contract amendment start a new session instead of resuming
+    the last ended planner's (#1459)."""
     if os.environ.get("OFFICE_DISPATCH_ID"):
         raise Refused("worker-cannot-amend", "workers do not amend the plan; report the problem in your submission",
                       next_step="office submit")
@@ -120,6 +122,10 @@ def amend(con, run: dict, scope: str, delta: str, *, contract: bool = False, req
                       preserved="plan, contracts, and route unchanged", next_step=routechange.USAGE)
     if not delta or not delta.strip():
         raise Usage("missing-delta", "an amendment needs a delta", next_step='office amend <scope> -- "<delta>"')
+    if fresh and (not contract or requirements or run.get("planner_mode") == "inline"):
+        raise Usage("fresh-needs-dedicated-planner", "--fresh starts a new dedicated planner session for a contract "
+                    "amendment; this amendment queues no dedicated planner",
+                    next_step='drop --fresh, or office amend <scope> --contract --fresh -- "<delta>" on a dedicated-planner run')
     if state.is_terminal(run):
         raise Refused("run-terminal", f"run is {run['phase']}")
     if redirect is not None:
@@ -154,7 +160,7 @@ def amend(con, run: dict, scope: str, delta: str, *, contract: bool = False, req
                                     drop_non_goals=drop_non_goals or [], add_non_goals=add_non_goals or [])
     plan_path = _orchestrator_plan_path(con, run, cwd)
     with _draft_lock(plan_path if any((edits or {}).values()) else None):
-        return _amend_plan(con, run, scope, delta, contract, redirect, plan_path, no_review, reason, edits)
+        return _amend_plan(con, run, scope, delta, contract, redirect, plan_path, no_review, reason, edits, fresh=fresh)
 
 
 @contextlib.contextmanager
@@ -172,7 +178,8 @@ def _draft_lock(plan_path: Path | None):
             portable.unlock(fh)
 
 
-def _amend_plan(con, run, scope, delta, contract, redirect, plan_path, no_review, reason, edits) -> Result:
+def _amend_plan(con, run, scope, delta, contract, redirect, plan_path, no_review, reason, edits, *,
+                fresh: bool = False) -> Result:
     scope_ids = _scope_ids(con, run, scope)
     plan_text = planfile.strip_generated(plan_path.read_text(encoding="utf-8")) if plan_path else None
     edits = {k: v for k, v in (edits or {}).items() if v}
@@ -193,7 +200,7 @@ def _amend_plan(con, run, scope, delta, contract, redirect, plan_path, no_review
                 plan_path.write_text(plan_text, encoding="utf-8")
     try:
         if contract:
-            return _contract(con, run, scope, scope_ids, delta, plan_text, redirect, plan_path)
+            return _contract(con, run, scope, scope_ids, delta, plan_text, redirect, plan_path, fresh=fresh)
         return _ordinary(con, run, scope, scope_ids, delta, plan_text, plan_path, veto_reason=reason.strip() if no_review else None)
     except BaseException:
         if original is not None:
@@ -451,7 +458,7 @@ def _ordinary(con, run: dict, scope: str, scope_ids: list[str], delta: str, plan
 
 
 def _contract(con, run: dict, scope: str, scope_ids: list[str], delta: str, plan_text: str | None,
-              redirect: dict | None = None, plan_path: Path | None = None) -> Result:
+              redirect: dict | None = None, plan_path: Path | None = None, *, fresh: bool = False) -> Result:
     """Contract amendments belong to the planner. In a run whose orchestrator is
     the planner (inline mode), its edited PLAN.md is the contract amendment."""
     if run.get("planner_mode") == "inline":
@@ -481,7 +488,7 @@ def _contract(con, run: dict, scope: str, scope_ids: list[str], delta: str, plan
             if t["id"] in targets and t["status"] not in ("accepted", "cancelled", "planned", "paused"):
                 state.update_task(con, run["id"], t["id"], status="paused", pause_reason=f"contract amendment {amendment_id}")
                 paused.append(t["id"])
-        planner = dispatch.create_planner_task(con, run, contract_request=request)
+        planner = dispatch.create_planner_task(con, run, contract_request=request, fresh=fresh)
         state.emit(con, run, "plan.contract_requested", f"contract amendment {amendment_id} requested; planner {planner} "
                    f"retained or queued", audience="runtime")
     jobs.kick(con, run["id"])
