@@ -127,7 +127,7 @@ def test_pi_and_hermes_keep_the_opus_and_sonnet_review_bounds(fresh_install, rol
 @pytest.mark.parametrize("role", ["code_reviewer", "plan_reviewer"])
 @pytest.mark.parametrize("model", ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-5.6-sol"])
 def test_sol_is_never_a_reviewer(fresh_install, role, model):
-    for effort in ("low", "medium", "high", "xhigh", "max"):
+    for effort in ("none", "low", "medium", "high", "xhigh", "max"):
         state = _shipped(role, "codex", model, effort)
         assert (state["state"], state["source"]) == ("deny", "shipped")
 
