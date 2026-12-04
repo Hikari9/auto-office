@@ -147,8 +147,12 @@ def _record_launch_form(run: dict, dispatch: dict, spec: dict, form: str, argv: 
 
 # ------------------------------------------------------------------ planner task
 
-def create_planner_task(con, run: dict, *, contract_request: str | None = None, decision: dict | None = None) -> str:
-    """Queue the dedicated planner. Caller holds the transaction."""
+def create_planner_task(con, run: dict, *, contract_request: str | None = None, decision: dict | None = None,
+                        fresh: bool = False) -> str:
+    """Queue the dedicated planner. Caller holds the transaction.
+
+    A planner queued after an earlier one ended resumes that session when it can (#1459, decided at launch by
+    _planner_continuation); `fresh` (office amend --fresh) forces a new session instead."""
     now = now_iso()
     existing = state.get_task(con, run["id"], PLANNER_TASK)
     from office import gates
@@ -168,6 +172,10 @@ def create_planner_task(con, run: dict, *, contract_request: str | None = None, 
                                        "revision after you submit. Finish the current revision as briefed."},
                               dedup_key=f"planner-amend:{live}:{contract_request.split(':', 1)[0]}",
                               max_attempts=1)
+        if fresh:
+            # The follow-up revision starts after this session ends; the request waits on it by dispatch id.
+            state.emit(con, run, PLANNER_FRESH_REQUESTED, f"{PLANNER_TASK} next revision starts a fresh session "
+                       f"after {live} ends (office amend --fresh)", task_id=PLANNER_TASK, dispatch_id=live)
         return live
     if run.get("plan_version"):
         # #1438: a revision follows intake's eligibility rule; an accepted orchestrator revises the plan itself.
@@ -185,7 +193,94 @@ def create_planner_task(con, run: dict, *, contract_request: str | None = None, 
     else:
         state.update_task(con, run["id"], PLANNER_TASK, status="queued", pause_reason=None)
     return request_launch(con, run, PLANNER_TASK, role="planner", decision=decision,
-                          extra={"contract_request": contract_request})
+                          extra={"contract_request": contract_request, **({"planner_fresh": True} if fresh else {})})
+
+
+PLANNER_FRESH_REQUESTED = "planner.fresh_requested"
+PLANNER_RESUMED = "planner.resumed"
+PLANNER_FRESH = "planner.fresh"
+
+
+def _last_ended_planner(con, run: dict, exclude: str) -> dict | None:
+    row = con.execute("SELECT id FROM dispatches WHERE run_id=? AND task_id=? AND role='planner' AND ended_at IS NOT NULL "
+                      "AND id<>? ORDER BY ended_at DESC, started_at DESC LIMIT 1",
+                      (run["id"], PLANNER_TASK, exclude)).fetchone()
+    return state.get_dispatch(con, row["id"]) if row else None
+
+
+def planner_resume_decision(con, run: dict, d: dict, parent: dict, *, forced: bool = False
+                            ) -> tuple[dict | None, str, dict | None]:
+    """(resume, reason, handoff) for planner dispatch `d` after `parent` ended (#1459).
+
+    Resume through the same native-resume form `office rerun --resume` uses for executors when the parent
+    ended successfully with a recorded session, on the same route and model, through an adapter that declares a
+    resume form, under the executor_context rotation limit, and its agent is verifiably gone. Otherwise
+    `resume` is None and `reason` says why; past the limit, `handoff` is the executor-style summary."""
+    from office import executor_context, rerun
+    pid = parent["id"]
+    if forced:
+        return None, "fresh session forced (office amend --fresh)", None
+    if parent.get("terminal_classification") != "success":
+        return None, f"{pid} ended {parent.get('terminal_classification') or 'without a classification'}, not success", None
+    session = parent.get("session_id")
+    if not session:
+        return None, f"{pid} has no recorded harness session id", None
+    before = (parent.get("adapter_id") or parent.get("harness"), parent.get("model"), parent.get("effort"))
+    now = (d.get("adapter_id") or d.get("harness"), d.get("model"), d.get("effort"))
+    if before != now:
+        return None, f"route or model changed ({parent.get('triple')} -> {d.get('triple')})", None
+    adapter = adapters.load_all().get(before[0] or "")
+    form = adapters.resume_argv(adapter, "worker", session_id=session, model=parent.get("model") or "",
+                                effort=parent.get("effort") or "", cwd=Path(parent.get("worktree") or ".")) \
+        if adapter else None
+    if form is None:
+        return None, f"adapter {before[0]} declares no resume form", None
+    cap = executor_context.limit(con, run, PLANNER_TASK)
+    tokens = executor_context.session_tokens(parent)
+    if cap and tokens is not None and tokens >= cap:
+        return (None, f"{pid} session context {tokens:,} tokens is past the rotation limit {cap:,}",
+                executor_context._handoff(con, run, parent, tokens, cap))
+    if pane_backend(run) not in ("herdr", "hc"):
+        # launch() leaves a native resume without a pane external (R7): a planner must not stall on that.
+        return None, "no herdr or herdr-core session to host a native resume", None
+    alive = rerun.agent_alive(parent)
+    if alive is None:
+        return None, f"cannot tell whether {pid}'s agent is still running", None
+    if alive:
+        return None, f"{pid}'s agent is still running; resuming it would start a second writer", None
+    measured = f"{tokens:,} context tokens" if tokens is not None else "context unmeasured"
+    limit_text = f"limit {cap:,}" if cap else "rotation disabled"
+    return ({"parent": pid, "session_id": session, "argv": form[0], "herdr_kind": form[1], "findings": ""},
+            f"resumes {pid}'s session {session} ({measured}, {limit_text})", None)
+
+
+def _planner_continuation(con, run: dict, d: dict, payload: dict) -> dict | None:
+    """Decide, record and return the native resume of a planner queued after an earlier one ended, or None.
+
+    The first planner of a run has nothing to continue. Every later one records why it resumed or started fresh
+    (event planner.resumed | planner.fresh, shown by office inspect task P1). A fresh session past the rotation
+    limit gets the executor-style handoff in its brief."""
+    parent = _last_ended_planner(con, run, d["id"])
+    if parent is None:
+        return None
+    forced = bool(payload.get("planner_fresh")) or bool(con.execute(
+        "SELECT 1 FROM events WHERE run_id=? AND kind=? AND dispatch_id=?",
+        (run["id"], PLANNER_FRESH_REQUESTED, parent["id"])).fetchone())
+    resume, reason, handoff = planner_resume_decision(con, run, d, parent, forced=forced)
+    if handoff:
+        payload["context_handoff"] = handoff
+    kind = PLANNER_RESUMED if resume else PLANNER_FRESH
+    with db.transaction(con):
+        if resume:
+            from office import rerun
+            rerun._set_resumed_from(con, d["id"], parent["id"], resume["session_id"])
+        if not con.execute("SELECT 1 FROM events WHERE run_id=? AND kind IN (?,?) AND dispatch_id=?",
+                           (run["id"], PLANNER_RESUMED, PLANNER_FRESH, d["id"])).fetchone():  # a retried launch job
+            state.emit(con, run, kind, f"{PLANNER_TASK} {d['id']} " + (reason if resume else f"fresh session: {reason}"),
+                       task_id=PLANNER_TASK, dispatch_id=d["id"],
+                       payload={"parent": parent["id"], "reason": reason, "resumed": bool(resume),
+                                "forced": forced, "handoff": bool(handoff)})
+    return resume
 
 
 # ------------------------------------------------------------------ dispatch command
@@ -2357,6 +2452,8 @@ def ensure_worktree(run: dict, dispatch: dict, *, restack_existing: bool = False
     if (wt / ".git").exists():
         return wt
     wt.parent.mkdir(parents=True, exist_ok=True)
+    from office import spotlight
+    spotlight.ensure()  # macOS: the first worktree on a host that never ran office install is not indexed either
     branches = paths.git(repo, "branch", "--list", dispatch["branch"])
     if branches.strip():
         from office import integration
@@ -2512,11 +2609,20 @@ def job_launch_agent(con, run: dict, job: dict) -> dict:
                 raise worktree_setup.not_found_refusal(setup, dispatch["task_id"])
             if setup["exit"] != 0:
                 _launch_notice(run, dispatch, worktree_setup.failure_text(setup))
+    resume = payload.get("resume")
+    if role == "planner":
+        resume = _planner_continuation(con, run, dispatch, payload)
+        dispatch = state.get_dispatch(con, dispatch["id"])
     packet = build_packet(con, run, dispatch, role, payload)
     state.check_packet(run, packet)
     atomic_write_json(ddir / "packet.json", packet)
     carried: list = []
-    brief = briefs.worker_brief(con, run, packet, setup=setup, carried=carried)
+    if role == "planner" and resume:
+        # A resumed planner already holds its full brief: hand it only what changed (#1459).
+        resume["findings"] = briefs.planner_resume_summary(packet)
+        brief = briefs.planner_resume_brief(con, run, packet)
+    else:
+        brief = briefs.worker_brief(con, run, packet, setup=setup, carried=carried)
     (ddir / "brief.md").write_text(brief, encoding="utf-8")
     # The deliveries this brief rendered: they are confirmed once its prompt lands.
     atomic_write_json(ddir / "brief-deliveries.json", carried)
@@ -2544,7 +2650,7 @@ def job_launch_agent(con, run: dict, job: dict) -> dict:
         if snapshot is not None:
             atomic_write_json(ddir / "worktree-baseline.json", snapshot)
     launcher = launch(run, dispatch, "worker", ddir, cwd=wt, cli=payload.get("cli"),
-                      external=bool(payload.get("external")), resume=payload.get("resume"))
+                      external=bool(payload.get("external")), resume=resume)
     return {"dispatch_id": dispatch["id"], **launcher}
 
 
@@ -2895,6 +3001,8 @@ def _hc_placement(run: dict) -> dict[str, str]:
     rec = read_launcher_record(run)  # pane_backend(run) has just recorded the orchestrator's terminal when it is this one
     if rec.get("backend") == "hc" and not rec.get("legacy"):
         found = {hc.LABEL_SPACE: rec.get("hc_space"), hc.LABEL_TAB: rec.get("hc_tab")}
+        if found[hc.LABEL_SPACE] and not found[hc.LABEL_TAB] and rec.get("hc_terminal"):
+            found[hc.LABEL_TAB] = hc.app_tab(rec["hc_terminal"])  # a record written before tabs were recorded
     elif not _agent_process(run) and os.environ.get("HC_TERMINAL_ID"):
         found = hc.placement(os.environ.get("HC_TERMINAL_ID"))
     else:
@@ -2903,10 +3011,11 @@ def _hc_placement(run: dict) -> dict[str, str]:
 
 
 def _hc_line(env_file: Path, cwd: Path, sup: list[str], log: str) -> str:
-    """The shell line an hc terminal runs: source the dispatch identity, run the supervisor beside a tail of its
+    """The shell line an hc terminal runs: drop any herdr pane identity the core passed on, source the dispatch identity, run the supervisor beside a tail of its
     output log (so the terminal shows progress), and exit with the supervisor's code. A hangup or TERM stops the
     supervisor, which records its own `signal` end."""
-    return (f". {shlex.quote(str(env_file))} && cd {shlex.quote(str(cwd))} || exit 97; "
+    return (f"unset {' '.join(hc.HERDR_PANE_VARS)}; "  # the core's inherited herdr pane is not this terminal's
+            f". {shlex.quote(str(env_file))} && cd {shlex.quote(str(cwd))} || exit 97; "
             f": >> {shlex.quote(log)}; {shlex.join(sup)} & sp=$!; tail -n +1 -f {shlex.quote(log)} & tp=$!; "
             "trap 'kill $sp $tp 2>/dev/null' HUP INT TERM; wait $sp; rc=$?; sleep 1; kill $tp 2>/dev/null; exit $rc")
 
@@ -3581,7 +3690,11 @@ def _herdr_agent_start(run: dict, dispatch: dict, spec: dict, env: dict, inter: 
             session = _record_session(run, dispatch, found, source="output")
     _pane_ledger(run, dispatch, pane, agent=name, kind=herdr_kind, worktree=cwd, session_id=session)
     # A long brief pasted as the prompt does not land; a one-line pointer does.
-    if worker and spec.get("resume_findings") is not None:
+    if worker and spec.get("resume_findings") is not None and dispatch.get("kind") == "planner":
+        # A resumed planner already holds its brief; hand it the plan revision delta (#1459).
+        pointer = (f"Office resumed your planning session for a plan revision: {spec['resume_findings'][:600]} "
+                   f"The revision brief is at {spec['prompt_file']}. Revise the plan, then run: office submit")
+    elif worker and spec.get("resume_findings") is not None:
         # A resumed session already knows the task; hand it the findings and the updated brief.
         pointer = (f"Office resumed this session. Open findings: {spec['resume_findings'][:600]} "
                    f"The updated brief is at {spec['prompt_file']}. Fix them, then run: office submit")

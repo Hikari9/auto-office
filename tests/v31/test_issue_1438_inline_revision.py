@@ -220,3 +220,18 @@ def test_revision_pending_when_a_planner_ends_goes_to_the_eligible_orchestrator_
     assert pending and f".office/plans/{run['id'][:8]}/PLAN.md" in pending[-1], pending
     nxt = guide.next_action(con2, fresh)
     assert "no planner is dispatched" in nxt and f".office/plans/{run['id'][:8]}/PLAN.md" in nxt, nxt
+
+def test_a_dedicated_planner_picked_at_start_keeps_revising_after_1459():
+    """#1459 records who picked a dedicated planner at start (Office for size, or the user's --planner); that
+    planner resumes for amendments, so an eligible orchestrator does not take revisions over. Runs started before
+    the pick was recorded keep #1438's inline handoff."""
+    from office import planner_eligibility
+
+    record = {"declared": True, "listed": True, "matched": "claude/claude-opus-5-5@medium",
+              "orchestrator": "claude/claude-opus-5-5@medium"}
+    for by in ("office", "user"):
+        run = {"planner_mode": "dedicated",
+               "gates": {"planner_eligibility": {**record, "planner_choice_by": by, "planner_choice_reason": "x"}}}
+        assert planner_eligibility.revision_mode(run) == ("dedicated", None)
+    legacy = {"planner_mode": "dedicated", "gates": {"planner_eligibility": record}}
+    assert planner_eligibility.revision_mode(legacy)[0] == "inline"
