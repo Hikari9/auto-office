@@ -6083,10 +6083,9 @@ def _queue_route_fallback(con, run: dict, task: dict, d: dict) -> bool:
         candidate = (d.get("route") or {}).get("candidate") or {}
         if pooled := routing.verified_shared_quota_pool_key(candidate):
             keys.append(pooled)
+    from office import route_health
     for key in keys:
-        con.execute("INSERT INTO route_cooldowns(route, expires_at, updated_at) VALUES(?,?,?) "
-                    "ON CONFLICT(route) DO UPDATE SET expires_at=excluded.expires_at, updated_at=excluded.updated_at",
-                    (key, expires, now.isoformat()))
+        route_health.record(con, key, expires, now, reason)
     declared = bool(d.get("override_json"))
     tid = task["id"]
     state.emit(con, run, "route.failed",
@@ -6769,10 +6768,10 @@ def _record_route_cooldown(con, run: dict, d: dict, *, now: datetime | None = No
     credits = d.get("harness") == "agy" and _ai_credits_wall(run, d)
     if credits:
         keys.append(routing.harness_demotion_key("agy"))
+    from office import route_health
     for key in keys:
-        con.execute("INSERT INTO route_cooldowns(route, expires_at, updated_at) VALUES(?,?,?) "
-                    "ON CONFLICT(route) DO UPDATE SET expires_at=excluded.expires_at, updated_at=excluded.updated_at",
-                    (key, expires.isoformat(), now.isoformat()))
+        # The harness-wide key is the agy credits wall: no quota reading says it is over.
+        route_health.record(con, key, expires, now, "credits" if key.endswith("/*") else "quota")
     return expires if credits else None
 
 

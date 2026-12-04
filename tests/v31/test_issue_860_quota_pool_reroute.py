@@ -239,8 +239,8 @@ def test_actual_router_skips_same_pool_fallback_then_recovers_after_ttl():
 
 def test_repeated_usage_limits_with_no_known_reset_escalate_the_cooldown(env):
     """#860 (553f1ddc on 3.15.29): a free pool with an unknown reset lapsed after its base TTL, was re-picked and
-    walled again within seconds, four times an afternoon. Each repeat today doubles the cooldown, capped at the next
-    local midnight; yesterday's hits do not count."""
+    walled again within seconds, four times an afternoon. Each repeat today doubles the cooldown, capped at the
+    limit window, not the next local midnight (#1454); yesterday's hits do not count."""
     from conftest import PLAN_ONE, approved_run, strip_gear_model
     from office import guide
     approved_run(env)
@@ -250,8 +250,7 @@ def test_repeated_usage_limits_with_no_known_reset_escalate_the_cooldown(env):
     now = datetime.now(timezone.utc)
     base = timedelta(minutes=route_policy.ROUTE_FAILURE_TTL_MINUTES)
     pool, route = "pool:opencode:free", "opencode@1/glm-5.3-flash-free@max"
-    next_midnight = datetime.fromisoformat(routing.local_midnight_utc()) + timedelta(days=1)
-    cap = lambda ttl: min(ttl, max(base, next_midnight - now))  # noqa: E731
+    cap = lambda ttl: min(ttl, timedelta(hours=5))  # noqa: E731
     assert guide._usage_limit_cooldown(con, now, pool, route) == cap(base)
 
     def hit(at):
@@ -267,7 +266,7 @@ def test_repeated_usage_limits_with_no_known_reset_escalate_the_cooldown(env):
     assert guide._usage_limit_cooldown(con, now, pool, route) == cap(base * 4)
     for _ in range(12):
         hit(now.isoformat())
-    assert guide._usage_limit_cooldown(con, now, pool, route) == max(base, next_midnight - now)
+    assert guide._usage_limit_cooldown(con, now, pool, route) == timedelta(hours=5)
     # Another pool's hits never escalate this one.
     assert guide._usage_limit_cooldown(con, now, "pool:other", "other@1/m@high") == cap(base)
 

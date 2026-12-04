@@ -187,6 +187,21 @@ def events(cold, kind):
     return [dict(r) for r in cold.con.execute("SELECT * FROM events WHERE kind=? ORDER BY seq", (kind,))]
 
 
+def test_a_runtime_failure_bench_keeps_the_short_ttl_and_is_not_probe_liftable_1454(plain):
+    from datetime import timedelta
+    from office import route_health
+    from office import route_policy
+    from office.util import parse_iso
+    plain.dispatch("T1")
+    (d,) = plain.dispatches()
+    fail(plain, d, "starting\nerror: unknown model 'x' for this account")
+    rows = plain.con.execute("SELECT route, expires_at, updated_at, reason FROM route_cooldowns").fetchall()
+    assert rows
+    for _route, expires, updated, reason in rows:
+        assert parse_iso(expires) - parse_iso(updated) == timedelta(minutes=route_policy.ROUTE_FAILURE_TTL_MINUTES)
+        assert reason == "unsupported-model-effort" and reason not in route_health.PROBE_LIFTABLE
+
+
 def test_a_runtime_failure_is_logged_with_the_route_and_reason_then_falls_back(plain):
     plain.dispatch("T1")
     (d,) = plain.dispatches()

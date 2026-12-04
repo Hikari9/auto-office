@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.35.3
+
+- A usage-limit bench with no parsed reset is now capped at the 5 hour limit window instead of the next local midnight, and routing lifts it early when the provider's usage probe shows quota (a failed probe keeps it); runtime-failure demotions keep their short TTL (#1454). New `office route health` lists benches and `--clear <route>` / `--all` delete them (not for workers).
+
 ## 3.35.2
 
 - Scope harness preferences to selected roles and use Opus medium as the first XL executor route (#1442).
