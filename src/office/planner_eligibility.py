@@ -320,16 +320,19 @@ DEDICATED_SIZES = ("XL",)               # always a dedicated planner
 REQUIREMENTS_SIZES = ("L",)             # dedicated when the goal states enough requirements
 MIN_DEDICATED_REQUIREMENTS = 3          # distinct numbered or bulleted requirements in the goal
 _REQUIREMENT_LINE = re.compile(r"^\s*(?:[-*+\N{BULLET}]|\(?\d{1,3}[.):])\s+(?P<text>\S.*)$")
+_INLINE_MARKER = re.compile(r"(?<![\w(])\((\d{1,3})\)\s+\S")  # "(1) do x (2) do y" in a one-line goal
 
 
 def stated_requirements(goal: str | None) -> int:
-    """Distinct numbered (`1.`, `2)`, `(3)`) or bulleted (`-`, `*`, `+`, a bullet sign) lines in the goal."""
+    """Distinct numbered (`1.`, `2)`, `(3)`) or bulleted (`-`, `*`, `+`, a bullet sign) lines in the goal,
+    or, when larger, the distinct inline `(n)` markers of a one-line goal (goals usually arrive as one argument)."""
     seen = set()
     for line in (goal or "").splitlines():
         match = _REQUIREMENT_LINE.match(line)
         if match:
             seen.add(" ".join(match["text"].lower().split()))
-    return len(seen)
+    inline = {m.group(1) for m in _INLINE_MARKER.finditer(goal or "")}
+    return max(len(seen), len(inline))
 
 
 def choose_planner(size: str | None, goal: str | None) -> tuple[str, str]:

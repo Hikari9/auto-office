@@ -97,6 +97,13 @@ def test_repeated_requirement_lines_count_once():
     assert pe.choose_planner("L", "- add json\n- add json\n- add json\n")[0] == "inline"
 
 
+def test_inline_numbered_markers_in_a_one_line_goal_count():
+    goal = "Fix routing: (1) add json output (2) add quiet flag (3) drop the legacy alias (1) see above"
+    assert pe.stated_requirements(goal) == 3
+    assert pe.choose_planner("L", goal)[0] == "dedicated"
+    assert pe.stated_requirements("Fix routing (see #12) and f(1) call") == 0
+
+
 def test_intake_size_prefers_size_class_then_a_sized_gear():
     from office import planner_eligibility as pe
     assert pe.intake_size("XL", "S") == "XL"
