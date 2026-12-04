@@ -231,6 +231,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_issue_1373_proof_data_files.py` | keep |
 | `tests/v31/test_issue_1384_worktree_gc.py` | keep |
 | `tests/v31/test_issue_1393_worktree_lifecycle.py` | keep |
+| `tests/v31/test_issue_1438_inline_revision.py` | keep |
 | `tests/v31/test_issue_267.py` | keep |
 | `tests/v31/test_issue_268.py` | keep |
 | `tests/v31/test_issue_399_dispatch_recovery.py` | keep |

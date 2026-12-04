@@ -367,6 +367,9 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("scope")
     s.add_argument("delta", nargs="*")
     s.add_argument("--contract", action="store_true", help="a contract amendment (planner-owned)")
+    s.add_argument("--orchestrator", metavar="HARNESS/MODEL@EFFORT",
+                   help="with --contract: declare the orchestrator's own route for a run started without one; "
+                        "an eligible model+effort plans the revision inline and dispatches no planner")
     s.add_argument("--no-review", action="store_true",
                    help="orchestrator veto while plan review is open: an ordinary amendment queues no plan review "
                         "(needs --reason); once plan review closes no amendment is reviewed")
@@ -1251,7 +1254,7 @@ def _dispatch_command(con, run, args, unknown, cwd, target) -> Result:
                            drop_criteria=args.drop_criterion, add_criteria=args.add_criterion,
                            drop_non_goals=args.drop_non_goal, add_non_goals=args.add_non_goal,
                            no_review=args.no_review, reason=args.reason, edits=edits, route_as=args.route_as,
-                           restart=args.restart)
+                           restart=args.restart, orchestrator=args.orchestrator)
     if cmd == "ack":
         from office import amend
         return amend.ack(con, run, args.amendment)
