@@ -17,7 +17,6 @@ detail rows.
 """
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -120,23 +119,23 @@ def plan(con, *, cwd: Path | None = None, run_id: str | None = None) -> list[dic
         entry = {"run_id": run["id"], "phase": run["phase"], "goal": run["goal"], "eligible": reason is None,
                  "reason": reason, "worktrees": [str(p) for p in _worktrees(run)],
                  "bindings": [str(p) for p in _bindings(run)],
-                 "run_dir": str(Path(run["state_dir"])) if run.get("state_dir") and Path(run["state_dir"]).exists() else None,
-                 "bytes": _size(Path(run["state_dir"])) if run.get("state_dir") else 0}
+                 "run_dir": str(Path(run["state_dir"])) if run.get("state_dir") and Path(run["state_dir"]).exists() else None}
         if reason is None or run["phase"] in state.TERMINAL_PHASES:
+            # Sized only for a run that is listed: a prune pass no longer measures
+            # every active run directory it then drops (#1460).
+            size = _size(Path(run["state_dir"])) if run.get("state_dir") else 0
+            entry["bytes"] = size
+            if not getattr(size, "exact", True):
+                entry["bytes_exact"] = False
             out.append(entry)
     return out
 
 
 def _size(p: Path) -> int:
-    total = 0
-    if p.exists():
-        for root, _dirs, files in os.walk(p):
-            for f in files:
-                try:
-                    total += (Path(root) / f).stat().st_size
-                except OSError:
-                    pass
-    return total
+    """The shared du-backed, cached measurement (cleanup._size), so an unchanged
+    run directory is not walked again on every prune pass (#1460)."""
+    from office import cleanup
+    return cleanup._size(p)
 
 
 def dry_run(con, run_id: str | None = None) -> Result:
@@ -148,8 +147,9 @@ def dry_run(con, run_id: str | None = None) -> Result:
         res.add("nothing to prune" + (f" | {len(skipped)} terminal run(s) not safe yet" if skipped else ""))
     else:
         mb = sum(c["bytes"] for c in eligible) / 1e6
+        floor = "at least " if any(c.get("bytes_exact") is False for c in eligible) else ""
         res.add(f"would prune {len(eligible)} finished run(s): {', '.join(short(c['run_id']) for c in eligible[:8])}"
-                f"{' …' if len(eligible) > 8 else ''} | ~{mb:.1f} MB, {sum(len(c['worktrees']) for c in eligible)} worktree(s)")
+                f"{' …' if len(eligible) > 8 else ''} | {floor}~{mb:.1f} MB, {sum(len(c['worktrees']) for c in eligible)} worktree(s)")
         if skipped:
             res.add(f"would skip {len(skipped)}: " + "; ".join(f"{short(c['run_id'])} {c['reason']}" for c in skipped[:4]))
         res.add("active, paused, blocked, and resumable runs are never selected")
