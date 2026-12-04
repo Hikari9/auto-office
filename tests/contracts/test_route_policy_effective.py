@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from office import adapters, routecmd
+from office import adapters, route_policy, routecmd
 
 GATE = "(conditional, not dispatching without the Hydrogen gate (hydrogen_trials))"
 # Rico 2026-12-02 (#1414): conditional Hydrogen is a rung 1 peer at XS-M, Neon high the L and XL rung 2.
@@ -30,6 +30,8 @@ def fresh_install(tmp_path, monkeypatch):
     monkeypatch.chdir(repo)
     real = adapters.route_version
     monkeypatch.setattr(adapters, "route_version", lambda h, a, s=None: real(h, a, s))
+    # Hermes credentials on this machine are not policy: a provider-unreachable deny would mask a missing shipped rule.
+    monkeypatch.setattr(route_policy, "provider_unreachable", lambda cand: None)
 
 
 def lines_with(result, text):
@@ -100,7 +102,6 @@ def test_the_xs_slate_data_names_each_route_and_marks_only_the_hydrogen_rung_con
 
 # #1457: shipped rules that used to live only in user config. Asserted with no user config (fresh install).
 def _shipped(role, harness, model, effort, size=None, harness_version=None):
-    from office import route_policy
     cand = {"harness": harness, "model_id": model, "effort": effort, "harness_version": harness_version}
     return route_policy.effective_role_state(cand, role, [], size)
 
@@ -117,18 +118,21 @@ def test_pi_luna_is_never_an_executor_or_worker(fresh_install, role, size, effor
 @pytest.mark.parametrize("harness", ["pi", "hermes"])
 def test_pi_and_hermes_keep_the_opus_and_sonnet_review_bounds(fresh_install, role, harness):
     for effort in ("medium", "high", "xhigh", "max"):
-        assert _shipped(role, harness, "claude-opus-5-5", effort)["state"] == "deny"
+        state = _shipped(role, harness, "claude-opus-5-5", effort)
+        assert (state["state"], state["source"]) == ("deny", "shipped")
     for effort in ("medium", "high"):
-        assert _shipped(role, harness, "claude-sonnet-5-5", effort)["state"] == "deny"
+        state = _shipped(role, harness, "claude-sonnet-5-5", effort)
+        assert (state["state"], state["source"]) == ("deny", "shipped")
     # Opus low is admitted only on claude and agy; elsewhere it stays neutral, not allowed.
     assert _shipped(role, harness, "claude-opus-5-5", "low")["state"] == "neutral"
 
 
 @pytest.mark.parametrize("role", ["code_reviewer", "plan_reviewer"])
-@pytest.mark.parametrize("model", ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-5.6-sol"])
-def test_sol_is_never_a_reviewer(fresh_install, role, model):
+@pytest.mark.parametrize("harness, model", [
+    ("codex", "gpt-6.2-sol"), ("codex", "gpt-6.1-sol"), ("codex", "gpt-5.6-sol"), ("hermes", "gpt-6.1-sol")])
+def test_sol_is_never_a_reviewer(fresh_install, role, harness, model):
     for effort in ("none", "low", "medium", "high", "xhigh", "max"):
-        state = _shipped(role, "codex", model, effort)
+        state = _shipped(role, harness, model, effort)
         assert (state["state"], state["source"]) == ("deny", "shipped")
 
 

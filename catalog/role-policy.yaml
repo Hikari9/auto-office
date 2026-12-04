@@ -97,6 +97,7 @@ code_reviewer:
     deny: {"*": all}
   codex@0/gpt-6.1-sol: *never-reviews
   codex@0/gpt-5.6-sol: *never-reviews
+  hermes/gpt-6.1-sol: *never-reviews
   # Neon has an agy reviewer launch profile (#1414), but review needs the user's own allow: a user rule outranks this.
   agy@1/gemini-4-neon:
     deny: {medium: all, high: all}
@@ -117,6 +118,7 @@ plan_reviewer:
   codex@0/gpt-6.2-sol: *never-reviews
   codex@0/gpt-6.1-sol: *never-reviews
   codex@0/gpt-5.6-sol: *never-reviews
+  hermes/gpt-6.1-sol: *never-reviews
   agy@1/gemini-4-neon:
     deny: {medium: all, high: all}
   agy@1/gemini-3.8-flash: *retired
