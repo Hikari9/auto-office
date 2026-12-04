@@ -1,0 +1,7 @@
+# Reviewed scripts and tests are digest-pinned (verification_coverage.py); keep LF on every checkout.
+*.py text eol=lf
+*.sh text eol=lf
+*.md text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+.githooks/* text eol=lf

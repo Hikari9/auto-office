@@ -214,3 +214,79 @@ def test_route_role_without_weights_leaves_the_request_unchanged(tmp_path, monke
     decision = _route_role(tmp_path, monkeypatch, {}, "R1")
     assert "harness_preference" not in decision["request"]
     assert "harness_preference" not in decision["selection_disclosure"]
+
+
+# ---- routing.harness_preference_roles (#1442): limit the weights to some roles ----
+
+@pytest.mark.parametrize("roles, message", [
+    ("executor", "must be a list of routing roles"),
+    (None, "must be a list of routing roles"),
+    (["executor", "nonesuch"], "unknown role 'nonesuch'"),
+    (["executor", {}], "unknown role {}"),
+    (["executor", []], "unknown role []"),
+    (["executor", 1], "unknown role 1"),
+])
+def test_roles_validation_rejects_bad_values(roles, message):
+    config = {"routing": {"harness_preference": WEIGHTS, "harness_preference_roles": roles}}
+    problems = harness_preference.validate(config)
+    assert len(problems) == 1 and message in problems[0], problems
+
+
+def test_roles_validation_accepts_a_role_list_and_unset():
+    assert harness_preference.validate({"routing": {"harness_preference": WEIGHTS,
+                                                    "harness_preference_roles": ["executor"]}}) == []
+    assert harness_preference.validate({"routing": {"harness_preference_roles": ["executor", "planner"]}}) == []
+
+
+def test_config_resolve_rejects_an_unknown_role(tmp_path):
+    (tmp_path / ".auto-office").mkdir()
+    (tmp_path / ".auto-office" / "config.yaml").write_text(
+        "routing:\n  harness_preference_roles: [execuor]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"routing\.harness_preference_roles: unknown role 'execuor'"):
+        office_config.resolve(tmp_path)
+
+
+def test_applies_to_every_role_when_unset_and_only_listed_roles_when_set():
+    assert harness_preference.applies_to({}, "code_reviewer")
+    scoped = {"routing": {"harness_preference_roles": ["executor"]}}
+    assert harness_preference.applies_to(scoped, "executor")
+    assert not harness_preference.applies_to(scoped, "code_reviewer")
+    assert not harness_preference.applies_to(scoped, "planner")
+
+
+def test_route_role_skips_the_weights_for_a_role_outside_the_list(tmp_path, monkeypatch):
+    config = {"routing": {"harness_preference": {"anthropic": {"claude": 0, "hermes": 100}},
+                          "harness_preference_roles": ["executor"]}}
+    decision = _route_role(tmp_path, monkeypatch, config, "R1")
+    assert "harness_preference" not in decision["request"]
+    assert "harness_preference" not in decision["selection_disclosure"]
+    assert decision["selected"].startswith("hermes@")  # the cheaper route by plain ranking, not the weights
+
+
+def test_route_role_applies_the_weights_for_a_listed_role(tmp_path, monkeypatch):
+    config = {"routing": {"harness_preference": {"anthropic": {"claude": 100, "hermes": 0}},
+                          "harness_preference_roles": ["planner"]}}
+    decision = _route_role(tmp_path, monkeypatch, config, "R1")
+    assert decision["selection_disclosure"]["harness_preference"]["pick"] == "claude"
+    assert decision["selected"].startswith("claude@")
+
+
+@pytest.mark.parametrize("roles, shown", [(["executor"], "for executor"), (None, "for every role")])
+def test_route_policy_prints_the_active_weights_and_roles(monkeypatch, roles, shown):
+    from office import routecmd
+    routing_cfg = {"harness_preference": {"anthropic": {"claude": 50, "hermes": 50}}}
+    if roles is not None:
+        routing_cfg["harness_preference_roles"] = roles
+    real = routecmd.cfg.resolve
+    monkeypatch.setattr(routecmd.cfg, "resolve", lambda root: (lambda c: ({**c[0], "routing": {**c[0]["routing"], **routing_cfg}}, c[1]))(real(root)))
+    result = routecmd.policy(role="planner")
+    line = next(x for x in result.lines if x.startswith("harness preference:"))
+    assert "anthropic claude=50, hermes=50" in line and shown in line, line
+    assert result.data["harness_preference"] == {"weights": routing_cfg["harness_preference"], "roles": roles}
+
+
+def test_route_policy_prints_no_preference_line_when_unset():
+    from office import routecmd
+    result = routecmd.policy(role="planner")
+    assert not any(x.startswith("harness preference:") for x in result.lines)
+    assert "harness_preference" not in result.data

@@ -107,6 +107,8 @@ def process_start(pid: int | None) -> str | None:
     failed or is not allowed here), never which of those."""
     if not pid or pid <= 0:
         return None
+    if portable.IS_WINDOWS:
+        return portable.windows_process_start(pid)
     own = pid == os.getpid()
     if own and pid in _OWN_START:
         return _OWN_START[pid]

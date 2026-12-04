@@ -21,7 +21,7 @@ Discovery (#494) lets one explicitly discovery-eligible, unverified executor or 
 
 Role policy (#837) replaces trust promotion: a new route is `neutral` (eligible) for every role, and the user sets `allow` or `deny` per role with `office route allow|deny|neutral|clear <harness/model@effort> --role <role>`. Aliases resolve to one exact identity. Remaining technical gates (conformance probe required, discovery off or blocked, not dispatchable) are reported per route with their remedy and are separate from policy.
 
-**An allow skips all of this (#845).** A route the user has allowed for a role (or listed exactly in that role's `preferred_seed`) is `available` at once: it needs no probe and no discovery trial, and `dispatchable: false` in the catalog or the user catalog overlay no longer hides it. If it then fails at runtime, Office logs `route.failed`, demotes it for a TTL and falls back to the next eligible route. Hydrogen is an exception: an exact user allow skips the enabled flag, S/M, risk, and canary reservation limits, but it needs the exact size and effort and a fresh exact probe pass. Hydrogen serves three roles only (AA v5 table, Rico 2026-11-19). As an executor it runs automatically at exactly one effort per size: XS `low`, S `medium`, M `high`, and none for L or XL (an L `high` route still dispatches when named with `--as` or kept by the user's exact role allow, either way behind a fresh exact probe). It is a `plan_reviewer` only as the exact `agy/gemini-4-hydrogen@high` route, the effort that ran the planted-bug set, and a `visual_reviewer` only as `agy/gemini-4-hydrogen@low`. It is not a code reviewer: code review is Luna high then Opus low. Each review route needs the user's exact allow for the role (`office route allow agy/gemini-4-hydrogen@high --role plan_reviewer`, or `agy/gemini-4-hydrogen@low --role visual_reviewer`); a `preferred_seed` entry or a manual `--review-as` alone does not admit it (H4, #1178). It launches through agy's route-scoped `reviewer` profile: read-only `--mode plan`, headless, with the worktree fingerprinted before and after, and `routes: [gemini-4-hydrogen-high@high]` keeps every other agy model without a reviewer launch form. The visual reviewer runs through agy's `vision` profile in read-only `--mode plan` with no permission bypass. It is never a planner, worker, or integration reviewer. Discovery below is for routes the user has not allowed.
+**An allow skips all of this (#845).** A route the user has allowed for a role (or listed exactly in that role's `preferred_seed`) is `available` at once: it needs no probe and no discovery trial, and `dispatchable: false` in the catalog or the user catalog overlay no longer hides it. If it then fails at runtime, Office logs `route.failed`, demotes it for a TTL and falls back to the next eligible route. For non-adaptive roles (planners, reviewers, verifiers), an allow also skips the role floor and stands in for the vision proof. For adaptive roles (`executor`, `worker`), an allow skips the role and size intelligence floors (`benchmark_gate`, keeping any `floor_exception` waiver) and stands in for vision **only** when its `sizes` explicitly include the task's policy size (`--size <XS..XL>`); an unscoped executor/worker allow is still held to those floors (#1428). Quoted `--as` pins are unchanged. Hydrogen is an exception: an exact user allow skips the enabled flag, S/M, risk, and canary reservation limits, but it needs the exact size and effort and a fresh exact probe pass. Hydrogen serves three roles only (AA v5 table, Rico 2026-11-19). As an executor it runs automatically at exactly one effort per size: XS `low`, S `medium`, M `high`, and none for L or XL (an L `high` route still dispatches when named with `--as` or kept by the user's exact role allow, either way behind a fresh exact probe). It is a `plan_reviewer` only as the exact `agy/gemini-4-hydrogen@high` route, the effort that ran the planted-bug set, and a `visual_reviewer` only as `agy/gemini-4-hydrogen@low`. It is not a code reviewer: code review is Luna high then Opus low. Each review route needs the user's exact allow for the role (`office route allow agy/gemini-4-hydrogen@high --role plan_reviewer`, or `agy/gemini-4-hydrogen@low --role visual_reviewer`); a `preferred_seed` entry or a manual `--review-as` alone does not admit it (H4, #1178). It launches through agy's route-scoped `reviewer` profile: read-only `--mode plan`, headless, with the worktree fingerprinted before and after, and `routes: [gemini-4-hydrogen-high@high]` keeps every other agy model without a reviewer launch form. The visual reviewer runs through agy's `vision` profile in read-only `--mode plan` with no permission bypass. It is never a planner, worker, or integration reviewer. Discovery below is for routes the user has not allowed.
 
 **Hydrogen reviewer launch form (H4, #1178).** The route-scoped agy `reviewer` profile opens a Herdr pane like the worker. The pane runs the same headless `agy --mode plan --print` form (never a permission bypass, `--mode auto` or `accept-edits`) under `office _supervise`, and Office captures its stdout as the reply, so nothing depends on an agy permission setting; with Herdr unusable or no pane opened it runs as a detached process. A stalled pane ends at `max_minutes` as a reported no-verdict result. Office fingerprints the worktree after a pane review too and fails a changed one as degraded. The adapter hash changes with the profile, so rerun `office doctor --probe-route agy/gemini-4-hydrogen@high` after the reinstall.
 
@@ -79,7 +79,9 @@ in that file: executors use `executor_slates.IDEAL`, reviewers and the visual re
 A rule with sizes only applies when the task size is known, so a role check with no size (a reviewer, a
 legacy run) ignores it. Your own `routing.user_policy.role_rules` outrank the shipped file and accept the same
 `sizes: [XS, S]` list; a size-scoped rule of yours outranks an unsized one, and a deny outranks an allow only
-within the same scope.
+within the same scope. For `executor` and `worker`, only a size-scoped allow whose `sizes` include the
+request's policy size skips the role/intelligence floors and vision proof (#1428); an unscoped allow lifts a
+deny and catalog `dispatchable: false` without bypassing the floors.
 
 ```
 office route allow claude/claude-sonnet-5-5@high --role executor --size L,XL
@@ -163,6 +165,8 @@ routing:
 - The pick only chooses among candidates that survived every gate: role deny, quota, cooldown, demotion, missing auth and an uninstalled harness still remove a harness first. A harness weighted 0 or not listed is never drawn first, but serves as the fallback when no weighted harness is left.
 - Effort is never mixed: the pick is among harnesses offering the lead route's model at its effort. A manually named route (`--route`, `--as`) is not re-picked.
 - The weights are pinned with the run's routing; a live run picks up an edit through `--apply-routing`.
+- `routing.harness_preference_roles` limits the weights to the routing roles it lists, for example `[executor]` so that reviewers, planners and other roles keep their ranked route. Unset, the weights apply to every role. An unknown role or a non-list value is refused when the config resolves.
+- `office route policy` prints the active weights and the roles they apply to.
 - `office inspect route <task>` shows the pinned weights, the harness picked and the draw. The decision record carries a `harness_preference` entry only when weights applied.
 
 ## Rollback and pinned runs
@@ -177,16 +181,29 @@ Pre-#494 runs retain discovery-off behavior and their old ceiling. Their 3.0 and
 
 ## Executor routing table (AA v5)
 
-Executor routing (AA v5, policy `owner-xs-xl-engineering-index-2026-11-20`, `catalog/executor-policy.yaml`). Size floors use the Artificial Analysis Engineering Index (2026-11): XS 31, S 37, M 40, L 45, XL 52. Preferred executors per size, rung 1 first (arrow fallbacks are soft, never eligibility guarantees):
+Executor routing (AA v5, policy `owner-xl-opus-medium-2026-12-03-1442`, `catalog/executor-policy.yaml`). Size floors use the Artificial Analysis Engineering Index (2026-11): XS 31, S 37, M 40, L 45, XL 52. Preferred executors per size, rung 1 first (arrow fallbacks are soft, never eligibility guarantees):
 
-| Size | Rung 1 | Rung 2 | Rung 3 |
-|---|---|---|---|
-| XS | claude Haiku 5.5 high | agy Hydrogen low (conditional) | codex Terra low |
-| S | claude Sonnet 5.5 medium | agy Hydrogen medium (conditional) | codex Terra medium |
-| M | claude Sonnet 5.5 high | agy Hydrogen high (conditional) | codex Terra high |
-| L | claude Opus 5.5 medium | codex Sol medium | agy Neon medium |
-| XL | claude Opus 5.5 high | codex Sol high | agy Neon high |
+| Size | Rung 1 (peers) | Rung 2 | Rung 3 | Rung 4 | Rung 5 |
+|---|---|---|---|---|---|
+| XS | claude Haiku 5.5 high, agy Hydrogen low (conditional) | codex Terra low | | | |
+| S | claude Sonnet 5.5 medium, agy Hydrogen medium (conditional) | codex Terra medium | | | |
+| M | claude Sonnet 5.5 high, agy Hydrogen high (conditional) | codex Terra high | | | |
+| L | claude Sonnet 5.5 high | agy Neon high | hermes Sonnet 5.5 high | agy Sonnet 5.5 high | codex Terra high |
+| XL | claude Opus 5.5 medium | agy Neon high | codex Sol high | | |
+
+Rico, 2026-12-02: Neon is for larger tasks and Hydrogen is for small and medium ones, so Hydrogen is a rung 1 peer of the Claude route at XS, S and M (its Engineering Index scores 36.3, 49.1 and 57.0 clear the XS 31, S 37 and M 40 floors) and Neon high is rung 2 at L and XL (64.9, above L 45 and XL 52). The L order follows the executor scoreboard (#1356). Sonnet 5.5 high first-try accept: M 47% (23/49), L 34% (19/56). L has no Opus or Sol rung. The role policy denies Neon as an XS-M executor. The shipped role policy now denies Haiku medium and high at M and L, Terra medium at M and L (Terra medium is S only), Sonnet medium at M and L, GLM max at M and L (XS only), the Luna executor at M and L, and Opus medium at L. Sonnet 5.5 may run on claude, agy or hermes. Rico, 2026-12-03 (#1442): XL starts on Opus 5.5 medium, and the shipped role policy denies Opus 5.5 high as an executor at every size.
 
 Dispatchability follows `catalog/routes.tsv`: codex Sol medium and high passed their exact probes on 2026-11-21, and claude Opus 5.5 high passed on 2026-11-22. Its 2026-11-20 `isolation-missing` failure came from an unreaped zombie child of a Claude hook daemon outside the probe, which probe cleanup now ignores because a zombie runs nothing (#1296). All three XL rungs are dispatchable.
 
-Hydrogen is conditional: it dispatches only through the Hydrogen gate, at exactly one effort per size (XS low, S medium, M high) and none for L or XL, and it is not a code reviewer (code review is Luna high then Opus low). A frontend-heavy task moves its size's agy gemini-* rung to rung 1 for that task only (the frontend bias rule); no route is added. Argon stays executor-eligible through the argon-medium-l floor exception but sits in no slate.
+Hydrogen is conditional: it dispatches only through the Hydrogen gate, at exactly one effort per size (XS low, S medium, M high) and none for L or XL, and it reviews only under the user's exact allow of the exact route: code and plan review at high, visual review at low, each behind a fresh exact probe pass (code review stays Luna high first, then Opus low, in `preferred_seed`; a seed entry is not an allow). The agy `reviewer` launch profile also covers Neon medium and high, which stay denied for review by a shipped rule until the user allows them with `office route allow agy/gemini-4-neon@high --role code_reviewer`. When an agy upgrade leaves the last passing probe of an allowed Hydrogen or Neon route on an older version, `office doctor` prints a `stale probe` line naming the route, both versions and the re-probe command (`office doctor --probe-route <route>`, or `office doctor --probe-vision` for a vision proof), and `office route policy` says the same on a Hydrogen row blocked only by it. A frontend-heavy task moves its size's agy gemini-* rung to rung 1 for that task only (the frontend bias rule); no route is added. Argon stays executor-eligible through the argon-medium-l floor exception but sits in no slate.
+
+### S canary (#1360) result: loss, reverted
+
+Rico, 2026-11-26: "observe for at least 10 runs (both time & accuracy), then if it works let it be canonical ... If it doesn't, keep status quo but record the result." The canary ran 2026-11-26T19:59Z to 2026-11-30 and scored 27 terminal first executor dispatches on `claude/claude-haiku-5-5@xhigh` (no Hermes rows). Baseline is `claude/claude-sonnet-5-5@medium` at S, 2026-11-01 to the canary start (149 tasks).
+
+| Route | Tasks | Avg first wall | First-try accept | Rework dispatches per task | RECHECK rounds per task |
+|---|---|---|---|---|---|
+| claude haiku xhigh | 27 | 1147 s | 37.0% (10/27) | 1.89 (51) | 1.37 (37) |
+| claude sonnet medium | 149 | 462 s | 34.9% (52/149) | 1.63 (243) | 1.17 (174) |
+
+First-try accept cleared Sonnet medium's, but rework and RECHECK per task were worse and the first dispatch was 2.5x slower, so the decision rule's win condition failed. Terra medium (2 tasks) and Hydrogen medium (1 task) fell back too rarely to score. The S slate is back to Sonnet medium, Terra medium, Hydrogen medium (conditional), with the pre-canary role policy. Sonnet medium stays the pin when speed matters.

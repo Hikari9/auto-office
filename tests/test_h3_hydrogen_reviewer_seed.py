@@ -47,8 +47,18 @@ def test_route_policy_shows_the_allowed_reviewer_as_a_voting_plan_reviewer():
     assert ok is False and why.startswith("user allow as a plan reviewer")
 
 
-def test_code_review_left_hydrogen_even_with_the_exact_allow_and_a_pass():
+def test_route_policy_shows_the_allowed_reviewer_as_a_voting_code_reviewer():
     row = {"model_id": "gemini-4-hydrogen", "invocation_harness": "agy", "effort": "high", "dispatchable": False}
     state = {"state": "allow", "source": "user", "rule": "agy/gemini-4-hydrogen@high"}
     ok, why = routecmd._dispatch_view(row, state, candidate=H, role="code_reviewer", probe={"result": "pass"})
-    assert ok is False and "code review left Hydrogen" in why
+    assert ok is True and why.startswith("user allow; exact probe passed; a voting code reviewer"), why
+    assert "canary trial" not in why.split(";")[0]
+    ok, why = routecmd._dispatch_view(row, state, candidate=H, role="code_reviewer", probe=None)
+    assert ok is False and why.startswith("user allow as a code reviewer"), why
+    # No allow, or an effort other than the exact @high, never dispatches as a code reviewer.
+    ok, why = routecmd._dispatch_view(row, {"state": "allow", "source": "shipped", "rule": "*"}, candidate=H,
+                                      role="code_reviewer", probe={"result": "pass"})
+    assert ok is False and "exact allow" in why, why
+    ok, why = routecmd._dispatch_view({**row, "effort": "medium"}, {**state, "rule": "agy/gemini-4-hydrogen@medium"},
+                                      candidate={**H, "effort": "medium"}, role="code_reviewer", probe={"result": "pass"})
+    assert ok is False and "exact agy/gemini-4-hydrogen@high" in why, why

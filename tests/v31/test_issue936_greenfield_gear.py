@@ -12,7 +12,10 @@ PHASES = """phases:
 - Build the complete working core with automated tests
 - Integrate and validate the end-to-end user flow
 """
-PLAN = PLAN_ONE.replace("depends: none\n", "depends: none\n" + PHASES, 1)
+# Greenfield pins its one task to XL itself, so its plan declares no `task_size:` (the shared fixture sizes M).
+UNSIZED_ONE = "".join(line for line in PLAN_ONE.splitlines(True) if not line.startswith("task_size"))
+PLAN = UNSIZED_ONE.replace("depends: none\n", "depends: none\n" + PHASES, 1)
+SIZED_PLAN = PLAN_ONE.replace("depends: none\n", "depends: none\n" + PHASES, 1)  # non-greenfield gears need a size
 
 
 def _run(env):
@@ -140,7 +143,7 @@ def test_elevated_greenfield_build_gets_one_plan_review_and_one_convergence_revi
     ("greenfield", (), PLAN, True),
     ("greenfield", (), PLAN.replace("blast_radius: repo", "blast_radius: production"), True),
     # Other gears: an intake-required plan review survives a plan that classifies low.
-    ("XS", ("--blast-radius", "production"), PLAN, True),
+    ("XS", ("--blast-radius", "production"), SIZED_PLAN, True),
 ])
 def test_plan_review_exemption_needs_intake_declared_low_risk_on_greenfield(env, gear, extra, plan_text, expected):
     env.trust()
@@ -175,10 +178,10 @@ def test_phase_revision_is_acceptance_change_and_never_silently_reuses_prior_app
 def test_phases_only_edit_is_not_acceptance_outside_greenfield(env):
     from office import db, plans
     env.trust()
-    start_inline(env, plan=PLAN, gear="XL")
+    start_inline(env, plan=SIZED_PLAN, gear="XL")
     con, run = _run(env)
     original = state.get_task(con, run["id"], "T1")
-    new_body = PLAN.replace("Integrate and validate the end-to-end user flow",
+    new_body = SIZED_PLAN.replace("Integrate and validate the end-to-end user flow",
                             "Integrate, document and verify an end-to-end user flow")
     with db.transaction(con):
         changed = plans.sync_tasks(con, run, planfile.parse(new_body).tasks, run["plan_version"] + 1)
@@ -235,11 +238,11 @@ def _executor_candidate(model, effort, harness):
             "benchmark_indexes": {executor_slates.POLICY["benchmark_index"]: 60}}
 
 
-XL_CANDIDATES = [_executor_candidate("claude-opus-5-5", "high", "claude"),
+XL_CANDIDATES = [_executor_candidate("claude-opus-5-5", "medium", "claude"),
                  _executor_candidate("gpt-6.2-sol", "high", "codex"),
                  _executor_candidate("gemini-4-neon", "high", "gemini")]
 GREENFIELD_RUN = {"gear": "greenfield", "gates": {"gear_model_version": "run-gear-1"}, "risk": {}}
-OPUS_DENY = {"role_rules": [{"role": "executor", "route": "claude/claude-opus-5-5@high", "state": "deny"}],
+OPUS_DENY = {"role_rules": [{"role": "executor", "route": "claude/claude-opus-5-5@medium", "state": "deny"}],
              "denied": [], "overkill": [], "ceilings": {}, "sources": {"role_rules": "user"}}
 
 
@@ -260,7 +263,7 @@ def test_xl_slate_entry_denied_or_disabled_falls_back_to_next_eligible_route_and
     assert result["status"] == "selected", result
     assert result["selected"] == "codex@1/gpt-6.2-sol@high", result["selected"]
     skipped = executor_slates.skip_lines(executor_slates.route_summary(seed, pool, result["rejected"], result["slate"]))
-    first = [line for line in skipped if line.startswith("#1 claude/claude-opus-5-5@high")]
+    first = [line for line in skipped if line.startswith("#1 claude/claude-opus-5-5@medium")]
     assert len(first) == 1, skipped
     assert ("deny" if denied else "not-in-catalog") in first[0], first[0]
 

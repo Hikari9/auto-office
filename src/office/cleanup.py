@@ -21,6 +21,15 @@ from office.state import Refused
 from office.util import now_iso, pid_alive, short
 
 
+
+def clip(text: str, limit: int = 600) -> str:
+    """Shorten a reason from the middle: the head names the path, the tail
+    usually carries why (a failed archive), so both survive a long path."""
+    if len(text) <= limit:
+        return text
+    keep = (limit - 3) // 2
+    return text[:keep] + "..." + text[-keep:]
+
 def _git(repo: Path, *argv: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(repo), *argv], capture_output=True, text=True, encoding="utf-8",
                           timeout=45, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
@@ -88,7 +97,22 @@ def _candidates(con, run: dict, registered: dict[Path, dict]) -> list[Path]:
     return sorted(found)
 
 
-def _size(directory: Path) -> int:
+def _size(directory: Path, *, timeout: float = 900.0) -> int:
+    """Bytes under a directory. du is far faster than a Python walk over
+    node_modules-sized trees (#1387). The walk is the fallback only when du is
+    unusable; a du that outlives `timeout` yields 0 (a lower bound), never a
+    second, unbounded walk."""
+    if not directory.exists():
+        return 0
+    try:
+        proc = subprocess.run(["du", "-sk", str(directory)], capture_output=True, text=True, timeout=timeout)
+        first = proc.stdout.split()[:1]
+        if proc.returncode == 0 and first and first[0].isdigit():
+            return int(first[0]) * 1024
+    except subprocess.TimeoutExpired:
+        return 0
+    except (OSError, subprocess.SubprocessError):
+        pass
     total = 0
     if directory.exists():
         for root, _dirs, files in os.walk(directory, followlinks=False):
@@ -98,6 +122,18 @@ def _size(directory: Path) -> int:
                 except OSError:
                     pass
     return total
+
+
+def _cached_tips(run: dict, cache: dict | None, *, refresh: bool) -> list[str]:
+    """Origin tips once per repository per pass (#1387): a gc over hundreds of
+    runs of one repository runs one fetch and one ls-remote, not one per run."""
+    key = str(run.get("git_common_dir") or run["repo_root"])
+    if cache is not None and key in cache:
+        return cache[key]
+    tips = _remote_tips(Path(run["repo_root"]), refresh=refresh)
+    if cache is not None:
+        cache[key] = tips
+    return tips
 
 
 def _remote_tips(repo: Path, *, refresh: bool = False) -> list[str]:
@@ -128,6 +164,281 @@ def _has_online_counterpart(repo: Path, head: str, tips: list[str]) -> bool:
     # in reachable online history. False negatives preserve data.
     return any(_git(repo, "merge-base", "--is-ancestor", head, tip).returncode == 0
                for tip in tips)
+
+
+def _base_ref(repo: Path) -> str | None:
+    """The default branch's remote-tracking ref (origin/HEAD, else main, else master)."""
+    head = _git(repo, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    names = [head.stdout.strip()] if head.returncode == 0 and head.stdout.strip() else []
+    for name in names + ["refs/remotes/origin/main", "refs/remotes/origin/master"]:
+        if _git(repo, "rev-parse", "--verify", "--quiet", name + "^{commit}").returncode == 0:
+            return name
+    return None
+
+
+def _live_base(repo: Path, tips: list[str]) -> str | None:
+    """The default branch ref, only when its local SHA is a live origin tip.
+
+    A stale or unverifiable remote-tracking ref proves nothing about what the
+    online default branch holds now, so content proofs need a live tip.
+    """
+    base = _base_ref(repo)
+    if not base:
+        return None
+    sha = _git(repo, "rev-parse", base + "^{commit}")
+    return base if sha.returncode == 0 and sha.stdout.strip() in tips else None
+
+
+def _patch_ids(repo: Path, patch_text: str) -> list[str]:
+    if not patch_text.strip():
+        return []
+    proc = subprocess.run(["git", "-C", str(repo), "patch-id", "--stable"], input=patch_text,
+                          capture_output=True, text=True, timeout=120)
+    return [line.split()[0] for line in proc.stdout.splitlines() if line.split()] if proc.returncode == 0 else []
+
+
+BASE_SCAN = 2000  # default-branch commits since the merge-base searched for a content match
+
+
+_BASE_IDS: dict[tuple[str, str, str], set[str]] = {}  # (repo, merge-base, base tip) -> patch ids, per process
+
+
+def _merged_by_content(repo: Path, head: str, base: str) -> str | None:
+    """Squash-aware: HEAD's work is on `base` by content or by patch."""
+    mb = _git(repo, "merge-base", base, head)
+    if mb.returncode or not mb.stdout.strip():
+        return None
+    mb = mb.stdout.strip()
+    commits = _git(repo, "rev-list", "--no-merges", f"{mb}..{head}").stdout.split()
+    # Every path HEAD changed holds HEAD's exact content on the default branch
+    # tip: the work is there however it was squashed or composed. Nothing would
+    # be lost. Plain git diff, so it holds on any git version (merge-tree
+    # --write-tree below needs git 2.38+; Apple Git 2.37 lacks it).
+    changed = _git(repo, "diff", "--name-only", "--no-renames", "-z", mb, head)
+    if changed.returncode:
+        return None  # an unread diff proves nothing, even with partial output
+    touched = [p for p in changed.stdout.split("\0") if p]
+    if touched and len(touched) <= 5000 and \
+            _git(repo, "diff", "--quiet", "--no-renames", head, base, "--", *touched).returncode == 0:
+        return "its changed files match the default branch"
+    if not commits and not touched:
+        # Only merge commits and the same tree as the merge-base: merging it
+        # into the default branch changes nothing.
+        return "merging it into the default branch changes nothing"
+    if not commits:
+        # Only merge commits beyond the base (a composed convergence or
+        # integration branch): merged when merging it into base changes nothing.
+        # merge-tree --write-tree writes tree objects: send them to a throwaway
+        # object directory so a dry run (or any proof) never touches the repo.
+        import tempfile
+        objects = _git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects").stdout.strip()
+        with tempfile.TemporaryDirectory(prefix="office-gc-") as scratch:
+            tree = subprocess.run(["git", "-C", str(repo), "merge-tree", "--write-tree", base, head],
+                                  capture_output=True, text=True, timeout=45,
+                                  env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OBJECT_DIRECTORY": scratch,
+                                       "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects})
+        base_tree = _git(repo, "rev-parse", base + "^{tree}").stdout.strip()
+        if tree.returncode == 0 and tree.stdout.split()[:1] == [base_tree]:
+            return "merging it into the default branch changes nothing"
+        return None
+    tip = _git(repo, "rev-parse", base + "^{commit}").stdout.strip()
+    key = (str(repo), mb, tip)
+    if key not in _BASE_IDS:
+        base_log = _git(repo, "log", "-p", "--no-merges", f"--max-count={BASE_SCAN}", f"{mb}..{tip}")
+        _BASE_IDS[key] = set(_patch_ids(repo, base_log.stdout)) if base_log.returncode == 0 else set()
+    base_ids = _BASE_IDS[key]
+    squash = _patch_ids(repo, _git(repo, "diff", mb, head).stdout)
+    if squash and squash[0] in base_ids:
+        return "squash-merged into the default branch (patch match)"
+    # Merge commits can carry conflict-resolution content no single commit
+    # patch shows; the per-commit proof is only for linear branches.
+    merges = _git(repo, "rev-list", "--merges", f"{mb}..{head}").stdout.split()
+    if not merges:
+        each = _patch_ids(repo, _git(repo, "log", "-p", "--no-merges", f"{mb}..{head}").stdout)
+        if base_ids and len(each) == len(commits) and all(pid in base_ids for pid in each):
+            return "every commit's patch is on the default branch"
+    return None
+
+
+def _pr_merged(repo: Path, branch: str | None, head: str, base_branch: str | None) -> bool:
+    """GitHub says a PR from this exact commit MERGED into the default branch. Any failure is unproven."""
+    if not branch or not base_branch or not shutil.which("gh"):
+        return False
+    try:
+        proc = subprocess.run(["gh", "pr", "list", "--head", branch, "--base", base_branch, "--state", "merged",
+                               "--json", "number,headRefOid,baseRefName", "--limit", "5"],
+                              cwd=str(repo), capture_output=True, text=True, timeout=20)
+        data = json.loads(proc.stdout) if proc.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    return isinstance(data, list) and any(isinstance(pr, dict) and pr.get("headRefOid") == head
+                                          and pr.get("baseRefName") == base_branch for pr in data)
+
+
+def merge_proof(repo: Path, head: str, tips: list[str], base: str | None, branch: str | None = None,
+                *, landed: bool = False) -> str | None:
+    """Why HEAD's work is merged (or, for a landed run, superseded and online), else None.
+
+    Merged means on the live default branch: by ancestry, by patch or title
+    (squash merges), or a merged PR whose head is this commit. A landed run's
+    other commits (integration, review and check checkouts) are superseded by
+    the landing and removable once the commit itself is reachable online.
+    """
+    if base:
+        tip = _git(repo, "rev-parse", base + "^{commit}").stdout.strip()
+        if tip and _git(repo, "merge-base", "--is-ancestor", head, tip).returncode == 0:
+            return "reachable from the default branch"
+    if landed and _has_online_counterpart(repo, head, tips):
+        return "superseded by the landing; commit reachable online"
+    if base and (why := _merged_by_content(repo, head, base)):
+        return why
+    base_branch = base.removeprefix("refs/remotes/origin/") if base else None
+    if tips and _pr_merged(repo, branch.removeprefix("refs/heads/") if branch else None, head, base_branch):
+        return "its PR merged on GitHub"
+    return None
+
+
+_PANES: list = [0.0, None]  # [monotonic time, answer]: one herdr call per few seconds, not per worktree
+
+
+def _live_pane_cwds() -> set[Path] | None:
+    """Every live Herdr pane's cwd; None when Herdr is installed but cannot answer."""
+    import time
+    if _PANES[1] is not None and time.monotonic() - _PANES[0] < 3:
+        return set(_PANES[1])
+    answer = _query_pane_cwds()
+    _PANES[:] = [time.monotonic(), answer]
+    return answer
+
+
+def _query_pane_cwds() -> set[Path] | None:
+    if not shutil.which("herdr"):
+        return set()
+    try:
+        proc = subprocess.run(["herdr", "pane", "list"], capture_output=True, text=True, timeout=10)
+        start = proc.stdout.find("{")
+        data = json.loads(proc.stdout[start:]) if start >= 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    panes = (data.get("result") or {}).get("panes") if isinstance(data, dict) else None
+    if proc.returncode or not isinstance(panes, list):
+        return None
+    cwds = set()
+    for pane in panes:
+        values = [pane.get(key) for key in ("cwd", "foreground_cwd")] if isinstance(pane, dict) else []
+        values = [v for v in values if isinstance(v, str) and v]
+        if not values:
+            return None  # a pane with no known cwd could be anywhere: fail closed
+        cwds.update(Path(v).absolute() for v in values)
+    return cwds
+
+
+def _pane_cwd_blocker(wt: Path) -> str | None:
+    cwds = _live_pane_cwds()
+    if cwds is None:
+        return "Herdr pane list unavailable; live pane cwds unverified"
+    targets = {wt.absolute(), wt.resolve()}
+    for cwd in cwds:
+        for c in {cwd, cwd.resolve()}:
+            if any(c == t or c.is_relative_to(t) for t in targets):
+                return f"live Herdr pane cwd {cwd}"
+    return None
+
+
+def patch_dir(run: dict) -> Path:
+    """Outside the run directory, so office prune never deletes saved work."""
+    return paths.state_home() / "worktree-patches" / run["id"][:8]
+
+
+def untracked_dir(run: dict) -> Path:
+    """Untracked and ignored files of removed run worktrees, beside their patches.
+    Deploy checkouts keep their rollback output under deploy-artifacts/."""
+    return patch_dir(run) / "untracked"
+
+
+def _save_full_diff(repo: Path, target: Path, head: str, base: str | None) -> None:
+    """format-patch omits merge commits; a full diff from the merge-base keeps
+    conflict-resolution content too. Written once, beside the .patch."""
+    out = target.with_suffix(".diff")
+    if out.is_file() and out.stat().st_size:
+        return
+    mb = _git(repo, "merge-base", base, head) if base else None
+    if mb is not None and mb.returncode == 0 and mb.stdout.strip():
+        full = _git(repo, "diff", "--binary", mb.stdout.strip(), head)
+        if full.returncode == 0 and full.stdout:
+            tmp = target.with_suffix(".diff.tmp")
+            tmp.write_text(full.stdout)
+            tmp.replace(out)
+
+
+def _wip_diff(wt: Path) -> str:
+    """Tracked edits (staged and unstaged) against HEAD, binary-safe."""
+    proc = _git(wt, "diff", "--binary", "HEAD", "--")
+    if proc.returncode:
+        raise OSError("cannot read tracked edits: " + proc.stderr.strip()[:160])
+    return proc.stdout
+
+
+def _digest(text: str) -> str:
+    import hashlib
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def save_work(run: dict, wt: Path, facts: dict, base: str | None) -> list[str]:
+    """Everything Git holds that removal would drop: the commits as a .patch
+    plus a full .diff, and uncommitted tracked edits as a .wip.diff. Untracked
+    and ignored files go to the deploy-artifacts archive separately."""
+    saved = [str(save_patch(run, wt, facts["head"], base))]
+    # A .patch omits merge commits, and a detached HEAD's commits become
+    # unreachable once its worktree goes: pin HEAD under a ref office prune
+    # never deletes, so the exact commits stay recoverable.
+    ref = f"refs/office-saved/{run['id'][:8]}/{wt.name.replace('/', '_')}-{facts['head'][:12]}"
+    pin = _git(Path(run["repo_root"]), "update-ref", ref, facts["head"])
+    if pin.returncode:
+        raise OSError(f"cannot pin {facts['head'][:12]} under {ref}: " + pin.stderr.strip()[:160])
+    if facts.get("wip"):
+        target = patch_dir(run) / f"{wt.name.replace('/', '_')}-{facts['head'][:12]}.wip-{facts['wip'][:12]}.diff"
+        if not (target.is_file() and target.stat().st_size):
+            text = _wip_diff(wt)
+            if _digest(text) != facts["wip"]:
+                raise OSError("tracked edits changed while saving; retry when writers have stopped")
+            tmp = target.with_suffix(".tmp")
+            tmp.write_text(text)
+            tmp.replace(target)
+        saved.append(str(target))
+    return saved
+
+
+def save_patch(run: dict, wt: Path, head: str, base: str | None, *, label: str | None = None) -> Path:
+    """Save HEAD's commits beyond the default branch (else beyond every remote ref) as a .patch."""
+    repo = Path(run["repo_root"])
+    root = patch_dir(run)
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    name = (label or wt.name).replace("/", "_")
+    target = root / f"{name}-{head[:12]}.patch"
+    base = base or _base_ref(repo)
+    if target.is_file() and target.stat().st_size:
+        _save_full_diff(repo, target, head, base)
+        return target
+    if base:
+        proc = _git(repo, "format-patch", "--stdout", f"{base}..{head}")
+    else:
+        own = _git(repo, "rev-list", "--reverse", head, "--not", "--remotes").stdout.split()
+        first = own[0] if own else None
+        if first and _git(repo, "rev-parse", "--verify", "--quiet", first + "^").returncode == 0:
+            proc = _git(repo, "format-patch", "--stdout", f"{first}^..{head}")
+        elif first:
+            proc = _git(repo, "format-patch", "--stdout", "--root", head)
+        else:
+            proc = subprocess.CompletedProcess([], 0, "", "")
+    if proc.returncode:
+        raise OSError("cannot save patch: " + proc.stderr.strip()[:160])
+    body = proc.stdout or f"# {wt} HEAD {head}: no commits beyond {base or 'the remotes'}\n"
+    _save_full_diff(repo, target, head, base)
+    tmp = target.with_suffix(".patch.tmp")
+    tmp.write_text(body)
+    tmp.replace(target)
+    return target
 
 
 def _herdr_blocker(con, run: dict, wt: Path) -> str | None:
@@ -169,8 +480,33 @@ def _herdr_blocker(con, run: dict, wt: Path) -> str | None:
     return None
 
 
+UNMERGED = "commit not proven recoverable from current online origin: unmerged commits"
+NO_ORIGIN = "commit not proven recoverable from current online origin (origin unreachable)"
+TRACKED = "local tracked edits"
+# Work Office saves (patch, diffs, untracked archive) and then removes (#1393).
+# Every other _safe_candidate reason is a hard blocker that keeps the worktree.
+SAVE_THEN_REMOVE = (UNMERGED, NO_ORIGIN, TRACKED)
+
+
+def _active_run_blocker(con, run: dict, wt: Path) -> str | None:
+    """A worktree another active run records or uses as its repository."""
+    if con.execute("SELECT 1 FROM dispatches d JOIN runs r ON r.id=d.run_id "
+                   "WHERE d.worktree=? AND r.id<>? AND r.phase NOT IN ('closed','abandoned') LIMIT 1",
+                   (str(wt), run["id"])).fetchone():
+        return "checkout is in use by a different active run"
+    if con.execute("SELECT 1 FROM runs WHERE repo_root=? AND id<>? "
+                   "AND phase NOT IN ('closed','abandoned') LIMIT 1",
+                   (str(wt), run["id"])).fetchone():
+        return "checkout is a different active run's repository"
+    return None
+
+
+def _landed(run: dict) -> bool:
+    return (run.get("landing") or {}).get("status") in ("landed", "landed-externally")
+
+
 def _safe_candidate(con, run: dict, wt: Path, registered: dict[Path, dict],
-                    tips: list[str]) -> str | None:
+                    tips: list[str], base: str | None = None, facts: dict | None = None) -> str | None:
     repo = Path(run["repo_root"]).absolute()
     root = (paths.worktrees_dir() / run["id"][:8]).absolute()
     state_dir = Path(run.get("state_dir") or paths.run_dir(run["id"])).absolute()
@@ -194,23 +530,34 @@ def _safe_candidate(con, run: dict, wt: Path, registered: dict[Path, dict],
     identity = _git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if identity.returncode or Path(identity.stdout.strip()).resolve() != Path(run["git_common_dir"]).resolve():
         return "Git repository identity mismatch"
-    if con.execute("SELECT 1 FROM dispatches d JOIN runs r ON r.id=d.run_id "
-                   "WHERE d.worktree=? AND r.id<>? AND r.phase NOT IN ('closed','abandoned') LIMIT 1",
-                   (str(wt), run["id"])).fetchone():
-        return "checkout is in use by a different active run"
-    if con.execute("SELECT 1 FROM runs WHERE repo_root=? AND id<>? "
-                   "AND phase NOT IN ('closed','abandoned') LIMIT 1",
-                   (str(wt), run["id"])).fetchone():
-        return "checkout is a different active run's repository"
+    if (blocker := _active_run_blocker(con, run, wt)):
+        return blocker
     if (blocker := _herdr_blocker(con, run, wt)):
         return blocker
+    if (blocker := _pane_cwd_blocker(wt)):
+        return blocker
+    head = _git(wt, "rev-parse", "HEAD")
+    if head.returncode:
+        return "commit not proven recoverable from current online origin (HEAD unreadable)"
+    sha = head.stdout.strip()
     staged = _git(wt, "diff", "--quiet", "--cached", "HEAD", "--")
     unstaged = _git(wt, "diff", "--quiet", "HEAD", "--")
     if staged.returncode or unstaged.returncode:
-        return "local tracked edits not archived (preserved in worktree)"
-    head = _git(wt, "rev-parse", "HEAD")
-    if head.returncode or not _has_online_counterpart(repo, head.stdout.strip(), tips):
-        return "commit not proven recoverable from current online origin"
+        if facts is not None:
+            facts.update(head=sha, proof=None, base=base, wip=_digest(_wip_diff(wt)))
+        return TRACKED
+    if facts is not None:
+        facts["wip"] = None
+    if not tips:
+        if facts is not None:
+            facts.update(head=sha, proof=None, base=None)
+        return NO_ORIGIN
+    branch = info.get("branch") if isinstance(info.get("branch"), str) else None
+    proof = merge_proof(repo, sha, tips, base, branch, landed=_landed(run))
+    if facts is not None:
+        facts.update(head=sha, proof=proof, base=base)
+    if not proof:
+        return UNMERGED
     return None
 
 
@@ -231,14 +578,15 @@ def _eligible(con, run: dict) -> str | None:
         return "terminal transition has no recorded timestamp"
     if run["phase"] == "closed" and not run.get("archive_digest"):
         return "close archive receipt is missing; retain until recovery"
-    landing = run.get("landing") or {}
-    if run["phase"] == "closed" and (landing.get("status") not in ("landed", "landed-externally")
-                                         or landing.get("handoff") and landing.get("status") != "landed-externally"):
-        return "no verified merge; handoff worktrees must be retained"
+    # A handoff or unverified close no longer keeps every worktree: each one
+    # is removed only on its own merge proof (_safe_candidate), else kept.
+    if con.execute("SELECT 1 FROM runs WHERE substr(id,1,8)=? AND id<>? "
+                   "AND phase NOT IN ('closed','abandoned') LIMIT 1", (run["id"][:8], run["id"])).fetchone():
+        return "a live run shares this run's worktree directory prefix"
     return None
 
 
-def preview(con, run: dict, *, inspect: bool = False) -> dict:
+def preview(con, run: dict, *, inspect: bool = False, tips_cache: dict | None = None) -> dict:
     why = _eligible(con, run)
     worktrees = []
     try:
@@ -249,28 +597,43 @@ def preview(con, run: dict, *, inspect: bool = False) -> dict:
     landing = run.get("landing") or {}
     details = []
     if inspect and not why and worktrees:
-        tips = _remote_tips(Path(run["repo_root"]))
+        try:
+            tips = _cached_tips(run, tips_cache, refresh=False)
+            base = _live_base(Path(run["repo_root"]), tips) if tips else None
+        except (OSError, subprocess.SubprocessError):
+            tips, base = [], None
         for wt in worktrees:
+            facts: dict = {}
             try:
-                blocker = _safe_candidate(con, run, wt, registered, tips)
+                blocker = _safe_candidate(con, run, wt, registered, tips, base, facts)
+                if blocker in SAVE_THEN_REMOVE:
+                    # Removable after its work is saved (#1393): a dry run lists it.
+                    facts["proof"] = f"{blocker}; would save a .patch first"
+                    blocker = None
                 modified = (datetime.fromtimestamp(wt.stat().st_mtime, tz=timezone.utc).isoformat()
                             if wt.exists() else None)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 blocker, modified = str(exc), None
             details.append({"path": str(wt), "modified_at": modified,
-                            "bytes": _size(wt), "blocker": blocker})
+                            "bytes": _size(wt), "blocker": blocker, "proof": facts.get("proof")})
     return {
         "run_id": run["id"], "repo": run.get("repo_root"), "office_version": run.get("office_version"),
         "phase": run["phase"], "issue": landing.get("issue"),
         "pr": landing.get("pr") or landing.get("handoff"),
         "landing": landing.get("detail") or landing.get("status"),
         "terminal_at": run.get("terminal_at"),
-        "worktrees": [str(p) for p in worktrees], "bytes": sum(_size(p) for p in worktrees),
+        "worktrees": [str(p) for p in worktrees],
+        "bytes": sum(d["bytes"] for d in details) if details else sum(_size(p) for p in worktrees),
         "details": details, "blocker": why,
     }
 
 
-def sweep(con, run: dict, *, override_decline: bool = False) -> dict:
+def _is_deploy_checkout(run: dict, wt: Path) -> bool:
+    return wt.name.startswith("deploy-") and wt.parent == (paths.run_dir(run["id"]) / "checkouts").absolute()
+
+
+def sweep(con, run: dict, *, override_decline: bool = False, refresh: bool = True,
+          deadline: float | None = None, tips_cache: dict | None = None) -> dict:
     """One run only; persist independently of terminal lifecycle state."""
     with _lock(run):
         current = state.get_run(con, run["id"])
@@ -278,6 +641,9 @@ def sweep(con, run: dict, *, override_decline: bool = False) -> dict:
         if receipt and receipt["status"] == "declined" and not override_decline:
             return {"removed": [], "kept": [{"path": "", "reason": "previously declined; use "
                     "office cleanup --run <id> --apply to opt in"}],
+                    "branches": [], "branches_kept": [], "bytes": 0}
+        if current is None:
+            return {"removed": [], "kept": [{"path": "", "reason": "run is not recorded"}],
                     "branches": [], "branches_kept": [], "bytes": 0}
         reason = _eligible(con, current)
         if reason:
@@ -290,38 +656,63 @@ def sweep(con, run: dict, *, override_decline: bool = False) -> dict:
         repo = Path(current["repo_root"])
         try:
             registered = _registered(repo)
-            tips = _remote_tips(repo, refresh=True)
+            tips = _cached_tips(current, tips_cache, refresh=refresh)
+            base = _live_base(repo, tips) if tips else None
             candidates = _candidates(con, current, registered)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             candidates = []
             kept.append({"path": str(repo), "reason": f"discovery failed: {exc}"})
-            registered, tips = {}, []
+            registered, tips, base = {}, [], None
+        patches = []
+        import time
         for wt in candidates:
+            if deadline is not None and time.monotonic() > deadline:
+                kept.append({"path": str(wt), "reason": "time budget reached; next close or office gc"})
+                continue
             try:
-                reason = _safe_candidate(con, current, wt, registered, tips)
+                facts: dict = {}
+                reason = _safe_candidate(con, current, wt, registered, tips, base, facts)
                 if reason == "already absent":
                     continue
-                if reason:
+                if reason and reason not in SAVE_THEN_REMOVE:
                     kept.append({"path": str(wt), "reason": reason})
                     continue
+                # Sized now: du over a cache-heavy tree can take minutes, and
+                # nothing slow may sit between the last re-check and removal.
+                size = _size(wt)
+                saved = reason is not None or facts.get("proof") != "reachable from the default branch"
+                if saved:
+                    # Unmerged, unverifiable, or merged only by content, PR or
+                    # landing: save the commits and tracked edits first (#1393).
+                    patches.extend(save_work(current, wt, facts, base))
                 from office import deploy_artifacts
-                # Capture and verify all nontracked and ignored files, including .env,
-                # before risking any destructive Git worktree operation.
-                backup = deploy_artifacts.preserve_or_refuse(current, wt)
+                # Capture and verify nontracked and ignored files, including .env,
+                # before risking any destructive Git worktree operation. A run
+                # worktree's regenerable dependency and build caches are not copied:
+                # they are what removal is meant to reclaim. Deploy checkouts keep
+                # every file (rollback output).
+                caches = not _is_deploy_checkout(current, wt)
+                where = untracked_dir(current) if caches else None
+                backup = deploy_artifacts.preserve_or_refuse(current, wt, skip_caches=caches, root=where)
                 # Re-check immediately: writers, panes or commits could change
-                # while the backup was being prepared.
+                # while the saving was being done.
                 recent = _registered(repo)
-                reason = _safe_candidate(con, current, wt, recent, _remote_tips(repo))
-                if reason:
+                _PANES[:] = [0.0, None]  # the destructive recheck never uses a cached pane list
+                again: dict = {}
+                reason = _safe_candidate(con, current, wt, recent, tips, base, again)
+                if reason and (reason not in SAVE_THEN_REMOVE or not saved or again.get("head") != facts.get("head")
+                               or again.get("wip") != facts.get("wip")):
                     kept.append({"path": str(wt), "reason": "changed since archive: " + reason})
+                    continue
+                if not reason and again.get("head") != facts.get("head"):
+                    kept.append({"path": str(wt), "reason": "changed since archive: HEAD moved"})
                     continue
                 # A post-archive untracked/ignored change must not go unnoticed,
                 # including one that appeared after an initially empty inventory.
-                after = deploy_artifacts.preserve_or_refuse(current, wt)
+                after = deploy_artifacts.preserve_or_refuse(current, wt, skip_caches=caches, root=where)
                 if after != backup:
                     kept.append({"path": str(wt), "reason": "local evidence changed since archive"})
                     continue
-                size = _size(wt)
                 proc = _git(repo, "worktree", "remove", "--force", str(wt))
                 if proc.returncode or wt.exists():
                     kept.append({"path": str(wt), "reason": "Git refused removal: " + proc.stderr.strip()[:160]})
@@ -329,7 +720,7 @@ def sweep(con, run: dict, *, override_decline: bool = False) -> dict:
                     removed.append(str(wt))
                     bytes_reclaimed += size
             except (OSError, ValueError, Refused, subprocess.SubprocessError) as exc:
-                kept.append({"path": str(wt), "reason": str(exc)[:240]})
+                kept.append({"path": str(wt), "reason": clip(str(exc))})
             finally:
                 # A crash after deleting some paths does not erase which ones
                 # succeeded: the next invocation resumes from Git registration.
@@ -337,18 +728,43 @@ def sweep(con, run: dict, *, override_decline: bool = False) -> dict:
                         "kept": kept, "bytes": bytes_reclaimed})
         if removed:
             _git(repo, "worktree", "prune")
-        if not kept:
-            prefix = f"refs/heads/office/{current['id'][:8]}/"
-            refs = _git(repo, "for-each-ref", "--format=%(refname)", prefix)
-            if refs.returncode == 0:
-                for ref in refs.stdout.splitlines():
-                    name = ref.removeprefix("refs/heads/")
-                    proc = _git(repo, "branch", "-d", name)
-                    (branch_deleted if proc.returncode == 0 else branch_kept).append(name)
+        branch_deleted, branch_kept = _delete_merged_branches(current, repo, tips, base)
         report = {"removed": removed, "kept": kept, "branches": branch_deleted,
-                  "branches_kept": branch_kept, "bytes": bytes_reclaimed}
+                  "branches_kept": branch_kept, "bytes": bytes_reclaimed, "patches": patches}
         _record(con, current, "incomplete" if kept else "complete", report)
         return report
+
+
+def _delete_merged_branches(run: dict, repo: Path, tips: list[str], base: str | None) -> tuple[list[str], list[str]]:
+    """Delete local office/<run8>/* branches whose tip is merged. Never a remote branch."""
+    deleted, kept = [], []
+    if not tips:
+        return deleted, kept
+    refs = _git(repo, "for-each-ref", "--format=%(refname) %(objectname)", f"refs/heads/office/{run['id'][:8]}/")
+    if refs.returncode:
+        return deleted, kept
+    try:
+        checked_out = {info.get("branch") for info in _registered(repo).values()}
+    except OSError:
+        return deleted, [line.split()[0].removeprefix("refs/heads/") for line in refs.stdout.splitlines() if line]
+    for line in refs.stdout.splitlines():
+        ref, _, sha = line.partition(" ")
+        if not ref.startswith("refs/heads/office/"):
+            continue
+        name = ref.removeprefix("refs/heads/")
+        try:
+            proof = None if ref in checked_out else merge_proof(repo, sha, tips, base, name, landed=_landed(run))
+            if proof and proof != "reachable from the default branch":
+                save_patch(run, Path(name), sha, base, label=name)  # deleting the ref drops its reflog
+        except (OSError, subprocess.SubprocessError):
+            proof = None
+        # -D only after a merge proof (squash merges fail -d); the ref and SHA
+        # are pinned so a branch that moved since the proof is not deleted.
+        if proof and _git(repo, "update-ref", "-d", ref, sha).returncode == 0:
+            deleted.append(name)
+        else:
+            kept.append(name)
+    return deleted, kept
 
 
 def older(con, *, skip_run: str | None = None, repo_common: str | None = None,
@@ -371,6 +787,259 @@ def older(con, *, skip_run: str | None = None, repo_common: str | None = None,
         if item["worktrees"]:
             out.append(item)
     return out
+
+
+GC_BUDGET_SECONDS = 90.0  # close-time sweep of older runs; the rest waits for the next close or office gc
+
+
+def _age_days(run: dict) -> float | None:
+    try:
+        when = datetime.fromisoformat(str(run.get("terminal_at")).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - when).total_seconds() / 86400
+
+
+def gc(con, *, dry_run: bool = False, older_than: float | None = None, skip_run: str | None = None,
+       budget: float | None = None, max_gb: float | None = None) -> dict:
+    """Sweep worktrees of every terminal run, across all repos Office knows.
+
+    Only closed or abandoned runs are visited; _safe_candidate still keeps any
+    path another live run records or a live Herdr pane sits in. A dry run
+    fetches nothing and writes nothing.
+    """
+    import time
+    start = time.monotonic()
+    out = {"dry_run": dry_run, "runs": 0, "removed": [], "kept": [], "would_remove": [], "branches": [],
+           "patches": [], "bytes": 0, "deferred": [], "cap": None}
+    tips_cache: dict = {}
+    rows = list(con.execute(
+        "SELECT r.id FROM runs r LEFT JOIN cleanup_runs c ON c.run_id=r.id "
+        "WHERE r.office_version IS NOT NULL AND r.phase IN ('closed','abandoned') "
+        "AND (r.pruned_at IS NULL OR r.prune_status!='complete') "
+        "AND (c.status IS NULL OR c.status<>'declined') ORDER BY " +
+        # The budgeted pass starts with the runs swept longest ago, so runs
+        # that keep unmerged work do not starve the rest.
+        ("(c.updated_at IS NOT NULL), c.updated_at, r.terminal_at DESC" if budget is not None
+         else "r.terminal_at DESC")))
+    receipts = {r["run_id"]: r["status"] for r in con.execute("SELECT run_id, status FROM cleanup_runs")}
+    fetched: set[str] = set()
+    for row in rows:
+        if row["id"] == skip_run:
+            continue
+        # The budgeted close-time pass skips runs already swept clean; an
+        # explicit office gc rechecks them for later leaks.
+        if budget is not None and receipts.get(row["id"]) == "complete":
+            continue
+        run = state.get_run(con, row["id"])
+        if older_than is not None and ((age := _age_days(run)) is None or age < older_than):
+            continue
+        if budget is not None and time.monotonic() - start > budget:
+            out["deferred"].append(run["id"])
+            continue
+        out["runs"] += 1
+        try:
+            _gc_one(con, run, out, dry_run=dry_run, fetched=fetched, tips_cache=tips_cache,
+                    deadline=start + budget if budget is not None else None)
+        except Exception as exc:  # one bad run never stops the sweep or a close
+            out["kept"].append({"run_id": run["id"], "path": "", "reason": f"gc error: {str(exc)[:200]}"})
+    if max_gb is not None:
+        _cap(con, out, max_bytes=int(max_gb * 1e9), dry_run=dry_run, skip_run=skip_run,
+             fetched=fetched, tips_cache=tips_cache)
+    return out
+
+
+def _cap(con, out: dict, *, max_bytes: int, dry_run: bool, skip_run: str | None,
+         fetched: set[str], tips_cache: dict) -> None:
+    """Past the size cap, sweep finished runs oldest first, at any age, until
+    the worktrees root is under the cap (#1393). The same per-worktree
+    eligibility applies: live panes, active runs and live agents keep theirs."""
+    root = paths.worktrees_dir()
+    total = _size(root)
+    out["cap"] = {"max_bytes": max_bytes, "before": total, "after": total}
+    if total <= max_bytes:
+        return
+    done = {item["run_id"] for item in out["removed"] + out["would_remove"]}
+    for row in con.execute(
+            "SELECT r.id FROM runs r LEFT JOIN cleanup_runs c ON c.run_id=r.id "
+            "WHERE r.office_version IS NOT NULL AND r.phase IN ('closed','abandoned') "
+            "AND (r.pruned_at IS NULL OR r.prune_status!='complete') "
+            "AND (c.status IS NULL OR c.status<>'declined') ORDER BY r.terminal_at ASC, r.id ASC").fetchall():
+        if total <= max_bytes:
+            break
+        if row["id"] == skip_run or row["id"] in done:
+            continue
+        run = state.get_run(con, row["id"])
+        before = out["bytes"]
+        try:
+            _gc_one(con, run, out, dry_run=dry_run, fetched=fetched, tips_cache=tips_cache, deadline=None)
+        except Exception as exc:  # one bad run never stops the cap pass
+            out["kept"].append({"run_id": run["id"], "path": "", "reason": f"gc error: {str(exc)[:200]}"})
+        out["runs"] += 1
+        total -= out["bytes"] - before
+    out["cap"]["after"] = max(total, 0)
+
+
+def _gc_one(con, run: dict, out: dict, *, dry_run: bool, fetched: set[str], deadline: float | None,
+            tips_cache: dict | None = None) -> None:
+    if dry_run:
+        info = preview(con, run, inspect=True, tips_cache=tips_cache)
+        if info["blocker"]:
+            out["kept"].append({"run_id": run["id"], "path": "", "reason": info["blocker"]})
+        for d in info["details"]:
+            if d["blocker"] is None:
+                out["would_remove"].append({"run_id": run["id"], "path": d["path"], "proof": d.get("proof")})
+                out["bytes"] += d["bytes"]
+            elif d["blocker"] != "already absent":
+                out["kept"].append({"run_id": run["id"], "path": d["path"], "reason": d["blocker"]})
+        return
+    common = str(run.get("git_common_dir"))
+    try:
+        report = sweep(con, run, refresh=common not in fetched, deadline=deadline, tips_cache=tips_cache)
+    except Refused as exc:
+        out["kept"].append({"run_id": run["id"], "path": "", "reason": str(exc)})
+        return
+    fetched.add(common)
+    out["removed"].extend({"run_id": run["id"], "path": p} for p in report["removed"])
+    out["kept"].extend({"run_id": run["id"], **k} for k in report["kept"]
+                       if k.get("path") or k.get("reason", "").startswith(("discovery failed", "close archive")))
+    out["branches"].extend(report.get("branches", []))
+    out["patches"].extend(report.get("patches", []))
+    out["bytes"] += report["bytes"]
+
+
+def _gc_summary(report: dict) -> str:
+    verb = "would remove" if report["dry_run"] else "removed"
+    count = len(report["would_remove"] if report["dry_run"] else report["removed"])
+    line = (f"gc: {report['runs']} finished run(s) checked; {verb} {count} worktree(s), kept {len(report['kept'])}, "
+            f"~{report['bytes']/1e9:.2f} GB {'reclaimable' if report['dry_run'] else 'freed'}")
+    if report["branches"]:
+        line += f", deleted {len(report['branches'])} merged local branch(es)"
+    if report.get("patches"):
+        line += f"; saved {len(report['patches'])} patch file(s) under {paths.state_home() / 'worktree-patches'}"
+    if report["deferred"]:
+        line += f"; {len(report['deferred'])} run(s) left for the next close or office gc (time budget)"
+    if report.get("cap"):
+        cap = report["cap"]
+        line += (f"; cap {cap['max_bytes']/1e9:.0f} GB: worktrees ~{cap['before']/1e9:.1f} GB"
+                 + (f" -> ~{cap['after']/1e9:.1f} GB" if cap["after"] != cap["before"] else " (under cap)"))
+    return line
+
+
+def auto_gc(con, run: dict, *, sweep_own: bool = True) -> list[str]:
+    """End of every close, in any end state: sweep this run (#1393), then older
+    finished runs under a time budget."""
+    if os.environ.get("OFFICE_NO_AUTO_GC") == "1":
+        return ["gc: skipped (OFFICE_NO_AUTO_GC=1); run office gc"]
+    lines = []
+    try:
+        current = state.get_run(con, run["id"])
+        if sweep_own and current and state.is_terminal(current):
+            own = sweep(con, current)
+            held = [k for k in own["kept"] if k.get("path")]
+            if current["phase"] == "abandoned" or own["removed"] or held:
+                lines.append(f"{current['phase']} run cleanup: removed {len(own['removed'])} worktree(s), "
+                             f"kept {len(held)}, ~{own['bytes']/1e9:.3f} GB reclaimed"
+                             + (f", {len(own.get('patches', []))} patch file(s) saved" if own.get("patches") else ""))
+            lines.extend(f"kept worktree {k['path']} ({k['reason']})" for k in held)
+        lines.append(_gc_summary(gc(con, skip_run=run["id"], budget=GC_BUDGET_SECONDS)))
+    except Exception as exc:  # a finished close never fails on housekeeping
+        lines.append(f"gc: skipped ({str(exc)[:160]}); run office gc")
+    return lines
+
+
+LEFTOVER_DAYS = 2.0  # the daily sweep and the update prompt: finished at least this long ago
+CAP_GB = 50.0  # default worktree size cap for the daily sweep
+LEFTOVER_SIZE_SECONDS = 20.0  # sizing budget for the update/upgrade prompt
+
+
+def leftovers(con, *, older_than: float = LEFTOVER_DAYS) -> dict:
+    """Worktrees a sweep would remove, counted cheaply: finished runs at least
+    older_than days old, minus any path a live pane or another active run uses.
+    No merge proofs and no writes; removal re-checks everything (sweep)."""
+    found: list[Path] = []
+    registered: dict[str, dict] = {}
+    for row in con.execute(
+            "SELECT r.id FROM runs r LEFT JOIN cleanup_runs c ON c.run_id=r.id "
+            "WHERE r.office_version IS NOT NULL AND r.phase IN ('closed','abandoned') "
+            "AND (r.pruned_at IS NULL OR r.prune_status!='complete') "
+            "AND (c.status IS NULL OR c.status<>'declined')").fetchall():
+        run = state.get_run(con, row["id"])
+        if (age := _age_days(run)) is None or age < older_than or _eligible(con, run):
+            continue
+        repo = str(run["repo_root"])
+        try:
+            if repo not in registered:
+                registered[repo] = _registered(Path(repo))
+            candidates = _candidates(con, run, registered[repo])
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+        # The same eligibility a sweep applies, minus the origin proof: a hard
+        # blocker (live pane or agent, active run, lock, identity) excludes it;
+        # anything a sweep would remove, merged or saved first, counts.
+        for wt in candidates:
+            if not wt.is_dir():
+                continue
+            try:
+                reason = _safe_candidate(con, run, wt, registered[repo], [], None)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                continue
+            if reason is None or reason in SAVE_THEN_REMOVE:
+                found.append(wt)
+    # Sizing hundreds of dependency-laden worktrees can take many minutes; an
+    # update never waits on it. Past the budget the total is a lower bound.
+    import time
+    start, total, sized = time.monotonic(), 0, 0
+    for wt in found:
+        left = LEFTOVER_SIZE_SECONDS - (time.monotonic() - start)
+        if left <= 0:
+            break
+        total += _size(wt, timeout=max(1.0, min(left, 10.0)))
+        sized += 1
+    return {"worktrees": [str(p) for p in found], "count": len(found), "bytes": total, "sized": sized}
+
+
+def prune_offer(con, *, interactive: bool, ask=input) -> list[str]:
+    """After office update/upgrade: recommend pruning leftover worktrees.
+
+    Interactive (a TTY): ask, default Yes, and prune on yes. Otherwise print
+    the recommendation and the exact command, and remove nothing."""
+    try:
+        info = leftovers(con)
+    except Exception as exc:  # an update never fails on housekeeping
+        return [f"worktree check skipped ({str(exc)[:160]})"]
+    if not info["count"]:
+        return []
+    command = f"office gc --older-than {LEFTOVER_DAYS:g}"
+    size = f"{'' if info['sized'] == info['count'] else 'at least '}~{info['bytes']/1e9:.1f} GB"
+    if not interactive:
+        return [f"recommended: prune {info['count']} old worktree(s) ({size}) from finished runs; "
+                f"unsaved/unmerged work is saved as a .patch first: {command}"]
+    try:
+        answer = ask(f"Prune {info['count']} old worktrees ({size})? "
+                     "Unsaved/unmerged work is saved as a .patch first. [Y/n] ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        answer = "n"
+    if answer not in ("", "y", "yes"):
+        return [f"worktree prune skipped; run {command} later"]
+    return [_gc_summary(gc(con, older_than=LEFTOVER_DAYS))]
+
+
+def gc_command(con, *, dry_run: bool = False, older_than: float | None = None,
+               max_gb: float | None = None) -> Result:
+    report = gc(con, dry_run=dry_run, older_than=older_than, max_gb=max_gb)
+    res = Result(lines=[_gc_summary(report)])
+    for item in report["would_remove"]:
+        res.add(f"would remove {item['path']} ({item['proof']})")
+    for item in report["removed"]:
+        res.add(f"removed {item['path']}")
+    for item in report["kept"]:
+        res.add(f"kept {item['path'] or short(item['run_id'])}: {item['reason']}")
+    res.data = report
+    res.next = "office gc" if dry_run and report["would_remove"] else None
+    return res
 
 
 def offer(con, run: dict) -> list[str]:

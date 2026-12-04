@@ -209,7 +209,10 @@ def test_prune_keeps_leftover_deploy_output_if_archival_fails_then_retries(env, 
         raise OSError("archive disk full")
     monkeypatch.setattr(deploy_artifacts, "preserve", fail)
     code, out = env.office("prune", "-f", "--run", run["id"])
-    assert "rollback output kept" in out and "archive disk full" in out, out
+    # The cleanup engine (#1384) refuses first with its own wording; either way
+    # the user sees that rollback output was kept and why.
+    assert ("rollback output kept" in out or "rollback output could not be archived" in out), out
+    assert "archive disk full" in out, out
     assert checkout.exists() and (checkout / "late-backup.json").read_text() == "late"
     assert _run_row(env).get("pruned_at") is None
     monkeypatch.setattr(deploy_artifacts, "preserve", original)

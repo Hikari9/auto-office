@@ -107,7 +107,7 @@ Verify after install: `claude plugin details auto-office@auto-office` lists 16 s
 
 ### 1. Install the CLI
 
-Install from this repository. The `auto-office` name on PyPI belongs to an unrelated project that provides no `office` executable.
+Install from this repository. The `auto-office` name on PyPI is a different project that provides no `office` executable, so installing that name does not install this CLI.
 
 ```bash
 uv tool install git+https://github.com/Hikari9/auto-office
@@ -313,7 +313,7 @@ The orchestrator starts from the human's outcome, creates or reuses one tracking
 
 ### 2. Planning happens before mutation
 
-Depending on gear and risk, Office either queues a dedicated planner or permits inline planning. The planner performs repository reconnaissance, resolves interfaces and dependencies, and writes `.office/plans/<run>/PLAN.md`.
+The orchestrator plans by default. Office queues a dedicated planner only when the orchestrator's own model and effort (`office start --orchestrator <harness>/<model>@<effort>`, harness ignored) is not an accepted planner and the user consents (`--planner dedicated --quote "<words>"`). The planner performs repository reconnaissance, resolves interfaces and dependencies, and writes `.office/plans/<run>/PLAN.md`.
 
 `office submit` turns that plan into a diagram containing:
 
@@ -450,9 +450,9 @@ The shipped config currently expresses preferences such as:
 
 | Role | Example preference / floor |
 |---|---|
-| Planner | Prefer `opus@medium`, then `astra@low`; requires planning capability and at least low effort. |
+| Planner | The orchestrator plans by default; a dedicated planner runs only on the user's consent when the orchestrator's model+effort is not an accepted planner. Then prefer `opus@medium`, then `astra@low`; requires planning capability and at least low effort. |
 | Plan reviewer | Prefer `luna@high`, then Claude `opus@low` (only fallback); requires review capability and benchmark index score >= 31. |
-| Executor | Requires builder capability and benchmark index score >= 31; selection is shaped by task evidence, quota, policy, and cost. |
+| Executor | Requires builder capability and benchmark index score >= 31; selection is shaped by task evidence, quota, policy, and cost. Preferred order per size follows the executor scoreboard (#1356): XS Haiku 5.5 high > Terra low > Hydrogen low (conditional); S Sonnet 5.5 medium > Terra medium > Hydrogen medium (conditional); M Sonnet 5.5 high > Hydrogen high (conditional) > Terra high; L Sonnet 5.5 high on Claude Code > Hermes Sonnet 5.5 high > agy Sonnet 5.5 high > Terra high on codex (no Opus at L); XL Opus 5.5 high. The role policy denies Haiku, Terra medium, Sonnet medium, GLM and Luna as M/L executors. See `docs/route-discovery.md`. |
 | Code reviewer | Reviews each lane's composed result (per task on `v3.1` runs). Prefer `luna@high`, then Claude `opus@low` (only fallback); independent from the producer's model family; benchmark score >= 31. |
 | Visual reviewer | Prefer agy `gemini-3.8-flash` routes, fallback Sonnet only; also requires a passing image-sensitive conformance proof for that exact route, unless you have allowed the route for the role. |
 | Closeout verifier | Requires verification capability and at least medium effort. |
@@ -725,7 +725,7 @@ Security model: the server binds loopback only, checks the `Host` header (DNS re
 ## Command map
 
 ```text
-office start "<goal>"                 create a run; queues the planner when policy requires one
+office start "<goal>"                 create a run; the orchestrator plans unless the user consents to a planner
 office start --from-run <run>         new run carrying an old run's requirements + plan draft (old run unchanged)
 office resume [run]                   bind this session to a run and show where it stands
 office status                         what matters now, ending with the next legal action

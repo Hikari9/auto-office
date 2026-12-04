@@ -249,6 +249,9 @@ def _check_key(key: str, tier: str, force: bool) -> None:
                      next_step="office config --list --all")
     if tier == "repo" and key == "paths.runs_db":
         raise _usage("paths.runs_db is machine-level; a repo may not move it", next_step="office config --user paths.runs_db <path>")
+    if tier == "repo" and parts[0] == cfg.CLAUDE_PERMISSION_KEY:
+        raise _usage(f"{key} is user-level; a repo may not set it",
+                     next_step=f"office config --user {key} <value>")
     if tier == "repo" and parts[0] == "onboarding":
         raise _usage("onboarding state is user-level; a repo may not set it", next_step="office onboard")
     if force:
@@ -657,6 +660,50 @@ def run_get(con, run_arg: str, key: str, origin: bool, cwd: Path) -> Result:
                            "pinned value" + (f" until {how}" if how else ""))
         res.data["live"] = {"value": live_value, "origin": live_where}
     return res
+
+
+# The keys `office config --run <id> <key> <value>` may set on a live run: run-scoped choices that decide
+# nothing about routing, verdicts or authority (#1350).
+RUN_SETTABLE = {f"{cfg.CLAUDE_PERMISSION_KEY}.{cfg.AUTO_TRUST_KEY}": bool}
+
+
+def run_set(con, run_arg: str, key: str, raw: str, quote: str | None) -> Result:
+    """`office config --run <id> claude.auto_trust true|false --quote "<words>"`: change one run's pinned
+    value, on the user's words. Later launches of the run read it; the config files are not touched."""
+    if os.environ.get("OFFICE_DISPATCH_ID") or os.environ.get("OFFICE_ROLE"):
+        raise Refused("worker-cannot-set-run-config", "a worker cannot change a run's config; the orchestrator does, on the user's words")
+    kind = RUN_SETTABLE.get(key)
+    if kind is None:
+        raise _usage(f"a run's pinned {key} is read-only; only {', '.join(sorted(RUN_SETTABLE))} can be set on a run",
+                     next_step="office config --run <id> --apply-routing or --apply-verification re-pins from the config files")
+    run = state.find_run(con, run_arg)
+    if run is None:
+        raise _usage(f"no run {run_arg!r}", next_step="office list shows run ids")
+    short = run["id"][:8]
+    if not (quote or "").strip():
+        raise _usage(f'setting {key} on a run records the user\'s words (--quote "<words>")',
+                     next_step=f"office config --run {short} {key} {raw} --quote \"<words>\"")
+    if state.is_terminal(run):
+        raise Refused("run-terminal", f"run is {run['phase']}; its pinned config is no longer used")
+    value = _coerce(key, raw)
+    if not isinstance(value, kind):
+        raise _usage(f"{key} must be true or false, not {raw!r}")
+    policy = dict(run.get("policy") or {})
+    top, leaf = key.split(".", 1)
+    block = dict(policy.get(top) or {})
+    before = block.get(leaf)
+    if before == value:
+        return Result(lines=[f"run {short} already has {key} {_show(key, value)}; nothing changed"],
+                      data={"run": run["id"], "key": key, "value": value, "changed": False})
+    block[leaf] = value
+    policy[top] = block
+    with db.transaction(con):
+        state.update_run(con, run["id"], policy=policy)
+        state.emit(con, run, "run.config_set", f"run {short} set {key} {_show(key, before)} -> {_show(key, value)}",
+                   payload={"key": key, "from": before, "to": value, "quote": quote.strip()})
+    return Result(lines=[f"run {short} set {key} {_show(key, value)} (\"{quote.strip()}\")"],
+                  next="later launches of this run use it",
+                  data={"run": run["id"], "key": key, "value": value, "changed": True})
 
 
 # ------------------------------------------------------------------ office setup

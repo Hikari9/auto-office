@@ -22,7 +22,7 @@ from unittest import mock
 import pytest
 
 import fake_agent
-from host_tools import host_tool_dirs
+from host_tools import host_tool_dirs, write_launcher
 from office import portable
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,6 +49,8 @@ non_goals:
 scope: calc.py
 depends: none
 checks: python3 -c "import calc; assert calc.add(2, 3) == 5"
+task_size: M
+task_size_rationale: fixture task sized M so the plan passes the unsized-task refusal
 accept:
 - calc.add(2, 3) == 5
 visual: none
@@ -66,6 +68,8 @@ blast_radius: repo
 scope: calc.py
 depends: none
 checks: python3 -c "import calc; assert calc.add(2, 3) == 5"
+task_size: M
+task_size_rationale: fixture task sized M so the plan passes the unsized-task refusal
 accept:
 - calc.add(2, 3) == 5
 visual: none
@@ -74,6 +78,8 @@ visual: none
 scope: mul.py
 depends: none
 checks: python3 -c "import mul; assert mul.mul(2, 3) == 6"
+task_size: M
+task_size_rationale: fixture task sized M so the plan passes the unsized-task refusal
 accept:
 - mul.mul(2, 3) == 6
 visual: none
@@ -193,8 +199,7 @@ class Env:
         for name in ("codex", "claude", "agy"):
             self.fakes[self.bin / name] = (f"#!{sys.executable}\nimport os, runpy\nos.environ['FAKE_HARNESS'] = '{name}'\n"
                                            f"runpy.run_path({str(FAKE)!r}, run_name='__main__')\n")
-            (self.bin / name).write_text(self.fakes[self.bin / name])
-            (self.bin / name).chmod(0o755)
+            write_launcher(self.bin / name, self.fakes[self.bin / name])
         env_drop = [k for k in os.environ if k.startswith(("OFFICE_", "HERDR_", "AUTO_OFFICE_"))]
         for k in env_drop:
             monkeypatch.delenv(k, raising=False)
@@ -655,3 +660,4 @@ def self_reviewed(wt, *files: str) -> str:
     git("add", "--", *files)
     git("commit", "-qm", "work")
     return write_clean_ledger(wt)
+

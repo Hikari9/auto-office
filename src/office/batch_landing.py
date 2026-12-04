@@ -457,7 +457,7 @@ def _execute(argv: list[str], cwd: Path, timeout: int, out, home: Path) -> int:
     """Run the suite in its own process group. Output goes to the log file, not a pipe a descendant could hold open."""
     try:
         env = _suite_env(home)
-        proc = subprocess.Popen(portable.resolve_argv(argv, env), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+        proc = subprocess.Popen(portable.resolve_argv(argv, env.get("PATH")), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                 stdout=out, stderr=subprocess.STDOUT, **portable.session_kwargs())
     except OSError as exc:
         out.write(f"suite could not start: {exc}\n")

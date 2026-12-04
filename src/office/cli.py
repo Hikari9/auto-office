@@ -68,7 +68,8 @@ Auto Office {ver}
   office route policy --effective --role <role> [--size XL] | allow|neutral|deny|clear <route> --role <role> [--size XS,S]
                                     role-scoped user allow/neutral/deny (no active run required)
   office route override <route> --role <role> --run <id> --reason "<why>"
-                                    user-issued one-off deny override (terminal, or --rico-quote/--quoted-at)
+                                    user-issued one-off deny override (terminal, or --rico-quote/--quoted-at); a route
+                                    without @effort (harness/model, harness, model family) takes the task size's effort
   office route migrate [--apply|--rollback]
                                     dry-run, apply or roll back the legacy trust/deny -> role policy migration
   office model add|list|disable|enable|verify|registry|policy|ceiling|unceil
@@ -126,6 +127,7 @@ Auto Office {ver}
   office cleanup --older            preview leftover worktrees from older finished runs
   office cleanup --run <id> --apply  opt in to one verified run's safe worktree cleanup
   office cleanup --run <id> --decline  preserve this older run; suppress future prompts
+  office gc [--dry-run] [--older-than DAYS] [--max-gb GB] [--schedule install|remove|status]  remove finished runs' worktrees (unmerged work saved as .patch first; keeps live)
 
 Global flags: --run <id>, --json, --verbose. Every command ends with `next:`.
 Principles: MANIFESTO.md. Operating contract: SKILL.md and docs/review-convergence.md.
@@ -174,6 +176,8 @@ criteria already hold). To acknowledge that they already hold: office submit --n
 Planner / orchestrator planning inline: submits .office/plans/<run>/PLAN.md (one draft per run). Format:
 
 {fmt}
+Every task declares `task_size: XS | S | M | L | XL` and `task_size_rationale:`: task_size is required, and a plan or
+amendment with an unsized task is refused as plan-invalid (greenfield runs pin one XL task and omit it).
 Checks (task `checks:` and the run-level `checks:` under Requirements):
 - Every check must be non-mutating. A check that edits the tree (a formatter
   or `lint --fix`) makes the task's checks STALE; use the check-only form.
@@ -273,6 +277,10 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--set", action="append", help="config override key.path=value")
     s.add_argument("--base", help="Git ref to start from (use with --no-prs for an existing PR branch)")
     s.add_argument("--planner", choices=["dedicated", "inline"], help="override who writes the plan")
+    s.add_argument("--orchestrator", metavar="HARNESS/MODEL@EFFORT",
+                   help="the orchestrator's own route; Office plans nothing separately when its model+effort is an "
+                        "accepted planner (the harness never counts)")
+    s.add_argument("--quote", help="the user's verbatim answer to the planner question, with --planner")
     s.add_argument("--issue", help="the tracking GitHub issue (number or URL)")
     s.add_argument("--no-prs", action="store_true", help="keep task work local: no pushes or per-task PRs")
     card_opt = s.add_mutually_exclusive_group()
@@ -448,7 +456,8 @@ def _parser() -> argparse.ArgumentParser:
                    help="smoke: launch a form carrying a permission/trust flag when no safer form exists")
     s = sp.add_parser("route", parents=[common])
     s.add_argument("action", choices=["policy", "allow", "neutral", "deny", "clear", "override", "migrate"])
-    s.add_argument("ident", nargs="?", help="harness/model@effort or harness@major/model@effort")
+    s.add_argument("ident", nargs="?", help="harness/model@effort or harness@major/model@effort; override also takes "
+                   "harness/model, a bare harness (agy) or a model family (gemini), effort inferred from the task size")
     s.add_argument("--reason", help="override: why this denied route should run")
     s.add_argument("--ttl", help="override: lifetime of the receipt, 1m to 24h (default 30m)")
     s.add_argument("--revoke", metavar="ID", help="override: revoke a receipt")
@@ -490,7 +499,8 @@ def _parser() -> argparse.ArgumentParser:
                    help="with --run: re-pin roles, routing and quota from the current config files into that run")
     s.add_argument("--apply-verification", action="store_true",
                    help="with --run: re-pin the check timeouts and check concurrency from the current config files")
-    s.add_argument("--quote", help="with --apply-routing or --apply-verification: the user's words authorizing the re-pin")
+    s.add_argument("--quote", help="with --apply-routing, --apply-verification or a --run <key> <value> set: "
+                                   "the user's words authorizing it")
     s = sp.add_parser("queue", parents=[common])
     s.add_argument("action", choices=["list", "add", "pause", "resume", "priority", "demote", "auto"])
     s.add_argument("target", nargs="?", help="queue item id, issue ref (add), priority (priority) or on|off|status (auto)")
@@ -544,6 +554,13 @@ def _parser() -> argparse.ArgumentParser:
     choice = s.add_mutually_exclusive_group()
     choice.add_argument("--apply", action="store_true", help="opt in to cleanup of exactly one --run ID")
     choice.add_argument("--decline", action="store_true", help="retain worktrees and suppress future offers")
+    s = sp.add_parser("gc", parents=[common])
+    s.add_argument("--dry-run", action="store_true", help="list what would be removed; change nothing")
+    s.add_argument("--older-than", type=float, metavar="DAYS", help="only runs that ended at least DAYS ago")
+    s.add_argument("--max-gb", type=float, metavar="GB",
+                   help="size cap: past it, also remove the oldest finished runs' worktrees first")
+    s.add_argument("--schedule", choices=("install", "remove", "status"),
+                   help="manage the daily launchd sweep (office gc --older-than 2 --max-gb 50)")
     s = sp.add_parser("install", parents=[common])
     s.add_argument("--only", dest="only", action="append", help="limit to one harness")
     s.add_argument("--dry-run", action="store_true")
@@ -679,6 +696,31 @@ def emit(res: Result, args, ok: bool = True) -> int:
     if out:
         print("\n".join(out))
     return res.exit_code
+
+
+def _prune_interactive(args) -> bool:
+    return not getattr(args, "json", False) and sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _with_prune_offer(res: Result, args) -> int:
+    """After office update / office upgrade --apply: recommend pruning leftover
+    worktrees (#1393). A TTY is asked after the result prints (default Yes);
+    anything else gets the recommendation and the command, nothing removed."""
+    from office import cleanup
+    interactive = _prune_interactive(args)
+    con = _con()
+    try:
+        if not interactive:
+            lines = cleanup.prune_offer(con, interactive=False)
+            res.lines.extend(lines)
+            res.data["worktree_prune"] = lines
+            return emit(res, args)
+        code = emit(res, args)
+        for line in cleanup.prune_offer(con, interactive=True):
+            print(line)
+        return code
+    finally:
+        con.close()
 
 
 def emit_error(err: OfficeError, args, bug_hints: list[str] | None = None) -> int:
@@ -882,7 +924,7 @@ def _run(args, unknown) -> int:
                               benchmark_refresh=args.benchmark_refresh, from_run=args.from_run,
                               plan_review_rounds=args.plan_review_rounds, review_rounds=args.review_rounds,
                               card=args.card, no_card=args.no_card, fastlane=args.fastlane,
-                              new_work=args.new_work,
+                              new_work=args.new_work, orchestrator=args.orchestrator, quote=args.quote,
                               deploy={k: v for k in ("preview", "prod", "verify")
                                       if (v := getattr(args, f"deploy_{k}"))})
         return emit(res, args)
@@ -902,7 +944,8 @@ def _run(args, unknown) -> int:
                                        harness=args.harness, session=args.session)
             from office import config as cfg
             cfg.require_supported_gear(target.run.get("gear"))
-            return emit(upgrade.upgrade(con, target.run, to=args.to, apply=args.apply), args)
+            result = upgrade.upgrade(con, target.run, to=args.to, apply=args.apply)
+            return _with_prune_offer(result, args) if args.apply else emit(result, args)
         finally:
             con.close()
     if cmd == "prune":
@@ -920,6 +963,24 @@ def _run(args, unknown) -> int:
         con = _con()
         try:
             return emit(cleanup.command(con, run_id=args.run_arg, apply=args.apply, decline=args.decline), args)
+        finally:
+            con.close()
+    if cmd == "gc":
+        from office import cleanup
+        import math
+        if args.schedule:
+            if args.dry_run or args.older_than is not None or args.max_gb is not None:
+                raise OfficeError("usage", "--schedule takes no other gc flags", exit_code=2)
+            from office import gc_schedule
+            return emit(gc_schedule.command(args.schedule), args)
+        if args.max_gb is not None and not (math.isfinite(args.max_gb) and args.max_gb > 0):
+            raise OfficeError("usage", "--max-gb must be a positive number", exit_code=2)
+        if args.older_than is not None and not (math.isfinite(args.older_than) and args.older_than >= 0):
+            raise OfficeError("usage", "--older-than must be zero or more days", exit_code=2)
+        con = _con()
+        try:
+            return emit(cleanup.gc_command(con, dry_run=args.dry_run, older_than=args.older_than,
+                                           max_gb=args.max_gb), args)
         finally:
             con.close()
     if cmd == "route":
@@ -953,11 +1014,15 @@ def _run(args, unknown) -> int:
             con.close()
     if cmd == "config" and getattr(args, "run_arg", None) and args.key:
         from office import configcmd
-        if args.value is not None or args.unset or args.tier:
+        if args.unset or args.tier:
             raise OfficeError("usage", "a run's pinned config is read-only: office config --run <id> <key> reads it; "
                               "--apply-routing or --apply-verification re-pins from the config files", exit_code=2)
         con = _con()
         try:
+            if args.value is not None:
+                if args.list_ or args.edit or args.path or args.force or args.origin or args.all_:
+                    raise OfficeError("usage", "office config --run <id> <key> <value> takes only --quote", exit_code=2)
+                return emit(configcmd.run_set(con, args.run_arg, args.key, args.value, args.quote), args)
             return emit(configcmd.run_get(con, args.run_arg, args.key, args.origin, cwd), args)
         finally:
             con.close()
@@ -1043,7 +1108,9 @@ def _run(args, unknown) -> int:
         return emit(doctor.doctor(fix=args.fix, probe_vision=args.probe_vision, probe_route=args.probe_route, run=run), args)
     if cmd == "update":
         from office import self_update
-        return emit(self_update.check() if args.check else self_update.update(), args)
+        if args.check:
+            return emit(self_update.check(), args)
+        return _with_prune_offer(self_update.update(), args)
     if cmd == "install":
         from office import install
         return emit(install.install(only=args.only, dry_run=args.dry_run, migrate_legacy=args.migrate_legacy_hooks,

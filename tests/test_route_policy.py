@@ -140,7 +140,9 @@ def test_additive_migration_fresh_and_prechange_copy(tmp_path, historical):
            # v14 (#701/#722): passive progress-watchdog state on dispatches.
            "watchdog_progress_hash", "watchdog_progress_since",
            # v20 (#939): per-executor context-cap handoff on dispatches.
-           "context_handoff_json"}
+           "context_handoff_json",
+           # supervisor ownership claim on dispatches (nullable).
+           "supervisor_claim"}
     assert all([col for col in columns[table] if col[1] not in v12] == info for table, info in old_columns.items())
     assert {"route_probes", "route_probe_reservations", "route_trials", "route_discovery_events"} <= columns.keys()
     expected = {
@@ -459,3 +461,17 @@ def test_user_named_free_route_is_selected_under_its_gates_and_consent(pair, key
     refused = routing.route({**request, "allow_free_models": False})
     assert refused["selected"] is None
     assert categories(refused) == {FREE: "free-model-opt-in"}
+
+
+def test_effective_role_state_preserves_allow_sizes_only_when_scoped():
+    cand = {"harness": "claude", "harness_version": "2.1.329", "model_id": "claude-haiku-5-5",
+            "invocation_model_id": "claude-haiku-5-5", "effort": "high"}
+    unscoped = {"role_rules": [{"role": "executor", "route": "claude/claude-haiku-5-5@high", "state": "allow"}],
+                "denied": [], "overkill": [], "ceilings": {}, "sources": {"role_rules": "user"}}
+    scoped = {"role_rules": [{"role": "executor", "route": "claude/claude-haiku-5-5@high", "state": "allow",
+                              "sizes": ["M"]}],
+              "denied": [], "overkill": [], "ceilings": {}, "sources": {"role_rules": "user"}}
+    res_unscoped = policy.effective_role_state(cand, "executor", [unscoped], "M")
+    assert res_unscoped["state"] == "allow" and "sizes" not in res_unscoped
+    res_scoped = policy.effective_role_state(cand, "executor", [scoped], "M")
+    assert res_scoped["state"] == "allow" and res_scoped["sizes"] == ["M"]

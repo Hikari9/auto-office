@@ -157,6 +157,19 @@ def test_killpg_term_never_breaks_the_callers_console_for_a_non_leader():
         proc.wait()
 
 
+def test_killpg_sigint_is_a_polite_stop_like_sigterm():
+    proc = portable.popen_group(SLEEPER)  # on Windows only a known group leader gets CTRL_BREAK
+    try:
+        time.sleep(0.5)  # let the interpreter install its console handler
+        portable.killpg(proc.pid, portable.signal.SIGINT)
+        assert proc.wait(timeout=10) != 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        portable.release_group(proc.pid)
+
+
 def test_killpg_on_a_gone_group_raises_lookup_error():
     proc = subprocess.Popen([sys.executable, "-c", "pass"], **portable.session_kwargs())
     proc.wait()
@@ -223,7 +236,7 @@ def test_a_group_outlives_its_leader_until_killpg_ends_every_member():
 def test_resolve_argv_runs_a_cmd_shim_by_its_bare_name(tmp_path):
     (tmp_path / "shimmed.cmd").write_text("@echo shim %1\r\n")
     env = {**portable.os.environ, "PATH": f"{tmp_path}{portable.os.pathsep}{portable.os.environ['PATH']}"}
-    argv = portable.resolve_argv(["shimmed", "ok"], env)
+    argv = portable.resolve_argv(["shimmed", "ok"], env["PATH"])
     assert argv[0].lower().endswith("shimmed.cmd") and argv[1:] == ["ok"]
     assert subprocess.run(argv, env=env, capture_output=True, text=True).stdout.strip() == "shim ok"
 
@@ -471,3 +484,17 @@ def test_popen_detached_starts_a_group_leader_everywhere():
         assert portable.getpgid(proc.pid) == proc.pid
     finally:
         proc.wait(timeout=30)
+
+
+def test_resolve_argv_leaves_argv_alone_on_posix_and_finds_cmd_shims_on_windows(tmp_path):
+    shim = tmp_path / ("tool.cmd" if sys.platform == "win32" else "tool")
+    shim.write_text("@echo off\r\n" if sys.platform == "win32" else "#!/bin/sh\n")
+    shim.chmod(0o755)
+    argv = ["tool", "--version"]
+    out = portable.resolve_argv(argv, str(tmp_path))
+    assert argv == ["tool", "--version"], "the input list is never mutated"
+    if sys.platform == "win32":
+        assert [out[0].lower(), *out[1:]] == [str(shim).lower(), "--version"]  # PATHEXT may upper-case the suffix
+    else:
+        assert out == argv
+    assert portable.resolve_argv(["no-such-tool-xyz"], str(tmp_path)) == ["no-such-tool-xyz"]

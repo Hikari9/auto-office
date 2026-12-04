@@ -4,12 +4,17 @@ A fake `hermes` on PATH stands in for the CLI; nothing here calls a model.
 """
 from __future__ import annotations
 
-import csv
 import os
+import csv
 import stat
 import textwrap
 
 import pytest
+
+import sys as _sys
+from pathlib import Path as _P
+_sys.path.insert(0, str(_P(__file__).resolve().parent / 'v31'))
+from host_tools import write_launcher  # noqa: E402
 
 from office import adapters, candidates, route_policy, routecmd, shipped_catalog
 from tests.v31.host_tools import host_tool_dirs
@@ -27,8 +32,7 @@ AUTH_WITH_OPENAI = AUTH_WITHOUT_OPENAI + "\nopenai (1 credentials):\n  #1  OPENA
 def _fake_hermes(tmp_path, monkeypatch, auth: str):
     exe = tmp_path / "bin" / "hermes"
     exe.parent.mkdir(exist_ok=True)
-    exe.write_text(f"#!/bin/sh\nif [ \"$1\" = auth ]; then cat <<'EOF'\n{auth}EOF\nelse echo 'Hermes Agent v0.23.3'; fi\n")
-    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    exe = write_launcher(exe, f"#!/bin/sh\nif [ \"$1\" = auth ]; then cat <<'EOF'\n{auth}EOF\nelse echo 'Hermes Agent v0.23.3'; fi\n")
     monkeypatch.setenv("PATH", os.pathsep.join([str(exe.parent), "/usr/bin", "/bin", *host_tool_dirs()]))
     monkeypatch.setenv("OFFICE_USER_ADAPTERS", str(tmp_path / "no-user-adapters"))
     route_policy.reset_provider_cache()

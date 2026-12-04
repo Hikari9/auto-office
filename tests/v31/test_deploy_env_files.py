@@ -7,6 +7,8 @@ import stat
 import subprocess
 from pathlib import Path
 
+import sys
+
 import pytest
 
 from conftest import start_inline

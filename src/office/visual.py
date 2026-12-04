@@ -258,6 +258,9 @@ def preflight(tasks: list[dict]) -> tuple[list[str], list[str]]:
                     sel, choice, _ = _select_target(step.get("arg", ""))
                     if not sel or not choice:
                         errors.append(f"{t['id']}: visual state '{st['name']}' select needs a selector and option")
+                elif verb == "type" and password_selector(step.get("arg", "").partition(" ")[0]):
+                    errors.append(f"{t['id']}: visual state '{st['name']}' types into a password field; Office never "
+                                  f"types credentials: use visual.storage_state or {STORAGE_STATE_ENV} for a signed-in capture")
                 elif verb == "navigate":
                     _, err = validate_navigate(url, step.get("arg", ""), allow_remote_preview=allow_remote)
                     if err:
@@ -267,6 +270,245 @@ def preflight(tasks: list[dict]) -> tuple[list[str], list[str]]:
         if missing:
             warnings.append(f"visual gates will report CAPTURE_BLOCKED: {missing}; install it before a task submits")
     return errors, warnings
+
+
+# ------------------------------------------------------------------ session, sign-in and blank detection
+
+STORAGE_STATE_ENV = "OFFICE_VISUAL_STORAGE_STATE"
+_STORAGE_KEY = "_storage_state"  # set on a copy of the spec by capture_all, never read from a plan
+AUTH_WALL, BLANK = "auth_wall", "blank"
+WALL_REASONS = (AUTH_WALL, BLANK)
+CAPTURE_ATTEMPTS, CAPTURE_BACKOFF_S = 3, 2.0
+_MAX_ATTEMPTS, _MAX_BACKOFF_S = 10, 60.0
+SIGN_IN_PATH = re.compile(r"(^|/)(log-?in|log_in|sign-?in|sign_in|auth|authenticate|sso|oauth2?)(\.\w+)?(/|$)", re.I)
+PASSWORD_SELECTOR = re.compile(r"""type\s*=\s*["']?password""", re.I)
+DOMINANT_BLANK, DOMINANT_BLANK_EMPTY_DOM = 0.9999, 0.95  # one colour; or mostly one colour with no text or elements
+_MAX_PNG_BYTES = 400 * 1024 * 1024
+_sleep = time.sleep  # the retry backoff; tests replace it
+
+
+class CredentialRefused(RuntimeError):
+    """A capture step tried to type into a password field. Office never types credentials."""
+
+
+class StorageStateError(RuntimeError):
+    """The browser rejected the configured storage-state file."""
+
+
+def password_selector(selector: str) -> bool:
+    return bool(PASSWORD_SELECTOR.search(selector or ""))
+
+
+def _credential_problem(page, selector: str) -> str | None:
+    """Why a 'type' step may not fill `selector`: it names or resolves to a password input."""
+    if password_selector(selector):
+        found = True
+    else:
+        handle = page.query_selector(selector)
+        found = bool(handle is not None and str(handle.evaluate("e => (e.type || '').toLowerCase()")) == "password")
+    if not found:
+        return None
+    return (f"type step targets a password field ({selector}); Office never types credentials: capture a signed-in "
+            f"session with visual.storage_state or {STORAGE_STATE_ENV}")
+
+
+def _fill_text(page, selector: str, text: str) -> None:
+    problem = _credential_problem(page, selector)
+    if problem:
+        raise CredentialRefused(problem)
+    page.fill(selector, text, timeout=8000)
+
+
+def _clamped(value, default, low, high, cast):
+    try:
+        return min(high, max(low, cast(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+def capture_settings(run: dict) -> dict:
+    """Retry bounds from the run's pinned `visual:` config (older runs pinned none: the defaults)."""
+    cfg = state.pinned_config(run).get("visual") or {}
+    return {"attempts": _clamped(cfg.get("capture_attempts", CAPTURE_ATTEMPTS), CAPTURE_ATTEMPTS, 1, _MAX_ATTEMPTS, int),
+            "backoff_s": _clamped(cfg.get("backoff_base_seconds", CAPTURE_BACKOFF_S), CAPTURE_BACKOFF_S, 0.0,
+                                  _MAX_BACKOFF_S, float)}
+
+
+def resolve_storage_state(run: dict) -> tuple[Path | None, dict | None, str | None]:
+    """(path, record, problem) for the signed-in session the run names: `$OFFICE_VISUAL_STORAGE_STATE` first, then
+    `visual.storage_state` (relative paths are from the repo). A named file that is missing, unreadable or not a
+    Playwright storage state is a problem, never ignored. The record holds a path digest and no content: the file
+    carries cookies and is never copied into evidence or logs."""
+    configured = (state.pinned_config(run).get("visual") or {}).get("storage_state")
+    source, raw = ("env", os.environ.get(STORAGE_STATE_ENV, "")) if os.environ.get(STORAGE_STATE_ENV, "").strip() \
+        else ("config", str(configured or ""))
+    raw = raw.strip()
+    if not raw:
+        return None, None, None
+    expanded = os.path.expanduser(os.path.expandvars(raw))
+    if "$" in expanded:
+        return None, None, f"visual storage state {raw} names an unset environment variable"
+    path = Path(expanded)
+    if not path.is_absolute():
+        path = Path(run.get("repo_root") or ".") / path
+    record = {"configured": True, "source": source, "path_sha256": sha256_bytes(str(path).encode())}
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None, record, f"visual storage state {path} does not exist (set {STORAGE_STATE_ENV} or visual.storage_state)"
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, record, f"visual storage state {path} is unreadable: {type(exc).__name__}"
+    except ValueError as exc:
+        return None, record, f"visual storage state {path} is not valid JSON ({type(exc).__name__})"
+    if not (isinstance(data, dict) and (isinstance(data.get("cookies"), list) or isinstance(data.get("origins"), list))):
+        return None, record, f"visual storage state {path} is not a Playwright storage state (no cookies or origins list)"
+    return path, record, None
+
+
+def auth_wall(final_url: str, requested_url: str, password_visible: bool) -> str | None:
+    """Why a captured page is a sign-in wall, or None. A plan that targets a sign-in route itself is not walled."""
+    if SIGN_IN_PATH.search(urllib.parse.urlsplit(requested_url).path):
+        return None
+    final_path = urllib.parse.urlsplit(final_url).path
+    if SIGN_IN_PATH.search(final_path):
+        return f"final url path {final_path} is a sign-in route"
+    if password_visible:
+        return "page shows a password field"
+    return None
+
+
+def png_dominant_ratio(path: Path) -> float | None:
+    """Share of a PNG's pixels that have its most common colour, or None when it cannot be read (not an 8-bit,
+    non-interlaced PNG). Stdlib only: a screenshot with one colour is near 1.0, any real page well below."""
+    import struct
+    import zlib
+    try:
+        return _png_dominant_ratio(Path(path).read_bytes())
+    except (OSError, ValueError, IndexError, struct.error, zlib.error):
+        return None  # an unreadable screenshot is not evidence of a blank page
+
+
+def _png_dominant_ratio(data: bytes) -> float | None:
+    import collections
+    import struct
+    import zlib
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    pos, idat, header = 8, [], None
+    while pos + 8 <= len(data):
+        size, tag = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + size]
+        if tag == b"IHDR":
+            header = struct.unpack(">IIBBBBB", body[:13])
+        elif tag == b"IDAT":
+            idat.append(body)
+        pos += 12 + size
+    if header is None or not idat:
+        return None
+    width, height, depth, ctype, _comp, _filt, interlace = header
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(ctype)
+    if depth != 8 or channels is None or interlace or not width or not height:
+        return None
+    stride = width * channels
+    compressed = sum(len(c) for c in idat)
+    expected = (stride + 1) * height
+    if expected > _MAX_PNG_BYTES:
+        return None
+    raw = zlib.decompressobj().decompress(b"".join(idat), expected)  # bounded: a crafted PNG cannot balloon
+    if len(raw) < expected:
+        return None
+    if compressed > 0.05 * len(raw):
+        return 0.0  # a near-uniform image deflates to almost nothing
+    counts: collections.Counter = collections.Counter()
+    prev = bytearray(stride)
+    total = width * height
+    for row in range(height):
+        base = row * (stride + 1)
+        kind, line = raw[base], bytearray(raw[base + 1:base + 1 + stride])
+        if kind == 1:
+            for i in range(channels, stride):
+                line[i] = (line[i] + line[i - channels]) & 255
+        elif kind == 2:
+            line = bytearray((a + b) & 255 for a, b in zip(line, prev))
+        elif kind == 3:
+            for i in range(stride):
+                left = line[i - channels] if i >= channels else 0
+                line[i] = (line[i] + ((left + prev[i]) >> 1)) & 255
+        elif kind == 4:
+            for i in range(stride):
+                a = line[i - channels] if i >= channels else 0
+                b, c = prev[i], (prev[i - channels] if i >= channels else 0)
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        elif kind != 0:
+            return None
+        prev = line
+        first = bytes(line[:channels])
+        if line == bytearray(first * width):
+            counts[tuple(first)] += width
+        else:
+            counts.update(zip(*[iter(line)] * channels))
+        seen = (row + 1) * width
+        if seen - max(counts.values()) > (1 - DOMINANT_BLANK_EMPTY_DOM) * total:
+            return 1 - (seen - max(counts.values())) / total  # already past the blank bound: not blank
+    return max(counts.values()) / total
+
+
+_PAGE_PROBE_JS = """
+() => {
+  const body = document.body;
+  const shown = e => { const r = e.getBoundingClientRect(), cs = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
+  return {password: Array.from(document.querySelectorAll('input[type="password" i]')).some(shown),
+          textLength: body ? (body.innerText || '').trim().length : 0,
+          media: body ? body.querySelectorAll('img,svg,canvas,video,iframe,picture,object,embed,input,button,select,textarea').length : 0};
+}
+"""
+
+
+def _page_probe(page) -> dict:
+    from playwright.sync_api import Error as PWError
+    try:
+        probe = page.evaluate(_PAGE_PROBE_JS)
+    except PWError:
+        return {}
+    return probe if isinstance(probe, dict) else {}
+
+
+def _wall_frame(reason: str, detail: str) -> dict:
+    label = "sign-in wall" if reason == AUTH_WALL else "blank page"
+    return {"invalid": f"{label} ({reason}): {detail}", "reason": reason}
+
+
+def _blank_detail(shot: Path, probe: dict) -> str | None:
+    ratio = png_dominant_ratio(shot)
+    empty_dom = not probe.get("textLength") and not probe.get("media") if probe else False
+    if ratio is not None and (ratio >= DOMINANT_BLANK or (empty_dom and ratio >= DOMINANT_BLANK_EMPTY_DOM)):
+        return f"screenshot is {ratio:.2%} one colour" + (" and the page has no text or elements" if empty_dom else "")
+    return None
+
+
+def wall_reason(result: dict | None) -> dict | None:
+    """The first frame a sign-in wall or blank page spoiled: {"reason", "detail"}, else None."""
+    for frame in (result or {}).get("frames") or []:
+        if frame.get("reason") in WALL_REASONS:
+            return {"reason": frame["reason"], "detail": frame.get("invalid")}
+    return None
+
+
+def capture_with_retry(capture, settings: dict) -> tuple[dict, list[dict]]:
+    """Run `capture()` until no frame is a sign-in wall or blank page, at most `attempts` times, sleeping
+    `backoff_s * 2**n` between tries. Returns the last result and one record per attempt."""
+    attempts: list[dict] = []
+    for n in range(1, settings["attempts"] + 1):
+        result = capture()
+        wall = wall_reason(result)
+        attempts.append({"attempt": n, "reason": wall["reason"] if wall else None, "detail": wall["detail"] if wall else None})
+        if not wall or n == settings["attempts"]:
+            return result, attempts
+        _sleep(min(_MAX_BACKOFF_S, settings["backoff_s"] * 2 ** (n - 1)))
+    raise AssertionError("unreachable")  # attempts is clamped to at least 1
 
 
 # ------------------------------------------------------------------ capture
@@ -284,6 +526,7 @@ def job_capture(con, run: dict, job: dict) -> dict:
         outcome = {"verdict": "UNAVAILABLE", "evidence_status": "CAPTURE_BLOCKED",
                    "summary": "acceptance involves user-visible behaviour but the task declares no visual capture target; "
                               "add a visual: block with url (an ordinary amendment)"}
+        record_reviewer_launch(con, run, gate, "no_capture_target", outcome["summary"])
         with db.transaction(con):
             gates.ingest_task_gate(con, state.get_run(con, run["id"]), gate["id"], outcome)
         return outcome
@@ -292,7 +535,8 @@ def job_capture(con, run: dict, job: dict) -> dict:
     capture = capture_all(con, run, task, rev, gate, Path(d["worktree"]))
     status = capture["evidence_status"]
     if status == "INVALID_COMPARISON":
-        same = gate["recaptures"] >= int((run.get("gates") or {}).get("recapture_max", 1))
+        # A sign-in wall or blank page was already retried with backoff inside the capture: do not queue another round.
+        same = capture.get("reason") in WALL_REASONS or gate["recaptures"] >= int((run.get("gates") or {}).get("recapture_max", 1))
         if not same:
             with db.transaction(con):
                 con.execute("UPDATE gates SET recaptures=recaptures+1, status='queued' WHERE id=?", (gate["id"],))
@@ -301,13 +545,17 @@ def job_capture(con, run: dict, job: dict) -> dict:
                 state.enqueue(con, run, "visual_capture", {"gate_id": gate["id"], "task_id": task["id"]},
                               dedup_key=f"capture:{gate['id']}:re{gate['recaptures'] + 1}", max_attempts=1)
             return {"evidence_status": status, "recapture": True}
+        tried = f"after {len(capture.get('attempts') or [])} capture attempts" if capture.get("reason") in WALL_REASONS \
+            else "after recapture"
         outcome = {"verdict": "UNAVAILABLE", "evidence_status": "INVALID_COMPARISON",
-                   "summary": f"capture stayed invalid after recapture: {capture['cause']}; blind recapture stopped"}
+                   "summary": f"capture stayed invalid {tried}: {capture['cause']}; blind recapture stopped"}
+        record_reviewer_launch(con, run, gate, capture_code(capture), outcome["summary"])
         with db.transaction(con):
             gates.ingest_task_gate(con, state.get_run(con, run["id"]), gate["id"], outcome)
         return outcome
     if status == "CAPTURE_BLOCKED":
         outcome = {"verdict": "UNAVAILABLE", "evidence_status": "CAPTURE_BLOCKED", "summary": capture["cause"]}
+        record_reviewer_launch(con, run, gate, capture_code(capture), capture["cause"])
         with db.transaction(con):
             gates.ingest_task_gate(con, state.get_run(con, run["id"]), gate["id"], outcome)
         return outcome
@@ -317,6 +565,7 @@ def job_capture(con, run: dict, job: dict) -> dict:
                    "parsed": review_parse.Parsed(verdict="CHANGES_REQUIRED", evidence_status="COMPARABLE", findings=findings),
                    "route": "deterministic-capture",
                    "summary": f"{len(findings)} deterministic UI failure(s); visual judgment not spent"}
+        record_reviewer_launch(con, run, gate, "deterministic_failures", outcome["summary"])
         with db.transaction(con):
             gates.ingest_task_gate(con, state.get_run(con, run["id"]), gate["id"], outcome)
         return {"evidence_status": status, "deterministic_failures": len(findings)}
@@ -554,6 +803,14 @@ def capture_all(con, run: dict, task: dict, rev: dict, gate: dict, worktree: Pat
         return {"evidence_status": "CAPTURE_BLOCKED",
                 "cause": f"{url} is not a local/test origin; capture is limited to authorized local and preview environments",
                 "product_failures": []}
+    storage, session, storage_problem = resolve_storage_state(run)
+    if storage_problem:
+        return {"evidence_status": "CAPTURE_BLOCKED", "cause": storage_problem, "reason": "storage_state",
+                "product_failures": []}
+    if storage is not None:
+        spec = {**spec, _STORAGE_KEY: str(storage)}
+    settings = capture_settings(run)
+    attempts: list[dict] = []
     if spec.get("start"):
         from office import shell_safety
         if shell_safety.unsafe_manual_push(spec["start"]):
@@ -592,7 +849,9 @@ def capture_all(con, run: dict, task: dict, rev: dict, gate: dict, worktree: Pat
                 with db.transaction(con):
                     ref_row = register_reference(con, run, task, ref) if ref else None
                 try:
-                    result = _playwright_capture(url, spec, evdir, ref)
+                    result, attempts = capture_with_retry(lambda: _playwright_capture(url, spec, evdir, ref), settings)
+                except StorageStateError as exc:
+                    capture_block = str(exc)
                 except Exception as exc:
                     install = missing_browser_install(exc)
                     if install is None:
@@ -648,6 +907,8 @@ def capture_all(con, run: dict, task: dict, rev: dict, gate: dict, worktree: Pat
         "environment": result.get("environment"), "frames": result["frames"],
         "measurement_method": "dom" if ref_row and ref_row["kind"] == "html" else ("image_estimate" if ref_row else "none"),
         "restored_paths": restored_paths,
+        "capture_attempts": attempts,
+        "session": session,
     }
     receipt_path = evdir / "receipt.json"
     receipt_path.write_text(json.dumps(receipt, indent=2, sort_keys=True))
@@ -673,6 +934,7 @@ def capture_all(con, run: dict, task: dict, rev: dict, gate: dict, worktree: Pat
     invalid = [f for f in result["frames"] if f.get("invalid")]
     if invalid:
         return {"evidence_status": "INVALID_COMPARISON", "cause": invalid[0]["invalid"], "product_failures": [],
+                "reason": invalid[0].get("reason"), "attempts": attempts,
                 "receipt_path": str(receipt_path), "receipt_digest": digest}
     failures = []
     for i, f in enumerate([x for fr in result["frames"] for x in fr.get("failures", [])], start=1):
@@ -771,7 +1033,16 @@ def _invalid_probe_selector(page, selectors: list[str]) -> dict | None:
 
 def _capture_one(browser, url, w, h, st, selectors, evdir, name, spec, reference=False) -> dict:
     from playwright.sync_api import Error as PWError
-    ctx = browser.new_context(viewport={"width": w, "height": h}, device_scale_factor=1)
+    ctx_args = {"viewport": {"width": w, "height": h}, "device_scale_factor": 1}
+    if spec.get(_STORAGE_KEY) and not reference:  # the reference is a local file: it never gets the session
+        ctx_args["storage_state"] = spec[_STORAGE_KEY]
+    try:
+        ctx = browser.new_context(**ctx_args)
+    except PWError as exc:
+        if "storage_state" not in ctx_args:
+            raise
+        raise StorageStateError("the browser could not load the visual storage state (not a usable Playwright "
+                                f"storage state: {type(exc).__name__})") from exc
     page = ctx.new_page()
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)[:200]))
@@ -801,12 +1072,23 @@ def _capture_one(browser, url, w, h, st, selectors, evdir, name, spec, reference
             page.evaluate("document.fonts ? document.fonts.ready.then(() => true) : true")
         except PWError:
             pass
+        auth = (spec.get("auth") or "").strip()
+        authenticated = bool(auth) and not reference and page.query_selector(auth) is not None
+
+        def walled() -> dict | None:
+            """A sign-in wall frame when the page is one; a page the plan's auth selector vouches for never is."""
+            if reference or authenticated:
+                return None
+            why = auth_wall(page.url or target_url, target_url, bool(_page_probe(page).get("password")))
+            return _wall_frame(AUTH_WALL, why) if why else None
+
+        if wall := walled():
+            return {**out, **wall}
         bad = _invalid_probe_selector(page, selectors)
         if bad:
             return {**out, "cause": "spec", "invalid":
                     f"visual selectors: accepts plain CSS only; selector {bad['selector']!r} is invalid: {bad['detail']}"}
-        auth = (spec.get("auth") or "").strip()
-        if auth and not reference and page.query_selector(auth) is None:
+        if auth and not reference and not authenticated:
             return {**out, "invalid": f"wrong authenticated state: {auth} not present at {w}x{h}"}
         for step in st["steps"]:
             if step["verb"] == "navigate":
@@ -816,6 +1098,8 @@ def _capture_one(browser, url, w, h, st, selectors, evdir, name, spec, reference
                 sel = (_select_target(target)[0] if step["verb"] == "select" else
                        target.partition(" ")[0] if step["verb"] == "type" else target)
                 try:
+                    if step["verb"] == "type" and (credential := _credential_problem(page, sel)):
+                        return {**out, "cause": "spec", "invalid": f"state '{st['name']}': {credential}"}
                     if page.query_selector(sel) is None:
                         return {**out, "cause": "spec",
                                 "invalid": f"selector '{sel}' absent from page in state '{st['name']}'"}
@@ -829,7 +1113,7 @@ def _capture_one(browser, url, w, h, st, selectors, evdir, name, spec, reference
                     page.hover(target, timeout=8000)
                 elif step["verb"] == "type":
                     sel, _, text = target.partition(" ")
-                    page.fill(sel, text, timeout=8000)
+                    _fill_text(page, sel, text)
                 elif step["verb"] == "select":
                     sel, option, kind = _select_target(target)
                     if kind == "label":
@@ -863,6 +1147,8 @@ def _capture_one(browser, url, w, h, st, selectors, evdir, name, spec, reference
                                   "summary": f"state '{st['name']}' did not produce {st['expect']} after its interaction",
                                   "action": "fix the interaction so the intended state appears", "measurement": "method: dom",
                                   "kind": INTERACTION}]}
+        if wall := walled():  # a step may have sent the page to a sign-in route
+            return {**out, **wall}
         page.wait_for_timeout(300)
         shot = evdir / f"{name}.png"
         page.screenshot(path=str(shot), full_page=True)
@@ -874,7 +1160,9 @@ def _capture_one(browser, url, w, h, st, selectors, evdir, name, spec, reference
         if probe["failedFonts"]:
             return {**out, "invalid": f"font(s) failed to load at capture time: {', '.join(probe['failedFonts'][:3])}"}
         if shot.stat().st_size < 1200:
-            return {**out, "invalid": "partial or blank capture"}
+            return {**out, **_wall_frame(BLANK, "partial or blank capture")}
+        if not reference and (blank := _blank_detail(shot, _page_probe(page))):
+            return {**out, **_wall_frame(BLANK, blank)}
         if not reference:
             fails = list(out.get("failures", []))
             if probe["scrollWidth"] > probe["innerWidth"] + 1:
@@ -912,6 +1200,62 @@ def _measure(cand: dict | None, ref: dict | None, selectors: list[str]) -> list[
     return rows
 
 
+# ------------------------------------------------------------------ reviewer-launch record
+
+LAUNCHED, NOT_LAUNCHED = "visual_reviewer_launched", "visual_reviewer_not_launched"
+
+
+def unlaunched_code(summary: str | None) -> str:
+    """Machine code for why no visual reviewer ran, from the reviewer outcome's own summary."""
+    low = (summary or "").lower()
+    if "denied by" in low:
+        return "route_denied"
+    if "vision" in low and any(w in low for w in ("proof", "probe", "stale")):
+        return "no_vision_proof"
+    if "protected_quota" in low or "quota" in low:
+        return "quota_reserve"
+    if "no qualifying" in low:
+        return "no_route"
+    return "reviewer_unavailable"
+
+
+def capture_code(capture: dict) -> str:
+    """Machine code for a capture that never reached a reviewer."""
+    if capture.get("reason") in (*WALL_REASONS, "storage_state"):
+        return capture["reason"]
+    return "capture_blocked" if capture.get("evidence_status") == "CAPTURE_BLOCKED" else "invalid_comparison"
+
+
+def reviewer_launch(con, gate_id: str) -> dict | None:
+    """The latest launch record of a visual gate: {"launched", "code", "reason", "dispatch_id", ...} or None."""
+    row = con.execute("SELECT kind, meta_json FROM evidence WHERE gate_id=? AND kind IN (?, ?) "
+                      "ORDER BY created_at DESC, rowid DESC LIMIT 1", (gate_id, LAUNCHED, NOT_LAUNCHED)).fetchone()
+    return {**json.loads(row["meta_json"] or "{}"), "launched": row["kind"] == LAUNCHED} if row else None
+
+
+def launch_text(record: dict | None) -> str:
+    if not record:
+        return "visual reviewer launch not recorded"
+    if record["launched"]:
+        return f"visual reviewer launched (dispatch {record.get('dispatch_id')})"
+    return f"visual reviewer not launched: {record.get('code')}: {record.get('reason') or ''}".rstrip(": ")
+
+
+def record_reviewer_launch(con, run: dict, gate: dict, code: str | None = None, reason: str | None = None) -> dict:
+    """Record on this visual gate whether a visual reviewer actually launched (a dispatch exists for the gate) and, when
+    none did, the machine `code` and `reason`. It is the evidence row `office inspect evidence <gate>` lists, kind
+    `visual_reviewer_launched` or `visual_reviewer_not_launched`. A repeat of the latest record is not stored again."""
+    attempts = gates.review_attempts(con, gate["id"])
+    meta = ({"dispatch_id": attempts[-1]["id"], "route": attempts[-1]["triple"], "attempts": len(attempts)} if attempts
+            else {"code": code or "unknown", "reason": (reason or "")[:300]})
+    record = {**meta, "launched": bool(attempts)}
+    if reviewer_launch(con, gate["id"]) != record:
+        with db.transaction(con):
+            state.record_evidence(con, run["id"], LAUNCHED if attempts else NOT_LAUNCHED, None, task_id=gate.get("task_id"),
+                                  revision_id=gate.get("revision_id"), gate_id=gate["id"], meta=meta)
+    return record
+
+
 # ------------------------------------------------------------------ judgment
 
 VISUAL_FORMAT = """\
@@ -940,6 +1284,7 @@ def job_visual_review(con, run: dict, job: dict) -> dict:
     settling = job["payload"].get(gates.SETTLE_KEY)
     if not capture_path or not Path(capture_path).is_file():
         outcome = {"verdict": "UNAVAILABLE", "evidence_status": "CAPTURE_BLOCKED", "summary": "no capture receipt to review"}
+        record_reviewer_launch(con, run, gate, "no_capture_receipt", outcome["summary"])
         if settling:  # nothing will settle the launched reviewer: free what it held
             gates.release_launched_review(con, run, gate["id"], settling["dispatch_id"])
         with db.transaction(con):
@@ -949,6 +1294,7 @@ def job_visual_review(con, run: dict, job: dict) -> dict:
     if receipt.get("office_version") != run["office_version"] or receipt.get("revision") != gate["revision_id"]:
         outcome = {"verdict": "UNAVAILABLE", "evidence_status": "INVALID_COMPARISON",
                    "summary": "capture receipt does not bind to this revision/runtime"}
+        record_reviewer_launch(con, run, gate, "stale_capture", outcome["summary"])
         if settling:
             gates.release_launched_review(con, run, gate["id"], settling["dispatch_id"])
         with db.transaction(con):
@@ -961,9 +1307,11 @@ def job_visual_review(con, run: dict, job: dict) -> dict:
     else:
         outcome = _launch_visual_review(con, run, job, gate, task, receipt, Path(capture_path))
     if gates.review_launched(outcome):
+        record_reviewer_launch(con, run, gate)
         return {"supervise": outcome["supervise_queued"], "dispatch_id": outcome["dispatch_id"]}
     if outcome.get("fallback_queued"):
         return {"fallback": outcome["fallback_queued"]}  # the gate stays open for the queued re-run
+    record_reviewer_launch(con, run, gate, unlaunched_code(outcome.get("summary")), outcome.get("summary"))
     return _ingest_visual_outcome(con, run, gate, task, receipt, outcome)
 
 

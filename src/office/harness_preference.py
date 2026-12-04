@@ -13,6 +13,10 @@ The pick is a pure function of the pinned weights, the run id, the task id and t
 gate (role deny, quota, cooldown, demotion, missing auth, not installed): a harness weighted 0, or
 not listed, is never drawn first but remains the fallback when no weighted harness is left. With no
 key set nothing here runs and routing output is unchanged.
+
+`routing.harness_preference_roles` (optional list of routing roles) limits the weights to those roles,
+for example `[executor]` so reviewers and planners keep their own ranked route. Unset applies them to
+every role.
 """
 from __future__ import annotations
 
@@ -20,6 +24,7 @@ import hashlib
 import math
 
 KEY = "harness_preference"
+ROLES_KEY = "harness_preference_roles"
 
 
 def settings(config: dict | None) -> dict:
@@ -28,15 +33,40 @@ def settings(config: dict | None) -> dict:
     return raw if isinstance(raw, dict) else {}
 
 
+def roles(config: dict | None) -> list[str] | None:
+    """The roles the weights are limited to, or None when `routing.harness_preference_roles` is unset."""
+    raw = ((config or {}).get("routing") or {}).get(ROLES_KEY)
+    return [str(r) for r in raw] if isinstance(raw, list) else None
+
+
+def applies_to(config: dict | None, role: str) -> bool:
+    """Whether the pinned weights take part in routing `role`."""
+    scoped = roles(config)
+    return scoped is None or role in scoped
+
+
+def _validate_roles(config: dict) -> list[str]:
+    routing = (config or {}).get("routing") or {}
+    if ROLES_KEY not in routing:
+        return []
+    raw = routing[ROLES_KEY]
+    if not isinstance(raw, list):
+        return [f"routing.{ROLES_KEY} must be a list of routing roles, got {raw!r}"]
+    from office import route_policy
+    known = sorted(route_policy.POLICY_ROLES)
+    return [f"routing.{ROLES_KEY}: unknown role {r!r} (known: {', '.join(known)})"
+            for r in raw if not isinstance(r, str) or r not in route_policy.POLICY_ROLES]
+
+
 def validate(config: dict) -> list[str]:
+    problems = _validate_roles(config)
     raw = ((config or {}).get("routing") or {}).get(KEY)
     if raw is None:
-        return []
+        return problems
     if not isinstance(raw, dict):
-        return [f"routing.{KEY} must be a mapping of vendor or model to {{harness: weight}}"]
+        return problems + [f"routing.{KEY} must be a mapping of vendor or model to {{harness: weight}}"]
     from office import adapters
     known = adapters.harness_ids()
-    problems = []
     for scope, weights in raw.items():
         where = f"routing.{KEY}.{scope}"
         if not isinstance(weights, dict):

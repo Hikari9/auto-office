@@ -90,6 +90,19 @@ def greenfield_detection(new_work) -> dict | None:
     return {"judged_by": "orchestrator", "new_work": value == "yes", "why": why}
 
 
+def auto_trust_notice(run_id: str, config: dict) -> str | None:
+    """With claude.auto_trust off (#1350), the folders the run's Claude panes will ask to trust, so the
+    orchestrator asks the user once at intake instead of answering a prompt later."""
+    if ((config or {}).get(cfg.CLAUDE_PERMISSION_KEY) or {}).get(cfg.AUTO_TRUST_KEY, True) is not False:
+        return None
+    from office import read_scope
+    folders = [paths.run_dir(run_id), paths.worktrees_dir() / run_id[:8], *read_scope.guidance_dirs()]
+    return ("auto-trust: off (claude.auto_trust false): Office will answer no Claude Code folder-trust prompt. "
+            f"Ask the user once now whether Office may trust: {', '.join(str(f) for f in folders)}. "
+            f"On yes: office config --run {run_id[:8]} claude.auto_trust true --quote \"<words>\"; "
+            "on no, every such prompt holds the pane until the user answers it")
+
+
 def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbook: str = "Change",
           blast_radius: str | None = None, size_class: str | None = None, irreversible: bool = False,
           volume: bool = False, interview: bool = False, adversarial: bool = False,
@@ -99,7 +112,8 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
           benchmark_refresh: bool = False, from_run: str | None = None,
           plan_review_rounds: int | None = None, review_rounds: int | None = None,
           card: str | None = None, no_card: bool = False, fastlane: bool | None = None,
-          new_work: tuple[str, str] | list[str] | None = None) -> Result:
+          new_work: tuple[str, str] | list[str] | None = None, orchestrator: str | None = None,
+          quote: str | None = None) -> Result:
     detection = greenfield_detection(new_work)
     if detection and detection["new_work"] and gear is None:
         # #1300 G4: new work with no gear is the invoker's choice, never an Office default.
@@ -181,6 +195,35 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
                         "pins the v3.1 contract", next_step="drop --review-rounds")
         gates["convergence_max_rounds"] = contract.check_round_cap(review_rounds)
         gates["visual_review_max_rounds"] = gates["convergence_max_rounds"]
+    # #1420: the orchestrator plans unless its own model+effort is not an accepted planner and the user
+    # consents to a dedicated one. Decided before any run row, board card or plan directory exists.
+    # Ignore `--set` overrides on roles/routing.user_policy so a launch cannot self-authorize via roles.planner.preferred_seed.
+    from office import planner_eligibility
+    eligibility_config = config
+    if sets:
+        non_auth_sets = [
+            s for s in sets
+            if "=" not in s or (
+                (k := s.split("=", 1)[0].strip()) not in ("roles", "routing", "routing.user_policy")
+                and not k.startswith(("roles.", "routing.user_policy."))
+            )
+        ]
+        if len(non_auth_sets) != len(sets):
+            try:
+                eligibility_config = cfg.resolve(caller_top, non_auth_sets, files=files)[0]
+            except ValueError as exc:
+                raise Usage("bad-config", f"config is invalid: {exc}",
+                            next_step="fix ~/.config/auto-office/config.yaml or .auto-office/config.yaml, then retry")
+    try:
+        eligibility = (planner_eligibility.check(eligibility_config, gear, orchestrator) if orchestrator is not None
+                       else planner_eligibility.undeclared())
+    except ValueError as exc:
+        raise Usage("bad-orchestrator", str(exc),
+                    next_step=f"office start ... --orchestrator {planner_eligibility.EXPECTED_FORM}")
+    planner_mode, planner_notices = planner_eligibility.resolve(eligibility, planner, quote,
+                                                                 preset_dedicated=gates["dedicated_planner"])
+    gates["planner_eligibility"] = {**eligibility, "planner": planner_mode,
+                                    **({"quote": quote.strip()} if quote and quote.strip() else {})}
     # HEAD and relative refs belong to the caller, even when its linked
     # checkout is disposable. All later Git work uses the durable anchor.
     base_sha = (paths.git(caller_top, "rev-parse", f"{base or 'HEAD'}^{{commit}}")
@@ -196,7 +239,6 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
     hashes = cfg.snapshot_hashes()
     exact = version.current()
     ver = version.release_line(exact)  # the run is pinned to MAJOR.MINOR; plugin_commit keeps the exact creator
-    planner_mode = planner or ("dedicated" if gates["dedicated_planner"] else "inline")
     plan_review = {"required": bool(gates["plan_review"]), "ended": False, "lifecycle": "initial"}
     frozen = {"goal": goal.strip(), "done_criteria": [], "blast_radius": blast_radius,
               "non_goals": [], "named_actions": []}
@@ -219,6 +261,7 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
         if planner_decision.get("status") != "selected":
             planner_problem = f"no qualifying planner route ({planner_decision.get('status')}); planning inline instead"
             planner_mode, planner_decision = "inline", None
+            gates["planner_eligibility"]["planner"] = "inline"
     try:
         with root_wake.rebind_fence(con, discovery.session_keys(harness, session)), db.transaction(con):
             now = now_iso()
@@ -247,7 +290,8 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
             con.execute("INSERT INTO requirements(run_id, version, frozen_json, source, quote, created_at) "
                         "VALUES(?,?,?,?,?,?)", (run_id, 1, dumps(frozen), "start", None, now))
             run = state.get_run(con, run_id)
-            state.emit(con, run, "run.started", f"run started: {goal.strip()[:80]}")
+            state.emit(con, run, "run.started", f"run started: {goal.strip()[:80]}",
+                       payload={"planner_eligibility": gates["planner_eligibility"]})
             if gates.get("plan_review_rounds_by") == "user":
                 state.emit(con, run, "plan.review_rounds", f"the user set the initial plan review to at most "
                            f"{gates['plan_review_max_rounds']} substantive round(s)",
@@ -300,6 +344,7 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
                        "office submit)" if source.get("plan") else "no plan to carry"))
         res.add("routing policy: allow / neutral / deny per role; a new route is neutral and eligible | "
                 "office route policy --effective --role <role>")
+        res.notices += planner_notices
         if planner_problem:
             res.notices.append(planner_problem)
         if top != caller_top:
@@ -318,6 +363,9 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
         if risk["classification"] == "unknown":
             res.notices.append("risk is unclassified: independent code review is required until the plan declares "
                                "`blast_radius` (or `office start --blast-radius ...`); unknown risk is never low")
+        trust_note = auto_trust_notice(run_id, config)
+        if trust_note:
+            res.notices.append(trust_note)
         if planner_mode == "dedicated":
             res.next = "no action; the plan will return here (office status)"
         else:
@@ -485,7 +533,7 @@ def close(con, run: dict, *, handoff: str | None = None) -> Result:
                 res.add(f"landed after the handoff: {merged['detail']}")
         _closeout(con, run, landing, res, handoff=handoff,
                   pr=landing.get("pr") if external else None)
-        res.lines.extend(cleanup.offer(con, run))
+        res.lines.extend(cleanup.auto_gc(con, run, sweep_own=not res.data.get("own_swept")))
         return res
     dispatch.reap_orphans(con, run)
     blockers = gates.close_blockers(con, run)
@@ -530,6 +578,7 @@ def close(con, run: dict, *, handoff: str | None = None) -> Result:
     from office import dispatch, rerun
     rerun.reclaim_all(run)  # snapshot, then close each dispatch pane
     dispatch.close_herdr_tab(run)
+    dispatch.close_hc_terminals(run)
     planpath.remove(Path(run["repo_root"]), run)
     from office import board_card
     board_card.publish_terminal(con, run["id"])
@@ -540,13 +589,14 @@ def close(con, run: dict, *, handoff: str | None = None) -> Result:
     _append_cancelled_jobs(res, cancelled_jobs, stopped_jobs)
     _append_verification_disclosure(res, receipt)
     _closeout(con, run, landing, res, handoff=handoff)
-    res.lines.extend(cleanup.offer(con, run))
+    res.lines.extend(cleanup.auto_gc(con, run, sweep_own=not res.data.get("own_swept")))
     return res
 
 
 def _closeout(con, run: dict, landing: dict, res: Result, *, handoff: str | None = None, pr: str | None = None) -> None:
-    """The /cleanup tail of a close: docs warning, then either the handoff (PR
-    ready, everything kept) or, on a real merge, base sync and worktree removal."""
+    """The /cleanup tail of a close: docs warning, then the handoff (PR ready),
+    a close without a merge, or a real merge with base sync. Every branch removes
+    the run's worktrees, saving unmerged work first (#1393)."""
     from office import closeout
     warn = closeout.docs_warning(Path(run["repo_root"]), run.get("base_sha"), landing.get("commit") or landing.get("merge_commit"))
     if warn:
@@ -565,20 +615,41 @@ def _closeout(con, run: dict, landing: dict, res: Result, *, handoff: str | None
         note = closeout.mark_ready(run["repo_root"], handoff, owned)
         if note:
             res.add(note)
-        res.add("handed off: base sync and worktree removal left for after the user merges")
-        res.final = closeout.done(f"handed off {handoff}, worktrees kept" + tail)
+        res.add("handed off: base sync left for after the user merges")
+        res.final = closeout.done(f"handed off {handoff}, {_sweep_own(con, run, res)}" + tail)
         return
     merged = pr or landing.get("target") or str(landing.get("detail", "")).startswith("task PRs merged")
     if not merged:
-        res.add(f"not merged ({landing.get('detail')}): base sync and worktree removal skipped")
-        res.final = closeout.done(f"closed without a merge ({landing.get('detail')}), worktrees kept" + tail)
+        res.add(f"not merged ({landing.get('detail')}): base sync skipped")
+        res.final = closeout.done(f"closed without a merge ({landing.get('detail')}), "
+                                  f"{_sweep_own(con, run, res)}" + tail)
         return
+    res.data["own_swept"] = True
     lines, ask, summary = closeout.finish(con, run, landing, pr=pr)
     res.lines.extend(lines)
     if ask:
         res.next = ask
     res.data["closeout"] = {"summary": summary, "ask": ask}
     res.final = closeout.done(summary + tail)
+
+
+def _sweep_own(con, run: dict, res: Result) -> str:
+    """Remove this run's worktrees (unmerged work saved first) and summarize."""
+    from office import closeout
+    res.data["own_swept"] = True
+    try:
+        cleaned = closeout.remove_worktrees(con, run)
+    except Refused as exc:
+        res.add(f"worktree cleanup deferred: {exc}")
+        return "worktrees kept (cleanup deferred)"
+    if cleaned["removed"] or cleaned["branches"]:
+        res.add(f"removed {len(cleaned['removed'])} run worktree(s), deleted {len(cleaned['branches'])} branch(es)")
+    if cleaned.get("patches"):
+        res.add(f"saved {len(cleaned['patches'])} patch file(s) of unmerged work: {cleaned['patches'][0]}"
+                + (" ..." if len(cleaned["patches"]) > 1 else ""))
+    held = [k for k in cleaned["kept"] if k.get("path")]
+    res.lines.extend(f"kept worktree {k['path']} ({k['reason']})" for k in held)
+    return f"{len(cleaned['removed'])} worktree(s) removed" + (f", {len(held)} kept" if held else "")
 
 
 LANDED_FORM = 'office close --landed-externally <merged PR URL> [--quote "<user\'s words>"]'
@@ -672,7 +743,7 @@ def _close_landed_externally(con, run: dict, ref: str, quote: str | None = None)
         res = Result(lines=[f"{short(run['id'])} external landing verified: {pr['url']}"])
         _closeout(con, state.get_run(con, run["id"]), landing, res,
                   pr=f"PR #{pr['number']}" if pr.get("number") else pr["url"])
-        res.lines.extend(cleanup.offer(con, run))
+        res.lines.extend(cleanup.auto_gc(con, run, sweep_own=not res.data.get("own_swept")))
         return res
     from office import deploy_artifacts
     deploy_artifacts.preserve_interrupted(run)
@@ -714,7 +785,7 @@ def _close_landed_externally(con, run: dict, ref: str, quote: str | None = None)
     _append_cancelled_jobs(res, cancelled_jobs, stopped_jobs)
     _append_verification_disclosure(res, receipt)
     _closeout(con, run, landing, res, pr=f"PR #{pr['number']}" if pr.get("number") else pr["url"])
-    res.lines.extend(cleanup.offer(con, run))
+    res.lines.extend(cleanup.auto_gc(con, run, sweep_own=not res.data.get("own_swept")))
     return res
 
 
@@ -743,6 +814,7 @@ def _finish_terminal(con, run: dict, live: list, cancelled_jobs: list[dict]) -> 
     from office import dispatch, rerun
     rerun.reclaim_all(run)  # snapshot, then close each dispatch pane
     dispatch.close_herdr_tab(run)
+    dispatch.close_hc_terminals(run)
     planpath.remove(Path(run["repo_root"]), run)
     from office import board_card
     board_card.publish_terminal(con, run["id"])
@@ -766,8 +838,10 @@ def abandon(con, run: dict, reason: str) -> Result:
         _release_all(con, run["id"], "abandoned")
         _end_bindings(con, run["id"])
     stopped_jobs = _finish_terminal(con, run, live, cancelled_jobs)
-    res = Result(lines=[f"{short(run['id'])} abandoned | work preserved in its worktrees until office prune -f"])
+    res = Result(lines=[f"{short(run['id'])} abandoned | worktrees are removed after unmerged work is saved (.patch, .diff, untracked archive)"])
     _append_cancelled_jobs(res, cancelled_jobs, stopped_jobs)
+    from office import cleanup
+    res.lines.extend(cleanup.auto_gc(con, run, sweep_own=not res.data.get("own_swept")))
     return res
 
 

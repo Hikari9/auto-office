@@ -42,6 +42,9 @@ if len(sys.argv) > 3 and sys.argv[3] == "stubborn" and not os.path.exists(os.pat
     # The first run outlives its worker: it ignores the SIGTERM a supervisor sends.
     open(os.path.join(d, "stubborn.done"), "w").close()
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    stubborn = True
+else:
+    stubborn = False
 lock = open(os.path.join(d, "probe.lock"), "a")
 
 def bump(delta):
@@ -55,7 +58,13 @@ def bump(delta):
     portable.unlock(lock)
 
 bump(1)
-time.sleep(secs)
+if stubborn:
+    # Held until the test writes "release", so a loaded machine cannot let it finish early.
+    end = time.time() + 120
+    while not os.path.exists(os.path.join(d, "release")) and time.time() < end:
+        time.sleep(0.05)
+else:
+    time.sleep(secs)
 bump(-1)
 '''
 
@@ -173,6 +182,7 @@ def test_a_replacement_never_starts_beside_checks_its_dead_worker_left_running(e
     retry = _job_process(env, job["id"])
     assert retry.wait(timeout=30) == 0
     assert _row(env.con(), job["id"])["status"] == "queued"  # it could not start
+    (out / "release").touch()
     assert _until(lambda: _probe_state(out)["now"] == 0)
     again = _job_process(env, job["id"])
     assert again.wait(timeout=60) == 0, again.stdout.read()

@@ -998,7 +998,8 @@ def job_lane_visual(con, run: dict, job: dict) -> dict:
         # planner declared no visual contract. Evidence state, not a verdict.
         return _visual_blocked(con, run, gate, "CAPTURE_BLOCKED",
                                f"{', '.join(undeclared)}: acceptance involves user-visible behaviour but the plan "
-                               "declares no visual capture target; the planner adds a visual: block (or the gate is waived)")
+                               "declares no visual capture target; the planner adds a visual: block (or the gate is waived)",
+                               code="no_capture_target")
     checkout = _checkout(run, st["commit"], f"visual-{gate['id']}", purpose="check")
     frames, failures, receipts, references = [], [], [], []
     try:
@@ -1012,25 +1013,33 @@ def job_lane_visual(con, run: dict, job: dict) -> dict:
             capture = [f for f in problems if f["cause"] == "capture"]
             if capture:
                 return _visual_blocked(con, run, gate, "CAPTURE_BLOCKED",
-                                       f"{task['id']}: {'; '.join(_failure_text(f) for f in capture)}")
+                                       f"{task['id']}: {'; '.join(_failure_text(f) for f in capture)}",
+                                       code="capture_blocked")
             spec = [f for f in problems if f["cause"] == "spec"]
             if spec:
                 return _visual_blocked(con, run, gate, SPEC_DEFECT,
                                        f"{task['id']} visual spec defect, not a product failure: "
                                        f"{'; '.join(_failure_text(f) for f in spec)}; the planner corrects the visual: "
-                                       "block (amend the plan), or the gate is waived", status=contract.UNAVAILABLE)
+                                       "block (amend the plan), or the gate is waived", status=contract.UNAVAILABLE,
+                                       code="spec_defect")
             if status == "INVALID_COMPARISON":
-                if int(gate["recaptures"] or 0) < int((run.get("gates") or {}).get("recapture_max", 1)):
+                # A sign-in wall or blank page was already retried with backoff inside the capture.
+                if cap.get("reason") not in visual.WALL_REASONS \
+                        and int(gate["recaptures"] or 0) < int((run.get("gates") or {}).get("recapture_max", 1)):
                     with db.transaction(con):
                         con.execute("UPDATE gates SET recaptures=recaptures+1, status='queued' WHERE id=?", (gate["id"],))
                         state.enqueue(con, run, "lane_visual", {"gate_id": gate["id"], "scope": scope["id"]},
                                       dedup_key=f"lane_visual:{gate['id']}:re{int(gate['recaptures'] or 0) + 1}",
                                       max_attempts=1)
                     return {"recapture": True}
+                tried = (f"after {len(cap.get('attempts') or [])} capture attempts" if cap.get("reason") in visual.WALL_REASONS
+                         else "after recapture")
                 return _visual_blocked(con, run, gate, "INVALID_COMPARISON",
-                                       f"{task['id']}: capture stayed invalid after recapture: {cap['cause']}")
+                                       f"{task['id']}: capture stayed invalid {tried}: {cap['cause']}",
+                                       code=visual.capture_code(cap))
             if status == "CAPTURE_BLOCKED":
-                return _visual_blocked(con, run, gate, "CAPTURE_BLOCKED", f"{task['id']}: {cap['cause']}")
+                return _visual_blocked(con, run, gate, "CAPTURE_BLOCKED", f"{task['id']}: {cap['cause']}",
+                                       code=visual.capture_code(cap))
             receipt = json.loads(Path(cap["receipt_path"]).read_text())
             receipts.append(cap["receipt_path"])
             references.append(receipt.get("reference"))
@@ -1058,6 +1067,7 @@ def job_lane_visual(con, run: dict, job: dict) -> dict:
                    "judgment not spent",
                    "parsed": review_parse.Parsed(verdict="RECHECK", evidence_status="COMPARABLE", findings=failures,
                                                  contract=contract.CONVERGENCE, next_action="fix the measured failures")}
+        visual.record_reviewer_launch(con, run, gate, "deterministic_failures", outcome["summary"])
         with db.transaction(con):
             ingest(con, state.get_run(con, run["id"]), gate["id"], outcome)
         return {"verdict": "RECHECK", "deterministic": len(failures)}
@@ -1096,10 +1106,13 @@ def job_lane_visual(con, run: dict, job: dict) -> dict:
 
 
 def _finish_visual_review(con, run: dict, gate: dict, outcome: dict) -> dict:
+    from office import visual
     if gates.review_launched(outcome):
+        visual.record_reviewer_launch(con, run, gate)
         return {"supervise": outcome["supervise_queued"], "dispatch_id": outcome["dispatch_id"]}
     if outcome.get("fallback_queued"):
         return {"fallback": outcome["fallback_queued"]}  # the gate stays open for the queued re-run
+    visual.record_reviewer_launch(con, run, gate, visual.unlaunched_code(outcome.get("summary")), outcome.get("summary"))
     parsed = outcome.get("parsed")
     if parsed is not None:
         outcome["evidence_status"] = parsed.evidence_status
@@ -1128,8 +1141,10 @@ def _failure_text(f: dict) -> str:
 
 
 def _visual_blocked(con, run: dict, gate: dict, evidence_status: str, cause: str, *,
-                    status: str = contract.EVIDENCE_BLOCKED) -> dict:
+                    status: str = contract.EVIDENCE_BLOCKED, code: str = "capture_blocked") -> dict:
+    from office import visual
     outcome = {"status": status, "verdict": None, "evidence_status": evidence_status, "summary": cause}
+    visual.record_reviewer_launch(con, run, gate, code, cause)
     with db.transaction(con):
         ingest(con, state.get_run(con, run["id"]), gate["id"], outcome)
     return outcome
@@ -1653,6 +1668,7 @@ def next_action(con, run: dict, *, dispositions: bool = False) -> str | None:
             # scope's bounded status detail may cut off the install command.
             from office import visual
             capture = _latest(con, run, sid, s["commit"]).get("visual") or {}
+            launch_note = f" ({_visual_launch(con, capture)['text']})" if capture.get("id") else ""
             if not (capture.get("review_status") == contract.EVIDENCE_BLOCKED
                     or (capture.get("evidence_status") or "COMPARABLE") != "COMPARABLE"):
                 # #870: the block is not the visual capture (a self-review subagent that never ran, a reply
@@ -1665,14 +1681,14 @@ def next_action(con, run: dict, *, dispositions: bool = False) -> str | None:
             if install:
                 return (f"{sid} evidence_blocked: {install}, then office resume re-captures. "
                         "office doctor verifies the browser can launch; the required screenshots are still missing, "
-                        "so a review fallback cannot approve this evidence")
+                        f"so a review fallback cannot approve this evidence{launch_note}")
             # No valid visual evidence means a review fallback cannot inspect
             # the required screenshots. Retrying the same deterministic capture
             # will loop; the orchestrator must correct the visual contract (#573).
             return (f"{sid} evidence_blocked: {s['detail']}; correct the visual: capture contract "
                     f"(for example its start: command or missing assets) via office amend <task> --contract -- "
                     f"\"<capture setup correction>\", then office resume re-captures. "
-                    f"The degraded fallback is not available without inspectable evidence; a waiver needs landing authority")
+                    f"The degraded fallback is not available without inspectable evidence{launch_note}; a waiver needs landing authority")
         if s["status"] in ("attention", "conflict", "blocked"):
             return (f"{sid} {s['status']}: {s['detail']}; fix the cause, then office resume (a waiver needs landing "
                     f"authority: office approve waive {sid}:<convergence|visual> ...)")
@@ -1824,6 +1840,13 @@ def _require_current_waiver_target(con, run: dict, scope: dict, st: dict) -> Non
                                 'composition/review cycle, then office status')
 
 
+def _visual_launch(con, gate: dict) -> dict:
+    """What a visual waiver states about the reviewer: the gate's launch record and its one-line text."""
+    from office import visual
+    record = visual.reviewer_launch(con, gate["id"])
+    return {**(record or {"launched": None}), "text": visual.launch_text(record)}
+
+
 def waive_kinds(con, run: dict, scope_id: str, kinds: list[str] | None, *, actor: str, quote: str | None,
                 reason: str | None) -> Result:
     """Waive the named gate kinds of a scope, or every unmet one (`kinds` None), in one
@@ -1864,12 +1887,15 @@ def waive_kinds(con, run: dict, scope_id: str, kinds: list[str] | None, *, actor
         for kind in kinds:
             g = latest[kind]
             underlying = g["verdict"] or g.get("review_status")
+            launch = _visual_launch(con, g) if kind == "visual" else None
             _record_waiver(con, run, scope, kind, g, commit, actor=actor, basis=basis, why=why, quote=quote,
-                           underlying=underlying)
+                           underlying=underlying, extra={"reviewer_launch": launch} if launch else None)
             state.emit(con, run, "authority.waiver", f"{actor} waived {scope['id']} {kind} on {commit[:10]} "
-                       f"(underlying {underlying} stands; reason: {why[:120]})", audience="runtime")
+                       f"(underlying {underlying} stands; reason: {why[:120]})"
+                       + (f"; {launch['text']}" if launch else ""), audience="runtime")
             lines.append(f"{scope['id']} {kind} waived on {commit[:10]} by {actor} ({basis}); the {underlying} "
-                         "verdict/status is kept and shown on the landing receipt")
+                         "verdict/status is kept and shown on the landing receipt"
+                         + (f"; {launch['text']}" if launch else ""))
         if st.get("status") in ("escalated",):
             _set_scope(con, run, scope["id"], status="reviewing")
         settle(con, state.get_run(con, run["id"]), scope)
@@ -2658,7 +2684,8 @@ def receipt(con, run: dict) -> dict:
                         "scope": meta.get("scope"), "commit": meta.get("commit"), "session": meta.get("session"),
                         "cap_waiver": bool(meta.get("cap_waiver")), "round": meta.get("round"), "cap": meta.get("cap"),
                         "unresolved_findings": meta.get("unresolved_findings") or [],
-                        "landing_authority": False if meta.get("cap_waiver") else None})
+                        "landing_authority": False if meta.get("cap_waiver") else None,
+                        **({"reviewer_launch": meta["reviewer_launch"]} if meta.get("reviewer_launch") else {})})
     dispositions = [dict(r) for r in con.execute(
         "SELECT scope, code, gate_kind, level, disposition, disposition_note, disposition_by, MAX(blocking) AS blocking "
         "FROM findings WHERE run_id=? AND contract=? AND disposition IS NOT NULL GROUP BY scope, code "
@@ -2688,6 +2715,7 @@ def waiver_lines(con, run: dict) -> list[str]:
         out.append(f"WAIVED {w['target']} by {w['by']}: {w['underlying']} stands"
                    + (f", {len(found)} unresolved finding(s) ({', '.join(f['code'] for f in found[:5])})" if found else "")
                    + f"; reason: {(w['reason'] or '')[:160]}"
+                   + (f"; {w['reviewer_launch']['text']}" if w.get("reviewer_launch") else "")
                    + ("; waiver is not landing authority" if w["cap_waiver"] else ""))
     return out
 

@@ -4,6 +4,7 @@ posture is otherwise unchanged. pi gets no grant: it cannot restrict bash to one
 from __future__ import annotations
 
 import shlex
+import sys
 from pathlib import Path
 
 import pytest

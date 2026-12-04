@@ -403,11 +403,11 @@ def kill(pid: int, sig: int) -> None:
 
 def killpg(pgid: int, sig: int) -> None:
     """Signal a process group (`os.killpg`). On Windows the group is the process
-    tree below `pgid`: SIGTERM is a polite `taskkill /T`; SIGKILL is `taskkill /T /F`.
+    tree below `pgid`: SIGTERM and SIGINT are a polite `taskkill /T`; SIGKILL is `taskkill /T /F`.
     `sig == 0` checks that the group exists. Raises `ProcessLookupError` when it is gone.
     A group this process started with `popen_group` is its job object instead: it exists while any member
-    lives, even after the leader exited; SIGTERM asks its leader to stop with CTRL_BREAK, and SIGKILL (or SIGTERM
-    once the leader is gone) ends every member."""
+    lives, even after the leader exited; SIGTERM or SIGINT asks its leader to stop with CTRL_BREAK, and SIGKILL
+    (or either of those once the leader is gone) ends every member."""
     if not IS_WINDOWS:
         os.killpg(pgid, sig)
         return
@@ -417,7 +417,7 @@ def killpg(pgid: int, sig: int) -> None:
             raise ProcessLookupError(errno.ESRCH, "no such process group")
         if sig == 0:
             return
-        if sig == signal.SIGTERM and pid_exists(pgid):
+        if sig in (signal.SIGTERM, signal.SIGINT) and pid_exists(pgid):
             with contextlib.suppress(OSError):
                 os.kill(pgid, signal.CTRL_BREAK_EVENT)
                 return
@@ -427,7 +427,7 @@ def killpg(pgid: int, sig: int) -> None:
     if sig == 0:
         kill(pgid, 0)
         return
-    if sig == signal.SIGTERM:
+    if sig in (signal.SIGTERM, signal.SIGINT):  # a forwarded Ctrl-C is a polite stop too, never /F
         if not pid_exists(pgid):
             raise ProcessLookupError(errno.ESRCH, "no such process")
         # No CTRL_BREAK here: sent to an id that is not a console process-group leader, Windows delivers it to
@@ -678,6 +678,19 @@ O_NOFOLLOW: int = getattr(os, "O_NOFOLLOW", 0)
 O_NONBLOCK: int = getattr(os, "O_NONBLOCK", 0)
 
 # The `office` launcher Office writes for a checkout not installed with uv: a `.cmd` on Windows.
+def resolve_argv(argv, path: str | None = None) -> list[str]:
+    """`argv` with its program resolved on `path` (default: PATH). POSIX execs the bare name through the
+    PATH search. On Windows CreateProcess searches PATH only for `.exe`, so an npm-style `codex.cmd` shim is
+    found only through `shutil.which`, which honours PATHEXT."""
+    argv = list(argv)
+    if IS_WINDOWS and argv:
+        import shutil
+        found = shutil.which(str(argv[0])) if path is None else shutil.which(str(argv[0]), path=path)
+        if found:
+            argv[0] = found
+    return argv
+
+
 SHIM_NAME = "office.cmd" if IS_WINDOWS else "office"
 
 
@@ -817,24 +830,9 @@ def execve(argv, env: dict) -> None:
     if not IS_WINDOWS:
         os.execve(argv[0], argv, env)
     try:
-        code = subprocess.call(resolve_argv(argv, env), env=env)
+        code = subprocess.call(resolve_argv(argv, env.get("PATH")), env=env)
     except KeyboardInterrupt:
         code = 130
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(code)
-
-
-def resolve_argv(argv, env: dict | None = None) -> list:
-    """`argv` with a bare program name resolved through PATH on Windows, where CreateProcess finds only `.exe`
-    files by itself: an npm-installed harness (`codex`, `opencode`, `claude`) is a `.cmd` shim, which Windows runs
-    only from its full path. POSIX gets `argv` unchanged; an unresolvable name is left for the launch to report."""
-    argv = list(argv)
-    if not IS_WINDOWS or not argv:
-        return argv
-    head = str(argv[0])
-    if os.sep in head or "/" in head or os.path.splitext(head)[1]:
-        return argv
-    import shutil
-    found = shutil.which(head) if env is None else shutil.which(head, path=env.get("PATH"))
-    return [found, *argv[1:]] if found else argv

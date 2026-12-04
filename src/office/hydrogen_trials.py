@@ -14,11 +14,11 @@ MODEL = "gemini-4-hydrogen"
 WINDOW = 20
 CAP = 3
 MAX_PER_RUN = 1
-# H5 plan reviewer; visual since agy's vision profile launches in read-only plan mode (Rico 2026-11-19).
-# Rico 2026-11-19 (AA v5 table): code review left Hydrogen, so code_reviewer is not a Hydrogen role.
-# Each reviewer role runs Hydrogen at exactly one effort: plan at the @high that ran the 5-case planted-bug set
+# H3 code reviewer (#1168), restored 2026-12-02 (#1414) after #1282 removed it; H5 plan reviewer; visual since agy's
+# vision profile launches in read-only plan mode (Rico 2026-11-19).
+# Each reviewer role runs Hydrogen at exactly one effort: code and plan at the @high that ran the 5-case planted-bug set
 # (research/hydrogen-shadow), visual at @low (the AA v5 visual reviewer rung).
-REVIEW_EFFORTS = {"plan_reviewer": "high", "visual_reviewer": "low"}
+REVIEW_EFFORTS = {"code_reviewer": "high", "plan_reviewer": "high", "visual_reviewer": "low"}
 REVIEW_ROLES = frozenset(REVIEW_EFFORTS)
 CANARY_MAX = 10  # #1168: owner-approved S canary budget ceiling; a config value above it is refused
 HIGH_RISK = frozenset((
@@ -137,8 +137,8 @@ def route_refusal(candidate: dict, *, role: str, size: str | None, manual: bool,
     if not is_hydrogen(candidate):
         return None
     if role in REVIEW_ROLES:
-        # H5 (Rico 2026-11-15): plan reviewer; Rico 2026-11-19: also the first visual reviewer, through agy's
-        # plan-mode vision profile. Only the one exact effort the role runs at, only under the user's exact
+        # H3 (#1168) code reviewer, H5 (Rico 2026-11-15) plan reviewer; Rico 2026-11-19: also the first visual reviewer,
+        # through agy's plan-mode vision profile. Only the one exact effort the role runs at, only under the user's exact
         # allow (a manual --review-as does not stand in for it, H4 #1178), always behind a fresh exact probe
         # (manual_conformance), never through discovery or adaptive exploration.
         effort = REVIEW_EFFORTS[role]
@@ -148,7 +148,7 @@ def route_refusal(candidate: dict, *, role: str, size: str | None, manual: bool,
             return f"Hydrogen review needs the user's exact allow of agy/{MODEL}@{effort} for {role}"
         return None
     if role != "executor":
-        return ("Hydrogen is an executor, a plan reviewer or a visual reviewer only; code review left Hydrogen "
+        return ("Hydrogen is an executor, a code, plan or visual reviewer only "
                 "(never a worker, planner or other reviewer)")
     refusal = executor_refusal(candidate, size=size, manual=manual, config=config, risk=risk,
                                descriptor=descriptor, user_allowed=user_allowed)

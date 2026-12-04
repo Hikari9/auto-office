@@ -125,7 +125,12 @@ def pytest_addoption(parser):
 
 
 def pytest_collection_modifyitems(config, items):
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "v31"))
+    from windows_limits import windows_skip_reason  # documented Windows limits, skipped there only
     for item in items:
+        reason = windows_skip_reason(item.module.__name__.rsplit(".", 1)[-1], item.name)
+        if reason:
+            item.add_marker(pytest.mark.skip(reason=reason))
         if "env" in item.fixturenames:
             item.add_marker(pytest.mark.integration)
     if config.getoption("--all") or config.getoption("markexpr"):

@@ -26,6 +26,7 @@ from conftest import GOOD_ADD, approved_run, retired_mimo_rows, task_row
 
 from office import adapters, candidates, configcmd, executor_slates, routing, user_catalog
 from office.state import Refused
+from host_tools import read_launcher, write_launcher  # noqa: E402
 
 PI = "pi"
 MIMO_FLASH = "xiaomi-token-plan-sgp/mimo-v2.6-flash"
@@ -152,7 +153,7 @@ def test_mimo_is_excluded_from_every_routing_pool(monkeypatch):
 def _fake_pi_script(directory: Path) -> Path:
     """A pi stand-in serving --version, --list-models, auth check and --print."""
     script = directory / "pi"
-    script.write_text(textwrap.dedent(f"""\
+    write_launcher(script, textwrap.dedent(f"""\
         #!{sys.executable}
         import os, sys
         args = sys.argv[1:]
@@ -171,7 +172,6 @@ def _fake_pi_script(directory: Path) -> Path:
         sys.argv[0] = {str(script)!r}
         runpy.run_path({str(Path(fake_agent.__file__))!r}, run_name="__main__")
         """))
-    script.chmod(script.stat().st_mode | stat.S_IEXEC)
     return script
 
 
@@ -195,7 +195,7 @@ def enable_decommissioned_mimo(harness: str, model_id: str, effort: str = "low")
 def _install_pi(env):
     """Give an Env the fake pi harness, as conftest gives it codex/claude/gemini/agy."""
     script = _fake_pi_script(env.bin)
-    env.fakes[script] = script.read_text()
+    env.fakes[script] = read_launcher(script)
     return script
 
 
@@ -750,7 +750,7 @@ def _pi_plan_review(env, plan_reviewer):
     code, out = env.office("config", "roles.plan_reviewer.preferred_seed", "pi/gpt-6-luna@high", "--force", check=0)
     assert code == 0, out
     env.script(planner=[{"plan": PLAN_ONE, "submit": True}], plan_reviewer=plan_reviewer)
-    return env.office("start", "add numbers", "--gear", "L", "--planner", "dedicated", env=PI_LUNA_ENV, check=0)
+    return env.office("start", "add numbers", "--gear", "L", "--planner", "dedicated", "--quote", "use a dedicated planner", env=PI_LUNA_ENV, check=0)
 
 
 @pytest.mark.approved

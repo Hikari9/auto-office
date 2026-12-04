@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import shutil
 import subprocess
 import time
@@ -12,6 +13,7 @@ from unittest.mock import patch
 import pytest
 
 from office import adapters
+from host_tools import write_launcher  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -25,9 +27,7 @@ def clean_memo():
 
 def _make_executable(path: Path, script_content: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(script_content, encoding="utf-8")
-    path.chmod(0o755)
-    return path
+    return write_launcher(path, script_content, encoding="utf-8")
 
 
 def test_harness_version_memo_n_calls_one_probe_and_mtime_change_reprobes(tmp_path, monkeypatch):
@@ -35,7 +35,7 @@ def test_harness_version_memo_n_calls_one_probe_and_mtime_change_reprobes(tmp_pa
     monkeypatch.setattr(adapters.paths, "data_home", lambda: tmp_path)
     bin_dir = tmp_path / "bin"
     exe_path = bin_dir / "fakeharness"
-    _make_executable(exe_path, "#!/bin/sh\necho 'fakeharness 1.2.3'\n")
+    exe_path = _make_executable(exe_path, "#!/bin/sh\necho 'fakeharness 1.2.3'\n")
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
 
     adapter = {"id": "fakeharness", "invocation": {"executable": "fakeharness"}}
@@ -80,7 +80,7 @@ def test_harness_version_memo_n_calls_one_probe_and_mtime_change_reprobes(tmp_pa
     # 2. A changed mtime produces a second probe
     # Update script and advance mtime
     new_mtime = exe_path.stat().st_mtime + 50
-    exe_path.write_text("#!/bin/sh\necho 'fakeharness 2.0.0'\n", encoding="utf-8")
+    write_launcher(exe_path.with_suffix(""), "#!/bin/sh\necho 'fakeharness 2.0.0'\n", encoding="utf-8")
     os.utime(exe_path, (new_mtime, new_mtime))
 
     v2 = adapters.harness_version(adapter)
@@ -353,7 +353,7 @@ def test_harness_version_nonzero_exit_with_version_output(tmp_path, monkeypatch)
     run_counts: dict[str, int] = {}
 
     def counting_run(cmd, *args, **kwargs):
-        exe_name = Path(cmd[0]).stem if Path(cmd[0]).suffix.lower() == ".exe" else Path(cmd[0]).name  # Windows: the launcher
+        exe_name = Path(cmd[0]).stem if sys.platform == "win32" else Path(cmd[0]).name
         run_counts[exe_name] = run_counts.get(exe_name, 0) + 1
         return orig_run(cmd, *args, **kwargs)
 

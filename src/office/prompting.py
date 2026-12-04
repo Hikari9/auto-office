@@ -49,8 +49,14 @@ def prompt(con, run: dict, target: str | None, text: str) -> Result:
                     next_step='office prompt <task|dispatch> -- "<message>"')
     d = _resolve(con, run, target)
     who = d.get("task_id") or d["id"]
-    if d.get("launcher") in ("process", "process-fallback") and d.get("task_id") and d.get("role") == "executor":
+    if d.get("launcher") in dispatch.PROCESS_LAUNCHERS and d.get("task_id") and d.get("role") == "executor":
         return _queue(con, run, d, who, text)
+    if d.get("launcher") == "hc":
+        # An hc terminal hosts the headless supervisor: there is no composer to type into, and hc send would
+        # race the harness. A reviewer reads nothing after launch; rerun it with what it should know.
+        raise Refused("no-pane", f"{d['id']} ({who}) runs headless in hc terminal {d.get('pane_id') or '?'}; "
+                      "only a running executor takes queued messages", scope=who,
+                      next_step=f"hc read {d.get('pane_id')} to watch it, or office rerun {who}" if d.get("pane_id") else "office status")
     if d.get("launcher") != "herdr" or not d.get("pane_id"):
         raise Refused("no-pane", f"{d['id']} ({who}) has no Herdr pane to prompt", scope=who)
     # Ask herdr, not the dispatch row: a reviewer that settled without a reply

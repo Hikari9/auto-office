@@ -41,7 +41,11 @@ An answer that opens another screen is recorded as a new round with a new finger
 (`OFFICE_STARTUP_PROMPT_WAIT`, default 900s), a closed pane or a dead launcher ends in an attributed headless fallback, or in
 no relaunch when the dispatch was revoked meanwhile. `office inspect startup [dispatch]` lists every prompt and how it ended.
 Office never answers one on its own: choosing Update now, trusting a folder, logging in or granting permissions is the
-user's decision. Office answers a folder-trust dialog only for worktrees and dispatch directories it created. Never approve hook trust, other
+user's decision. With `claude.auto_trust` on (the default, #1350), Office answers a folder-trust or "Adding a new directory" dialog
+only for the run's own dirs (run and dispatch dirs, task worktrees) and the guidance directories it passes with `--add-dir`
+(`~/.claude/rules`, `~/.claude/skills`; never another added dir such as the user's repo or `$HOME`), and records each as a `trust.auto_answered` event naming folder, pane and dispatch.
+With it off (`office config --user claude.auto_trust false`, or one run: `office config --run <id> claude.auto_trust false --quote
+"<words>"`) Office answers none, and `office start` lists the folders to ask the user about once at intake. Never approve hook trust, other
 directories, credentials, irreversible actions, or user authority on the user's behalf. Close a pane only by the id Office
 names, never by matching screen text, and never your own (`$HERDR_PANE_ID`). Then follow the printed `next:`: re-prompt a live
 pane, `office resume`, `office rerun <task> --resume|--fresh`, `office dispatch <task> --reroute`, or the documented
@@ -52,6 +56,10 @@ external/manual launch. Stop only when those are exhausted or a user decision is
 Read [route discovery](route-discovery.md) when inspecting a probe/trial decision, changing user routing preferences or disabling discovery. Invocation support, learned effectiveness and adapter trust are separate evidence; a probe pass grants no trust or final gate authority. Automatic trials are builder-only, bounded and reversible, with the recorded known-working fallback and normal independent review/verification. Discovery ships enabled for executor/worker in the config default, so only runs started after that release can discover. A pinned older run, a `v3.1` run and a 3.0 run stay off, and `routing.discovery.enabled: false` at user or repo tier disables it for future runs. In the first live trial a headless launch did not write `agent.env`, so the executor could not run the `. <agent.env> && office submit` line and the trial was recorded `abandoned`. Headless launches now write it, and a second live trial reached `trial-accepted` with no manual step (evidence doc). Do not report an `abandoned` trial as a clean trial.
 
 For a trial launch failure before meaningful work, confirm the entire failed worker process tree has exited before releasing its lease/session and starting the recorded fallback. An unconfirmed exit blocks replacement; preserve work already started for explicit recovery. Manual pins skip discovery and never silently fall back. Use `office inspect route <task>` and `--json` for immutable attempt evidence, cap state, preference source and recovered launches. Config edits affect future runs; changing a live run's pinned routing remains an explicit opt-in.
+
+## Route floors
+
+Every executor and worker pick holds to the task size's intelligence floor, including a user allow with no `--size`, a fallback after a runtime failure, `--reroute`, a reused route on `rerun`, best-fit ranking and exploration. An allow skips the floor only for the sizes it names (`office route allow <route> --role executor --size M`). Only the user's own quoted route (`--as ... --quote`, `amend route`) and Hydrogen's own gate are exempt. Reviewer floors, pins and fastlane are listed path by path in [routing floor audit](routing-floor-audit.md). Read it before changing any route-selection code, and add a row and a test for any new path.
 
 ## Waiting, questions, stalls
 
@@ -148,6 +156,26 @@ mechanisms (`office amend`, `office rerun`, `office prompt`, or the report path)
 and a summary says so rather than claiming it ran. Keep it cheap: aim for about 3% of run tokens and stay under
 5%. These are targets, not measured baselines.
 
+## Planner eligibility (#1420)
+
+The orchestrator plans by default. `office start --orchestrator <harness>/<model>@<effort>` declares its own route, and Office
+decides from the canonical model and the effort alone (never the harness) whether that route is an accepted planner, before any
+run exists: `hermes/anthropic:claude-opus-5-5@medium`, `hermes/claude-opus-5-5@medium` and `claude/opus@medium` are one model at
+one effort. Accepted: a row of the run gear's `planner_preferred` table (catalog/executor-policy.yaml; XS and S read the M table,
+greenfield the XL table) at that effort or higher; a model+effort in the user's planner preference (`office onboard --planner`,
+`roles.planner.preferred_seed`, exact effort); or a model+effort allowed for the planner role (`office route allow ... --role
+planner`, exact effort). A planner-role deny matching the orchestrator's model+effort removes it, even from the table.
+
+- Listed: the orchestrator plans inline, nothing is asked, and `--planner dedicated` is refused (`planner-listed`, naming the match).
+- Unlisted, no `--planner`: `planner-consent` refusal, no run, board card or plan directory. It names the orchestrator's model+effort and
+  the accepted planners. Ask the user through the native question tool, then rerun with `--planner inline --quote "<words>"` or
+  `--planner dedicated --quote "<words>"`. An unlisted model counts as unlisted with that reason.
+- No `--orchestrator`: inline as before, with a notice to declare it; `--planner dedicated` still needs `--quote`.
+- A gear preset's `dedicated_planner: true` is ignored with a notice; only `--planner dedicated --quote` queues a planner.
+
+The decision and the quote are recorded in the run's gates (`planner_eligibility`) and the `run.started` event, and `office inspect run`
+prints them. `--quote` without `--planner` is a usage error.
+
 ## Planning inline
 
 Start from the fetched remote default branch. Office pins that commit even when the caller's local main or detached checkout
@@ -188,6 +216,7 @@ landed. A pane closes itself once its result is accepted, after saving `pane-fin
   confirms it landed and presses Enter for one left typed. Never use `herdr pane run` or `pane send-text` on an agent pane;
   Claude takes their Enter as part of the paste and leaves the text unsubmitted.
 - A headless worker (`process-fallback`, no pane) cannot be typed to: `office prompt` queues the message ("queued: ... runs
+- **herdr and herdr-core are both detected.** Inside Herdr (`HERDR_ENV=1`) dispatches run exactly as above. Inside herdr-core (`HC_TERMINAL_ID` set, `hc` on PATH) Office opens one labelled hc terminal per dispatch (`office.run`, `office.dispatch`, `herdr.space` of your own terminal so herdr-app shows it beside you) that hosts the headless supervisor and tails its log; the dispatch records launcher `hc`, is tracked by the supervisor pid like a headless one (so `office prompt` queues, it cannot be typed to), and `--cli` or a native resume still needs a herdr session (a resume runs headless in the hc terminal). Closing or cancelling the run removes the run's hc terminals (label `office.run` only). The orchestrator's own terminal picks the backend and Office records it in the run's `launcher.json` (pane, or hc space and `herdr.tab`); a process belonging to one of the run's dispatches (`OFFICE_DISPATCH_ID` of this run: a worker's submit, a supervisor's relaunch) follows that record instead of its own terminal, and an orchestrator outside both runs detached. Runs from before the record follow their `herdr-tab.json` layout. `OFFICE_LAUNCHER=herdr|hc` applies only when the orchestrator's terminal names neither; `office doctor` reports hc. The core's PATH can be minimal, so Office passes PATH explicitly.
   headless; it sees this on its next office command"). It is not an amendment and needs no ack. A headless fallback shows in
   `office status` and `office wait` as "runs headless (herdr fallback): <why>". A `rerun --resume` that falls back headless
   resumes the recorded session when the adapter declares `headless_resume_argv`, else it says it started fresh.
@@ -257,7 +286,7 @@ always (`office approve plan --quote`, `office amend ...`). `office card status`
   Disabling PRs after a PR exists, a sync job was queued, or an executor has live PR instructions is unsafe
   and refused; changing gear/base/review gates is not a supported live option amendment.
 - With task PRs off (local, no GitHub, `--no-prs`), push the integration branch it names, open a PR with `Closes #<issue>`, and
-  `office close --handoff <pr-url>`. `office close --abandon "<reason>"` stops early; nothing is deleted until `office prune -f`.
+  `office close --handoff <pr-url>`. `office close --abandon "<reason>"` stops early. Every close (landed, handoff or abandoned) ends with a worktree gc: Office removes the closing run's worktrees and checkouts in every end state (#1393). Work a merge proof does not cover (reachable from the default branch, a squash patch match, or a merged PR whose head is that commit; a landed run's own online commits count as superseded) is saved first: commits as a `.patch` plus a full `.diff`, tracked edits as a `.wip-*.diff`, all under the state home's `worktree-patches/`, and untracked or ignored files (minus regenerable caches such as `node_modules`, `.venv`, `dist`) under `worktree-patches/<run>/untracked/` (deploy checkouts keep every file under `deploy-artifacts/<run>/` as rollback output). Then the worktree is removed. Live runs, live agent processes, locked worktrees and any live Herdr pane's cwd are never touched. Local `office/<run>/*` branches are deleted only on a merge proof, and remote branches never are. The close-time pass over older runs has a time budget. `office gc [--dry-run] [--older-than DAYS] [--max-gb GB]` sweeps every finished run across repos, reading origin once per repository, and past the size cap removes the oldest finished runs' worktrees first. `office install` installs a daily launchd job running `office gc --older-than 2 --max-gb 50` (`office gc --schedule install|remove|status`). `office update` and `office upgrade --apply` count leftover worktrees (finished at least 2 days ago, no live pane, no active run) and ask to prune them on a TTY (default Yes), or print the recommendation and command otherwise. `OFFICE_NO_AUTO_GC=1` turns the close-time pass off.
 - After the compose-by-hand recovery for a blocked integration (for example a rebase conflict), `office close --handoff <pr-url>`
   closes the run when the ref is a pull or merge request: it records `integration_composed_by_hand` and settles the integration
   status and unapplied amendment deltas, which the refusal names. Other blockers (tasks not accepted, reviews running) still refuse (#729).
@@ -308,6 +337,18 @@ round spent. Follow its printed command to install the matching browser, verify 
 capture again. The required screenshots still block landing; changing reviewers or amending the visual contract does not install
 the browser. Browser installation and a live capture remain host-dependent verification, never inferred from a synthetic test.
 
+A capture that lands on a sign-in wall (a sign-in route such as /login, /signin or /auth, or a visible password field) or on a blank
+page (a near-uniform screenshot) is never COMPARABLE. It is retried with exponential backoff (`visual.capture_attempts`, default 3;
+`visual.backoff_base_seconds`, default 2), each attempt is recorded in the capture receipt, and a wall that outlasts the retries reports
+`INVALID_COMPARISON` with reason `auth_wall` or `blank` and no further blind recapture. To capture a signed-in page, set
+`visual.storage_state` (or `OFFICE_VISUAL_STORAGE_STATE`, which wins) to a Playwright storage-state JSON for a test persona: a path
+from the repo, absolute, or with `~` and `$VAR`. Office loads it into the candidate browser context only; a missing, unreadable or
+invalid file reports `CAPTURE_BLOCKED`, and the receipt keeps a path digest, never the file. Office never types a password: a
+`type` step into a password field is refused at plan submit and at capture. Every visual gate also records whether a visual reviewer
+launched, and if not why (`auth_wall`, `blank`, `storage_state`, `capture_blocked`, `route_denied`, `no_vision_proof`, `quota_reserve`, `no_route`),
+as a `visual_reviewer_launched` or `visual_reviewer_not_launched` evidence row (`office inspect evidence <gate>`); a visual waiver
+states that reason.
+
 `office context [--json] [--since SEQ]` prints a bounded, read-only snapshot of the run for a root that restarted or compacted: goal,
 requirements and plan versions with hashes, open tasks, pending gates, blocking findings, recent amendments and authorizations,
 referenced evidence with its hash status, the `next:` action, and the event cursor (`--since` lists up to 20 later events). It is
@@ -346,6 +387,27 @@ Every dispatch of multiple tasks now writes a compact `delegation.shadow` **oper
 `office inspect efficiency` reads observed Office-attributed usage and recent shadow events on demand. Economics collection remains opt-in and off by default (`economics.collect: false`); neither this command nor shadow dispatch reads transcripts, scans sessions, estimates billed dollars or enables telemetry. A root percentage is the share **of observed token components**, never proof of entire-run cost. Missing fields, outside-Office turns, actual USD, nominal estimates and subscription quota remain distinct. Unknown review/rework/admin costs are not silently zero.
 
 For controlled comparisons, `python eval/v31/compare_economics.py cases.json` accepts a JSON array with matched `pair_id` and `arm` (`baseline` or `treatment`), identical `task_shape`, `harness` and `billing_mode`, `verified_completion: true`, non-negative `integrated_defects`, measured values in `metrics`, and explicitly verified `complete_metrics`. Metrics are withheld unless both arms complete; reported actual USD comparisons require API billing and `cost_kind: actual`. It needs at least three complete, matched pairs with non-worse verified defects before identifying an improvement as claim-ready. **No real matched run dataset has been supplied in #502; no efficiency improvement is claimed yet.**
+
+## Claude executor permission mode
+
+`claude.executor_permission_mode` (user config only, default `bypass`) picks how a Claude executor is
+allowed to act. `bypass` launches the claude adapter's worker form with
+`--permission-mode bypassPermissions`, as before. `auto` launches the worker's headless and pane forms with
+`--permission-mode auto`, so Claude Code's auto-mode classifier reviews each tool call. Office swaps the
+flag when it builds the argv at launch, so the seed adapter and run pins are unchanged, and the setting
+takes effect on the next launch. Claude reviewer and vision forms (`dontAsk`) and every other harness ignore
+it. A repo config or `--set` value is ignored with a warning. Enable it with
+`office config --user claude.executor_permission_mode auto`.
+
+Classifier denials: the supervisor reads the Claude executor's session transcript (and its subagent
+transcripts; the headless log when no transcript is found) every 15 seconds. A tool result that starts
+with `Permission for this action was denied by the Claude Code auto mode classifier` is a denial; a
+`gave no verdict` result is not. Each distinct denial becomes the `blocked-by-classifier` outcome: an
+`executor.classifier_denied` event with the denied action and reason, and a raise on the
+`office raise --kind blocker` path. The task is blocked, `office status` lists it, `office wait` exits 5
+and an armed root wake fires. The line names the task, the action and the reason. Answer with
+`office answer <task>` (a narrower path or an approval), or reroute the task. The same denial on the same
+dispatch is raised once.
 
 ## Executor context cap (#939)
 

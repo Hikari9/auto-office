@@ -45,7 +45,8 @@ DISCLAIMER = ("Office favors this route according to its routing policy, but may
 # (answer flag, question, config roles it writes, what the preference does)
 QUESTIONS = (
     ("planner", "Default external planner", ("planner",),
-     "Used when a run queues a dedicated planner. When you plan inline, the orchestrator (this session) plans."),
+     "Used when a run queues a dedicated planner, and it also makes this model+effort an accepted planner, so an "
+     "orchestrator running it plans itself. Otherwise the orchestrator (this session) plans inline."),
     ("executor", "Preferred executor", ("executor",),
      "Weighted evidence in adaptive routing (preference weight 10% by default, capped at 25%); "
      "task fit, capability, effectiveness, cost, speed, quota and gear policy still apply."),
@@ -157,7 +158,7 @@ def _run_opencode(*args: str) -> tuple[subprocess.CompletedProcess | None, str]:
     """Run one opencode command; on failure return None and a one-line reason."""
     label = "opencode " + " ".join(args)
     try:
-        proc = subprocess.run(portable.resolve_argv(["opencode", *args]), capture_output=True, text=True, timeout=10,
+        proc = subprocess.run(portable.resolve_argv(["opencode", *args]), capture_output=True, text=True, encoding="utf-8", timeout=10,
                               stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return None, f"{label} timed out"
@@ -193,26 +194,30 @@ _KILO_CREDENTIAL_ENTRY = re.compile(r"\s*([\w.-][\w .-]{0,63})\s*[:|]\s*(?:API k
 _KILO_AUTH_MAX_LINE = 512
 
 
+def _text(data) -> str:
+    return data.decode("utf-8") if isinstance(data, bytes) else (data or "")
+
+
 def _kilo_signed_in() -> tuple[bool, str]:
     if shutil.which("kilo") is None:
         return False, "kilo is not installed"
     try:
         proc = subprocess.run(portable.resolve_argv(["kilo", "auth", "list"]), capture_output=True, timeout=10,
                               stdin=subprocess.DEVNULL)
+        # Decode here: on Windows the reader threads of text=True swallow a decode error and hand back "".
+        out = _text(proc.stdout)
+        _text(proc.stderr)
     except subprocess.TimeoutExpired:
         return False, "kilo auth list timed out"
+    except UnicodeDecodeError:
+        # Invalid UTF-8 on either stream raises here.
+        return False, "kilo auth list printed unparseable output"
     except (OSError, subprocess.SubprocessError):
         return False, "could not run kilo auth list"
-    try:
-        # Both streams, strictly: invalid UTF-8 on either is unparseable. Decoded here, not by text=True, which on
-        # Windows decodes in a reader thread whose error is lost (the stream then reads as nothing).
-        proc.stdout, proc.stderr = proc.stdout.decode("utf-8"), proc.stderr.decode("utf-8")
-    except UnicodeDecodeError:
-        return False, "kilo auth list printed unparseable output"
     if proc.returncode != 0:
         return False, f"kilo auth list exited {proc.returncode}"
 
-    lines = [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
+    lines = [line.strip() for line in out.splitlines() if line.strip()]
     if not lines:
         return False, "kilo auth list printed nothing"
     counts = [_KILO_CREDENTIAL_COUNT.fullmatch(line) if len(line) <= _KILO_AUTH_MAX_LINE else None

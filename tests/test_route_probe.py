@@ -22,9 +22,11 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "tests" / "v31"))
 
 from office import adapters, config as cfg, db, portable, route_policy, route_probe  # noqa: E402
 from office.route_probe import Refused  # noqa: E402
+from host_tools import write_launcher  # noqa: E402
 
 FAKE = ROOT / "tests" / "fixtures" / "route_probe" / "fake_harness.py"
 ROUTE = "codex/gpt-6.1-sol@high"
@@ -60,9 +62,8 @@ class World:
         monkeypatch.setenv("PATH", os.pathsep.join([str(self.bin)] + system))
         for name in ("codex", "claude"):
             script = self.bin / name
-            script.write_text(f"#!{sys.executable}\nimport os, runpy\nos.environ['FAKE_HARNESS'] = {name!r}\n"
-                              f"runpy.run_path({str(FAKE)!r}, run_name='__main__')\n")
-            script.chmod(0o755)
+            write_launcher(script, f"#!{sys.executable}\nimport os, runpy\nos.environ['FAKE_HARNESS'] = {name!r}\n"
+                                   f"runpy.run_path({str(FAKE)!r}, run_name='__main__')\n")
         self.monkeypatch = monkeypatch
         if route_probe.write_boundary_reason() is not None:
             # No OS boundary here: the launch path is still exercised, the boundary tests skip.
@@ -1103,7 +1104,7 @@ def test_a_recovered_leader_is_rechecked_before_its_group_is_signalled(world, mo
     proc = subprocess.Popen([sys.executable, "-c", "pass"], **portable.session_kwargs())
     proc.wait()
     sent = []
-    real = portable.killpg
+    real = route_probe.portable.killpg
     monkeypatch.setattr(route_probe.portable, "killpg", lambda g, sig: sent.append((g, sig)) if sig else real(g, sig))
     monkeypatch.setattr(route_probe, "_group_alive", lambda g: True)
     route_probe._terminate_tree(proc.pid, route_probe._Tracker("n-recovered", None), seed=True,
@@ -1116,7 +1117,7 @@ def test_a_reaped_leaders_group_id_is_never_signalled(world, monkeypatch):
     proc = subprocess.Popen([sys.executable, "-c", "pass"], **portable.session_kwargs())
     proc.wait()
     sent = []
-    real = portable.killpg
+    real = route_probe.portable.killpg
     monkeypatch.setattr(route_probe.portable, "killpg", lambda g, sig: sent.append((g, sig)) if sig else real(g, sig))
     monkeypatch.setattr(route_probe, "_group_alive", lambda g: True)  # as if the id were in use again
     route_probe._terminate_tree(proc.pid, route_probe._Tracker("n-reaped", None), proc=proc,

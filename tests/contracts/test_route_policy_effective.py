@@ -6,15 +6,15 @@ import pytest
 
 from office import adapters, routecmd
 
+GATE = "(conditional, not dispatching without the Hydrogen gate (hydrogen_trials))"
+# Rico 2026-12-02 (#1414): conditional Hydrogen is a rung 1 peer at XS-M, Neon high the L and XL rung 2.
 EXECUTOR_SLATES = {
-    "XS": "1 claude/claude-haiku-5-5@high > 2 agy/gemini-4-hydrogen@low (conditional, not dispatching without the Hydrogen gate "
-          "(hydrogen_trials)) > 3 codex/gpt-6.1-terra@low",
-    "S": "1 claude/claude-sonnet-5-5@medium > 2 agy/gemini-4-hydrogen@medium (conditional, not dispatching without the Hydrogen "
-         "gate (hydrogen_trials)) > 3 codex/gpt-6.1-terra@medium",
-    "M": "1 claude/claude-sonnet-5-5@high > 2 agy/gemini-4-hydrogen@high (conditional, not dispatching without the Hydrogen "
-         "gate (hydrogen_trials)) > 3 codex/gpt-6.1-terra@high",
-    "L": "1 claude/claude-opus-5-5@medium > 2 codex/gpt-6.2-sol@medium > 3 agy/gemini-4-neon@medium",
-    "XL": "1 claude/claude-opus-5-5@high > 2 codex/gpt-6.2-sol@high > 3 agy/gemini-4-neon@high",
+    "XS": f"1 claude/claude-haiku-5-5@high > 1 agy/gemini-4-hydrogen@low {GATE} > 2 codex/gpt-6.1-terra@low",
+    "S": f"1 claude/claude-sonnet-5-5@medium > 1 agy/gemini-4-hydrogen@medium {GATE} > 2 codex/gpt-6.1-terra@medium",
+    "M": f"1 claude/claude-sonnet-5-5@high > 1 agy/gemini-4-hydrogen@high {GATE} > 2 codex/gpt-6.1-terra@high",
+    "L": ("1 claude/claude-sonnet-5-5@high > 2 agy/gemini-4-neon@high > 3 hermes/claude-sonnet-5-5@high"
+          " > 4 agy/claude-sonnet-5-5@high > 5 codex/gpt-6.1-terra@high"),
+    "XL": "1 claude/claude-opus-5-5@medium > 2 agy/gemini-4-neon@high > 3 codex/gpt-6.2-sol@high",
 }
 HYDROGEN_VISUAL = ("agy/gemini-4-hydrogen@low (conditional, not dispatching without the user's exact allow: "
                    "office route allow agy/gemini-4-hydrogen@low --role visual_reviewer)")
@@ -42,7 +42,8 @@ def test_every_executor_size_slate_renders_in_rung_order(fresh_install):
         [line] = lines_with(result, f"executor slate {size}: ")
         assert line.startswith(f"  executor slate {size}: {slate}; ")
         assert "frontend-heavy task moves its agy gemini-* rung to rung 1" in line
-    assert [row["rung"] for row in result.data["executor_slates"]["L"]] == [1, 2, 3]
+    assert [row["rung"] for row in result.data["executor_slates"]["L"]] == [1, 2, 3, 4, 5]
+    assert [row["rung"] for row in result.data["executor_slates"]["XL"]] == [1, 2, 3]
 
 
 def test_size_option_renders_only_that_slate(fresh_install):
@@ -97,6 +98,6 @@ def test_the_slate_view_is_absent_without_the_executor_role_or_the_effective_fla
 def test_the_xs_slate_data_names_each_route_and_marks_only_the_hydrogen_rung_conditional(fresh_install):
     rows = routecmd.policy(role="executor", effective=True, size="XS").data["executor_slates"]["XS"]
     assert [(r["rung"], r["route"], r["conditional"]) for r in rows] == [
-        (1, "claude/claude-haiku-5-5@high", False), (2, "agy/gemini-4-hydrogen@low", True),
-        (3, "codex/gpt-6.1-terra@low", False)]
+        (1, "claude/claude-haiku-5-5@high", False), (1, "agy/gemini-4-hydrogen@low", True),
+        (2, "codex/gpt-6.1-terra@low", False)]
 

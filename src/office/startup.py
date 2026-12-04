@@ -12,7 +12,8 @@ with the reason recorded.
 
 Office never answers a startup prompt on its own. Trust, login, credential,
 permission and update choices are the user's decision; the folder-trust
-exception for Office-owned directories (#399) runs before this and is unchanged.
+exception (#399, #1350: Office-owned directories and the launch's own --add-dir
+directories, only while claude.auto_trust is on) runs before this.
 
 States: waiting -> answering -> answered -> resolved, or back to waiting when
 the answer revealed another screen or was not taken. Terminal: resolved,

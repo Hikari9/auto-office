@@ -77,9 +77,19 @@ def cooldown_key(harness: str | None, invocation_model_id: str | None) -> str:
     return f"{harness or ''}/{invocation_model_id or ''}"
 
 
-def _explicit_allow(rule: dict) -> bool:
-    """Whether a user's own role rule allows this route (#845); the shipped seed and neutral default do not count."""
-    return rule.get("state") == "allow" and rule.get("source") not in ("shipped", "default")
+def _explicit_allow(rule: dict, *, role: str | None = None, policy_size: str | None = None) -> bool:
+    """Whether a user's own role rule allows skipping floors/vision proof (#845, #1428).
+
+    The shipped seed and neutral default do not count. For adaptive roles (executor, worker),
+    an allow skips the role/size floors or stands in for vision only when its rule's `sizes`
+    explicitly include the request's policy size (#1428); non-adaptive roles keep #845.
+    """
+    if rule.get("state") != "allow" or rule.get("source") in ("shipped", "default"):
+        return False
+    if role in ADAPTIVE_ROLES:
+        sizes = rule.get("sizes")
+        return bool(sizes) and policy_size is not None and policy_size in sizes
+    return True
 
 
 def demotion_key(harness: str | None, model: str | None, effort: str | None) -> str:
@@ -629,8 +639,8 @@ def route(request: dict, discovery_input: dict | None = None, *,
         for c in stage:
             cid = candidate_id(c)
             caps = set(c.get("capabilities", []))
-            if _explicit_allow(role_states[cid]) and "vision" in required:
-                caps.add("vision")  # the user's allow stands in for the vision proof (#845)
+            if _explicit_allow(role_states[cid], role=role, policy_size=new_policy_size) and "vision" in required:
+                caps.add("vision")  # the user's allow stands in for the vision proof (#845; size-scoped for executors, #1428)
             if not required.issubset(caps):
                 reason = f"missing capabilities {sorted(required - caps)}"
                 if "vision" in required - caps:
@@ -658,8 +668,8 @@ def route(request: dict, discovery_input: dict | None = None, *,
             waiver = (executor_slates.floor_exception(c, new_policy_size, role, executor_policy)
                       if role in ADAPTIVE_ROLES else None)
             passed, reason = scoring.evaluate_capability_floor(c, floor, unbenchmarked_ok=bool(waiver))
-            if _explicit_allow(role_states[cid]):
-                nxt.append(c)  # a user allow is not held to a benchmark floor (#845)
+            if _explicit_allow(role_states[cid], role=role, policy_size=new_policy_size):
+                nxt.append(c)  # #845 / #1428: non-adaptive allow, or executor allow scoped to this policy size
                 continue
             if not passed and not override_applies(cid, 4):
                 rejected.append({"candidate": cid, "stage": 4, "reason": reason})

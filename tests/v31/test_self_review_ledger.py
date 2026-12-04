@@ -34,7 +34,7 @@ def ledger_text(head: str, *, rnd: int = 1, findings=(), skip=(), drop=()) -> st
 def write_ledger(wt: Path, text: str | None = None, **kw) -> Path:
     from office import briefs
     path = wt / briefs.LEDGER_FILE
-    path.write_text(text if text is not None else ledger_text(_git(wt, "rev-parse", "HEAD"), **kw))
+    path.write_bytes((text if text is not None else ledger_text(_git(wt, "rev-parse", "HEAD"), **kw)).encode())
     return path
 
 
@@ -58,7 +58,7 @@ def repo(tmp_path):
 
 def commit_all(wt: Path, msg: str = "more") -> None:
     _git(wt, "add", "-A")
-    _git(wt, "commit", "-qm", msg)
+    _git(wt, "-c", "user.email=t@e.test", "-c", "user.name=t", "commit", "-qm", msg)
 
 
 def verdict(wt: Path, task=TASK, tier="deep"):

@@ -54,7 +54,9 @@ def test_force_prunes_terminal_only_and_keeps_tombstone(env):
     worktree_root = env.state / "worktrees" / run_id[:8]
     assert worktree_root.exists() and Path(run["state_dir"]).exists()
     code, out = env.office("prune", "-f")
+    # #1393: unmerged handoff work is saved as a .patch, then removed, so prune proceeds.
     assert code == 0 and "pruned 1" in out, out
+    assert list((env.state / "worktree-patches" / run_id[:8]).glob("*.patch")), out
     assert not worktree_root.exists() and not Path(run["state_dir"]).exists()
     tomb = dict(con.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone())
     assert tomb["phase"] == "closed" and tomb["office_version"] == run["office_version"]
