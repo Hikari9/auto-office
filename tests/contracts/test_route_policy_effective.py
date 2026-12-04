@@ -96,3 +96,44 @@ def test_the_xs_slate_data_names_each_route_and_marks_only_the_hydrogen_rung_con
         (1, "claude/claude-haiku-5-5@high", False), (1, "agy/gemini-4-hydrogen@low", True),
         (2, "codex/gpt-6.1-terra@low", False)]
 
+
+
+# #1457: shipped rules that used to live only in user config. Asserted with no user config (fresh install).
+def _shipped(role, harness, model, effort, size=None, harness_version=None):
+    from office import route_policy
+    cand = {"harness": harness, "model_id": model, "effort": effort, "harness_version": harness_version}
+    return route_policy.effective_role_state(cand, role, [], size)
+
+
+@pytest.mark.parametrize("role", ["executor", "worker"])
+@pytest.mark.parametrize("size", ["XS", "S", "M", "L", "XL", None])
+@pytest.mark.parametrize("effort", ["low", "medium", "high"])
+def test_pi_luna_is_never_an_executor_or_worker(fresh_install, role, size, effort):
+    state = _shipped(role, "pi", "gpt-6-luna", effort, size)
+    assert (state["state"], state["source"]) == ("deny", "shipped")
+
+
+@pytest.mark.parametrize("role", ["code_reviewer", "plan_reviewer"])
+@pytest.mark.parametrize("harness", ["pi", "hermes"])
+def test_pi_and_hermes_keep_the_opus_and_sonnet_review_bounds(fresh_install, role, harness):
+    for effort in ("medium", "high", "xhigh", "max"):
+        assert _shipped(role, harness, "claude-opus-5-5", effort)["state"] == "deny"
+    for effort in ("medium", "high"):
+        assert _shipped(role, harness, "claude-sonnet-5-5", effort)["state"] == "deny"
+    # Opus low is admitted only on claude and agy; elsewhere it stays neutral, not allowed.
+    assert _shipped(role, harness, "claude-opus-5-5", "low")["state"] == "neutral"
+
+
+@pytest.mark.parametrize("role", ["code_reviewer", "plan_reviewer"])
+@pytest.mark.parametrize("model", ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-5.6-sol"])
+def test_sol_is_never_a_reviewer(fresh_install, role, model):
+    for effort in ("low", "medium", "high", "xhigh", "max"):
+        state = _shipped(role, "codex", model, effort)
+        assert (state["state"], state["source"]) == ("deny", "shipped")
+
+
+def test_the_new_reviewer_denies_leave_executor_sol_and_codex_luna_unchanged(fresh_install):
+    # A codex@0 allow needs the installed major; a deny fails closed without one.
+    assert _shipped("executor", "codex", "gpt-6.2-sol", "high", "XL", "0.130.0")["state"] == "allow"
+    assert _shipped("code_reviewer", "codex", "gpt-6-luna", "high", None, "0.130.0")["state"] == "allow"
+    assert _shipped("executor", "codex", "gpt-6-luna", "high", "XS", "0.130.0")["state"] == "neutral"
