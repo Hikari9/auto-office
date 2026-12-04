@@ -12,7 +12,7 @@ import re
 import os
 from pathlib import Path
 
-from office import amend, contract, paths, planpath, plans, portable, route_learning, state
+from office import amend, contract, paths, planpath, plans, portable, route_health, route_learning, state
 from office import oversize as oversize_signal
 from office.result import Result
 from office.util import atomic_write_text, short, sha256_obj
@@ -913,9 +913,7 @@ def _usage_limit_stall(con, run: dict, d: dict, act: dict, limit: dict, who: str
             if pool:
                 keys.append(pool)
             for key in keys:
-                con.execute("INSERT INTO route_cooldowns(route, expires_at, updated_at) VALUES(?,?,?) "
-                            "ON CONFLICT(route) DO UPDATE SET expires_at=excluded.expires_at, updated_at=excluded.updated_at",
-                            (key, expires, now.isoformat()))
+                route_health.record(con, key, expires, now, "usage_limit")
             if episode:
                 state.emit(con, run, "route.failed",
                            f"{d['task_id']} route {d.get('triple')} hit usage_limit; availability cooldown "
@@ -939,12 +937,13 @@ SIGNAL_LINES = 10
 
 def _usage_limit_cooldown(con, now, pool: str | None, route: str | None):
     """How long a usage_limit with no known reset keeps its route (and shared pool) out of routing (#860). The
-    first hit of the day gets the base TTL; each repeat today, across every run, doubles it, capped at the next
-    local midnight. A free tier whose reset time is unknown otherwise lapsed after an hour, was re-picked by the
-    next reroute and walled again within seconds, four times in one afternoon (run 553f1ddc)."""
+    first hit of the day gets the base TTL; each repeat today, across every run, doubles it, capped at the limit
+    window (#1454). A free tier whose reset time is unknown otherwise lapsed after an hour, was re-picked by the
+    next reroute and walled again within seconds, four times in one afternoon (run 553f1ddc). The cap is the
+    window, not the local midnight: a 5h window that refilled hours ago must not hold the route until tomorrow.
+    The probe lifts a bench early (route_health.lift_recovered) when quota is back sooner."""
     from datetime import timedelta
     from office import routing, route_policy
-    from office.util import parse_iso
     base = timedelta(minutes=route_policy.ROUTE_FAILURE_TTL_MINUTES)
     midnight = routing.local_midnight_utc()
     hits = 0
@@ -952,9 +951,7 @@ def _usage_limit_cooldown(con, now, pool: str | None, route: str | None):
         p = json.loads(raw or "{}") or {}
         if p.get("reason") == "usage_limit" and ((pool and p.get("quota_pool") == pool) or (route and p.get("route") == route)):
             hits += 1
-    ttl = base * (2 ** min(hits, 10))
-    next_midnight = parse_iso(midnight) + timedelta(days=1)
-    return min(ttl, max(base, next_midnight - now))
+    return min(base * (2 ** min(hits, 10)), route_health.LIMIT_WINDOW)
 
 
 def worker_signals(con, run: dict) -> tuple[list[str], int]:

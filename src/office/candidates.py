@@ -1375,6 +1375,9 @@ def route_role(con: sqlite3.Connection, config: dict, run: dict, role: str, *,
                                            discovery=settings if discovering else None, user_policies=[],
                                            allow_policies=allow_policies, manual_hydrogen=manual_hydrogen,
                                            task_size=effective_task_size)
+    if probe and not observe and os.environ.get("OFFICE_QUOTA_PROBE") != "off":
+        from office import route_health
+        route_health.lift_recovered(con, run, candidates)  # a usage-limit bench ends when the probe shows quota (#1454)
     for entry in seed or []:
         if not any(routing.preferred_rank(c, [entry]) is not None for c in candidates):
             wanted = f"{entry.get('harness') + '/' if entry.get('harness') else ''}{entry.get('model_id')}" \

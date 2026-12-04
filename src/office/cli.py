@@ -70,6 +70,8 @@ Auto Office {ver}
   office route override <route> --role <role> --run <id> --reason "<why>"
                                     user-issued one-off deny override (terminal, or --rico-quote/--quoted-at); a route
                                     without @effort (harness/model, harness, model family) takes the task size's effort
+  office route health [--clear <route> | --all]
+                                    live route benches (route, reason, expiry, source); --clear/--all lift them (not a worker)
   office route migrate [--apply|--rollback]
                                     dry-run, apply or roll back the legacy trust/deny -> role policy migration
   office model add|list|disable|enable|verify|registry|policy|ceiling|unceil
@@ -455,12 +457,16 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--allow-unsafe-flags", action="store_true",
                    help="smoke: launch a form carrying a permission/trust flag when no safer form exists")
     s = sp.add_parser("route", parents=[common])
-    s.add_argument("action", choices=["policy", "allow", "neutral", "deny", "clear", "override", "migrate"])
+    s.add_argument("action", choices=["policy", "allow", "neutral", "deny", "clear", "override", "migrate", "health"])
     s.add_argument("ident", nargs="?", help="harness/model@effort or harness@major/model@effort; override also takes "
                    "harness/model, a bare harness (agy) or a model family (gemini), effort inferred from the task size")
     s.add_argument("--reason", help="override: why this denied route should run")
     s.add_argument("--ttl", help="override: lifetime of the receipt, 1m to 24h (default 30m)")
     s.add_argument("--revoke", metavar="ID", help="override: revoke a receipt")
+    s.add_argument("--clear-bench", "--clear", dest="clear_bench", metavar="ROUTE",
+                   help="health: delete one live bench (a key as listed); a worker cannot")
+    s.add_argument("--all-benches", "--all", dest="all_benches", action="store_true",
+                   help="health: delete every live bench; a worker cannot")
     s.add_argument("--rico-quote", help="override: the user's verbatim words authorizing it (non-worker callers, no terminal)")
     s.add_argument("--quoted-at", help="override: when the user said it, 'YYYY-MM-DD HH:MM' Manila time (within 24h)")
     s.add_argument("--list", dest="list_receipts", action="store_true", help="override: list receipts")
@@ -992,6 +998,9 @@ def _run(args, unknown) -> int:
                                           quoted_at=args.quoted_at), args)
         if args.action == "migrate":
             return emit(routecmd.migrate(apply=args.apply, rollback=args.rollback), args)
+        if args.action == "health":
+            return emit(routecmd.health(clear=args.clear_bench, clear_all=args.all_benches,
+                                        run=getattr(args, "run_arg", None)), args)
         if args.effective:
             raise OfficeError("usage", "--effective applies to route policy inspection only", exit_code=2)
         return emit(routecmd.change(args.action, role=args.role, route=args.ident, wildcard=args.wildcard,
