@@ -2891,6 +2891,8 @@ def _hc_placement(run: dict) -> dict[str, str]:
     rec = read_launcher_record(run)  # pane_backend(run) has just recorded the orchestrator's terminal when it is this one
     if rec.get("backend") == "hc" and not rec.get("legacy"):
         found = {hc.LABEL_SPACE: rec.get("hc_space"), hc.LABEL_TAB: rec.get("hc_tab")}
+        if found[hc.LABEL_SPACE] and not found[hc.LABEL_TAB] and rec.get("hc_terminal"):
+            found[hc.LABEL_TAB] = hc.app_tab(rec["hc_terminal"])  # a record written before tabs were recorded
     elif not _agent_process(run) and os.environ.get("HC_TERMINAL_ID"):
         found = hc.placement(os.environ.get("HC_TERMINAL_ID"))
     else:

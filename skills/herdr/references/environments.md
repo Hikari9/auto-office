@@ -3,8 +3,7 @@
 Two hosts exist. Herdr (the TUI multiplexer, `herdr` CLI) runs agents in panes. herdr-core (`hc` CLI, shown by the Herdr desktop app `herdr-app`) runs them in terminals. Check which one this agent is in before any control command:
 
 ```bash
-if [ -n "${HC_TERMINAL_ID:-}" ] && command -v hc >/dev/null \
-   && ! { [ -n "${HERDR_PANE_ID:-}" ] && herdr pane get "$HERDR_PANE_ID" >/dev/null 2>&1; }; then
+if [ -n "${HC_TERMINAL_ID:-}" ] && hc get "$HC_TERMINAL_ID" >/dev/null 2>&1; then
   echo hc       # an hc terminal: HC_TERMINAL_ID is its address (t45), not a pane id
 elif [ "${HERDR_ENV:-}" = 1 ]; then
   echo herdr    # a Herdr pane: HERDR_PANE_ID is the pane
@@ -13,7 +12,7 @@ else
 fi
 ```
 
-`HERDR_ENV=1` alone does not prove a Herdr pane. An hc core started from a Herdr pane passes that pane's `HERDR_ENV`, `HERDR_PANE_ID`, `HERDR_WORKSPACE_ID` and `HERDR_TAB_ID` to every terminal it opens, and `herdr pane get "$HERDR_PANE_ID"` then answers `pane_not_found`. Treat that as hc. Office does the same check and drops the inherited variables (`office doctor` names the stale pane).
+Check hc first: `HERDR_ENV=1` alone does not prove a Herdr pane. An hc core started from a Herdr pane passes that pane's `HERDR_ENV`, `HERDR_PANE_ID`, `HERDR_WORKSPACE_ID` and `HERDR_TAB_ID` to every terminal it opens, whether or not that pane is still open. Office decides the same way, more strictly: the hc terminal's program must be an ancestor of the office process, and then it drops the inherited herdr variables (`office doctor` names the ignored pane).
 
 If the check prints `none`, say that you are not running inside Herdr or herdr-core and stop. Do not inspect or control a session from outside it.
 

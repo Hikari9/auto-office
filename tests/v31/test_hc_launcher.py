@@ -113,10 +113,11 @@ def install_hc(env, monkeypatch, terminals=None) -> "os.PathLike":
     return state
 
 
-def install_herdr_app(env, listing: dict | None = None) -> None:
+def install_herdr_app(env, listing: "dict | str | None" = None) -> None:
     """A fake herdr-app whose `ls` prints `listing`, or fails like a closed window when there is none."""
     app = env.bin / "herdr-app"
-    body = f"print({json.dumps(json.dumps(listing))})" if listing is not None else "sys.exit(1)"
+    text = listing if isinstance(listing, str) else json.dumps(listing)
+    body = f"print({json.dumps(text)})" if listing is not None else "sys.exit(1)"
     app.write_text(f"#!{sys.executable}\nimport sys\n{body}\n")
     app.chmod(0o755)
 
@@ -902,42 +903,88 @@ def test_launch_in_hc_keeps_the_orchestrators_own_tab_label(env, monkeypatch):
     assert "herdr.tab=tb-own" in argv and not any(a.startswith("herdr.tab=adopt") for a in argv)
 
 
-def _fake_herdr(env, *, pane_found: bool) -> None:
-    herdr = env.bin / "herdr"
-    miss = 'echo \'{"error":{"code":"pane_not_found","message":"pane x not found"}}\'; exit 1'
-    herdr.write_text("#!/bin/sh\n" + ('exit 0' if pane_found else f'[ "$1 $2" = "pane get" ] && {{ {miss}; }}\nexit 0') + "\n")
-    herdr.chmod(0o755)
+def _stale_env(monkeypatch, **extra):
+    from office import hc
+    for key, value in {"OFFICE_LAUNCHER": "auto", "HC_TERMINAL_ID": ORCH, "HERDR_ENV": "1", "HERDR_PANE_ID": "wYT:p1",
+                       "HERDR_WORKSPACE_ID": "wYT", "HERDR_TAB_ID": "wYT:t1", **extra}.items():
+        monkeypatch.setenv(key, value)
+    for key in (hc.STALE_HERDR_PANE, hc.HERDR_CHECKED):
+        monkeypatch.delenv(key, raising=False)
+
+
+def _orchestrator(pid, state="live"):
+    return {ORCH: {"address": ORCH, "name": None, "labels": {"herdr.space": SPACE}, "state": state, "pid": pid}}
 
 
 def test_an_hc_terminal_ignores_a_herdr_pane_its_core_passed_on(env, monkeypatch):
-    """The hc core was started from a herdr pane, so its terminals inherit HERDR_ENV and a pane herdr no longer has.
-    Office drops that identity and treats the terminal as the hc terminal it is."""
+    """The hc core was started from a herdr pane, so its terminals inherit HERDR_ENV and that pane's ids, whether or
+    not the pane is still open. Inside its own hc terminal Office drops them and is the hc terminal it is."""
     from office import dispatch, hc
-    install_hc(env, monkeypatch)
-    _fake_herdr(env, pane_found=False)
-    for key, value in {"OFFICE_LAUNCHER": "auto", "HC_TERMINAL_ID": ORCH, "HERDR_ENV": "1",
-                       "HERDR_PANE_ID": "wYT:p1", "HERDR_WORKSPACE_ID": "wYT", "HERDR_TAB_ID": "wYT:t1"}.items():
-        monkeypatch.setenv(key, value)
-    monkeypatch.delenv(hc.STALE_HERDR_PANE, raising=False)
+    install_hc(env, monkeypatch, _orchestrator(os.getpid()))
+    _stale_env(monkeypatch)
     assert dispatch.pane_backend() == "herdr"  # before: the inherited pane wins
     assert hc.drop_stale_herdr_env() == "wYT:p1"
     assert not any(os.environ.get(k) for k in hc.HERDR_PANE_VARS)
     assert dispatch.pane_backend() == "hc"
     assert any("HERDR_PANE_ID=wYT:p1" in line for line in hc.doctor_lines())
+    calls = len(hc_calls(env.tmp / "hc-state.json"))
+    monkeypatch.setenv("HERDR_PANE_ID", "wYT:p1")
+    assert hc.drop_stale_herdr_env() is None  # settled once: a child office process does not ask hc again
+    assert len(hc_calls(env.tmp / "hc-state.json")) == calls
 
 
-def test_a_live_herdr_pane_is_kept_inside_an_hc_terminal(env, monkeypatch):
+def test_cli_entry_drops_a_stale_herdr_pane(env, monkeypatch, capsys):
+    from office import cli, hc
+    install_hc(env, monkeypatch, _orchestrator(os.getpid()))
+    _stale_env(monkeypatch)
+    assert cli.main(["--version"]) == 0
+    assert "HERDR_PANE_ID" not in os.environ and "HERDR_ENV" not in os.environ
+    assert os.environ[hc.STALE_HERDR_PANE] == "wYT:p1"
+
+
+@pytest.mark.parametrize("pid,state", [(999_999_999, "live"), (None, "live"), ("own", "finished")])
+def test_herdr_identity_is_kept_when_the_hc_terminal_is_not_this_process(env, monkeypatch, pid, state):
+    """A herdr pane that only inherited HC_TERMINAL_ID (its hc terminal is not an ancestor), a terminal hc reports
+    no pid for, or one that has ended: the herdr identity stays and herdr is used as before."""
     from office import dispatch, hc
-    install_hc(env, monkeypatch)
-    _fake_herdr(env, pane_found=True)
-    for key, value in {"OFFICE_LAUNCHER": "auto", "HC_TERMINAL_ID": ORCH, "HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1"}.items():
-        monkeypatch.setenv(key, value)
-    monkeypatch.delenv(hc.STALE_HERDR_PANE, raising=False)
+    install_hc(env, monkeypatch, _orchestrator(os.getpid() if pid == "own" else pid, state))
+    _stale_env(monkeypatch)
     assert hc.drop_stale_herdr_env() is None
-    assert dispatch.pane_backend() == "herdr"
+    assert os.environ["HERDR_PANE_ID"] == "wYT:p1" and dispatch.pane_backend() == "herdr"
+
+
+def test_herdr_identity_is_kept_when_hc_cannot_answer(env, monkeypatch):
+    from office import hc
+    install_hc(env, monkeypatch, _orchestrator(os.getpid()))
+    _stale_env(monkeypatch, HC_TERMINAL_ID="t99")  # hc get fails: unknown, not stale, and not remembered
+    assert hc.drop_stale_herdr_env() is None
+    assert os.environ["HERDR_PANE_ID"] == "wYT:p1" and hc.HERDR_CHECKED not in os.environ
 
 
 def test_hc_line_drops_the_herdr_pane_identity_before_the_supervisor_starts(tmp_path):
+    """Run the line: the supervisor sees none of the inherited herdr pane variables, and what the dispatch's env
+    file exports still arrives."""
+    import subprocess as sp
     from office import dispatch, hc
-    line = dispatch._hc_line(tmp_path / "agent.env", tmp_path, ["office", "_supervise", "d1"], str(tmp_path / "o.log"))
-    assert line.startswith("unset " + " ".join(hc.HERDR_PANE_VARS) + "; ")
+    env_file = tmp_path / "agent.env"
+    env_file.write_text("export OFFICE_DISPATCH_ID=d1\n")
+    out = tmp_path / "seen.env"
+    line = dispatch._hc_line(env_file, tmp_path, ["/bin/sh", "-c", f"env > {out}"], str(tmp_path / "o.log"))
+    inherited = {**os.environ, "HERDR_ENV": "1", "HERDR_PANE_ID": "wYT:p1", "HERDR_WORKSPACE_ID": "wYT", "HERDR_TAB_ID": "wYT:t1"}
+    assert sp.run(["/bin/sh", "-c", line], env=inherited, timeout=60).returncode == 0
+    seen = dict(row.split("=", 1) for row in out.read_text().splitlines() if "=" in row)
+    assert not set(hc.HERDR_PANE_VARS) & set(seen) and seen["OFFICE_DISPATCH_ID"] == "d1"
+
+
+@pytest.mark.approved
+@pytest.mark.parametrize("listing", [{"spaces": [{"id": SPACE, "tabs": [{"id": "tb-other", "terminals": [{"terminal": "t9"}]}]}]},
+                                     "not json", {"spaces": ["x"]}])
+def test_launch_in_hc_guesses_no_tab_when_the_window_does_not_list_the_orchestrator(env, monkeypatch, listing):
+    """The window answered but does not show the orchestrator (or its answer cannot be read): a guessed tab id would
+    open a stray tab, so the dispatch carries the space only."""
+    install_hc(env, monkeypatch)
+    install_herdr_app(env, listing)
+    state, run, d, ddir, res = launch_in_hc(env, monkeypatch)
+    assert res["launcher"] == "hc"
+    argv = run_call(state)
+    assert f"herdr.space={SPACE}" in argv and not any(a.startswith("herdr.tab=") for a in argv)
