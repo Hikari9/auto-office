@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.35.3
+
+- Shipped role policy now carries rules that lived only in user config (#1457): pi Luna is never an executor or worker; Sonnet 5.5 medium/high and Opus 5.5 above low never review code or plans on pi or Hermes either; Sol (6.2, 6.1, 5.6) is never a code or plan reviewer.
+
 ## 3.35.2
 
 - Scope harness preferences to selected roles and use Opus medium as the first XL executor route (#1442).

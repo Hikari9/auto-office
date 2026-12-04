@@ -107,7 +107,7 @@ def _shipped(role, harness, model, effort, size=None, harness_version=None):
 
 @pytest.mark.parametrize("role", ["executor", "worker"])
 @pytest.mark.parametrize("size", ["XS", "S", "M", "L", "XL", None])
-@pytest.mark.parametrize("effort", ["low", "medium", "high"])
+@pytest.mark.parametrize("effort", ["none", "low", "medium", "high", "xhigh", "max"])
 def test_pi_luna_is_never_an_executor_or_worker(fresh_install, role, size, effort):
     state = _shipped(role, "pi", "gpt-6-luna", effort, size)
     assert (state["state"], state["source"]) == ("deny", "shipped")
