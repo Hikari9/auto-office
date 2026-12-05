@@ -20,6 +20,8 @@ def _snapshot(env) -> tuple:
         for root, _d, fs in os.walk(base):
             for f in fs:
                 p = Path(root) / f
+                if p.name.startswith("size-cache.json"):
+                    continue  # the rebuildable du cache (#1460) is derived data, not Office state
                 files.append((str(p), hashlib.sha256(p.read_bytes()).hexdigest()))
     objects = env.git("count-objects", "-v")
     refs = env.git("for-each-ref")
