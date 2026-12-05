@@ -8,6 +8,7 @@ next hook, Stop hook or supervisor tick applies, so no wake invalidation or unre
 import json
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -112,9 +113,17 @@ def _markers(kind: str) -> list[Path]:
 
 
 def _timed_hook() -> tuple[int, float]:
+    """Run the hook on a thread so a hook that waits without a bound fails the test instead of hanging it."""
+    out: list[int] = []
+    thread = threading.Thread(target=lambda: out.append(hooks.main(["prompt.submit", "--harness", "claude"])),
+                              daemon=True)
     start = time.monotonic()
-    rc = hooks.main(["prompt.submit", "--harness", "claude"])
-    return rc, time.monotonic() - start
+    thread.start()
+    thread.join(BUDGET + SLACK)
+    elapsed = time.monotonic() - start
+    if thread.is_alive():  # the caller releases the lock in its finally, which lets the thread end
+        return -1, elapsed
+    return out[0], elapsed
 
 
 def _flock_path(which: str) -> Path:
@@ -236,7 +245,6 @@ def test_cursor_marker_never_moves_the_cursor_backwards(world):
 
 def test_without_a_deadline_prompt_started_still_waits_for_the_lock(world):
     holder = _Holder(_HOLD_FLOCK, _flock_path("proc"))
-    import threading
     done = threading.Event()
     thread = threading.Thread(target=lambda: (root_wake.native_prompt_started({"session_id": SESSION}), done.set()),
                               daemon=True)
