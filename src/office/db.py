@@ -254,13 +254,17 @@ class _Connection(sqlite3.Connection):
 
 
 def connect(path: Path | None = None, *, busy_timeout: float | None = None) -> sqlite3.Connection:
-    """Open runs.db. `busy_timeout` (seconds) is a *total* budget for lock waits through this connection,
-    BEGIN IMMEDIATE retries included: once spent, a locked database raises `sqlite3.OperationalError`.
-    A hook that must answer within its host's timeout passes one; None keeps the 30 s wait per attempt."""
+    """Open runs.db. `busy_timeout` (seconds) is a *total* budget for lock waits through this connection:
+    once spent, a locked database raises `sqlite3.OperationalError`. A hook that must answer within its host's
+    timeout passes one; None keeps SQLite's own 30 s wait.
+
+    A budgeted connection does its waiting in `transaction`, with sleeps clipped to the budget, and leaves
+    SQLite's busy handler at 0: that handler sleeps in coarse steps on some builds (a 1 s timeout was measured
+    to block for 4.6 s), so it cannot honor a small budget."""
     db_path = Path(path) if path else paths.runs_db()
     db_path.parent.mkdir(parents=True, exist_ok=True)
     deadline = None if busy_timeout is None else time.monotonic() + max(0.0, busy_timeout)
-    wait = DEFAULT_BUSY_TIMEOUT if busy_timeout is None else max(0.0, busy_timeout)
+    wait = DEFAULT_BUSY_TIMEOUT if busy_timeout is None else 0.0
     con = sqlite3.connect(str(db_path), timeout=wait, isolation_level=None, factory=_Connection)
     con.lock_deadline = deadline
     con.row_factory = sqlite3.Row
@@ -389,17 +393,20 @@ def transaction(con: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
         return
     delay = 0.05
     deadline = getattr(con, "lock_deadline", None)
-    for attempt in range(40):
-        if deadline is not None:  # a budgeted connection: each wait is what is left of it
-            con.execute(f"PRAGMA busy_timeout={int(max(0.0, deadline - time.monotonic()) * 1000)}")
+    for attempt in range(40 if deadline is None else 10_000):
         try:
             con.execute("BEGIN IMMEDIATE")
             break
         except sqlite3.OperationalError as exc:
             if "locked" not in str(exc) and "busy" not in str(exc):
                 raise
-            if deadline is not None and time.monotonic() + delay >= deadline:
-                raise sqlite3.OperationalError("runs.db stayed locked past this connection's lock budget") from exc
+            if deadline is not None:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise sqlite3.OperationalError("runs.db stayed locked past this connection's lock budget") from exc
+                time.sleep(min(delay, left))
+                delay = min(delay * 2, 0.25)
+                continue
             time.sleep(delay)
             delay = min(delay * 2, 1.0)
     else:  # pragma: no cover - only under pathological contention

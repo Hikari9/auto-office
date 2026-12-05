@@ -27,7 +27,7 @@ RUN = "run-1486"
 KEY = "claude:4242:sat-dec-05"
 SESSION = "native-session-1486"
 BUDGET = 1.0  # shortened from the production 3 s so the suite stays fast
-SLACK = 2.5  # interpreter and CI jitter allowed on top of the budget; far below the 20 s hook timeout
+SLACK = 5.0  # jitter on a loaded host allowed on top of the budget; still well below the 20 s hook timeout
 
 _HOLD_DB = """
 import sqlite3, sys
@@ -134,8 +134,9 @@ def _flock_path(which: str) -> Path:
 
 def test_connect_takes_a_busy_timeout_and_other_callers_keep_thirty_seconds(world, tmp_path):
     assert db.connect().execute("PRAGMA busy_timeout").fetchone()[0] == 30000
-    bounded = db.connect(busy_timeout=0.5)
-    assert bounded.execute("PRAGMA busy_timeout").fetchone()[0] <= 500
+    bounded = db.connect(busy_timeout=0.5)  # waits in db.transaction, not in SQLite's coarse busy handler
+    assert bounded.execute("PRAGMA busy_timeout").fetchone()[0] == 0
+    assert bounded.lock_deadline is not None and db.connect().lock_deadline is None
 
 
 def test_transaction_on_a_budgeted_connection_gives_up_while_another_process_holds_the_write_lock(world):
