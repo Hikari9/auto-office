@@ -120,7 +120,7 @@ def test_a_fresh_bench_is_not_lifted_by_a_reading_that_may_predate_the_wall(home
     assert live(home) == {KEY}
 
 
-@pytest.mark.parametrize("reason", ["unsupported-model-effort", "timeout", "launch-failed", "auth", "credits", None])
+@pytest.mark.parametrize("reason", ["unsupported-model-effort", "timeout", "launch-failed", "auth", "credits", "quota", None])
 def test_a_runtime_failure_bench_is_never_lifted_by_the_quota_probe(home, reason):
     with db.transaction(home):
         home.execute("INSERT INTO route_cooldowns(route, expires_at, updated_at, reason) VALUES(?,?,?,?)",
@@ -193,3 +193,12 @@ def test_clear_and_all_together_are_a_usage_error(home):
     with pytest.raises(Exception) as exc:
         routecmd.health(clear=KEY, clear_all=True)
     assert "not both" in str(exc.value)
+
+
+@pytest.mark.parametrize("empty", ["", "  "])
+def test_an_empty_clear_route_is_a_usage_error_not_a_listing(home, empty):
+    bench(home)
+    with pytest.raises(Exception) as exc:
+        routecmd.health(clear=empty)
+    assert "needs a route" in str(exc.value)
+    assert live(home) == {KEY}

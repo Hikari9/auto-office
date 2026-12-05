@@ -421,11 +421,13 @@ def health(*, clear: str | None = None, clear_all: bool = False, run: str | None
     """The live route benches (a usage limit or runtime failure keeping a route out of routing), or with
     --clear <route> / --all, delete them (#1454). A clear is the orchestrator's call: a worker is refused."""
     from office import db, route_health
-    if clear and clear_all:
+    if clear is not None and clear_all:
         raise configcmd._usage("route health takes --clear <route> or --all, not both")
+    if clear is not None and not clear.strip():
+        raise configcmd._usage("route health --clear needs a route name (see office route health)")
     con = db.connect()
     try:
-        if clear or clear_all:
+        if clear is not None or clear_all:
             removed = route_health.clear(con, None if clear_all else [clear],
                                          run_id=run or os.environ.get("OFFICE_RUN_ID"))
             return Result(lines=[f"cleared {b['route']} ({b['reason']}, was until {b['expires_at']})" for b in removed]
