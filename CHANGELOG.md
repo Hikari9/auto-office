@@ -2,9 +2,13 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
-## 3.36.2
+## 3.36.3
 
 - Shipped role policy now carries rules that lived only in user config (#1457): pi Luna is never an executor or worker; Sonnet 5.5 medium/high and Opus 5.5 above low never review code or plans on pi or Hermes either; Sol (6.2, 6.1, 5.6) is never a code or plan reviewer.
+
+## 3.36.2
+
+- Office accepts Claude Code's account-switch dialog on the panes it drives (#1483): after an account switch, executor and reviewer launch, startup holds, prompt delivery and root wake pick an always/permanent option if offered, else "Copy to <account> and continue", then "Copy" on the confirm screen, by label and never Exit or Go Back. A prompt swallowed by the "nothing was sent" notice is sent once more. Each answer is logged as `account.auto_answered`.
 
 ## 3.36.1
 
