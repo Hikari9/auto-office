@@ -267,6 +267,7 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
                        f"shadow proposal {shadow['proposal']} vs actual {shadow['actual']}; no policy effect",
                        audience="runtime", payload=shadow)
         previous = None
+        waiting_on: str | None = None  # a task of this call that waits for a benched route
         no_launch: set[str] = set()
         if run.get("gear"):
             gates = run.get("gates") or {}
@@ -320,6 +321,11 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
                 no_launch.add(tid)
                 previous = tid
                 continue
+            if waiting_on and not parallel:
+                # A stacked task starts from its predecessor's work: it stays planned until that task launches.
+                res.add(f"{tid} not started: it stacks after {waiting_on}, which waits for a route")
+                no_launch.add(tid)
+                continue
             plans.require_scope_clear(con, run, tid)
             stack_after = None if parallel or previous is None else previous
             holder = (state.get_task(con, run["id"], stack_after) or {}) if stack_after else {}
@@ -333,8 +339,9 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
                 stack_after = None
             decision = routes[tid]
             if decision.get("status") != "selected":
-                if _defer_for_benches(con, run, task, decision, res):
+                if not (as_model or route or cli or external) and _defer_for_benches(con, run, task, decision, res):
                     no_launch.add(tid)
+                    waiting_on = waiting_on or tid
                     continue
                 raise Refused("no-route", _route_failure(tid, decision) + _fastlane_route_note(con, run, task), scope=tid,
                               preserved="plan and other dispatches", next_step=_route_next(decision, tid, run))
@@ -6177,7 +6184,7 @@ def job_route_fallback(con, run: dict, job: dict) -> dict:
                 return {"fallback": fresh["selected"], "dispatch": new}
         wake = bench_wait(con, fresh) if fresh else None
         if wake is not None:
-            if queue_route_wait(con, run, "route_fallback", {**job["payload"], "wait": True}, wake, task_id=tid,
+            if queue_route_wait(con, run, "route_fallback", job["payload"], wake, task_id=tid,
                                 dedup=f"route-fallback:{d['id']}"):
                 state.emit(con, run, "route.waiting", f"{tid} route {d.get('triple')} failed at runtime and every allowed "
                            f"route is benched; retrying at {wake.isoformat(timespec='minutes')} (earliest bench expiry or "
@@ -6218,11 +6225,10 @@ def bench_wait(con, decision: dict | None) -> datetime | None:
 def queue_route_wait(con, run: dict, kind: str, payload: dict, wake: datetime, *, task_id: str, dedup: str) -> bool:
     """Queue `kind` to run at `wake`, unless one is already queued for the task. True when queued. The caller
     holds the transaction or passes none (the job's own attempt is `claimed`, so it never blocks its successor)."""
-    queued = con.execute("SELECT 1 FROM outbox WHERE run_id=? AND kind=? AND status='queued' "
-                         "AND json_extract(payload_json,'$.task_id')=?", (run["id"], kind, task_id)).fetchone()
-    if queued:
-        return False
     with db.transaction(con):
+        if con.execute("SELECT 1 FROM outbox WHERE run_id=? AND kind=? AND status='queued' "
+                       "AND json_extract(payload_json,'$.task_id')=?", (run["id"], kind, task_id)).fetchone():
+            return False
         return bool(state.enqueue(con, run, kind, payload, dedup_key=f"{dedup}:wait:{wake.isoformat()}",
                                   max_attempts=2, not_before=wake.isoformat()))
 

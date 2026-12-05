@@ -226,3 +226,30 @@ def test_a_resume_cannot_leave_its_route_so_it_keeps_the_refusal_while_a_fresh_r
     moved = rerun._reused_route(plain.con, run(plain), task, parent, route, fall_through=True)
     assert moved["selected"] != routing.candidate_id(cand) and moved["route_source"] == "fallback"
     assert moved["fallbacks_taken"][0]["route"] == routing.candidate_id(cand)
+
+
+# ------------------------------------------------------------------ what a wait must not do
+
+def test_a_task_stacked_after_a_waiting_task_does_not_start_without_it(plain):
+    bench_every_harness(plain)
+    result = plain.dispatch("T1", "T2")
+    assert plain.dispatches() == []
+    assert [json.loads(j["payload_json"])["task_id"] for j in queued(plain, "route_wait")] == ["T1"]
+    assert "T2 not started: it stacks after T1, which waits for a route" in "\n".join(result.lines)
+    assert state.get_task(plain.con, "run-A", "T2")["status"] == "planned"
+
+
+def test_an_explicit_route_is_refused_not_deferred_to_a_different_route(plain):
+    top = plain.decide(role="executor")  # the route the orchestrator will name
+    c = top["candidate"]
+    bench(plain, routing.demotion_key(c["harness"], c.get("invocation_model_id") or c["model_id"], c["effort"]),
+          reason="quota")
+    blocked = plain.decide(role="executor", exact=top["selected"])
+    assert dispatch.bench_wait(plain.con, blocked) is not None  # the same decision makes an unnamed dispatch wait
+    try:
+        dispatch.dispatch(plain.con, run(plain), ["T1"], as_model=f"{c['harness']}/{c['model_id']}@{c['effort']}")
+    except state.Refused as refused:
+        assert refused.category == "no-route"
+    else:
+        raise AssertionError("a named route that cannot run must refuse, not wait for some other route")
+    assert not queued(plain, "route_wait") and plain.dispatches() == []
