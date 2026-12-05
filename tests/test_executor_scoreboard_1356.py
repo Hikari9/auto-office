@@ -23,9 +23,9 @@ def test_xs_slate_is_haiku_and_conditional_hydrogen_peers_then_terra():
                            (2, "codex", "gpt-6.1-terra", "low", False)]
 
 
-def test_s_slate_is_sonnet_and_conditional_hydrogen_peers_then_terra():
-    assert slate("S") == [(1, "claude", "claude-sonnet-5-5", "medium", False), (1, "agy", "gemini-4-hydrogen", "medium", True),
-                          (2, "codex", "gpt-6.1-terra", "medium", False)]
+def test_s_slate_is_haiku_xhigh_then_terra_then_conditional_hydrogen():
+    assert slate("S") == [(1, "claude", "claude-haiku-5-5", "xhigh", False), (2, "codex", "gpt-6.1-terra", "medium", False),
+                          (3, "agy", "gemini-4-hydrogen", "medium", True)]
 
 
 def test_m_slate_is_sonnet_and_conditional_hydrogen_peers_then_terra():

@@ -1,13 +1,13 @@
 # #871: Mutable executor/planner policy data. Runtime catalog route facts remain in TSV files.
 schema_version: 1
-policy_version: owner-xl-opus-medium-2026-12-03-1442
+policy_version: owner-s-haiku-xhigh-2026-12-04-1454
 benchmark_index: Artificial Analysis Engineering Index (2026-11)
 floors: {XS: 31, S: 37, M: 40, L: 45, XL: 52}
 # Owner-approved XS-XL advisory preference intent (not automatic model activation).
 # A `rung` is an advisory preference priority (1 first); equal rungs are
 # adaptive peers. Arrow fallbacks are soft, never eligibility guarantees.
 # Rico's AA v5 table (2026-11-19), reordered 2026-12-02 (#1414): Hydrogen is the small and medium executor
-# (XS@low, S@medium, M@high; a rung 1 peer of the Claude route at its size) and Neon is for larger tasks
+# (XS@low and M@high, rung 1 peers of the Claude route; S@medium at rung 3 behind Haiku xhigh, 2026-12-04) and Neon is for larger tasks
 # (rung 2 at L, rung 2 at XL). "Neon isn't for Small or medium tasks. Hydrogen is for that." Hydrogen rungs stay
 # conditional: they dispatch only through the Hydrogen gate (hydrogen_trials.py), never through ordinary scoring.
 # A frontend-heavy task moves its size's agy gemini-* rung to rung 1 for that task only
@@ -18,10 +18,12 @@ executor_preferred:
     - {rung: 1, model_id: claude-haiku-5-5, effort: high, harness: claude}
     - {rung: 1, model_id: gemini-4-hydrogen, effort: low, harness: agy, conditional: true}
     - {rung: 2, model_id: gpt-6.1-terra, effort: low, harness: codex}
+  # Rico 2026-12-04 13:46 (supersedes 13:31): S leads with Haiku xhigh, then Terra medium, then Hydrogen medium.
+  # Sonnet medium leaves the S slate. Hydrogen keeps conditional: its route is shown and gated as a Hydrogen route.
   S:
-    - {rung: 1, model_id: claude-sonnet-5-5, effort: medium, harness: claude}
-    - {rung: 1, model_id: gemini-4-hydrogen, effort: medium, harness: agy, conditional: true}
+    - {rung: 1, model_id: claude-haiku-5-5, effort: xhigh, harness: claude}
     - {rung: 2, model_id: gpt-6.1-terra, effort: medium, harness: codex}
+    - {rung: 3, model_id: gemini-4-hydrogen, effort: medium, harness: agy, conditional: true}
   M:
     - {rung: 1, model_id: claude-sonnet-5-5, effort: high, harness: claude}
     - {rung: 1, model_id: gemini-4-hydrogen, effort: high, harness: agy, conditional: true}
@@ -64,4 +66,15 @@ floor_exceptions:
     role: executor
     score_evidence: missing
     authorization: "score unpublished; no score fabricated"
+    not_waived: [registration, conformance, trust, quota, risk]
+  # Rico 2026-12-04 13:31: "Should have been haiku xhigh for S run." No Engineering Index score is published for
+  # Haiku xhigh (AA Intelligence v4.3.2 only), so the S floor cannot be checked; none is fabricated.
+  - name: haiku-xhigh-s-owner-authorized-floor
+    model_id: claude-haiku-5-5
+    effort: xhigh
+    harness: claude
+    size: S
+    role: executor
+    score_evidence: missing
+    authorization: "Rico 2026-12-04 13:31 (haiku xhigh for S); score unpublished, no score fabricated"
     not_waived: [registration, conformance, trust, quota, risk]
