@@ -255,14 +255,30 @@ def test_no_eligible_fallback_blocks_the_task_with_the_reasons(plain, monkeypatc
     assert len(plain.dispatches()) == 1
 
 
-def test_a_declared_route_is_logged_and_demoted_but_never_swapped_silently(plain):
+def test_a_declared_route_failure_is_logged_demoted_and_falls_through_with_a_notice(plain):
     quote = f"Use codex/{SOL}@medium for this task."
     dispatch.dispatch(plain.con, state.get_run(plain.con, "run-A"), ["T1"], as_model=f"codex/{SOL}@medium", quote=quote)
     (d,) = plain.dispatches()
     fail(plain, d, "error: unknown model")
     [failed] = events(plain, "route.failed")
-    assert json.loads(failed["payload_json"])["declared"] is True
-    assert state.get_task(plain.con, "run-A", "T1")["status"] == "blocked"
+    assert json.loads(failed["payload_json"])["declared"] is True and "falling back" in failed["summary"]
+    assert state.get_task(plain.con, "run-A", "T1")["status"] != "blocked"
+    job = plain.con.execute("SELECT id FROM outbox WHERE kind='route_fallback'").fetchone()
+    assert jobs.execute(plain.con, job["id"]) == 0
+    first, second = plain.dispatches()
+    assert second["triple"] != first["triple"] and second["status"] == "launching"
+    [fell] = events(plain, "route.fallback")
+    assert first["triple"] in fell["summary"] and second["triple"] in fell["summary"]
+    assert not events(plain, "task.blocked")
+
+
+def test_an_authorization_failure_on_a_declared_route_still_blocks_the_task(plain):
+    quote = f"Use codex/{SOL}@medium for this task."
+    dispatch.dispatch(plain.con, state.get_run(plain.con, "run-A"), ["T1"], as_model=f"codex/{SOL}@medium", quote=quote)
+    (d,) = plain.dispatches()
+    fail(plain, d, "error: not logged in")
+    task = state.get_task(plain.con, "run-A", "T1")
+    assert task["status"] == "blocked" and "authorization failure" in task["pause_reason"]
     assert not plain.con.execute("SELECT 1 FROM outbox WHERE kind='route_fallback'").fetchone()
     assert len(plain.dispatches()) == 1
 
