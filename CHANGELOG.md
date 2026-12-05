@@ -2,7 +2,7 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
-## 3.36.2
+## 3.36.3
 
 - A usage-limit bench with no parsed reset is now capped at the 5 hour limit window instead of the next local midnight, and routing lifts it early when the provider's usage probe shows quota (a failed probe keeps it); runtime-failure demotions keep their short TTL (#1454). New `office route health` lists benches and `--clear <route>` / `--all` delete them (not for workers).
 
