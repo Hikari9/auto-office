@@ -83,6 +83,7 @@ def test_contract_amendment_with_route_is_refused_and_records_nothing(live, rout
     (("--root-cause", ""), "--root-cause"),
     (("--requirement", ""), "--requirement"),
     (("--reviewer", "same"), "--reviewer"),
+    (("--fresh",), "--fresh"),
 ])
 def test_amend_route_refuses_amendment_flags_it_would_drop(live, flags, needle):
     # A1: `amend route` must not drop an amendment-only flag and exit 0.
