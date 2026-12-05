@@ -6206,6 +6206,20 @@ BENCH_CATEGORIES = frozenset({"rate-limited", "route-demoted"})
 BENCH_RECHECK = timedelta(minutes=10)  # a quota probe can lift a usage-limit bench before its expiry: look again
 
 
+def _bench_keys(rejections: list[dict]) -> set[str]:
+    """The route_cooldowns keys that can bench the rejected rungs: invocation, demotion, harness-wide and pool."""
+    keys: set[str] = set()
+    for r in rejections:
+        m = routing.CANDIDATE_ID_RE.match(str(r.get("candidate")))
+        if m:
+            harness, model, effort = m["harness"], m["model"], m["effort"]
+            keys |= {routing.cooldown_key(harness, model), routing.demotion_key(harness, model, effort),
+                     routing.harness_demotion_key(harness)}
+            if pool := routing.shared_quota_pool_key(harness, model):
+                keys.add(pool)
+    return keys
+
+
 def bench_wait(con, decision: dict | None) -> datetime | None:
     """When a route decision failed only because routes are benched (a quota wall, usage limit or demotion), the
     time to look again: the earliest live bench expiry, at most one recheck interval away so a probe that shows
@@ -6213,11 +6227,14 @@ def bench_wait(con, decision: dict | None) -> datetime | None:
     capability gap or a missing harness needs a policy change, not time."""
     if not decision or decision.get("status") == "selected":
         return None
-    if not any(r.get("category") in BENCH_CATEGORIES for r in decision.get("rejected") or []):
+    benched = [r for r in decision.get("rejected") or [] if r.get("category") in BENCH_CATEGORIES]
+    if not benched:
         return None
     from office import route_health
     now = datetime.now(timezone.utc)
     benches = route_health.list_benches(con, now)
+    own = _bench_keys(benched)
+    benches = [b for b in benches if b["route"] in own] or benches  # an unparseable rung falls back to every bench
     soonest = parse_iso(benches[0]["expires_at"]) if benches else now
     return min(max(soonest, now), now + BENCH_RECHECK)
 

@@ -168,6 +168,18 @@ def test_bench_wait_is_only_for_benches(plain):
     assert datetime.now(timezone.utc) < wake <= datetime.now(timezone.utc) + dispatch.BENCH_RECHECK
 
 
+def test_bench_wait_ignores_benches_of_other_routes(plain):
+    bench(plain, "claude/opus", hours=0.05)  # unrelated, expires in 3 minutes
+    bench(plain, "codex/gpt-6-luna", hours=2)
+    own = {"status": "no_qualifying_candidate",
+           "rejected": [{"candidate": "codex@1/gpt-6-luna@high", "category": "rate-limited"}]}
+    wake = dispatch.bench_wait(plain.con, own)
+    assert wake >= datetime.now(timezone.utc) + timedelta(minutes=9)  # the recheck cap, not the 3-minute bench
+    other = {"status": "no_qualifying_candidate",
+             "rejected": [{"candidate": "claude@2/opus@high", "category": "rate-limited"}]}
+    assert dispatch.bench_wait(plain.con, other) < datetime.now(timezone.utc) + timedelta(minutes=4)
+
+
 # ------------------------------------------------------------------ status says nothing to decide
 
 def test_status_next_says_no_action_while_a_task_waits_for_a_route(env):
