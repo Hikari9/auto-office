@@ -71,11 +71,20 @@ def test_bias_moves_the_gemini_rung_to_rung_one_and_adds_no_route(size, first, o
     assert all("frontend_bias" not in r for r in biased[1:])
 
 
-@pytest.mark.parametrize("size", ["XS", "S", "M"])
+@pytest.mark.parametrize("size", ["XS", "M"])
 def test_bias_has_nothing_to_move_where_conditional_hydrogen_is_already_rung_one(size):
-    """Rico 2026-12-02: Hydrogen is a rung 1 peer at XS-M, so a frontend-heavy task has no lower gemini rung to lift."""
+    """Rico 2026-12-02: Hydrogen is a rung 1 peer at XS and M, so a frontend-heavy task has no lower gemini rung to lift."""
     assert [r["model_id"] for r in slates.ideal_seed(size) if r["harness"] == "agy"] == ["gemini-4-hydrogen"]
     assert slates.frontend_bias(slates.ideal_seed(size), {"domain": "ui"}, []) is None
+
+
+def test_bias_lifts_hydrogen_from_rung_three_at_s():
+    """Rico 2026-12-04 13:46: S leads with Haiku xhigh, so Hydrogen medium is rung 3 and a frontend-heavy S task lifts it."""
+    biased = slates.frontend_bias(slates.ideal_seed("S"), {"domain": "ui"}, [])
+    assert [(r["harness"], r["model_id"], r["effort"]) for r in biased] == [
+        ("agy", "gemini-4-hydrogen", "medium"), ("claude", "claude-haiku-5-5", "xhigh"), ("codex", "gpt-6.1-terra", "medium")]
+    assert [r["rung"] for r in biased] == [1, 2, 3]
+    assert biased[0]["frontend_bias"] == "descriptor domain is ui"
 
 
 def test_bias_leaves_a_non_frontend_task_and_the_shared_slate_alone():

@@ -7,10 +7,11 @@ import pytest
 from office import adapters, routecmd
 
 GATE = "(conditional, not dispatching without the Hydrogen gate (hydrogen_trials))"
-# Rico 2026-12-02 (#1414): conditional Hydrogen is a rung 1 peer at XS-M, Neon high the L and XL rung 2.
+# Rico 2026-12-02 (#1414): conditional Hydrogen is a rung 1 peer at XS and M, Neon high the L and XL rung 2.
+# Rico 2026-12-04 13:46: S leads with Haiku xhigh, then Terra medium, then Hydrogen medium at rung 3.
 EXECUTOR_SLATES = {
     "XS": f"1 claude/claude-haiku-5-5@high > 1 agy/gemini-4-hydrogen@low {GATE} > 2 codex/gpt-6.1-terra@low",
-    "S": f"1 claude/claude-sonnet-5-5@medium > 1 agy/gemini-4-hydrogen@medium {GATE} > 2 codex/gpt-6.1-terra@medium",
+    "S": f"1 claude/claude-haiku-5-5@xhigh > 2 codex/gpt-6.1-terra@medium > 3 agy/gemini-4-hydrogen@medium {GATE}",
     "M": f"1 claude/claude-sonnet-5-5@high > 1 agy/gemini-4-hydrogen@high {GATE} > 2 codex/gpt-6.1-terra@high",
     "L": ("1 claude/claude-sonnet-5-5@high > 2 agy/gemini-4-neon@high > 3 hermes/claude-sonnet-5-5@high"
           " > 4 agy/claude-sonnet-5-5@high > 5 codex/gpt-6.1-terra@high"),
@@ -96,3 +97,19 @@ def test_the_xs_slate_data_names_each_route_and_marks_only_the_hydrogen_rung_con
         (1, "claude/claude-haiku-5-5@high", False), (1, "agy/gemini-4-hydrogen@low", True),
         (2, "codex/gpt-6.1-terra@low", False)]
 
+
+def test_size_s_view_labels_the_shipped_haiku_xhigh_allow_and_a_user_rule_that_overrides_it(fresh_install, tmp_path):
+    shipped = routecmd.policy(role="executor", effective=True, size="S")
+    [row] = [r for r in shipped.data["effective"] if r["route"] == "claude/claude-haiku-5-5@xhigh"]
+    assert (row["state"], row["source"]) == ("allow", "shipped")
+    [line] = lines_with(shipped, "  claude/claude-haiku-5-5@xhigh: ")
+    assert line.startswith("  claude/claude-haiku-5-5@xhigh: allow (shipped) -> ")
+
+    (tmp_path / "my-config.yaml").write_text(
+        "schema_version: 3\nrouting:\n  user_policy:\n    role_rules:\n"
+        "      - {role: executor, route: claude/claude-haiku-5-5@xhigh, state: deny, sizes: [S]}\n", encoding="utf-8")
+    user = routecmd.policy(role="executor", effective=True, size="S")
+    [row] = [r for r in user.data["effective"] if r["route"] == "claude/claude-haiku-5-5@xhigh"]
+    assert (row["state"], row["source"]) == ("deny", "user")
+    [line] = lines_with(user, "  claude/claude-haiku-5-5@xhigh: ")
+    assert line.startswith("  claude/claude-haiku-5-5@xhigh: deny (user) -> ")

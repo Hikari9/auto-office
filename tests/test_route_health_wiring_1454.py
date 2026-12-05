@@ -51,10 +51,10 @@ def world(tmp_path_factory):
                  fp["profile"], fp["invocation_model_id"], fp["effort"], "pass", now_iso()))
     con.commit()
 
-    def call(quota):
+    def call(quota, observe=False):
         monkeypatch.setenv("OFFICE_QUOTA_FIXTURE", json.dumps({"agy": quota}))
         candidates._QUOTA_CACHE.clear()
-        return candidates.route_role(con, cfg, dict(RUN), "executor", probe=True)
+        return candidates.route_role(con, cfg, dict(RUN), "executor", probe=True, observe=observe)
 
     yield con, call, routing.candidate_id(cand), tmp_path
     candidates._QUOTA_CACHE.clear()
@@ -94,6 +94,22 @@ def test_route_role_keeps_a_usage_limit_bench_when_the_probe_has_no_reading(deci
     con, call, route_id = decide
     bench(con, "usage_limit")
     assert call(None)["selected"] != route_id
+    assert con.execute("SELECT COUNT(*) FROM route_cooldowns").fetchone()[0] == 1
+
+
+def test_an_observe_call_never_lifts_a_usage_limit_bench_even_when_the_probe_shows_quota(decide):
+    con, call, _ = decide
+    bench(con, "usage_limit")
+    call(70, observe=True)
+    assert con.execute("SELECT COUNT(*) FROM route_cooldowns").fetchone()[0] == 1
+    assert con.execute("SELECT COUNT(*) FROM events WHERE kind='route.recovered'").fetchone()[0] == 0
+
+
+def test_the_quota_probe_off_never_lifts_a_usage_limit_bench(decide, monkeypatch):
+    con, call, _ = decide
+    bench(con, "usage_limit")
+    monkeypatch.setenv("OFFICE_QUOTA_PROBE", "off")
+    call(70)
     assert con.execute("SELECT COUNT(*) FROM route_cooldowns").fetchone()[0] == 1
 
 
