@@ -217,14 +217,15 @@ BEGIN SELECT RAISE(ABORT, 'route discovery events are append-only'); END;
 """)
 
 
-def _enter_wal(con: sqlite3.Connection, attempts: int = 40) -> None:
+def _enter_wal(con: sqlite3.Connection, attempts: int = 40, deadline: float | None = None) -> None:
     """Put the database in WAL mode, once.
 
     Switching the journal mode needs a lock SQLite can refuse with `database is
     locked` without consulting the busy timeout while another connection is
     creating the file or converting it, so concurrent first opens could crash here.
     A file already in WAL mode needs no switch, so that is read first. Otherwise
-    the switch is retried with jittered backoff, bounded; any other error raises."""
+    the switch is retried with jittered backoff, bounded by `attempts` and by `deadline`
+    (a time.monotonic() value) when one is given; any other error raises."""
     delay = 0.02
     for attempt in range(attempts):
         try:
@@ -234,8 +235,8 @@ def _enter_wal(con: sqlite3.Connection, attempts: int = 40) -> None:
         except sqlite3.OperationalError as exc:
             if "locked" not in str(exc) and "busy" not in str(exc):
                 raise
-            if attempt == attempts - 1:
-                raise RuntimeError(f"runs.db could not enter WAL mode (still locked after {attempts} tries)") from exc
+            if attempt == attempts - 1 or (deadline is not None and time.monotonic() >= deadline):
+                raise RuntimeError(f"runs.db could not enter WAL mode (still locked after {attempt + 1} tries)") from exc
             time.sleep(delay * (0.5 + random.random()))
             delay = min(delay * 2, 0.5)
             continue
@@ -244,13 +245,27 @@ def _enter_wal(con: sqlite3.Connection, attempts: int = 40) -> None:
         return
 
 
-def connect(path: Path | None = None) -> sqlite3.Connection:
+DEFAULT_BUSY_TIMEOUT = 30.0
+
+
+class _Connection(sqlite3.Connection):
+    """A connection that may carry a wall-clock budget for every lock wait it makes."""
+    lock_deadline: float | None = None  # time.monotonic() value; None means the default 30 s waits
+
+
+def connect(path: Path | None = None, *, busy_timeout: float | None = None) -> sqlite3.Connection:
+    """Open runs.db. `busy_timeout` (seconds) is a *total* budget for lock waits through this connection,
+    BEGIN IMMEDIATE retries included: once spent, a locked database raises `sqlite3.OperationalError`.
+    A hook that must answer within its host's timeout passes one; None keeps the 30 s wait per attempt."""
     db_path = Path(path) if path else paths.runs_db()
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(str(db_path), timeout=30, isolation_level=None)
+    deadline = None if busy_timeout is None else time.monotonic() + max(0.0, busy_timeout)
+    wait = DEFAULT_BUSY_TIMEOUT if busy_timeout is None else max(0.0, busy_timeout)
+    con = sqlite3.connect(str(db_path), timeout=wait, isolation_level=None, factory=_Connection)
+    con.lock_deadline = deadline
     con.row_factory = sqlite3.Row
-    con.execute("PRAGMA busy_timeout=30000")
-    _enter_wal(con)
+    con.execute(f"PRAGMA busy_timeout={int(wait * 1000)}")
+    _enter_wal(con, deadline=deadline)
     con.execute("PRAGMA foreign_keys=ON")
     migrate(con)
     return con
@@ -373,13 +388,18 @@ def transaction(con: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
         yield con
         return
     delay = 0.05
+    deadline = getattr(con, "lock_deadline", None)
     for attempt in range(40):
+        if deadline is not None:  # a budgeted connection: each wait is what is left of it
+            con.execute(f"PRAGMA busy_timeout={int(max(0.0, deadline - time.monotonic()) * 1000)}")
         try:
             con.execute("BEGIN IMMEDIATE")
             break
         except sqlite3.OperationalError as exc:
             if "locked" not in str(exc) and "busy" not in str(exc):
                 raise
+            if deadline is not None and time.monotonic() + delay >= deadline:
+                raise sqlite3.OperationalError("runs.db stayed locked past this connection's lock budget") from exc
             time.sleep(delay)
             delay = min(delay * 2, 1.0)
     else:  # pragma: no cover - only under pathological contention
