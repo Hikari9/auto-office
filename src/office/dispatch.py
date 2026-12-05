@@ -368,6 +368,7 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
                        f"shadow proposal {shadow['proposal']} vs actual {shadow['actual']}; no policy effect",
                        audience="runtime", payload=shadow)
         previous = None
+        waiting_on: str | None = None  # a task of this call that waits for a benched route
         no_launch: set[str] = set()
         if run.get("gear"):
             gates = run.get("gates") or {}
@@ -421,6 +422,11 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
                 no_launch.add(tid)
                 previous = tid
                 continue
+            if waiting_on and not parallel:
+                # A stacked task starts from its predecessor's work: it stays planned until that task launches.
+                res.add(f"{tid} not started: it stacks after {waiting_on}, which waits for a route")
+                no_launch.add(tid)
+                continue
             plans.require_scope_clear(con, run, tid)
             stack_after = None if parallel or previous is None else previous
             holder = (state.get_task(con, run["id"], stack_after) or {}) if stack_after else {}
@@ -434,6 +440,10 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
                 stack_after = None
             decision = routes[tid]
             if decision.get("status") != "selected":
+                if not (as_model or route or cli or external) and _defer_for_benches(con, run, task, decision, res):
+                    no_launch.add(tid)
+                    waiting_on = waiting_on or tid
+                    continue
                 raise Refused("no-route", _route_failure(tid, decision) + _fastlane_route_note(con, run, task), scope=tid,
                               preserved="plan and other dispatches", next_step=_route_next(decision, tid, run))
             decision = settle_discovery(con, run, task, decision, launching=not stack_after)
@@ -454,7 +464,7 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
                 res.add(f"{tid} stacked after {stack_after}")
             else:
                 # A planned slate reports its own fallback; drift is for legacy previews.
-                drift = None if decision.get("route_source") == "plan" else plan_view.drift(con, run, tid, decision)
+                drift = None if decision.get("route_source") in ("plan", "fallback") else plan_view.drift(con, run, tid, decision)
                 if drift:
                     res.add(drift)
                 note_route(con, run, task, decision)
@@ -793,6 +803,10 @@ def qualify_recorded_route(con, run: dict, task: dict, route: dict, *, observe: 
         if denied := _user_denied_reason(verdict, triple):
             raise Refused("route-denied", f"{triple} is denied ({denied})", scope=task["id"],
                           next_step=_route_next(verdict, task["id"], run), data={"reason": denied})
+        if until := candidates.route_cooldown_until(con, decision["candidate"]):
+            # A declared route that hit a quota wall or failed at runtime is benched like any other (#1454): the
+            # dispatch falls through to the next allowed rung instead of launching it into the same failure.
+            raise Refused("route-unavailable", f"{triple} is benched until {until[:16]}Z", scope=task["id"])
         # Historical adapter trust is audit-only under #837. Actual quota and
         # capability checks still apply to this explicitly selected route. A read-only
         # observer (status) asks only the policy deny above, so it probes no quota.
@@ -886,10 +900,7 @@ def planned_route(con, run: dict, task: dict, *, override: str | None = None, re
                                   probe=not observe, observe=observe)
     fresh["_qualified"] = True
     if reroute and fresh.get("status") == "selected":
-        prior = _prior_override_ceiling(task)
-        cand = fresh.get("candidate") or {}
-        if prior and cand.get("model_id") == prior.get("model") and cand.get("effort"):
-            _refuse_above_ceiling(task, f"--reroute (selected {fresh.get('selected')})", prior, cand["effort"])
+        _hold_quote_ceiling(task, f"--reroute (selected {fresh.get('selected')})", fresh)
         fresh["route_source"], fresh["route_note"] = "reroute", "rerouted from current evidence"
     if discovery_input and fresh.get("status") == "selected" and (fresh.get("discovery") or {}).get("intent") == "trial":
         fresh.setdefault("route_source", "router")
@@ -910,6 +921,9 @@ def planned_route(con, run: dict, task: dict, *, override: str | None = None, re
         taken.append({"route": rid, "reason": reasons.get(rid) or "no longer a candidate (harness unavailable, "
                                                                  "excluded, or removed from the catalog)"})
     else:
+        if fresh.get("status") == "selected":
+            _hold_quote_ceiling(task, f"falling through to {fresh.get('selected')}", fresh)
+            return _fall_through(fresh, planned, taken)
         return {"status": "slate_exhausted", "selected": None, "rejected": fresh.get("rejected") or [],
                 "skipped": fresh.get("skipped") or [], "fallbacks_taken": taken, "fresh_status": fresh.get("status"),
                 "request": fresh.get("request"), "routing": fresh.get("routing")}
@@ -931,6 +945,28 @@ def planned_route(con, run: dict, task: dict, *, override: str | None = None, re
             "planned": planned, **origin,
             "decision_hash": sha256_obj({"planned": planned.get("decision_hash"), "fresh": fresh.get("decision_hash"),
                                          "dispatched": rid, "fallbacks_taken": taken})}
+
+
+def _hold_quote_ceiling(task: dict, what: str, fresh: dict) -> None:
+    """A user-quoted effort ceiling on the recorded route binds the route that replaces it (#817)."""
+    prior = _prior_override_ceiling(task)
+    cand = fresh.get("candidate") or {}
+    if prior and cand.get("model_id") == prior.get("model") and cand.get("effort"):
+        _refuse_above_ceiling(task, what, prior, cand["effort"])
+
+
+def _fall_through(fresh: dict, planned: dict, taken: list[dict]) -> dict:
+    """Every planned route is out (quota, usage limit, outage, deny): the fresh decision's next allowed rung of
+    the size slate runs, cooldown-aware, with a `route.fallback` notice. No route question is asked (#1454)."""
+    why = "; ".join(f"{t['route']}: {t['reason']}" for t in taken)
+    note = f"planned routes unavailable, fell through to the next allowed rung; {why}"
+    disclosure = {**(fresh.get("selection_disclosure") or {})}
+    disclosure["reason"] = f"{str(disclosure.get('reason') or '').split('; ')[0]}; {note}".lstrip("; ")
+    disclosure["route_plan"] = {k: planned.get(k) for k in ("primary", "fallbacks", "chooser", "audit_id")}
+    return {**fresh, "selection_disclosure": disclosure, "route_source": "fallback", "route_note": note,
+            "fallbacks_taken": taken, "planned": planned,
+            "decision_hash": sha256_obj({"planned": planned.get("decision_hash"), "fresh": fresh.get("decision_hash"),
+                                         "dispatched": fresh.get("selected"), "fallbacks_taken": taken})}
 
 
 def _outdated_slate(planned: dict, fresh: dict) -> str | None:
@@ -975,7 +1011,7 @@ def _route_failure(tid: str, decision: dict) -> str:
     status = decision.get("status")
     if status == "slate_exhausted":
         tried = "; ".join(f"{t['route']}: {t['reason']}" for t in decision.get("fallbacks_taken") or [])
-        return f"{tid}: every planned route is unavailable now ({tried})"
+        return f"{tid}: every planned route and every other allowed rung is unavailable now ({tried})"
     rejected = decision.get("rejected") or []
     top = "; ".join(f"{r['candidate']}: {r['reason']}" for r in rejected[:3])
     skipped = "; ".join(f"{s['candidate']}: {s['reason']}" for s in (decision.get("skipped") or [])[:2])
@@ -984,8 +1020,8 @@ def _route_failure(tid: str, decision: dict) -> str:
 
 def _route_next(decision: dict, tid: str, run: dict | None = None) -> str:
     if decision.get("status") == "slate_exhausted":
-        return (f"office dispatch {tid} --reroute routes from current evidence; office inspect route {tid} shows "
-                "the planned slate")
+        return (f"no allowed rung qualifies now: office inspect route {tid} shows each rung's rejection; the "
+                "allow/deny rules are office route policy --effective --role executor")
     for r in decision.get("rejected") or []:
         if r.get("category") == "role-deny":
             return "check the user-owned allow/neutral/deny policy: office route policy --effective --role executor"
@@ -1163,6 +1199,9 @@ def note_route(con, run: dict, task: dict, decision: dict) -> None:
         state.record_route_change(con, run, tid, before, after, kind=change[1], reason=change[2], actor=change[3],
                                   extra=({"quote": decision["route_authority"]["quote"]}
                                          if (decision.get("route_authority") or {}).get("quote") is not None else None))
+        if taken:  # #1454: the planned route was out, the next allowed rung runs; the task never stops to ask
+            state.emit(con, run, "route.fallback", f"{tid} fell back from {before} to {after}: {why}", task_id=tid,
+                       payload={"before": before, "after": after, "reason": why, "kind": change[1]})
     sizing = task.get("descriptor") or {}
     decision["size_decision"] = {k: sizing.get(k) for k in
                                  ("task_size", "task_size_rationale", "profile", "profile_version")}
@@ -6190,8 +6229,8 @@ def route_failure(classification: str | None, text: str) -> tuple[str, str] | No
 
 def _queue_route_fallback(con, run: dict, task: dict, d: dict) -> bool:
     """Log a structured route failure, demote the route for a TTL (never permanently) and queue the fallback
-    to the next eligible route. A route the user declared by hand is logged and demoted but blocks the task
-    instead: a deliberate choice is never swapped silently. False when the end was not a route failure."""
+    to the next eligible route. A route the user or orchestrator declared falls through the same way, with the
+    notice logged (#1454); only an authorization failure stops. False when the end was not a route failure."""
     from office import gates
     failure = route_failure(d.get("terminal_classification"),
                             gates._log_text(d, paths.run_dir(run["id"]) / "dispatches" / d["id"]))
@@ -6209,15 +6248,15 @@ def _queue_route_fallback(con, run: dict, task: dict, d: dict) -> bool:
         candidate = (d.get("route") or {}).get("candidate") or {}
         if pooled := routing.verified_shared_quota_pool_key(candidate):
             keys.append(pooled)
+    from office import route_health
     for key in keys:
-        con.execute("INSERT INTO route_cooldowns(route, expires_at, updated_at) VALUES(?,?,?) "
-                    "ON CONFLICT(route) DO UPDATE SET expires_at=excluded.expires_at, updated_at=excluded.updated_at",
-                    (key, expires, now.isoformat()))
+        route_health.record(con, key, expires, now, reason)
     declared = bool(d.get("override_json"))
     tid = task["id"]
     state.emit(con, run, "route.failed",
                f"{tid} route {d.get('triple')} failed at runtime ({reason}): {detail.splitlines()[-1][:160] if detail else 'no output'}; "
-               f"demoted until {expires[:16]}Z" + ("; declared route, not swapped" if declared else "; falling back to the next eligible route"),
+               f"demoted until {expires[:16]}Z" + ("; declared route" if declared else "")
+               + "; falling back to the next allowed rung",
                task_id=tid, dispatch_id=d["id"],
                payload={"route": d.get("triple"), "harness": d.get("harness"), "model": d.get("invocation_model_id"),
                         "effort": d.get("effort"), "reason": reason, "classification": d.get("terminal_classification"),
@@ -6225,17 +6264,11 @@ def _queue_route_fallback(con, run: dict, task: dict, d: dict) -> bool:
                         "declared": declared})
     # Authentication/authorization failures are hard security stops: a retry on
     # another model or account would silently bypass the operator's permissions.
-    if reason == "auth" and not declared:
+    if reason == "auth":
         state.update_task(con, run["id"], tid, status="blocked",
                           pause_reason=f"authorization failure on {d.get('triple')}; operator intervention required")
         state.emit(con, run, "task.blocked", f"{tid} stopped after authorization failure; no automatic fallback",
                    task_id=tid, dispatch_id=d["id"])
-        return True
-    if declared:
-        state.update_task(con, run["id"], tid, status="blocked",
-                          pause_reason=f"declared route {d.get('triple')} failed ({reason}); choose another: office dispatch {tid} --reroute")
-        state.emit(con, run, "task.blocked", f"{tid} declared route {d.get('triple')} failed ({reason}) and is not swapped "
-                   f"silently; office dispatch {tid} --reroute, or --as <route>", task_id=tid)
         return True
     state.enqueue(con, run, "route_fallback", {"dispatch_id": d["id"], "task_id": tid, "reason": reason},
                   dedup_key=f"route-fallback:{d['id']}", max_attempts=2)
@@ -6275,12 +6308,100 @@ def job_route_fallback(con, run: dict, job: dict) -> dict:
                            f"as {new} after a runtime failure ({job['payload'].get('reason')})",
                            task_id=tid, dispatch_id=new)
                 return {"fallback": fresh["selected"], "dispatch": new}
+        wake = bench_wait(con, fresh) if fresh else None
+        if wake is not None:
+            if queue_route_wait(con, run, "route_fallback", job["payload"], wake, task_id=tid,
+                                dedup=f"route-fallback:{d['id']}"):
+                state.emit(con, run, "route.waiting", f"{tid} route {d.get('triple')} failed at runtime and every allowed "
+                           f"route is benched; retrying at {wake.isoformat(timespec='minutes')} (earliest bench expiry or "
+                           "quota return). No action needed: it launches on its own", task_id=tid,
+                           payload={"wake": wake.isoformat(), "after": d.get("triple")})
+            return {"waiting_until": wake.isoformat()}
         state.update_task(con, run["id"], tid, status="blocked",
                           pause_reason=f"route {d.get('triple')} failed and no fallback is eligible: {why}"[:300])
-        state.emit(con, run, "task.blocked", f"{tid} route {d.get('triple')} failed at runtime and no other route is "
-                   f"eligible now ({why}); work is preserved in its worktree. Allow another route "
-                   f"(office route allow <route> --role executor), then office dispatch {tid} --reroute", task_id=tid)
+        state.emit(con, run, "task.blocked", f"{tid} route {d.get('triple')} failed at runtime and no allowed rung "
+                   f"qualifies now ({why}); work is preserved in its worktree. office inspect route {tid} shows each "
+                   f"rung's rejection; office dispatch {tid} --reroute continues once the policy or availability changes",
+                   task_id=tid)
     return {"blocked": why}
+
+
+# ------------------------------------------------------------------ every allowed rung benched: wait (#1454)
+
+BENCH_CATEGORIES = frozenset({"rate-limited", "route-demoted"})
+BENCH_RECHECK = timedelta(minutes=10)  # a quota probe can lift a usage-limit bench before its expiry: look again
+
+
+def _bench_keys(rejections: list[dict]) -> set[str]:
+    """The route_cooldowns keys that can bench the rejected rungs: invocation, demotion, harness-wide and pool."""
+    keys: set[str] = set()
+    for r in rejections:
+        m = routing.CANDIDATE_ID_RE.match(str(r.get("candidate")))
+        if m:
+            harness, model, effort = m["harness"], m["model"], m["effort"]
+            keys |= {routing.cooldown_key(harness, model), routing.demotion_key(harness, model, effort),
+                     routing.harness_demotion_key(harness)}
+            if pool := routing.shared_quota_pool_key(harness, model):
+                keys.add(pool)
+    return keys
+
+
+def bench_wait(con, decision: dict | None) -> datetime | None:
+    """When a route decision failed only because routes are benched (a quota wall, usage limit or demotion), the
+    time to look again: the earliest live bench expiry, at most one recheck interval away so a probe that shows
+    quota back (route_health.lift_recovered) ends the wait early. None when no bench is the cause: a deny, a
+    capability gap or a missing harness needs a policy change, not time."""
+    if not decision or decision.get("status") == "selected":
+        return None
+    benched = [r for r in decision.get("rejected") or [] if r.get("category") in BENCH_CATEGORIES]
+    if not benched:
+        return None
+    from office import route_health
+    now = datetime.now(timezone.utc)
+    benches = route_health.list_benches(con, now)
+    own = _bench_keys(benched)
+    benches = [b for b in benches if b["route"] in own] or benches  # an unparseable rung falls back to every bench
+    soonest = parse_iso(benches[0]["expires_at"]) if benches else now
+    return min(max(soonest, now), now + BENCH_RECHECK)
+
+
+def queue_route_wait(con, run: dict, kind: str, payload: dict, wake: datetime, *, task_id: str, dedup: str) -> bool:
+    """Queue `kind` to run at `wake`, unless one is already queued for the task. True when queued. The caller
+    holds the transaction or passes none (the job's own attempt is `claimed`, so it never blocks its successor)."""
+    with db.transaction(con):
+        if con.execute("SELECT 1 FROM outbox WHERE run_id=? AND kind=? AND status='queued' "
+                       "AND json_extract(payload_json,'$.task_id')=?", (run["id"], kind, task_id)).fetchone():
+            return False
+        return bool(state.enqueue(con, run, kind, payload, dedup_key=f"{dedup}:wait:{wake.isoformat()}",
+                                  max_attempts=2, not_before=wake.isoformat()))
+
+
+def _defer_for_benches(con, run: dict, task: dict, decision: dict, res: Result) -> bool:
+    """Every allowed rung is benched: queue the dispatch for the earliest bench expiry or quota return instead of
+    refusing it (#1454). False when no bench is the cause. Caller holds the transaction."""
+    wake = bench_wait(con, decision)
+    if wake is None:
+        return False
+    tid = task["id"]
+    stamp = wake.isoformat(timespec="minutes")
+    if queue_route_wait(con, run, "route_wait", {"task_id": tid}, wake, task_id=tid, dedup=f"route-wait:{tid}"):
+        state.emit(con, run, "route.waiting", f"{tid} every allowed route is benched ({_route_failure(tid, decision)}); "
+                   f"it launches on its own at {stamp} or when quota returns", task_id=tid,
+                   payload={"wake": wake.isoformat()})
+    res.add(f"{tid} waits for a route: every allowed route is benched; it launches on its own at {stamp} or when quota "
+            "returns (office route health lists the benches). No action needed")
+    return True
+
+
+def job_route_wait(con, run: dict, job: dict) -> dict:
+    """Dispatch a task that waited for a benched route. `dispatch` routes again: it launches when a rung is back,
+    or queues the next wait when every rung is still benched."""
+    tid = job["payload"]["task_id"]
+    task = state.get_task(con, run["id"], tid)
+    if task is None or task["status"] != "planned":
+        return {"skipped": "state-changed"}
+    dispatch(con, run, [tid])  # a Refused fails the job; jobs.on_permanent_failure returns the task to ready
+    return {"dispatched": tid}
 
 
 # ------------------------------------------------------------------ trial launch-failure recovery (#494)
@@ -6895,10 +7016,10 @@ def _record_route_cooldown(con, run: dict, d: dict, *, now: datetime | None = No
     credits = d.get("harness") == "agy" and _ai_credits_wall(run, d)
     if credits:
         keys.append(routing.harness_demotion_key("agy"))
+    from office import route_health
     for key in keys:
-        con.execute("INSERT INTO route_cooldowns(route, expires_at, updated_at) VALUES(?,?,?) "
-                    "ON CONFLICT(route) DO UPDATE SET expires_at=excluded.expires_at, updated_at=excluded.updated_at",
-                    (key, expires.isoformat(), now.isoformat()))
+        # The harness-wide key is the agy credits wall: no quota reading says it is over.
+        route_health.record(con, key, expires, now, "credits" if key.endswith("/*") else "quota")
     return expires if credits else None
 
 

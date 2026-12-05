@@ -183,16 +183,18 @@ def test_dismiss_closes_ended_panes_and_refuses_live_ones(env, monkeypatch):
     assert rerun.dismiss(con, _run(con), None, all_=True).lines[-1].startswith("left running")
 
 
-def test_rerun_keeps_its_route_unless_rerouted_and_refuses_on_live_quota(env, monkeypatch):
-    """#300: replay is sticky; fresh quota can refuse it; --reroute routes from current evidence."""
+def test_rerun_keeps_its_route_unless_rerouted_and_refuses_a_resume_on_live_quota(env, monkeypatch):
+    """#300: replay is sticky; fresh quota refuses a resume and a fresh rerun falls through (#1454); --reroute
+    routes from current evidence."""
     parent = _setup(env, monkeypatch, route=None)  # the label is "original route" only for an unpinned dispatch
     con = env.con()
     triple = con.execute("SELECT triple FROM dispatches WHERE id=?", (parent,)).fetchone()[0]
     harness = triple.split("@", 1)[0]
     from office import candidates
     candidates._QUOTA_CACHE.clear()
-    code, out = env.office("rerun", "T1", "--fresh", env={**EXTERNAL, "OFFICE_QUOTA_FIXTURE": json.dumps({harness: 1})})
-    assert code != 0 and "cannot run now" in out and "--reroute" in out, out
+    quota = {**EXTERNAL, "OFFICE_QUOTA_FIXTURE": json.dumps({harness: 1})}
+    code, out = env.office("rerun", "T1", "--resume", env=quota)
+    assert code != 0 and "cannot run now" in out and "--reroute" not in out, out  # a resume cannot leave its route
     code, out = env.office("rerun", "T1", "--resume", "--reroute", env=EXTERNAL)
     assert code != 0 and "--fresh --reroute" in out, out
     candidates._QUOTA_CACHE.clear()
@@ -419,13 +421,16 @@ def test_rerun_without_as_keeps_the_user_override_route_and_says_so(env):
     assert "original route" not in out and _latest(env)[1] == CODEX
 
 
-def test_a_user_override_route_is_still_quota_checked_on_rerun(env):
+def test_a_user_override_route_is_still_quota_checked_on_rerun_and_falls_through_on_fresh(env):
     _planned_executor_ended(env, as_route=FB1)
     before = env.con().execute("SELECT COUNT(*) FROM dispatches WHERE task_id='T1'").fetchone()[0]
-    code, out = env.office("rerun", "T1", "--fresh", env=_quota(env, codex=1))
+    code, out = env.office("rerun", "T1", "--resume", env=_quota(env, codex=1))
     assert code == 4 and f"original route {CODEX} cannot run now" in out, out
-    assert "--as <harness>/<model>" in out, out
+    assert "--as <harness>/<model>" not in out and "falls through to the next allowed rung" in out, out
     assert env.con().execute("SELECT COUNT(*) FROM dispatches WHERE task_id='T1'").fetchone()[0] == before
+    code, out = env.office("rerun", "T1", "--fresh", env=_quota(env, codex=1))  # the user's own route falls through too (#1454)
+    assert code == 0 and "fell through to the next allowed rung" in out and f"on {CODEX}" not in out, out
+    assert env.con().execute("SELECT COUNT(*) FROM dispatches WHERE task_id='T1'").fetchone()[0] == before + 1
 
 
 def test_review_as_pins_the_code_reviewer_for_the_task(env):

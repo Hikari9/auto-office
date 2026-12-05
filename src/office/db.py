@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS route_cooldowns(route TEXT PRIMARY KEY, expires_at TE
 
 # Nullable 3.1 columns on tables shared with the legacy recorder.
 SHARED_COLUMNS = {
+    # #1454: why a bench was written (usage_limit, quota, auth, runtime, credits); NULL on rows older than this.
+    "route_cooldowns": ["reason TEXT"],
     # v9 (#421): the self-review receipt (ledger digest or typed exemption) bound to the revision.
     "revisions": ["self_review_json TEXT"],
     "runs": [

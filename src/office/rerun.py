@@ -78,8 +78,8 @@ def recovery_hint(con, run: dict, tid: str, *, fresh: bool = False) -> str:
         decision, blocked = _recovery_route(con, run, task, route)
         route_id = routing.candidate_id(route["candidate"]) if route.get("candidate") else parent.get("triple")
         if blocked:
-            return (f"office inspect route {tid} (route {route_id} unavailable: {blocked}; "
-                    "select an eligible route before rerunning)")
+            return (f"{_fresh_cmd(tid)} (route {route_id} unavailable: {blocked}; "
+                    "the rerun falls through to the next allowed rung)")
         candidate = decision["candidate"]
         invocation = (candidate["harness"], candidate.get("invocation_model_id"), candidate.get("effort"))
         original = (parent.get("adapter_id") or parent.get("harness"), parent.get("model"), parent.get("effort"))
@@ -103,13 +103,13 @@ def _route_refusal(con, run: dict, task: dict, route: dict) -> tuple[str, str] |
     return ("route-unavailable", why) if why else None
 
 
-def refused_route_next(con, run: dict, tid: str, *, amend_route: bool = False) -> str | None:
+def refused_route_next(con, run: dict, tid: str) -> str | None:
     """What to name instead of `office rerun --resume|--fresh` when the next rerun would refuse the task's
     recorded route for quota or availability, else None (#752).
 
-    The user names another route (`--fresh --as ... --quote`, or `office amend route` when `amend_route`) or the
-    orchestrator reroutes from evidence. On a user deny the rerun re-picks from the plan (#1106), so only `--fresh`
-    is named: the re-picked route cannot resume the denied route's session."""
+    A fresh rerun falls through to the next allowed rung (#1454); nobody is asked to name a route. On a user
+    deny the rerun re-picks from the plan (#1106), so only `--fresh` is named: the re-picked route cannot
+    resume the denied route's session."""
     task = state.get_task(con, run["id"], tid)
     if not task:
         return None
@@ -123,10 +123,8 @@ def refused_route_next(con, run: dict, tid: str, *, amend_route: bool = False) -
         # The rerun re-picks another route from the plan (#1106); a resume cannot switch routes, so only --fresh works.
         return (f"route {routing.candidate_id(route['candidate'])} is now denied ({refusal[1]}); the rerun re-picks "
                 f"from the plan and cannot resume: {_fresh_cmd(tid)}")
-    named = f'{_fresh_cmd(tid)} --as <harness>/<model>[@effort] --quote "<user\'s words>"'
-    other = f'office amend route {tid} --as <harness>/<model>[@effort] --quote "<user\'s words>"' if amend_route \
-        else f"office dispatch {tid} --reroute"
-    return f"route {routing.candidate_id(route['candidate'])} cannot run now ({refusal[1]}); {named} or {other}"
+    return (f"route {routing.candidate_id(route['candidate'])} cannot run now ({refusal[1]}); {_fresh_cmd(tid)} falls "
+            "through to the next allowed rung (a resume cannot leave its route)")
 
 
 def agent_alive(d: dict) -> bool | None:
@@ -559,7 +557,8 @@ def _route_decision(con, run: dict, task: dict, parent: dict, *, as_model: str |
     if not declared and state.returned_to_automatic(task):  # `amend route --auto` dropped the parent's reroute (#1106)
         decision = dispatch.replan_from_slate(con, run, task)
     else:
-        decision = _reused_route(con, run, task, parent, rec if declared else parent.get("route") or {})
+        decision = _reused_route(con, run, task, parent, rec if declared else parent.get("route") or {},
+                                 fall_through=not resume)
     cand = decision["candidate"]
     if resume and (cand["harness"], cand.get("invocation_model_id"), cand.get("effort")) != (
             parent.get("adapter_id") or parent.get("harness"), parent.get("model"), parent.get("effort")):
@@ -569,9 +568,12 @@ def _route_decision(con, run: dict, task: dict, parent: dict, *, as_model: str |
     return decision
 
 
-def _reused_route(con, run: dict, task: dict, parent: dict, route: dict, *, observe: bool = False) -> dict:
+def _reused_route(con, run: dict, task: dict, parent: dict, route: dict, *, observe: bool = False,
+                  fall_through: bool = False) -> dict:
     """Requalify the route a rerun reuses. A user deny that now rejects it drops the route: the rerun
-    re-picks from the approved plan and records the change (#1106). Other refusals stay route-unavailable."""
+    re-picks from the approved plan and records the change (#1106). Any other refusal (quota, usage limit,
+    outage) falls through to the next allowed rung when the rerun may change route (`fall_through`: a fresh
+    session, not a resume) and records the notice (#1454); a resume stays route-unavailable."""
     try:
         return dispatch.qualify_recorded_route(con, run, task, route, observe=observe)
     except Refused as exc:
@@ -579,12 +581,16 @@ def _reused_route(con, run: dict, task: dict, parent: dict, route: dict, *, obse
             return dispatch.replan_from_slate(con, run, task, denied=(routing.candidate_id(route["candidate"]),
                                                                      exc.data.get("reason") or exc.message),
                                               observe=observe)
-        fix = f"{_fresh_cmd(task['id'])} --reroute routes from current evidence"
-        if dispatch._route_quote(route):
-            fix += f'; or {_fresh_cmd(task["id"])} --as <harness>/<model>[@effort] --quote "<user\'s words>"'
+        original = routing.candidate_id(route["candidate"]) if route.get("candidate") else parent.get("triple")
+        if fall_through:
+            decision = dispatch.planned_route(con, run, task, reroute=True, observe=observe)
+            if decision.get("status") == "selected":
+                taken = [{"route": original, "reason": exc.message}]
+                return {**decision, "route_source": "fallback", "fallbacks_taken": taken, "planned": {"primary": original},
+                        "route_note": f"route {original} cannot run now; fell through to the next allowed rung"}
+        fix = f"{_fresh_cmd(task['id'])} falls through to the next allowed rung once one qualifies"
         if exc.next_step:
             fix += f"; {exc.next_step}"
-        original = routing.candidate_id(route["candidate"]) if route.get("candidate") else parent.get("triple")
         raise Refused("route-unavailable",
                       f"{task['id']}'s original route {original} cannot run now: {exc.message}",
                       scope=task["id"], preserved="the task worktree and its route history", next_step=fix) from exc
@@ -607,7 +613,7 @@ def observed_route(con, run: dict, task: dict) -> dict | None:
     returned = state.returned_to_automatic(task)
     try:
         if rec and task.get("current_dispatch_id") and not returned:
-            decision = _reused_route(con, run, task, {}, rec, observe=True)
+            decision = _reused_route(con, run, task, {}, rec, observe=True, fall_through=True)
         else:
             decision = dispatch.planned_route(con, run, {**task, "route_json": None} if returned else task,
                                               observe=True)
@@ -777,6 +783,8 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
     jobs.kick(con, run["id"])
     if reroute:
         note = "rerouted"
+    elif (decision or {}).get("route_source") == "fallback":
+        note = "fell through to the next allowed rung"
     elif ((launch or parent.get("route")) or {}).get("override"):
         note = "user override"
     elif ((launch or parent.get("route")) or {}).get("route_authority", {}).get("actor") == "orchestrator":

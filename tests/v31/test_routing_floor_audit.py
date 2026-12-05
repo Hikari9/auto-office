@@ -151,7 +151,7 @@ def test_p15_a_trial_recovery_fallback_is_requalified_against_the_floor(tmp_path
 
 # ------------------------------------------------------------------ --reroute, rerun, --route (P9-P11)
 
-def test_p9_reroute_after_a_runtime_failure_never_picks_the_subfloor_allowed_route(tmp_path, monkeypatch):
+def test_p9_the_fallback_after_a_runtime_failure_never_picks_the_subfloor_allowed_route(tmp_path, monkeypatch):
     env = LiveEnv(tmp_path, monkeypatch)
     env.write_rules(ALLOW_HAIKU)
     dispatch.dispatch(env.con, env.run, ["T1"])
@@ -159,12 +159,35 @@ def test_p9_reroute_after_a_runtime_failure_never_picks_the_subfloor_allowed_rou
     _fail_dispatch(env, first, f"error: unknown model '{first['invocation_model_id']}'")
     job = env.con.execute("SELECT id FROM outbox WHERE kind='route_fallback'").fetchone()
     assert jobs.execute(env.con, job["id"]) == 0
-    assert state.get_task(env.con, "run-1428", "T1")["status"] == "blocked"
-    with pytest.raises(state.Refused) as exc:
-        dispatch.dispatch(env.con, env.run, ["T1"], reroute=True)
-    assert exc.value.category == "no-route"
+    # The demoted primary is the only M-qualifying route: the task waits for the bench, it never runs Haiku (#1454).
+    assert state.get_task(env.con, "run-1428", "T1")["status"] != "blocked"
+    assert env.con.execute("SELECT 1 FROM outbox WHERE kind='route_fallback' AND status='queued'").fetchone()
     assert [d["triple"] for d in env.dispatches()] == [first["triple"]]
     assert HAIKU_ID not in {d["triple"] for d in env.dispatches()}
+
+
+def test_p24_a_fall_through_after_the_planned_routes_are_out_never_picks_the_subfloor_allowed_route(tmp_path, monkeypatch):
+    """#1454: the planned routes are benched, and the Haiku allow the plan names as a fallback is below the M floor.
+    The fall-through is a fresh routing decision, so the floor holds: the task waits, it does not run Haiku."""
+    from datetime import datetime, timedelta, timezone
+    from office import route_health
+    env = LiveEnv(tmp_path, monkeypatch)
+    env.write_rules(ALLOW_HAIKU)
+    monkeypatch.setattr(dispatch, "_planned_slate", lambda con, run, tid: {
+        "primary": SONNET_ID, "fallbacks": [HAIKU_ID], "chooser": "router", "audit_id": None, "decision_hash": "h"})
+    top = candidates.route_role(env.con, state.pinned_config(env.run), env.run, "executor", task_id="T1",
+                                dispatch_kind="fresh")
+    assert top["selected"] == SONNET_ID, top["selected"]
+    cand = top["candidate"]
+    now = datetime.now(timezone.utc)
+    with db.transaction(env.con):
+        for key in (routing.cooldown_key("claude", cand.get("invocation_model_id") or cand["model_id"]),
+                    *routing._demotion_keys(cand)):
+            route_health.record(env.con, key, now + timedelta(hours=1), now, "usage_limit")
+    res = dispatch.dispatch(env.con, env.run, ["T1"])
+    assert env.dispatches() == [] and HAIKU_ID not in str(res.lines)
+    assert env.con.execute("SELECT 1 FROM outbox WHERE kind='route_wait' AND status='queued'").fetchone()
+    assert _task(env)["status"] == "planned"
 
 
 def _recorded(**authority) -> dict:
