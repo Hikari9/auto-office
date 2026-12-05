@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.36.2
+
+- A usage-limit bench with no parsed reset is now capped at the 5 hour limit window instead of the next local midnight, and routing lifts it early when the provider's usage probe shows quota (a failed probe keeps it); runtime-failure demotions keep their short TTL (#1454). New `office route health` lists benches and `--clear <route>` / `--all` delete them (not for workers).
+
 ## 3.36.1
 
 - Cut Office background load (#1460): root wake runs in one shared `office _supervisor` per runtime and Herdr server instead of one `_wake_supervise` process per armed run, with unchanged wake timing, and a killed supervisor is restarted by the next `office status`, `office wait` or arm (dispatch `_supervise` processes stay one per agent). `office install` writes a 20 s timeout for Office hooks. The deploy-artifacts `du` size scan is cached with a TTL, and an unmeasured size shows as "at least".

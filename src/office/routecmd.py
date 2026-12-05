@@ -7,6 +7,7 @@ created by setting a persistent role rule.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from pathlib import Path
 
@@ -414,6 +415,30 @@ def override(*, route: str | None, role: str | None, run: str | None, reason: st
     return Result(lines=lines,
                   next=f"the orchestrator re-dispatches with --as/--review-as {receipt['route']}",
                   data={"receipt": {k: v for k, v in receipt.items() if k != "mac"}})
+
+
+def health(*, clear: str | None = None, clear_all: bool = False, run: str | None = None) -> Result:
+    """The live route benches (a usage limit or runtime failure keeping a route out of routing), or with
+    --clear <route> / --all, delete them (#1454). A clear is the orchestrator's call: a worker is refused."""
+    from office import db, route_health
+    if clear is not None and clear_all:
+        raise configcmd._usage("route health takes --clear <route> or --all, not both")
+    if clear is not None and not clear.strip():
+        raise configcmd._usage("route health --clear needs a route name (see office route health)")
+    con = db.connect()
+    try:
+        if clear is not None or clear_all:
+            removed = route_health.clear(con, None if clear_all else [clear],
+                                         run_id=run or os.environ.get("OFFICE_RUN_ID"))
+            return Result(lines=[f"cleared {b['route']} ({b['reason']}, was until {b['expires_at']})" for b in removed]
+                          or ["no live bench to clear"], data={"cleared": removed},
+                          next="office route health lists what is left")
+        benches = route_health.list_benches(con)
+    finally:
+        con.close()
+    lines = [f"{b['route']}  {b['reason']}  until {b['expires_at']}  ({b['source']})" for b in benches] or ["no live route benches"]
+    return Result(lines=lines, data={"benches": benches},
+                  next="office route health --clear <route> or --all lifts a bench" if benches else None)
 
 
 _MIGRATION_BACKUP = ".pre-837-migrate.bak"
