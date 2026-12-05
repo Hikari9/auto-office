@@ -315,20 +315,35 @@ def tried_reviewer_routes(con, where: str, params: tuple) -> list[str]:
     """Every route a reviewer dispatch already ran on the gates `where` selects (columns of `g`), so
     the next review of the same revision starts on another route. A dispatch the orchestrator revoked is no
     failure of its route (#1007): that route stays eligible."""
+    # Drive from the selected gates and probe only their run's events (events_run is keyed by run_id): the probe
+    # used to scan the whole events table once per dispatch of every run, a multi-minute read on a large runs.db.
     return [r[0] for r in con.execute(
-        "SELECT DISTINCT d.triple FROM dispatches d JOIN gates g ON g.id=d.gate_id "
+        "SELECT DISTINCT d.triple FROM gates g JOIN dispatches d ON d.gate_id=g.id "
         f"WHERE d.triple IS NOT NULL AND COALESCE(d.terminal_classification,'')!='revoked' AND {where} "
-        "AND NOT EXISTS (SELECT 1 FROM events e WHERE e.dispatch_id=d.id AND e.kind='dispatch.revoked') "
+        "AND NOT EXISTS (SELECT 1 FROM events e WHERE e.run_id=g.run_id AND e.dispatch_id=d.id "
+        "AND e.kind='dispatch.revoked') "
         "ORDER BY d.started_at", params)]
 
 
-def rerun_unavailable_review(con, run: dict, task: dict, *, pin: dict | None = None, next_route: bool = False) -> str | None:
+def review_rerun_exclusions(con, run: dict, task: dict, code: dict, *, pin: dict | None = None) -> list[str]:
+    """The routes a review-only re-run of the task's blocked revision starts away from: every route that revision's
+    earlier code reviews already ran on, unless a reviewer is pinned. A read of the dispatch history that does not
+    need the write lock: `office review` computes it before it opens its transaction."""
+    if pin or task.get("review_override"):
+        return []
+    return tried_reviewer_routes(con, "g.run_id=? AND g.task_id=? AND g.revision_id=? AND g.kind='code_review'",
+                                 (run["id"], task["id"], code["revision_id"]))
+
+
+def rerun_unavailable_review(con, run: dict, task: dict, *, pin: dict | None = None, next_route: bool = False,
+                             tried: list[str] | None = None) -> str | None:
     """Queue a fresh code review of the task's current revision when that
     revision is blocked only because its code review returned no verdict
     (UNAVAILABLE or ATTENTION). The submission is kept, no executor is
     launched and no round is spent. `pin` re-pins the reviewer (only the
     explicit review-only commands pass it); `next_route` starts on a route
-    this revision's earlier attempts did not use, unless a reviewer is pinned.
+    this revision's earlier attempts did not use, unless a reviewer is pinned; `tried` is that route list when the
+    caller already read it (`review_rerun_exclusions`), outside its transaction.
     Returns the new gate id, or None when that is not the block. Caller holds the tx."""
     code = unavailable_review_block(con, run, task)
     if code is None:
@@ -337,10 +352,9 @@ def rerun_unavailable_review(con, run: dict, task: dict, *, pin: dict | None = N
     if pin:
         store_review_pin(con, run, task["id"], [task["id"]], pin)
     payload = {"task_id": task["id"]}
-    if next_route and not (pin or task.get("review_override")):
-        tried = tried_reviewer_routes(con, "g.run_id=? AND g.task_id=? AND g.revision_id=? AND g.kind='code_review'",
-                                      (run["id"], task["id"], rev_id))
-        if tried:
+    if next_route:
+        tried = review_rerun_exclusions(con, run, task, code, pin=pin) if tried is None else tried
+        if tried and not (pin or task.get("review_override")):
             payload["exclude_routes"] = tried
     gid = _new_gate(con, run, task, rev_id, "code_review", f"{code['input_key']}:rerun:{uuid.uuid4().hex[:6]}",
                     "queued", round_no=code["round"], escalated=code["escalated"])
@@ -426,25 +440,40 @@ def review_only(con, run: dict, target: str, *, review_as: str | None = None, re
                     next_step="office review T1 | office review L-T1[:convergence|visual]")
     if re.match(r"[LS]-", target, re.I):
         from office import convergence
-        with db.transaction(con):
-            lines = convergence.review_only(con, state.get_run(con, run["id"]), target, pin=pin)
+        lines = convergence.review_only(con, run, target, pin=pin)  # reads first, then one short write transaction
     else:
         tid = target.upper()
         if contract.is_convergence(run):
             raise Usage("bad-review-target", f"under {contract.CONVERGENCE} a task has no review of its own: its lane is reviewed",
                         next_step="office review L-<task>[:convergence|visual] --as <route> (office inspect convergence lists the scopes)")
-        with db.transaction(con):
-            run = state.get_run(con, run["id"])
-            if state.is_terminal(run):
-                raise Refused("run-terminal", f"{run['id'][:8]} is {run['phase']}; nothing to review")
-            task = state.get_task(con, run["id"], tid)
+        # Every read, the dispatch-history scan included, runs before the write lock is taken; the transaction
+        # re-reads the block it acts on, refuses if it moved, and only writes.
+        def blocked_review() -> tuple[dict, dict, dict]:
+            current = state.get_run(con, run["id"])
+            if state.is_terminal(current):
+                raise Refused("run-terminal", f"{current['id'][:8]} is {current['phase']}; nothing to review")
+            task = state.get_task(con, current["id"], tid)
             if task is None:
                 raise Usage("bad-review-target", f"{target!r} is not a task, lane or shared scope",
                                   next_step="office review T1 --as <route> | office review L-T1[:convergence|visual] --as <route>")
-            gid = rerun_unavailable_review(con, run, task, pin=pin, next_route=True)
-            if gid is None:
+            code = unavailable_review_block(con, current, task)
+            if code is None:
                 raise Refused("nothing-to-review", f"{tid} is not blocked solely on a code review that returned no "
                                     "verdict; there is no review-only recovery to run", scope=tid, next_step="office status")
+            return current, task, code
+
+        def fingerprint(task: dict, code: dict) -> tuple:
+            return (code["id"], code["revision_id"], task["current_revision_id"], dumps(task.get("review_override")))
+
+        seen_run, seen_task, seen_code = blocked_review()
+        tried = review_rerun_exclusions(con, seen_run, seen_task, seen_code, pin=pin)
+        with db.transaction(con):
+            run, task, code = blocked_review()
+            if fingerprint(task, code) != fingerprint(seen_task, seen_code):
+                raise Refused("review-state-changed", f"{tid}: its blocked review or reviewer pin changed while this "
+                              "command prepared the re-run; nothing was written", scope=tid,
+                              next_step=f"office status, then office review {tid} again")
+            gid = rerun_unavailable_review(con, run, task, pin=pin, next_route=True, tried=tried)
             kept = (state.get_task(con, run["id"], tid).get("review_override") or {}).get("as")
             lines = [f"{tid} code review re-run on {task['current_revision_id']} (gate {gid}, "
                      + (f"reviewer {kept}" + ("" if pin else ", pinned by the user and kept; --as names another")
