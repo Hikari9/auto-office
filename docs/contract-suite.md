@@ -50,6 +50,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | Legacy module | Disposition |
 |---|---|
 | `tests/test_aa_v5_research.py` | keep |
+| `tests/test_account_dialog.py` | keep |
 | `tests/test_adapters.py` | keep |
 | `tests/test_agy_credit_cooldown.py` | keep |
 | `tests/test_agy_usage.py` | keep |
@@ -72,6 +73,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_h4_agy_hydrogen_reviewer.py` | keep |
 | `tests/test_h5_hydrogen_plan_reviewer.py` | keep |
 | `tests/test_harness_preference.py` | keep |
+| `tests/test_hc_stale_env.py` | keep |
 | `tests/test_hermes_adapter.py` | keep |
 | `tests/test_hermes_catalog.py` | keep |
 | `tests/test_hooks.py` | keep |
@@ -110,6 +112,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_session_end_hook.py` | retire |
 | `tests/test_shipped_catalog_tables.py` | keep |
 | `tests/test_spoke_receipt_integrity.py` | retire |
+| `tests/test_spotlight_marker.py` | keep |
 | `tests/test_test_retirement_inventory.py` | keep |
 | `tests/test_test_retirement_record.py` | keep |
 | `tests/test_trust_alias_625.py` | keep |
@@ -234,6 +237,8 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_issue_1384_worktree_gc.py` | keep |
 | `tests/v31/test_issue_1393_worktree_lifecycle.py` | keep |
 | `tests/v31/test_issue_1438_inline_revision.py` | keep |
+| `tests/v31/test_issue_1460_g3b_g4.py` | keep |
+| `tests/v31/test_issue_1460_supervisor.py` | keep |
 | `tests/v31/test_issue_267.py` | keep |
 | `tests/v31/test_issue_268.py` | keep |
 | `tests/v31/test_issue_399_dispatch_recovery.py` | keep |

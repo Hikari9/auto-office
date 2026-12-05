@@ -4,6 +4,7 @@ Herdr agent identity, pane activity and gate ownership are scripted with monkeyp
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -293,7 +294,9 @@ def test_office_wait_without_a_root_binding_exits_0_on_a_queued_review_with_its_
     _review_gate(env.con(), _run(env.con()), "GQ5", created_for=600)
     code, out = env.office("wait", "--timeout", "3", "--poll", "0.2", env=EXTERNAL)
     assert code == 0, out
-    assert "review GQ5 queued 600s past its bound" in out and "next: office revoke T1, then office review T1" in out, out
+    # The age is read when `office wait` runs: a slow start adds seconds to the 600 the gate was created with.
+    queued = re.search(r"review GQ5 queued (\d+)s past its bound", out)
+    assert queued and 600 <= int(queued.group(1)) < 660 and "next: office revoke T1, then office review T1" in out, out
     code, out = env.office("wait", "--timeout", "0", "--poll", "0.2", env=EXTERNAL)
     # The live episode still shows as a blocker line, but it is not news again: no event line, no exit 0.
     assert code == 124 and not any(line.startswith("· ") and "GQ5" in line for line in out.splitlines()), out

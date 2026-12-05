@@ -9,6 +9,7 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 import math
+import os
 import re
 import shutil
 import time
@@ -47,6 +48,7 @@ _EVENT_FIELDS = ("run_id", "plan_version", "task_id", "dispatch_id", "role", "fi
 PROVIDER_UNREACHABLE = "provider-unreachable"
 _PROVIDER_TTL_S = 30.0
 _reachable_cache: tuple[float, frozenset[str]] | None = None
+_hermes_cache: tuple[float, str, bool] | None = None
 
 
 def reachable_hermes_providers() -> frozenset[str]:
@@ -58,9 +60,19 @@ def reachable_hermes_providers() -> frozenset[str]:
     return _reachable_cache[1]
 
 
+def _hermes_installed() -> bool:
+    """`hermes` is on PATH, looked up at most once per TTL and PATH: policy views ask per row, and on Windows each miss
+    tries every PATHEXT suffix in every PATH directory (about 4 s for the Settings view's 295 rows)."""
+    global _hermes_cache
+    now, path = time.monotonic(), os.environ.get("PATH", "")
+    if _hermes_cache is None or _hermes_cache[1] != path or now - _hermes_cache[0] > _PROVIDER_TTL_S:
+        _hermes_cache = (now, path, bool(shutil.which("hermes")))
+    return _hermes_cache[2]
+
+
 def reset_provider_cache() -> None:
-    global _reachable_cache
-    _reachable_cache = None
+    global _reachable_cache, _hermes_cache
+    _reachable_cache = _hermes_cache = None
 
 
 def provider_unreachable(cand: dict) -> str | None:
@@ -68,7 +80,7 @@ def provider_unreachable(cand: dict) -> str | None:
 
     A bare model id pins no provider, and an absent Hermes is the not-installed case, so neither is blocked here.
     """
-    if cand.get("harness", cand.get("invocation_harness")) != "hermes" or not shutil.which("hermes"):
+    if cand.get("harness", cand.get("invocation_harness")) != "hermes" or not _hermes_installed():
         return None
     provider, _ = hermes_access.expected_route(cand.get("invocation_model_id") or "")
     if provider and provider not in reachable_hermes_providers():

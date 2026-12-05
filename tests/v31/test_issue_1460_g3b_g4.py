@@ -71,7 +71,7 @@ def du(tmp_path, monkeypatch):
     (tmp_path / "state").mkdir()
     cleanup._SIZE_CACHES.clear()
     counter = tmp_path / "du-calls"
-    _fake_bin(tmp_path, monkeypatch, "du", f"echo x >> {counter}; printf '100\\t%s\\n' \"$2\"")
+    _fake_bin(tmp_path, monkeypatch, "du", f"echo x >> {counter.as_posix()}; printf '100\\t%s\\n' \"$2\"")
 
     def calls() -> int:
         return len(counter.read_text().split()) if counter.exists() else 0
@@ -161,6 +161,15 @@ def test_the_worktrees_root_is_cached_per_run_directory(tmp_path, du):
     assert cleanup._size(root) == 2 * 100 * 1024 and du() == 2  # nothing rescanned
     (root / "cccc3333" / "T1").mkdir(parents=True)  # a new run: only it is measured
     assert cleanup._size(root) == 3 * 100 * 1024 and du() == 3
+
+
+def test_a_file_beside_the_run_directories_is_counted_without_a_block_count(tmp_path, du):
+    # Windows' stat has no st_blocks: the stray file's size stands in, and the pass does not raise.
+    root = paths.worktrees_dir()
+    (root / "aaaa1111" / "T1").mkdir(parents=True)
+    (root / "stray.txt").write_text("x" * 10)
+    total = cleanup._size(root)
+    assert total >= 100 * 1024 and total.exact and du() == 1
 
 
 def test_the_worktrees_root_total_is_inexact_once_its_budget_runs_out(tmp_path, monkeypatch):

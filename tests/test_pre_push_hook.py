@@ -9,6 +9,9 @@ from pathlib import Path as _P
 _sys.path.insert(0, str(_P(__file__).resolve().parent / 'v31'))
 from host_tools import write_launcher  # noqa: E402
 
+# .githooks/pre-push is the POSIX pre-push gate (bash); on Windows a bare `bash` is WSL's, not this checkout's shell.
+pytestmark = pytest.mark.skipif(os.name == "nt", reason=".githooks/pre-push is a POSIX bash gate")
+
 
 @pytest.mark.parametrize("case, expected", [
     ("head", 0), ("different", 2), ("multiple", 2),

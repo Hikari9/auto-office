@@ -619,6 +619,10 @@ def test_a_later_review_that_leaves_a_recovered_route_clears_its_line(cold):
     sweep(cold)
     assert routechange.recovery_lines(cold.con, run(cold)) == [line_for(CODEX, "re-probe passed")]
 
+    # Later means a later timestamp: Windows' clock moves in 15.6 ms steps, and the comparison is strict.
+    tick = now_iso()
+    while now_iso() == tick:
+        pass
     review_fallback(cold, CODEX, after="codex@1/gpt-6-luna@low")  # routing passed the recovered route over again
     assert routechange.recovery_lines(cold.con, run(cold)) == []
 

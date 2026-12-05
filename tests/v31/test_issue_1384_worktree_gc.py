@@ -285,11 +285,11 @@ def test_pr_proof_requires_the_default_branch_as_base(tmp_path, monkeypatch):
 def test_pane_without_cwd_fails_closed_and_the_pane_list_is_cached(tmp_path, monkeypatch):
     counter = tmp_path / "calls"
     panes = _json.dumps({"result": {"panes": [{"pane_id": "p1"}]}})
-    _fake_bin(tmp_path, monkeypatch, "herdr", f"echo x >> {counter}; echo '{panes}'")
+    _fake_bin(tmp_path, monkeypatch, "herdr", f"echo x >> {counter.as_posix()}; echo '{panes}'")
     monkeypatch.setattr(cleanup, "_PANES", [0.0, None])
     assert cleanup._query_pane_cwds() is None
     panes = _json.dumps({"result": {"panes": [{"pane_id": "p1", "cwd": str(tmp_path)}]}})
-    _fake_bin(tmp_path, monkeypatch, "herdr", f"echo x >> {counter}; echo '{panes}'")
+    _fake_bin(tmp_path, monkeypatch, "herdr", f"echo x >> {counter.as_posix()}; echo '{panes}'")
     counter.unlink()
     assert cleanup._live_pane_cwds() == {tmp_path.absolute()}
     assert cleanup._live_pane_cwds() == {tmp_path.absolute()}
