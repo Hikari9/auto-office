@@ -663,6 +663,133 @@ def ensure_schema(con: sqlite3.Connection) -> None:
     con.execute("CREATE TABLE IF NOT EXISTS route_attributions(dispatch_id TEXT PRIMARY KEY, run_id TEXT, "
                 "route TEXT NOT NULL, success INTEGER NOT NULL, attribution TEXT NOT NULL, confidence REAL NOT NULL, "
                 "provenance TEXT, learn_weight REAL NOT NULL, learner_version TEXT NOT NULL, derived_at TEXT NOT NULL)")
+    con.execute("CREATE TABLE IF NOT EXISTS route_audit_retention(id INTEGER PRIMARY KEY CHECK(id=1), "
+                "through_created_at TEXT NOT NULL, through_rowid INTEGER NOT NULL, last_run_at TEXT)")
+    # Without these the route_audit reads below scan the whole table (disclosure_json is ~25 KB a row).
+    for ddl in AUDIT_INDEXES:
+        con.execute(ddl)
+
+
+# ------------------------------------------------------------------ route_audit indexes and retention
+
+# role/phase/created_at serves recent_exploration and route_probe.rolling; run_id/role serves the
+# per-run explored count in candidates; created_at serves the retention sweep.
+AUDIT_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS route_audit_role_phase_created ON route_audit(role, phase, created_at)",
+    "CREATE INDEX IF NOT EXISTS route_audit_run_role ON route_audit(run_id, role)",
+    "CREATE INDEX IF NOT EXISTS route_audit_created ON route_audit(created_at)",
+)
+RECENT_EXPLORATION_SQL = ("SELECT explored FROM route_audit WHERE role=? AND phase IN ('plan','dispatch','reroute') "
+                          "ORDER BY created_at DESC, rowid DESC LIMIT ?")
+
+AUDIT_RETENTION_DAYS = 14.0          # older rows keep every column; only disclosure_json is compacted
+AUDIT_RETENTION_ENV = "OFFICE_ROUTE_AUDIT_RETENTION_DAYS"  # a number of days, or "off"
+AUDIT_COMPACT_BATCH = 100            # rows rewritten per transaction
+AUDIT_COMPACT_INTERVAL_S = 60.0      # at most one opportunistic batch a minute
+_AUDIT_KEEP_KEY_BYTES = 1024         # a disclosure key larger than this is dropped on compaction
+_AUDIT_COMPACT_MIN_BYTES = 4096      # smaller disclosures are not worth rewriting
+
+
+def audit_retention_days(days: float | None = None) -> float | None:
+    """The retention window in days, or None when compaction is switched off."""
+    import os
+    if days is not None:
+        return float(days)
+    raw = (os.environ.get(AUDIT_RETENTION_ENV) or "").strip().lower()
+    if raw in ("off", "none", "never"):
+        return None
+    try:
+        value = float(raw) if raw else AUDIT_RETENTION_DAYS
+    except ValueError:
+        return AUDIT_RETENTION_DAYS
+    return value if value >= 0 else AUDIT_RETENTION_DAYS
+
+
+def compact_disclosure(text: str) -> str | None:
+    """The compact form of one disclosure, or None when it is small, unparseable or already compact.
+
+    Keeps every top-level key whose JSON is small and records the dropped keys, so a reader that
+    uses .get() on the heavy ones (slate, evidence tables) sees them absent, not wrong."""
+    import json
+    if len(text) < _AUDIT_COMPACT_MIN_BYTES:
+        return None
+    try:
+        audit = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(audit, dict) or "compacted" in audit:
+        return None
+    kept = {k: v for k, v in audit.items() if len(json.dumps(v, sort_keys=True, default=str)) <= _AUDIT_KEEP_KEY_BYTES}
+    dropped = sorted(set(audit) - set(kept))
+    return json.dumps({**kept, "compacted": {"original_bytes": len(text), "dropped": dropped}},
+                      sort_keys=True, default=str)
+
+
+def compact_route_audit(con: sqlite3.Connection, *, days: float | None = None, batch: int = AUDIT_COMPACT_BATCH,
+                        now: datetime | None = None) -> dict:
+    """Compact one batch of route_audit rows older than the window. The caller owns the transaction.
+
+    Resumes after a watermark (created_at, rowid) kept in route_audit_retention, so a pass never
+    re-reads rows it already handled. Only disclosure_json changes: the decision columns stay."""
+    from datetime import timedelta
+    ensure_schema(con)
+    window = audit_retention_days(days)
+    out = {"scanned": 0, "compacted": 0, "done": True, "enabled": window is not None}
+    if window is None:
+        return out
+    now = now or datetime.now(timezone.utc)
+    cutoff = (now - timedelta(days=window)).isoformat(timespec="microseconds")
+    mark = con.execute("SELECT through_created_at, through_rowid FROM route_audit_retention WHERE id=1").fetchone()
+    after_created, after_rowid = (mark[0], mark[1]) if mark else ("", 0)
+    rows = con.execute("SELECT rowid, created_at, disclosure_json FROM route_audit "
+                       "WHERE created_at < ? AND (created_at, rowid) > (?, ?) ORDER BY created_at, rowid LIMIT ?",
+                       (cutoff, after_created, after_rowid, batch)).fetchall()
+    for rowid, _created, text in rows:
+        compact = compact_disclosure(text)
+        if compact is not None:
+            con.execute("UPDATE route_audit SET disclosure_json=? WHERE rowid=?", (compact, rowid))
+            out["compacted"] += 1
+    out["scanned"] = len(rows)
+    out["done"] = len(rows) < batch
+    last = (rows[-1][1], rows[-1][0]) if rows else (after_created, after_rowid)
+    con.execute("INSERT INTO route_audit_retention(id, through_created_at, through_rowid, last_run_at) "
+                "VALUES(1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET through_created_at=excluded.through_created_at, "
+                "through_rowid=excluded.through_rowid, last_run_at=excluded.last_run_at",
+                (last[0], last[1], now.isoformat(timespec="microseconds")))
+    return out
+
+
+def compact_route_audit_all(con: sqlite3.Connection, *, days: float | None = None, batch: int = AUDIT_COMPACT_BATCH,
+                            max_batches: int | None = None, now: datetime | None = None) -> dict:
+    """Run batches to the end of the window, one short write transaction each (for gc or a manual sweep)."""
+    from office import db
+    total = {"scanned": 0, "compacted": 0, "batches": 0, "done": True, "enabled": True}
+    while max_batches is None or total["batches"] < max_batches:
+        with db.transaction(con):
+            step = compact_route_audit(con, days=days, batch=batch, now=now)
+        total["batches"] += 1
+        total["scanned"] += step["scanned"]
+        total["compacted"] += step["compacted"]
+        total["enabled"] = step["enabled"]
+        total["done"] = step["done"]
+        if step["done"]:
+            break
+    return total
+
+
+def maybe_compact_route_audit(con: sqlite3.Connection, *, now: datetime | None = None) -> dict | None:
+    """The opportunistic path: one small batch, at most once an interval. Never raises into the caller."""
+    from office.util import parse_iso
+    now = now or datetime.now(timezone.utc)
+    try:
+        if audit_retention_days() is None:
+            return None
+        mark = con.execute("SELECT last_run_at FROM route_audit_retention WHERE id=1").fetchone()
+        if mark and mark[0] and (now - parse_iso(mark[0])).total_seconds() < AUDIT_COMPACT_INTERVAL_S:
+            return None
+        return compact_route_audit(con, now=now)
+    except (sqlite3.Error, ValueError):
+        return None
 
 
 def current_eligibility(con: sqlite3.Connection, role: str) -> dict[str, dict]:
@@ -801,8 +928,7 @@ def current_eligibility_all(con: sqlite3.Connection, role: str) -> dict[str, dic
 def recent_exploration(con: sqlite3.Connection, role: str, window: int = 20) -> list[bool]:
     """Whether each of the last `window` adaptive decisions for `role` explored (newest last)."""
     try:
-        rows = con.execute("SELECT explored FROM route_audit WHERE role=? AND phase IN ('plan','dispatch','reroute') "
-                           "ORDER BY created_at DESC, rowid DESC LIMIT ?", (role, window)).fetchall()
+        rows = con.execute(RECENT_EXPLORATION_SQL, (role, window)).fetchall()
     except sqlite3.OperationalError:
         return []
     return [bool(r[0]) for r in reversed(rows)]

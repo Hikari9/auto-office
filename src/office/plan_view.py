@@ -237,6 +237,8 @@ def record_audit(con, run: dict, audit: dict, *, plan_version: int | None, dispa
                  int(explored if explored is not None
                      else bool((audit.get("exploration") or {}).get("picked")) and primary == audit["exploration"]["picked"]),
                  dumps(audit), now_iso()))
+    # Existing routing path doubles as the retention schedule: at most one small batch a minute.
+    route_learning.maybe_compact_route_audit(con)
     return audit_id
 
 

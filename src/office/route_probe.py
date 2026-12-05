@@ -63,6 +63,8 @@ REASON_CLASSES = ("unsupported-model-effort", "auth-quota-blocked", "transient",
                   "conformance-failed")
 BUILDER_ROLES = ("executor", "worker")
 ROLLING_WINDOW = 20
+ROLLING_AUDIT_SQL = ("SELECT created_at FROM route_audit WHERE role IN ('executor','worker') "
+                     "AND phase IN ('dispatch','reroute') ORDER BY created_at DESC, rowid DESC LIMIT ?")
 GRACE_S = 30  # past probe_timeout_s, a reservation that is still open is expired
 TEMPORARY_TTL = timedelta(hours=1)  # transient and auth/quota failures are retried sooner than probe_ttl_days
 DETAIL_LIMIT = 600
@@ -249,9 +251,7 @@ def rolling(con, settings: dict) -> dict:
     """
     percent = float(settings["max_trial_percent_rolling_20"])
     try:
-        rows = con.execute("SELECT created_at FROM route_audit WHERE role IN ('executor','worker') "
-                           "AND phase IN ('dispatch','reroute') ORDER BY created_at DESC, rowid DESC LIMIT ?",
-                           (ROLLING_WINDOW,)).fetchall()
+        rows = con.execute(ROLLING_AUDIT_SQL, (ROLLING_WINDOW,)).fetchall()
     except sqlite3.OperationalError:
         rows = []
     since = _first(rows[-1]) if rows else None
