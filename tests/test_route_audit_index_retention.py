@@ -132,6 +132,25 @@ def test_db_connect_builds_the_indexes_once_outside_any_transaction(tmp_path):
         assert "USING" in plan and "INDEX" in plan, (name, plan)
 
 
+class _BudgetedConnection(sqlite3.Connection):
+    """Stands in for db.connect(busy_timeout=...), which sets lock_deadline on the connection."""
+    lock_deadline = None
+
+
+def test_a_budgeted_connection_never_builds_the_indexes(tmp_path):
+    path = tmp_path / "runs.db"
+    _old_db_with_rows(path)
+    con = sqlite3.connect(path, isolation_level=None, factory=_BudgetedConnection)
+    con.lock_deadline = 12345.0
+    assert route_learning.audit_indexes_missing(con)
+    assert route_learning.ensure_audit_indexes(con) is False
+    route_learning.ensure_schema(con)
+    assert _audit_index_names(con) == set()
+    con.lock_deadline = None  # the same connection without a budget does build them
+    assert route_learning.ensure_audit_indexes(con) is True
+    assert not route_learning.audit_indexes_missing(con)
+
+
 def test_ensure_schema_indexes_a_table_it_just_created_even_inside_a_transaction(tmp_path):
     con = db.connect(tmp_path / "runs.db")
     assert not route_learning._has_table(con, "route_audit")

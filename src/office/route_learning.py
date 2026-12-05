@@ -694,9 +694,12 @@ def ensure_audit_indexes(con: sqlite3.Connection) -> bool:
 
     Each CREATE INDEX reads the whole table, so on a large runs.db it holds the write lock for tens of
     seconds. It therefore runs only on an autocommit connection (db.connect calls it before handing the
-    connection out) and is a no-op inside any caller's transaction. Returns True when it built something.
+    connection out) and is a no-op inside any caller's transaction and on a budgeted connection (one with a
+    lock_deadline), so the first hook after an upgrade cannot run into its timeout. Returns True when it built something.
     """
-    if con.in_transaction or not audit_indexes_missing(con):
+    if con.in_transaction or getattr(con, "lock_deadline", None) is not None:
+        return False  # a budgeted connection (the prompt hook's) never builds: it would outlive its budget
+    if not audit_indexes_missing(con):
         return False
     for ddl in AUDIT_INDEXES:
         con.execute(ddl)
