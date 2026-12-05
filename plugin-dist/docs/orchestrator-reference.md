@@ -171,7 +171,36 @@ planner`, exact effort). A planner-role deny matching the orchestrator's model+e
   the accepted planners. Ask the user through the native question tool, then rerun with `--planner inline --quote "<words>"` or
   `--planner dedicated --quote "<words>"`. An unlisted model counts as unlisted with that reason.
 - No `--orchestrator`: inline as before, with a notice to declare it; `--planner dedicated` still needs `--quote`.
-- A gear preset's `dedicated_planner: true` is ignored with a notice; only `--planner dedicated --quote` queues a planner.
+- A gear preset's `dedicated_planner: true` is ignored with a notice.
+
+Office's pick (#1459, `planner_eligibility.choose_planner`): with no `--planner` and a listed or undeclared orchestrator, Office
+picks `dedicated` when the intake size (`--size-class`, else a sized `--gear`) is XL, or L with 3 or more distinct numbered or
+bulleted requirement lines in the goal (`MIN_DEDICATED_REQUIREMENTS`); otherwise `inline`. An Office-picked dedicated is not
+refused as `planner-listed`, and with no qualifying planner route it falls back to inline as before. An unlisted orchestrator still
+gets `planner-consent`. `--planner` overrides the pick under the rules above. Gates record `planner_choice_by` (`office` or
+`user`) and `planner_choice_reason`; `office start` and `office inspect run` print them.
+
+Planner resume on amendment (#1459): a dedicated planner queued after an earlier one ended resumes that session through the
+adapter's native resume form (the one `office rerun --resume` uses) when the last planner ended `success` with a recorded session
+id, the route and model are unchanged, the adapter declares a resume form, a herdr or herdr-core pane can host it, its agent is
+verifiably gone, and the session is under the `executor_context` rotation limit. The resumed brief carries only the delta: the
+contract request, new answers, open plan-review findings and the PLAN.md path. Otherwise the planner starts fresh with the full
+brief; past the rotation limit the fresh brief carries the executor-style handoff summary. Each later planner records
+`planner.resumed` or `planner.fresh` with its reason, shown on its dispatch line by `office inspect task P1`.
+`office amend <scope> --contract --fresh -- "<delta>"` forces a fresh session (on a live planner, its follow-up revision).
+
+**Plan revisions and amendments (#1438).** The same rule holds for every later plan revision, not only the first plan. A run's
+planner mode is frozen at start, so a contract amendment (`office amend ... --contract`), a plan-review RECHECK fix and the
+follow-up revision after a planner ends each re-check the run's recorded orchestrator against its pinned config, the way intake
+did. When the orchestrator's model and effort are accepted planners, it revises the plan itself: Office switches the run to
+inline, seeds `.office/plans/<run>/PLAN.md` from the current plan, dispatches no planner, and `next:` names the PLAN.md to edit
+before you rerun `office amend plan --contract`. A separate planner revises only for an orchestrator that is not listed, and
+only because intake recorded the user's consent. A planner already running owns the revision it was briefed with; the request
+queued behind it goes to the orchestrator when that planner ends. Office never queues a planner (`planner-eligible`) for a
+revision an eligible orchestrator owns. A run started with `--planner dedicated` and no `--orchestrator` has nothing to check
+(this is how run 854bfb2c kept dispatching planners for an eligible opus-medium orchestrator): each contract amendment says so,
+and `amend.amend(..., orchestrator="<harness>/<model>@<effort>")` records the declaration and re-checks. A run pinned before
+#1420 has no eligibility record and keeps its pinned mode.
 
 The decision and the quote are recorded in the run's gates (`planner_eligibility`) and the `run.started` event, and `office inspect run`
 prints them. `--quote` without `--planner` is a usage error.
@@ -216,7 +245,7 @@ landed. A pane closes itself once its result is accepted, after saving `pane-fin
   confirms it landed and presses Enter for one left typed. Never use `herdr pane run` or `pane send-text` on an agent pane;
   Claude takes their Enter as part of the paste and leaves the text unsubmitted.
 - A headless worker (`process-fallback`, no pane) cannot be typed to: `office prompt` queues the message ("queued: ... runs
-- **herdr and herdr-core are both detected.** Inside Herdr (`HERDR_ENV=1`) dispatches run exactly as above. Inside herdr-core (`HC_TERMINAL_ID` set, `hc` on PATH) Office opens one labelled hc terminal per dispatch (`office.run`, `office.dispatch`, `herdr.space` of your own terminal so herdr-app shows it beside you) that hosts the headless supervisor and tails its log; the dispatch records launcher `hc`, is tracked by the supervisor pid like a headless one (so `office prompt` queues, it cannot be typed to), and `--cli` or a native resume still needs a herdr session (a resume runs headless in the hc terminal). Closing or cancelling the run removes the run's hc terminals (label `office.run` only). The orchestrator's own terminal picks the backend and Office records it in the run's `launcher.json` (pane, or hc space and `herdr.tab`); a process belonging to one of the run's dispatches (`OFFICE_DISPATCH_ID` of this run: a worker's submit, a supervisor's relaunch) follows that record instead of its own terminal, and an orchestrator outside both runs detached. Runs from before the record follow their `herdr-tab.json` layout. `OFFICE_LAUNCHER=herdr|hc` applies only when the orchestrator's terminal names neither; `office doctor` reports hc. The core's PATH can be minimal, so Office passes PATH explicitly.
+- **herdr and herdr-core are both detected.** Inside Herdr (`HERDR_ENV=1`) dispatches run exactly as above. Inside herdr-core (`HC_TERMINAL_ID` set, `hc` on PATH) Office opens one labelled hc terminal per dispatch (`office.run`, `office.dispatch`, and the `herdr.space` and `herdr.tab` of your own terminal so herdr-app shows it as a split beside you; a terminal with no `herdr.tab` label uses the tab `herdr-app ls` lists it in, else `adopt:tb:<address>`) that hosts the headless supervisor and tails its log; the dispatch records launcher `hc`, is tracked by the supervisor pid like a headless one (so `office prompt` queues, it cannot be typed to), and `--cli` or a native resume still needs a herdr session (a resume runs headless in the hc terminal). Closing or cancelling the run removes the run's hc terminals (label `office.run` only). The orchestrator's own terminal picks the backend and Office records it in the run's `launcher.json` (pane, or hc space and `herdr.tab`); a process belonging to one of the run's dispatches (`OFFICE_DISPATCH_ID` of this run: a worker's submit, a supervisor's relaunch) follows that record instead of its own terminal, and an orchestrator outside both runs detached. Runs from before the record follow their `herdr-tab.json` layout. `OFFICE_LAUNCHER=herdr|hc` applies only when the orchestrator's terminal names neither; `office doctor` reports hc. The core's PATH can be minimal, so Office passes PATH explicitly. An hc core started from a herdr pane passes that pane's `HERDR_ENV`/`HERDR_PANE_ID` to every terminal; inside its own hc terminal (the terminal's program is an ancestor of the office process) Office drops them, even when that pane is still open, and the hc terminal line unsets them, so the orchestrator is treated as hc; `office doctor` names the ignored pane.
   headless; it sees this on its next office command"). It is not an amendment and needs no ack. A headless fallback shows in
   `office status` and `office wait` as "runs headless (herdr fallback): <why>". A `rerun --resume` that falls back headless
   resumes the recorded session when the adapter declares `headless_resume_argv`, else it says it started fresh.

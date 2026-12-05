@@ -2,9 +2,19 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
-## 3.35.3
+## 3.36.1
 
 - Shipped role policy now carries rules that lived only in user config (#1457): pi Luna is never an executor or worker; Sonnet 5.5 medium/high and Opus 5.5 above low never review code or plans on pi or Hermes either; Sol (6.2, 6.1, 5.6) is never a code or plan reviewer.
+
+## 3.36.0
+
+- An eligible orchestrator plans every plan revision and amendment inline, and `office amend` takes `--orchestrator` (#1438).
+- XL executor rung 1 Opus 5.5 medium (#1439) shipped in 3.35.2 via #1442; this release aligns its tests and docs with that rung.
+- A dedicated planner Office picks at start for size (#1459) keeps planning amendments; #1438's inline handoff applies only to runs started before that pick was recorded. `office amend route` refuses `--fresh`.
+
+## 3.35.3
+
+- hc dispatches open as splits beside the orchestrator (#1463): an orchestrator terminal with a space and no `herdr.tab` label passes the tab herdr-app shows it in. Inside its own hc terminal (the terminal's program is an ancestor of the office process), Office drops the `HERDR_ENV`/`HERDR_PANE_ID` (and workspace and tab ids) its core inherited from a herdr pane, even when that pane is still open, so dispatch, wake, prompt and close run as hc; `office doctor` names the ignored pane. The herdr skill documents detecting either environment and the commands for each. On macOS, `office install` and the first worktree write `.metadata_never_index` in the state home and worktrees root; `office doctor` warns when it is missing.
 
 ## 3.35.2
 

@@ -88,6 +88,8 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_onboarding_harness_preference.py` | keep |
 | `tests/test_packet_delivery_channel.py` | retire |
 | `tests/test_pane_busy.py` | keep |
+| `tests/test_planner_mode_selection.py` | keep |
+| `tests/test_planner_resume.py` | keep |
 | `tests/test_plugin_skill_entry.py` | keep |
 | `tests/test_portable.py` | keep |
 | `tests/test_pr_report.py` | keep |
@@ -231,6 +233,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_issue_1373_proof_data_files.py` | keep |
 | `tests/v31/test_issue_1384_worktree_gc.py` | keep |
 | `tests/v31/test_issue_1393_worktree_lifecycle.py` | keep |
+| `tests/v31/test_issue_1438_inline_revision.py` | keep |
 | `tests/v31/test_issue_267.py` | keep |
 | `tests/v31/test_issue_268.py` | keep |
 | `tests/v31/test_issue_399_dispatch_recovery.py` | keep |
@@ -467,6 +470,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_issue_1185_pi_alias_pin.py` | keep |
 | `tests/v31/test_issue_1363_dispatch_size.py` | keep |
 | `tests/v31/test_issue_1428_intelligence_floor.py` | keep |
+| `tests/v31/test_issue_1439_xl_opus_medium.py` | keep |
 | `tests/v31/test_routing_floor_audit.py` | keep |
 | `tests/v31/test_issue_752_recheck_next_requalifies.py` | keep |
 | `tests/v31/test_issue_814_amend_records_on_route_refusal.py` | keep |

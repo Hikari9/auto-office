@@ -204,6 +204,15 @@ def planner_brief(con, run: dict, packet: dict) -> str:
     ]
     out += _lines("known done criteria:", req.get("done_criteria"))
     out += _lines("non-goals:", req.get("non_goals"))
+    if packet.get("context_handoff"):
+        import json as _json
+        handoff = packet["context_handoff"]
+        out += ["", "FRESH PLANNER CONTEXT HANDOFF: your predecessor's session passed its context limit.",
+                f"Continue the SAME plan in the SAME worktree: revise {planpath.rel(run)}, do not start over.",
+                "Treat this report as a snapshot, not proof; verify it against the current plan below.",
+                _json.dumps({key: handoff.get(key) for key in
+                             ("from_dispatch_id", "tokens", "threshold_tokens", "state", "done", "remaining",
+                              "open_findings")}, indent=2)]
     if packet.get("contract_request"):
         out += ["", "CONTRACT AMENDMENT REQUEST (from the orchestrator):", packet["contract_request"],
                 f"Revise {planpath.rel(run)} so the contract reflects this, keeping unaffected tasks unchanged."]
@@ -267,6 +276,47 @@ def planner_brief(con, run: dict, packet: dict) -> str:
             "Write each check for the tool versions the repo pins. Vitest 1.x rejects `--maxWorkers=N` on its "
             "own (\"minThreads and maxThreads must not conflict\"): cap workers with `--maxWorkers=N --minWorkers=1`.",
             "WHEN DONE run: office submit", "Then stop. Review findings, if any, come back through the orchestrator."]
+    return "\n".join(out) + "\n"
+
+
+def _open_plan_findings(con, run: dict) -> list[dict]:
+    return [dict(r) for r in con.execute(
+        "SELECT code, severity, summary FROM findings WHERE run_id=? AND gate_kind='plan_review' AND state='open' "
+        "ORDER BY created_at LIMIT 20", (run["id"],)).fetchall()]
+
+
+def planner_resume_summary(packet: dict) -> str:
+    """One line for the resumed planner's prompt pointer: the amendment ids it must plan."""
+    request = (packet.get("contract_request") or "").strip()
+    first = [line.split(":", 1)[0] for line in request.splitlines() if line.strip()]
+    return f"contract amendment(s) {', '.join(first)}" if first else "plan revision (no contract request)"
+
+
+def planner_resume_brief(con, run: dict, packet: dict) -> str:
+    """The brief of a resumed planner session (#1459): only what changed since its last submit, never the full
+    planner brief its session already holds."""
+    plan = state.current_plan(con, run["id"])
+    out = ["ROLE planner (resumed session)",
+           f"RUN {run['id'][:8]} (Auto Office {run['office_version']})",
+           "Office resumed your planning session. Your earlier brief still applies; below is only what changed "
+           "since your last submit.",
+           f"PLAN {planpath.rel(run)} in this worktree"
+           + (f" (current plan p{plan['version']})" if plan else "") + ": revise it; do not start over.",
+           f"REQUIREMENTS r{packet['requirements_version']}"]
+    if packet.get("contract_request"):
+        out += ["", "CONTRACT AMENDMENT REQUEST (from the orchestrator):", packet["contract_request"],
+                f"Revise {planpath.rel(run)} so the contract reflects this, keeping unaffected tasks unchanged."]
+    from office import raising
+    for a in raising.answered_for_brief(con, run["id"], packet["task_id"], packet["dispatch_id"]):
+        out += answer_lines(a)
+    findings = _open_plan_findings(con, run)
+    if findings:
+        out += ["", "OPEN PLAN-REVIEW FINDINGS:"]
+        out += [f"- {f['code']} {f['severity'] or ''}: {f['summary']}".replace("  ", " ") for f in findings]
+    from office import plans, redirect
+    if any(d["category"] != "brief" for d in plans.open_defects(con, run["id"])):
+        out += [PLANNER_DEFECT_PROTOCOL.format(submit=redirect.SUBMIT_FORM)]
+    out += ["", "WHEN DONE run: office submit", "Then stop. Review findings, if any, come back through the orchestrator."]
     return "\n".join(out) + "\n"
 
 

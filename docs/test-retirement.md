@@ -226,6 +226,8 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_onboarding_harness_preference.py` | keep |  |
 | `tests/test_packet_delivery_channel.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
 | `tests/test_pane_busy.py` | keep |  |
+| `tests/test_planner_mode_selection.py` | keep |  |
+| `tests/test_planner_resume.py` | keep |  |
 | `tests/test_plugin_skill_entry.py` | keep |  |
 | `tests/test_portable.py` | keep |  |
 | `tests/test_pr_report.py` | keep |  |
@@ -367,6 +369,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1373_proof_data_files.py` | keep |  |
 | `tests/v31/test_issue_1384_worktree_gc.py` | keep |  |
 | `tests/v31/test_issue_1393_worktree_lifecycle.py` | keep |  |
+| `tests/v31/test_issue_1438_inline_revision.py` | keep |  |
 | `tests/v31/test_issue_267.py` | keep |  |
 | `tests/v31/test_issue_268.py` | keep |  |
 | `tests/v31/test_issue_399_dispatch_recovery.py` | keep |  |
@@ -606,13 +609,14 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1185_pi_alias_pin.py` | keep |  |
 | `tests/v31/test_issue_1363_dispatch_size.py` | keep |  |
 | `tests/v31/test_issue_1428_intelligence_floor.py` | keep |  |
+| `tests/v31/test_issue_1439_xl_opus_medium.py` | keep |  |
 | `tests/v31/test_routing_floor_audit.py` | keep |  |
 | `tests/v31/test_issue_752_recheck_next_requalifies.py` | keep |  |
 | `tests/v31/test_issue_814_amend_records_on_route_refusal.py` | keep |  |
 | `tests/v31/test_issue_858_quoted_amend_route.py` | keep |  |
 | `tests/v31/test_plan_requires_task_size.py` | keep |  |
 
-Totals: {'keep': 387, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 389, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 
