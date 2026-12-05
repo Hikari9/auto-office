@@ -256,3 +256,23 @@ def test_without_a_deadline_prompt_started_still_waits_for_the_lock(world):
         holder.release()
     assert done.wait(10)
     assert _generation(world) == 2
+
+
+@pytest.mark.parametrize("exc", [root_wake.LockTimeout("busy"), __import__("sqlite3").OperationalError("database is locked")],
+                         ids=["lock-timeout", "locked-runs-db"])
+def test_supervisor_tick_postpones_markers_when_apply_pending_cannot_get_a_lock(world, monkeypatch, exc):
+    """The tick's connection is unbudgeted, so a runs.db held long enough raises OperationalError after the
+    backoff tries. Like the Stop watcher's quiet apply, the tick postpones the markers instead of failing (#1486 F2)."""
+    polled = []
+
+    def locked(*_a, **_k):
+        raise exc
+
+    monkeypatch.setattr(root_wake, "apply_pending", locked)
+    monkeypatch.setattr(root_wake, "poll", lambda con, run: polled.append(run["id"]))
+    monkeypatch.setattr(root_wake, "_recover_reinstall", lambda con, run: None)
+    from office import board_card
+    monkeypatch.setattr(board_card, "sweep", lambda con, run: None)
+
+    assert root_wake._supervise_tick(RUN) is True
+    assert polled == [RUN]  # the rest of the tick still ran

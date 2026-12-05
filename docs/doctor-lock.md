@@ -40,7 +40,7 @@ When the probe fails, data holds lock "error", error (the message) and over_thre
 
 ## Limits
 
-- A writer that begins a transaction without db.transaction is not recorded. scoring.py issues its own BEGIN IMMEDIATE, so its holds appear as held with an unknown holder.
+- A writer that begins a transaction without db.transaction is not recorded. scoring.py issues its own BEGIN IMMEDIATE, so its holds appear as held with an unknown holder. The same applies to autocommit writers outside db.transaction, such as DDL and migrations: they are not recorded and show as a hold with no record.
 - pid reuse: a record whose pid was reused by an unrelated live process reports that process as the holder.
 - If the state home is not writable, no record is written. The transaction still runs, and its holds are reported as unknown.
 - The probe takes the write lock for an instant. A writer that arrives in that instant waits a few milliseconds.

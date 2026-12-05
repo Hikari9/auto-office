@@ -977,7 +977,7 @@ def _supervise_tick(run_id: str) -> bool:
             return False
         try:  # writes a hook deferred under lock contention; a still-busy lock only postpones them
             apply_pending(con, run_id, deadline=time.monotonic() + PENDING_WAIT_SECONDS)
-        except LockTimeout:
+        except (LockTimeout, sqlite3.OperationalError):
             pass
         # A lost process might have delivered the prompt right before its
         # crash; NEVER automatically replay the ambiguous model turn.
