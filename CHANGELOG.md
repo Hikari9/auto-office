@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.36.2
+
+- Office accepts Claude Code's account-switch dialog on the panes it drives (#1483): after an account switch, executor and reviewer launch, startup holds, prompt delivery and root wake pick an always/permanent option if offered, else "Copy to <account> and continue", then "Copy" on the confirm screen, by label and never Exit or Go Back. A prompt swallowed by the "nothing was sent" notice is sent once more. Each answer is logged as `account.auto_answered`.
+
 ## 3.36.1
 
 - Cut Office background load (#1460): root wake runs in one shared `office _supervisor` per runtime and Herdr server instead of one `_wake_supervise` process per armed run, with unchanged wake timing, and a killed supervisor is restarted by the next `office status`, `office wait` or arm (dispatch `_supervise` processes stay one per agent). `office install` writes a 20 s timeout for Office hooks. The deploy-artifacts `du` size scan is cached with a TTL, and an unmeasured size shows as "at least".
