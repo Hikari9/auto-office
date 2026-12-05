@@ -253,6 +253,9 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     _enter_wal(con)
     con.execute("PRAGMA foreign_keys=ON")
     migrate(con)
+    # One-time route_audit index build: autocommit, outside any caller transaction (see route_learning).
+    from office import route_learning
+    route_learning.ensure_audit_indexes(con)
     return con
 
 

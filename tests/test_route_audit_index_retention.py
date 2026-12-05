@@ -82,6 +82,7 @@ def test_ensure_schema_is_idempotent_and_indexes_old_databases(tmp_path):
                 "primary_route TEXT, dispatched_route TEXT, explored INTEGER, disclosure_json TEXT NOT NULL, "
                 "created_at TEXT NOT NULL)")
     con.execute("INSERT INTO route_audit(id, phase, disclosure_json, created_at) VALUES('a','plan','{}','2026-01-01')")
+    con.commit()  # ensure_schema builds indexes only outside a transaction
     for _ in range(3):
         route_learning.ensure_schema(con)
     cols = {tuple(r[2] for r in con.execute(f"PRAGMA index_info({name})"))
@@ -89,6 +90,55 @@ def test_ensure_schema_is_idempotent_and_indexes_old_databases(tmp_path):
                                        "AND name LIKE 'route_audit_%'")}
     assert ("role", "phase", "created_at") in cols and ("run_id", "role") in cols
     assert con.execute("SELECT COUNT(*) FROM route_audit").fetchone()[0] == 1
+
+
+def _old_db_with_rows(path):
+    """An existing runs.db: route_audit rows, none of the three indexes."""
+    con = db.connect(path)
+    route_learning.ensure_schema(con)
+    for i in range(5):
+        _insert(con, i, age_days=1)
+    for name in ("route_audit_role_phase_created", "route_audit_run_role", "route_audit_created"):
+        con.execute(f"DROP INDEX {name}")
+    assert route_learning.audit_indexes_missing(con)
+    con.close()
+
+
+def _audit_index_names(con):
+    return {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'route_audit_%'")}
+
+
+def test_ensure_schema_inside_a_transaction_builds_no_index_on_an_existing_db(tmp_path):
+    path = tmp_path / "runs.db"
+    _old_db_with_rows(path)
+    raw = sqlite3.connect(path, isolation_level=None)  # not db.connect: that would run the migration
+    raw.execute("BEGIN IMMEDIATE")
+    route_learning.ensure_schema(raw)
+    assert route_learning.ensure_audit_indexes(raw) is False
+    assert _audit_index_names(raw) == set()
+    raw.execute("COMMIT")
+    assert _audit_index_names(raw) == set()
+
+
+def test_db_connect_builds_the_indexes_once_outside_any_transaction(tmp_path):
+    path = tmp_path / "runs.db"
+    _old_db_with_rows(path)
+    con = db.connect(path)
+    assert not con.in_transaction
+    assert _audit_index_names(con) >= {"route_audit_role_phase_created", "route_audit_run_role", "route_audit_created"}
+    assert route_learning.ensure_audit_indexes(con) is False  # second pass is a no-op
+    for name, (sql, args) in QUERIES.items():
+        plan = _plan(con, sql, args)
+        assert "USING" in plan and "INDEX" in plan, (name, plan)
+
+
+def test_ensure_schema_indexes_a_table_it_just_created_even_inside_a_transaction(tmp_path):
+    con = db.connect(tmp_path / "runs.db")
+    assert not route_learning._has_table(con, "route_audit")
+    con.execute("BEGIN IMMEDIATE")
+    route_learning.ensure_schema(con)
+    con.execute("COMMIT")
+    assert not route_learning.audit_indexes_missing(con)
 
 
 def test_compaction_shrinks_old_rows_keeps_every_decision_column_and_leaves_recent_rows_alone(tmp_path):

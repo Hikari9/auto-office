@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -656,6 +657,7 @@ def ensure_schema(con: sqlite3.Connection) -> None:
     con.execute("CREATE TABLE IF NOT EXISTS learned_eligibility(id TEXT PRIMARY KEY, route TEXT NOT NULL, "
                 "role TEXT NOT NULL, state TEXT NOT NULL, previous_state TEXT, evidence_json TEXT NOT NULL, "
                 "replay_json TEXT NOT NULL, learner_version TEXT NOT NULL, created_at TEXT NOT NULL)")
+    had_audit = _has_table(con, "route_audit")
     con.execute("CREATE TABLE IF NOT EXISTS route_audit(id TEXT PRIMARY KEY, run_id TEXT, task_id TEXT, role TEXT, "
                 "phase TEXT NOT NULL, plan_version INTEGER, decision_hash TEXT, policy_version TEXT, "
                 "learner_version TEXT, seed TEXT, primary_route TEXT, dispatched_route TEXT, explored INTEGER, "
@@ -665,9 +667,40 @@ def ensure_schema(con: sqlite3.Connection) -> None:
                 "provenance TEXT, learn_weight REAL NOT NULL, learner_version TEXT NOT NULL, derived_at TEXT NOT NULL)")
     con.execute("CREATE TABLE IF NOT EXISTS route_audit_retention(id INTEGER PRIMARY KEY CHECK(id=1), "
                 "through_created_at TEXT NOT NULL, through_rowid INTEGER NOT NULL, last_run_at TEXT)")
-    # Without these the route_audit reads below scan the whole table (disclosure_json is ~25 KB a row).
+    # Without these indexes the route_audit reads scan the whole table (disclosure_json is ~25 KB a row).
+    # A table created just now is empty, so its indexes cost nothing and are safe inside a caller's
+    # transaction. An existing table is indexed by ensure_audit_indexes, which never runs inside one.
+    if not had_audit:
+        for ddl in AUDIT_INDEXES:
+            con.execute(ddl)
+    else:
+        ensure_audit_indexes(con)
+
+
+def _has_table(con: sqlite3.Connection, name: str) -> bool:
+    return con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def audit_indexes_missing(con: sqlite3.Connection) -> bool:
+    """True when route_audit exists but lacks one of AUDIT_INDEXES. A cheap sqlite_master read."""
+    if not _has_table(con, "route_audit"):
+        return False
+    have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='route_audit'")}
+    return any(m.group(1) not in have for m in (re.search(r"EXISTS (\w+) ON", ddl) for ddl in AUDIT_INDEXES))
+
+
+def ensure_audit_indexes(con: sqlite3.Connection) -> bool:
+    """One-time build of the route_audit indexes on a database that predates them.
+
+    Each CREATE INDEX reads the whole table, so on a large runs.db it holds the write lock for tens of
+    seconds. It therefore runs only on an autocommit connection (db.connect calls it before handing the
+    connection out) and is a no-op inside any caller's transaction. Returns True when it built something.
+    """
+    if con.in_transaction or not audit_indexes_missing(con):
+        return False
     for ddl in AUDIT_INDEXES:
         con.execute(ddl)
+    return True
 
 
 # ------------------------------------------------------------------ route_audit indexes and retention
