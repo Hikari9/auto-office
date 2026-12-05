@@ -53,6 +53,11 @@ def test_the_owner_exception_never_covers_a_haiku_xhigh_score_or_another_effort(
     assert slates.floor_exception({**_haiku_xhigh(), "effort": "high"}, "S", "executor", slates.POLICY) is None
 
 
+def test_the_owner_exception_is_not_granted_to_another_model_or_harness_at_s_xhigh():
+    assert slates.floor_exception(_cand("claude", "claude-sonnet-5-5", "xhigh"), "S", "executor", slates.POLICY) is None
+    assert slates.floor_exception(_cand("pi", "claude-haiku-5-5", "xhigh"), "S", "executor", slates.POLICY) is None
+
+
 def test_shipped_role_policy_allows_haiku_xhigh_at_s_only_and_denies_it_unsized():
     cand = _cand("claude", "claude-haiku-5-5", "xhigh")
     states = {size: route_policy.effective_role_state(cand, "executor", [], size) for size in route_policy.SIZES}
@@ -100,7 +105,7 @@ def test_default_config_ships_no_active_harness_preference():
 
 
 # Majors key the shipped role rules (claude@2, agy@1, codex@2); an unlisted harness gets a placeholder major.
-ROUTE_VERSIONS = {"claude": "2.1.337", "agy": "1.5.13", "codex": "2.0.0"}
+ROUTE_VERSIONS = {"claude": CLAUDE_VERSION, "agy": "1.5.13", "codex": "2.0.0"}
 
 
 @pytest.fixture
@@ -113,9 +118,11 @@ def _is_haiku_xhigh(cand):
     return (cand["harness"], cand["invocation_model_id"], cand["effort"]) == ("claude", "claude-haiku-5-5", "xhigh")
 
 
-def _s_decision(built):
-    """An offline executor decision for an S run over real catalog candidates: the shipped executor floor, no probe."""
+def _s_decision(built, user_policies=None):
+    """An offline executor decision for an S run over real catalog candidates: the shipped executor floor, no probe.
+    `user_policies` rides in the request as route_role sends it when the user has routing rules."""
     return routing.route({
+        **({"user_policies": user_policies} if user_policies else {}),
         "role": "executor",
         "playbook": "Change",
         "policy": {"required_capabilities": ["builder"],
@@ -133,29 +140,40 @@ def _s_decision(built):
     })
 
 
-def _outcome(decision):
-    """What routing decided, for comparing two decisions: the selection, every rejection and the slate order."""
-    selected = decision.get("candidate")
-    return (decision["status"], routing.candidate_id(selected) if selected else None,
-            [r["candidate"] for r in decision["rejected"]], [r["route"] for r in decision["routing"]["slate"]])
-
-
-def test_with_an_empty_user_policy_haiku_xhigh_is_a_built_s_candidate_that_routing_does_not_reject(installed):
+def test_with_an_empty_user_policy_haiku_xhigh_qualifies_for_s_and_routing_selects_a_route(installed):
     # The effective S slate lists it at rung 1 with no user config (test_route_policy_effective.py). Routing then
-    # ranks it by adaptive fit, so this asserts eligibility only: no floor, role or dispatch rejection.
+    # ranks qualifying routes by adaptive fit, so this asserts eligibility and a selection, not that Haiku wins.
     built, _ = candidates.build_candidates(None, "executor", probe=False, user_policies=[], task_size="S")
-    assert [c for c in built if _is_haiku_xhigh(c)], "the shipped S allow and dispatchable row must build a candidate"
+    haiku_ids = {routing.candidate_id(c) for c in built if _is_haiku_xhigh(c)}  # the canonical and alias rows
+    assert haiku_ids, "the shipped S allow and dispatchable row must build a candidate"
     decision = _s_decision(built)
-    assert not [r for r in decision["rejected"] if r["candidate"].endswith("haiku@xhigh")
-                or r["candidate"].endswith("haiku-5-5@xhigh")], decision["rejected"]
+    assert decision["status"] == "selected", decision["rejected"]
+    assert haiku_ids & set(decision["qualifying"]), decision["qualifying"]
 
 
 def test_a_user_allow_for_haiku_xhigh_at_s_changes_nothing_in_the_s_decision(installed):
     user = route_policy.user_policy({"routing": {"user_policy": {"role_rules": [
         {"role": "executor", "route": "claude/claude-haiku-5-5@xhigh", "state": "allow", "sizes": ["S"]}]}}})
-    # route_role passes user_policies=[] and the live allows as allow_policies; mirror that call shape.
-    plain, _ = candidates.build_candidates(None, "executor", probe=False, user_policies=[], task_size="S")
-    allowed, _ = candidates.build_candidates(None, "executor", probe=False, user_policies=[],
-                                             allow_policies=[user], task_size="S")
-    assert [routing.candidate_id(c) for c in allowed] == [routing.candidate_id(c) for c in plain]
-    assert _outcome(_s_decision(allowed)) == _outcome(_s_decision(plain))
+    # route_role passes user_policies=[] to the build and the live allows as allow_policies, and sends the
+    # policies in the routing request. Mirror both, so the comparison is between two different inputs.
+    plain_built, _ = candidates.build_candidates(None, "executor", probe=False, user_policies=[], task_size="S")
+    allowed_built, _ = candidates.build_candidates(None, "executor", probe=False, user_policies=[],
+                                                   allow_policies=[user], task_size="S")
+    plain = _s_decision(plain_built)
+    allowed = _s_decision(allowed_built, user_policies=[user])
+    assert plain["status"] == allowed["status"] == "selected"
+    assert routing.candidate_id(plain["candidate"]) == routing.candidate_id(allowed["candidate"])
+    assert plain["qualifying"] == allowed["qualifying"]
+    assert [r["candidate"] for r in plain["rejected"]] == [r["candidate"] for r in allowed["rejected"]]
+
+
+def test_routing_rejects_every_neon_build_as_an_s_executor_at_stage_one(installed):
+    built, _ = candidates.build_candidates(None, "executor", probe=False, user_policies=[], task_size="S")
+    neon = [c for c in built if c["model_id"] == "gemini-4-neon"]
+    assert neon, "Neon must build a candidate, or this test proves nothing"
+    decision = _s_decision(built)
+    rejected = {r["candidate"]: r for r in decision["rejected"]}
+    for c in neon:
+        cid = routing.candidate_id(c)
+        assert rejected.get(cid, {}).get("category") == "role-deny", (cid, rejected.get(cid))
+        assert cid not in decision["qualifying"], cid

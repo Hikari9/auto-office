@@ -597,6 +597,9 @@ def test_discovery_on_returns_eligible_rows_as_candidates_with_status_and_a_prob
     assert {label(c) for c in pool} >= {f"codex/gpt-6.1-sol@{e}" for e in ("low", "medium", "high", "xhigh", "max")}
     # Haiku high (2026-11-20) and Haiku xhigh (2026-11-27) passed their exact probes, so both are plain candidates;
     # the other efforts stay discovery rows.
+    plain = {label(c): c for c in built if c["route_status"] == "available"}
+    for effort in ("high", "xhigh"):
+        assert plain[f"claude/claude-haiku-5-5@{effort}"]["probe_key"] is None
     assert {label(c) for c in pool} >= {f"claude/claude-haiku-5-5@{e}" for e in ("low", "medium", "max")}
     assert not {"claude/claude-haiku-5-5@high", "claude/claude-haiku-5-5@xhigh"} & {label(c) for c in pool}
     for c in pool:
