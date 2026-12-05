@@ -78,8 +78,19 @@ def wait_for(predicate, timeout: float = 30.0):
 
 
 def reap(pid: int, timeout: float = 30.0) -> bool:
-    if portable.IS_WINDOWS:  # no waitpid for a process that is not a Popen child: it is gone once it has exited
-        return bool(wait_for(lambda: not pid_alive(pid), timeout))
+    if portable.IS_WINDOWS:
+        # No waitpid for a process that is not a Popen child. Its handle is signalled once it has closed its own
+        # handles, its file locks with them; its exit code reads a moment before that.
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = ctypes.c_void_p
+        handle = k32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            return not pid_alive(pid)
+        try:
+            return k32.WaitForSingleObject(ctypes.c_void_p(handle), int(timeout * 1000)) == 0
+        finally:
+            k32.CloseHandle(ctypes.c_void_p(handle))
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
