@@ -208,6 +208,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_h4_agy_hydrogen_reviewer.py` | keep |  |
 | `tests/test_h5_hydrogen_plan_reviewer.py` | keep |  |
 | `tests/test_harness_preference.py` | keep |  |
+| `tests/test_hc_stale_env.py` | keep |  |
 | `tests/test_hermes_adapter.py` | keep |  |
 | `tests/test_hermes_catalog.py` | keep |  |
 | `tests/test_hooks.py` | keep |  |
@@ -226,6 +227,8 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_onboarding_harness_preference.py` | keep |  |
 | `tests/test_packet_delivery_channel.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
 | `tests/test_pane_busy.py` | keep |  |
+| `tests/test_planner_mode_selection.py` | keep |  |
+| `tests/test_planner_resume.py` | keep |  |
 | `tests/test_plugin_skill_entry.py` | keep |  |
 | `tests/test_portable.py` | keep |  |
 | `tests/test_pr_report.py` | keep |  |
@@ -246,6 +249,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_session_end_hook.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
 | `tests/test_shipped_catalog_tables.py` | keep |  |
 | `tests/test_spoke_receipt_integrity.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
+| `tests/test_spotlight_marker.py` | keep |  |
 | `tests/test_test_retirement_inventory.py` | keep | added by this change: checks this inventory against the modules that exist |
 | `tests/test_test_retirement_record.py` | keep | added by this change: checks the contract-suite legacy table matches this inventory |
 | `tests/test_trust_alias_625.py` | keep |  |
@@ -612,7 +616,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_858_quoted_amend_route.py` | keep |  |
 | `tests/v31/test_plan_requires_task_size.py` | keep |  |
 
-Totals: {'keep': 387, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 391, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

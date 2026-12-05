@@ -10,6 +10,7 @@ WINDOWS_LIMITS = {
     'The hc launcher line is a POSIX sh command line; hc (herdr-core) is untested on Windows (listed Windows limit)': {
         'test_hc_launcher::test_hc_line_runs_the_supervisor_tails_its_log_and_exits_with_its_code',
         'test_hc_launcher::test_hc_line_missing_env_file_exits_without_starting_the_supervisor',
+        'test_hc_launcher::test_hc_line_drops_the_herdr_pane_identity_before_the_supervisor_starts',
     },
     "hc's PATH check compares `:`-separated POSIX PATHs read through `/bin/sh` in the hc core; hc is untested on Windows (listed Windows limit)": {
         'test_hc_launcher::test_doctor_lines_report_version_core_and_a_minimal_core_path',

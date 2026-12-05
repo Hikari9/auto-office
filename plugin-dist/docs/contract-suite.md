@@ -72,6 +72,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_h4_agy_hydrogen_reviewer.py` | keep |
 | `tests/test_h5_hydrogen_plan_reviewer.py` | keep |
 | `tests/test_harness_preference.py` | keep |
+| `tests/test_hc_stale_env.py` | keep |
 | `tests/test_hermes_adapter.py` | keep |
 | `tests/test_hermes_catalog.py` | keep |
 | `tests/test_hooks.py` | keep |
@@ -88,6 +89,8 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_onboarding_harness_preference.py` | keep |
 | `tests/test_packet_delivery_channel.py` | retire |
 | `tests/test_pane_busy.py` | keep |
+| `tests/test_planner_mode_selection.py` | keep |
+| `tests/test_planner_resume.py` | keep |
 | `tests/test_plugin_skill_entry.py` | keep |
 | `tests/test_portable.py` | keep |
 | `tests/test_pr_report.py` | keep |
@@ -108,6 +111,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_session_end_hook.py` | retire |
 | `tests/test_shipped_catalog_tables.py` | keep |
 | `tests/test_spoke_receipt_integrity.py` | retire |
+| `tests/test_spotlight_marker.py` | keep |
 | `tests/test_test_retirement_inventory.py` | keep |
 | `tests/test_test_retirement_record.py` | keep |
 | `tests/test_trust_alias_625.py` | keep |

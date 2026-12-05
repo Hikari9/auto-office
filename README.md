@@ -140,6 +140,8 @@ office doctor
 
 `office install` is idempotent. It registers the current runtime and installs the harness integrations that Auto Office can verify safely. Existing config is backed up before Office-managed entries are changed. `office install --only <harness>` limits it to one harness, `--item <id>` (repeatable: `session.start`, `prompt.submit`, `tool.pre`, `read-rules`) to the integration items you accept, and `--no-hooks` registers the runtime without writing any harness config. The separately installed `/auto-office` skill offers `office install --no-hooks` during its explicit first-run onboarding. `office install` registers the CLI runtime and optional harness hooks, **not plugin skills**.
 
+On macOS, `office install` (and the first worktree Office creates) also writes an empty `.metadata_never_index` file in Office's state home and its worktrees root (`~/.local/state/auto-office` and `~/.local/state/auto-office/worktrees` by default), so Spotlight never indexes task worktrees and their dependency trees. It is idempotent and needs no sudo. `office doctor` warns when the marker is missing and prints the one-line fix.
+
 | Agent / harness | After `office install` |
 |---|---|
 | **Claude Code** | Installs managed `SessionStart`, `UserPromptSubmit`, and write-guard `PreToolUse` hooks in `~/.claude/settings.json`. |

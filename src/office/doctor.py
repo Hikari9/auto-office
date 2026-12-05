@@ -240,8 +240,10 @@ def doctor(fix: bool = False, probe_vision: bool = False, probe_route: str | Non
             res.lines.extend(_probe_all(con))
     finally:
         con.close()
-    from office import hc
+    from office import hc, spotlight
     res.lines.extend(hc.doctor_lines())  # read-only; hc is optional and never a problem
+    if line := spotlight.doctor_line():
+        res.add(line)  # a warning, not a problem: indexing slows the host, it never breaks a run
     errors = paths.state_home() / "hook-errors.jsonl"
     if errors.exists():
         n = sum(1 for _ in errors.open())
