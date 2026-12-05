@@ -189,6 +189,19 @@ brief; past the rotation limit the fresh brief carries the executor-style handof
 `planner.resumed` or `planner.fresh` with its reason, shown on its dispatch line by `office inspect task P1`.
 `office amend <scope> --contract --fresh -- "<delta>"` forces a fresh session (on a live planner, its follow-up revision).
 
+**Plan revisions and amendments (#1438).** The same rule holds for every later plan revision, not only the first plan. A run's
+planner mode is frozen at start, so a contract amendment (`office amend ... --contract`), a plan-review RECHECK fix and the
+follow-up revision after a planner ends each re-check the run's recorded orchestrator against its pinned config, the way intake
+did. When the orchestrator's model and effort are accepted planners, it revises the plan itself: Office switches the run to
+inline, seeds `.office/plans/<run>/PLAN.md` from the current plan, dispatches no planner, and `next:` names the PLAN.md to edit
+before you rerun `office amend plan --contract`. A separate planner revises only for an orchestrator that is not listed, and
+only because intake recorded the user's consent. A planner already running owns the revision it was briefed with; the request
+queued behind it goes to the orchestrator when that planner ends. Office never queues a planner (`planner-eligible`) for a
+revision an eligible orchestrator owns. A run started with `--planner dedicated` and no `--orchestrator` has nothing to check
+(this is how run 854bfb2c kept dispatching planners for an eligible opus-medium orchestrator): each contract amendment says so,
+and `amend.amend(..., orchestrator="<harness>/<model>@<effort>")` records the declaration and re-checks. A run pinned before
+#1420 has no eligibility record and keeps its pinned mode.
+
 The decision and the quote are recorded in the run's gates (`planner_eligibility`) and the `run.started` event, and `office inspect run`
 prints them. `--quote` without `--planner` is a usage error.
 

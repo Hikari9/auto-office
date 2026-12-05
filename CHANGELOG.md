@@ -2,9 +2,15 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
-## 3.35.4
+## 3.36.1
 
 - Cut Office background load (#1460): root wake runs in one shared `office _supervisor` per runtime and Herdr server instead of one `_wake_supervise` process per armed run, with unchanged wake timing, and a killed supervisor is restarted by the next `office status`, `office wait` or arm (dispatch `_supervise` processes stay one per agent). `office install` writes a 20 s timeout for Office hooks. The deploy-artifacts `du` size scan is cached with a TTL, and an unmeasured size shows as "at least".
+
+## 3.36.0
+
+- An eligible orchestrator plans every plan revision and amendment inline, and `office amend` takes `--orchestrator` (#1438).
+- XL executor rung 1 Opus 5.5 medium (#1439) shipped in 3.35.2 via #1442; this release aligns its tests and docs with that rung.
+- A dedicated planner Office picks at start for size (#1459) keeps planning amendments; #1438's inline handoff applies only to runs started before that pick was recorded. `office amend route` refuses `--fresh`.
 
 ## 3.35.3
 
