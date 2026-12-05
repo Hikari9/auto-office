@@ -268,10 +268,14 @@ def test_demotion_of_primary_m_route_never_falls_back_to_subfloor_allowed_route(
         assert dispatches[1]["triple"] in qualifying_m - {d1["triple"]}
         assert dispatches[1]["triple"] != "claude@2/claude-haiku-5-5@high"
     else:
+        # The only M-qualifying route is benched, and the sub-floor Haiku allow is never a substitute: the task waits
+        # for the bench to lapse instead of blocking on a route question (#1454).
         assert len(dispatches) == 1
         task = state.get_task(env.con, "run-1428", "T1")
-        assert task["status"] == "blocked"
-        assert "no fallback is eligible" in task["pause_reason"]
+        assert task["status"] != "blocked"
+        (wait,) = env.con.execute("SELECT * FROM outbox WHERE kind='route_fallback' AND status='queued'").fetchall()
+        assert wait["not_before"] and wait["not_before"] > now_iso()
+        assert env.con.execute("SELECT 1 FROM events WHERE kind='route.waiting'").fetchone()
 
 
 # ------------------------------------------------------------------ adaptive rank + exploration
