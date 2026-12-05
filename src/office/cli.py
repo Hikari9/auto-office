@@ -663,6 +663,7 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("dispatch_id")
     s = sp.add_parser("_wake_supervise", add_help=False)
     s.add_argument("run_id")
+    sp.add_parser("_supervisor", add_help=False)
     return p
 
 
@@ -770,7 +771,7 @@ def main(argv: list[str] | None = None) -> int:
     # Before the fast paths, so `hook` fails fast during a rebuild too (#920). The root-wake supervisor skips
     # the probe: it is a background process whose ticks already classify a failed import, and the probe would delay
     # its first wake.
-    if argv[:1] != ["_wake_supervise"] and (reason := _rebuilding_reason(argv)):
+    if argv[:1] not in (["_wake_supervise"], ["_supervisor"]) and (reason := _rebuilding_reason(argv)):
         print(version.rebuild_line(reason), file=sys.stderr)
         return version.REBUILD_EXIT_CODE
     if argv and argv[0] == "hook":
@@ -913,6 +914,9 @@ def _run(args, unknown) -> int:
     if cmd == "_wake_supervise":
         from office import root_wake
         return root_wake.supervise(args.run_id)
+    if cmd == "_supervisor":
+        from office import supervisor
+        return supervisor.serve()
     from office.state import OfficeError
     if cmd not in _NO_SWEEP:
         # Expire probe reservations whose owner died (the outbox dead-claim pattern). Never fails a command.

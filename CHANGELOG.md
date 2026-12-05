@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.36.1
+
+- Cut Office background load (#1460): root wake runs in one shared `office _supervisor` per runtime and Herdr server instead of one `_wake_supervise` process per armed run, with unchanged wake timing, and a killed supervisor is restarted by the next `office status`, `office wait` or arm (dispatch `_supervise` processes stay one per agent). `office install` writes a 20 s timeout for Office hooks. The deploy-artifacts `du` size scan is cached with a TTL, and an unmeasured size shows as "at least".
+
 ## 3.36.0
 
 - An eligible orchestrator plans every plan revision and amendment inline, and `office amend` takes `--orchestrator` (#1438).
