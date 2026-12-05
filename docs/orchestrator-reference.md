@@ -44,6 +44,7 @@ Office never answers one on its own: choosing Update now, trusting a folder, log
 user's decision. With `claude.auto_trust` on (the default, #1350), Office answers a folder-trust or "Adding a new directory" dialog
 only for the run's own dirs (run and dispatch dirs, task worktrees) and the guidance directories it passes with `--add-dir`
 (`~/.claude/rules`, `~/.claude/skills`; never another added dir such as the user's repo or `$HOME`), and records each as a `trust.auto_answered` event naming folder, pane and dispatch.
+Office also accepts Claude's account-switch dialog ("This session belongs to another account") on its panes and the root pane by label (Copy, never Exit, Go Back or Use current account), whatever `claude.auto_trust` says, resends a prompt it swallowed once, and logs each step as `account.auto_answered` (#1483).
 With it off (`office config --user claude.auto_trust false`, or one run: `office config --run <id> claude.auto_trust false --quote
 "<words>"`) Office answers none, and `office start` lists the folders to ask the user about once at intake. Never approve hook trust, other
 directories, credentials, irreversible actions, or user authority on the user's behalf. Close a pane only by the id Office
