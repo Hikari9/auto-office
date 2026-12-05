@@ -2,9 +2,13 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
-## 3.36.2
+## 3.36.3
 
 - The prompt hook bounds its runs.db and root-wake lock waits to one 3 s budget and records a missed write as pending (#1486); `office doctor --lock [--json] [--threshold SECONDS]` reports who holds the runs.db write lock and for how long, read-only, and exits 1 past the threshold (docs/doctor-lock.md).
+
+## 3.36.2
+
+- Office accepts Claude Code's account-switch dialog on the panes it drives (#1483): after an account switch, executor and reviewer launch, startup holds, prompt delivery and root wake pick an always/permanent option if offered, else "Copy to <account> and continue", then "Copy" on the confirm screen, by label and never Exit or Go Back. A prompt swallowed by the "nothing was sent" notice is sent once more. Each answer is logged as `account.auto_answered`.
 
 ## 3.36.1
 

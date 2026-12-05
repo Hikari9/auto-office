@@ -285,6 +285,23 @@ def _agent_in_pane(pane: str) -> tuple[str, str] | None:
     return name, agent.get("status") or agent.get("agent_status") or "unknown"
 
 
+def _on_account(run: dict, pane: str):
+    """Audit each account-switch dialog step answered in the root pane (#1483)."""
+    from office import dispatch
+    return lambda step, choice: dispatch._record_account_answer(run, None, pane, step, choice)
+
+
+def _clear_account_dialog(run: dict, pane: str) -> bool:
+    """Answer Claude's account-switch dialog in the root pane before a wake is typed there (#1483): the
+    user's standing order is to accept the switch (Copy, never Exit). True when a step was answered."""
+    from office import dispatch
+    read = lambda: dispatch._pane_visible(pane)  # noqa: E731
+    if not dispatch._account_menu(read()):
+        return False
+    with _pane_lock(pane):
+        return bool(dispatch._answer_account(pane, read, dispatch._herdr_quiet, _on_account(run, pane)))
+
+
 def _session_live(con, binding: dict) -> bool:
     """The wake target's session is still bound to its run as the orchestrator (#1237). `discovery.bind` moves a
     pane to the run it last resumed or started, so a pane that left is no wake target: delivery already reports
@@ -672,6 +689,12 @@ def poll(con, run: dict) -> str:
         if verified is None or verified[0] != binding["agent_name"]:
             _finish(con, run["id"], seqs, token, "awaiting_attachment", "root agent unavailable or mismatched")
             return "detached"
+        if verified[1] not in (*IDLE_STATES, "working") and _clear_account_dialog(run, binding["pane_id"]):
+            # The account-switch dialog held the root (#1483); answered, so read its state again.
+            verified = _agent_in_pane(binding["pane_id"])
+            if verified is None or verified[0] != binding["agent_name"]:
+                _finish(con, run["id"], seqs, token, "awaiting_attachment", "root agent unavailable or mismatched")
+                return "detached"
         if verified[1] not in IDLE_STATES:
             if verified[1] == "working":
                 _finish(con, run["id"], seqs, token, "defer", "root busy; queued for idle")
@@ -708,7 +731,9 @@ def poll(con, run: dict) -> str:
             msg = _wake_message(run, seqs, action, human, _what_changed(con, run["id"], seqs))
             # Herdr prompt landed != root observation. The next `office context`
             # advances the distinct observed cursor; no repeated model keepalives.
-            landed = dispatch.submit_prompt(binding["agent_name"], msg, pane=binding["pane_id"])
+            # An open account-switch dialog is answered first, and a wake line it swallowed is sent once more (#1483).
+            with dispatch.account_audit(_on_account(run, binding["pane_id"])):
+                landed = dispatch.submit_prompt(binding["agent_name"], msg, pane=binding["pane_id"])
             if landed == "landed":
                 _finish(con, run["id"], seqs, token, "delivered",
                         signature=signature, generation=binding["generation"])
