@@ -132,8 +132,9 @@ def test_a_runtime_failure_bench_is_never_lifted_by_the_quota_probe(home, reason
 
 def test_health_lists_each_bench_with_reason_expiry_and_source(home):
     bench(home, KEY, reason="usage_limit")
-    bench(home, "claude/*", reason="auth", ttl=timedelta(minutes=30))
-    bench(home, "pool:opencode:free", reason="quota", ttl=timedelta(hours=1))
+    # Default ttl (4h): NOW is fixed at import, so a short ttl expires during a long suite run.
+    bench(home, "claude/*", reason="auth")
+    bench(home, "pool:opencode:free", reason="quota")
     with db.transaction(home):  # a row written before the reason column existed
         home.execute("INSERT INTO route_cooldowns(route, expires_at, updated_at) VALUES('old/m@x', '2999-01-01T00:00:00+00:00', 'x')")
     result = routecmd.health()
