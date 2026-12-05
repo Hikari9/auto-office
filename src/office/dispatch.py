@@ -31,7 +31,7 @@ try:
 except ImportError:  # not POSIX: a pane's terminal mode cannot be read
     termios = None
 
-from office import adapters, briefs, candidates, contract, db, executor_slates, frontdoor, hc, jobs, pane_labels, paths, planfile, planpath, portable, read_scope, review_submit, route_policy, route_probe, routing, scoring, state, task_sizing, version, worktree_setup
+from office import adapters, briefs, candidates, contract, db, executor_slates, frontdoor, hc, jobs, pane_labels, paths, planfile, planner_eligibility, planpath, portable, read_scope, review_submit, route_policy, route_probe, routing, scoring, state, task_sizing, version, worktree_setup
 from office import config as office_config
 from office.result import Result
 from office.state import Refused, Usage
@@ -177,6 +177,12 @@ def create_planner_task(con, run: dict, *, contract_request: str | None = None, 
             state.emit(con, run, PLANNER_FRESH_REQUESTED, f"{PLANNER_TASK} next revision starts a fresh session "
                        f"after {live} ends (office amend --fresh)", task_id=PLANNER_TASK, dispatch_id=live)
         return live
+    if run.get("plan_version"):
+        # #1438: a revision follows intake's eligibility rule; an accepted orchestrator revises the plan itself.
+        mode, why = planner_eligibility.revision_mode(run)
+        if mode == "inline":
+            raise Refused("planner-eligible", f"{why}, so it revises the plan itself; no planner is queued",
+                          next_step=f'edit {planpath.display(run)}, then office amend plan --contract -- "<what changed>"')
     if existing is None:
         con.execute(
             "INSERT INTO tasks(run_id, id, title, role, scope_json, depends_json, interfaces_json, accept_json, "
@@ -6046,8 +6052,15 @@ def _finish(dispatch_id: str, code, sig, classification: str, wall: float, *, em
                 pending = con.execute("SELECT 1 FROM amendments WHERE run_id=? AND class='contract' "
                                       "AND to_plan_version IS NULL LIMIT 1", (run["id"],)).fetchone()
                 if pending and not state.is_terminal(state.get_run(con, run["id"])):
+                    run, handed_over = planner_eligibility.adopt_inline(con, state.get_run(con, run["id"]))
                     try:
-                        create_planner_task(con, run)
+                        if handed_over:
+                            queued = con.execute("SELECT group_concat('A' || seq, ', ') FROM amendments WHERE run_id=? "
+                                                 "AND class='contract' AND to_plan_version IS NULL", (run["id"],)).fetchone()[0]
+                            state.emit(con, run, "plan.revision_pending_inline", f"contract amendment(s) {queued} wait for "
+                                       f"the orchestrator: edit {planpath.display(run)}, then office amend plan --contract")
+                        else:
+                            create_planner_task(con, run)
                     except Refused as err:
                         # Never roll back the recorded end: block the planner with the reason.
                         state.update_task(con, run["id"], PLANNER_TASK, status="blocked",

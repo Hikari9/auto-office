@@ -15,8 +15,9 @@ A planner-role deny that matches the orchestrator's model+effort removes it from
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
-from office import candidates, config as cfg, executor_slates, route_policy
+from office import candidates, config as cfg, executor_slates, planpath, route_policy, state
 from office.state import Refused, Usage
 
 _ORCHESTRATOR = re.compile(r"(?P<harness>[A-Za-z0-9_.-]+)/(?P<model>[^@\s/][^@\s]*)@(?P<effort>[a-z]+)\Z")
@@ -415,3 +416,92 @@ def choice_line(record: dict | None) -> str | None:
         return None
     return (f"planner: {record.get('planner')} (by {record['planner_choice_by']}: "
             f"{record.get('planner_choice_reason') or 'no reason recorded'})")
+
+
+# ---------------------------------------------------------------- plan revisions (#1438)
+
+UNDECLARED_REVISION_NOTICE = ("this run never declared its orchestrator (office start --orchestrator), so planner "
+                              "eligibility cannot be checked for this revision and the dedicated planner chosen at start "
+                              "stays; start the run with --orchestrator " + EXPECTED_FORM + " to have an accepted "
+                              "orchestrator plan its revisions")
+
+
+def revision_mode(run: dict) -> tuple[str, str | None]:
+    """Who revises this run's plan: ("inline", why) when the orchestrator does, else (the run's mode, None).
+
+    A run's planner mode is frozen at start, but intake's rule holds for every later plan revision and
+    amendment too: an orchestrator whose model and effort are accepted planners revises the plan itself,
+    and a separate planner only runs for an orchestrator that is not listed and only after intake consent.
+    A dedicated run is re-checked here against its recorded orchestrator and its pinned config, the way
+    intake checked it. A run with no record (pinned before #1420) or no declared orchestrator keeps its mode.
+    """
+    mode = run.get("planner_mode")
+    if mode != "dedicated":
+        return mode or "inline", None
+    record = (run.get("gates") or {}).get("planner_eligibility") or {}
+    if not record.get("declared"):
+        return mode, None
+    if record.get("planner_choice_by") == "office":
+        # #1459: Office picked a dedicated planner at start for the run's size, so it stays dedicated and resumes
+        # its session on amendment. A user's --planner dedicated and runs from before that pick keep #1438's rule.
+        return mode, None
+    listed, matched = bool(record.get("listed")), record.get("matched")
+    if not listed:
+        try:
+            fresh = check(state.pinned_config(run), run["gear"], f"{record['harness']}/{record['model']}@{record['effort']}")
+        except (KeyError, ValueError, TypeError):
+            fresh = None
+        if fresh and fresh["listed"]:
+            listed, matched = True, fresh["matched"]
+    if not listed:
+        return mode, None
+    return "inline", f"the orchestrator {record['orchestrator']} is an accepted planner ({matched})"
+
+
+def declare(con, run: dict, orchestrator: str) -> dict:
+    """Record the orchestrator of a run that started without declaring one, so its revisions can be checked.
+
+    Only an undeclared run takes it: a recorded declaration is intake's answer and stays. The check runs against
+    the run's pinned config and gear, exactly as at start. ValueError on an unparseable route. Caller holds tx.
+    """
+    gates = dict(run.get("gates") or {})
+    prior = gates.get("planner_eligibility")
+    if prior is not None and prior.get("declared"):
+        return run
+    record = check(state.pinned_config(run), run["gear"], orchestrator)
+    keep = {k: v for k, v in (prior or {}).items()
+            if k in ("planner", "quote", "planner_choice_by", "planner_choice_reason")}
+    gates["planner_eligibility"] = {**record, "planner": run.get("planner_mode") or "inline", **keep,
+                                    "declared_at": "revision"}
+    state.update_run(con, run["id"], gates=gates)
+    state.emit(con, run, "plan.orchestrator_declared", f"orchestrator {record['orchestrator']} declared for plan "
+               f"revisions | {describe(gates['planner_eligibility'])}", payload={"planner_eligibility": gates["planner_eligibility"]})
+    return state.get_run(con, run["id"])
+
+
+def adopt_inline(con, run: dict) -> tuple[dict, str | None]:
+    """Hand a dedicated run's plan revisions to its eligible orchestrator: (run, why) when the mode changed.
+
+    Nothing changes while a planner dispatch is still open (it owns the revision it was briefed with; the
+    follow-up path calls this again when it ends). The draft is seeded from the current plan so the
+    orchestrator edits PLAN.md like any inline run. Caller holds the transaction.
+    """
+    mode, why = revision_mode(run)
+    if mode != "inline" or run.get("planner_mode") != "dedicated":
+        return run, None
+    if con.execute("SELECT 1 FROM dispatches WHERE run_id=? AND role='planner' AND ended_at IS NULL LIMIT 1",
+                   (run["id"],)).fetchone():
+        return run, None
+    gates = dict(run.get("gates") or {})
+    gates["planner_eligibility"] = {**(gates.get("planner_eligibility") or {}), "planner": "inline", "revisions": "inline"}
+    state.update_run(con, run["id"], planner_mode="inline", gates=gates)
+    state.emit(con, run, "plan.revision_inline", f"plan revisions go to the orchestrator inline: {why}; no planner "
+               "is dispatched", payload={"reason": why, "planner_mode": "inline"})
+    run = state.get_run(con, run["id"])
+    current = state.current_plan(con, run["id"])
+    if current:
+        draft = planpath.draft(Path(run["repo_root"]), run)
+        if not draft.exists():
+            draft.parent.mkdir(parents=True, exist_ok=True)
+            draft.write_text(current["body"], encoding="utf-8")
+    return run, why
