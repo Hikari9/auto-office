@@ -35,7 +35,7 @@ def supervisor_children() -> list[int]:
     """Live (not zombie) `office _supervisor` processes this test process started."""
     if portable.IS_WINDOWS:
         return _windows_supervisors()
-    out = subprocess.run(["ps", "-axo", "pid=,ppid=,stat=,command="], capture_output=True, text=True).stdout
+    out = subprocess.run(["ps", "-axwwo", "pid=,ppid=,stat=,command="], capture_output=True, text=True).stdout
     pids = []
     for line in out.splitlines():
         parts = line.split(None, 3)
