@@ -12,7 +12,7 @@ import re
 import os
 from pathlib import Path
 
-from office import amend, contract, paths, planpath, plans, portable, route_learning, state
+from office import amend, contract, paths, planner_eligibility, planpath, plans, portable, route_learning, state
 from office import oversize as oversize_signal
 from office.result import Result
 from office.util import atomic_write_text, short, sha256_obj
@@ -83,10 +83,27 @@ def held_by_dependencies(con, run: dict) -> list[str]:
     return out
 
 
+def _planner_revises(con, run: dict) -> bool:
+    """A separate planner revises this run's plan (#1438): the run is dedicated and its orchestrator is not an
+    accepted planner, or a planner dispatch is still open and owns the revision it was briefed with."""
+    if run.get("planner_mode") != "dedicated":
+        return False
+    return (planner_eligibility.revision_mode(run)[0] == "dedicated"
+            or con.execute("SELECT 1 FROM dispatches WHERE run_id=? AND role='planner' AND ended_at IS NULL LIMIT 1",
+                           (run["id"],)).fetchone() is not None)
+
+
 def next_action(con, run: dict) -> str:
     run = state.get_run(con, run["id"])
     if state.is_terminal(run):
         return "none; the run is " + run["phase"]
+    if run["plan_version"] and not _planner_revises(con, run):
+        queued = con.execute("SELECT 'A' || seq, delta FROM amendments WHERE run_id=? AND class='contract' "
+                             "AND to_plan_version IS NULL ORDER BY seq", (run["id"],)).fetchall()
+        if queued:
+            return (f"revise {planpath.display(run)} for the queued contract amendment(s) "
+                    f"{', '.join(q[0] for q in queued)} (no planner is dispatched): {queued[-1][1][:120]}; then "
+                    'office amend plan --contract -- "<what changed>"')
     if not run["plan_version"]:
         if run.get("planner_mode") == "dedicated":
             return "no action; the planner is working (office status)"
@@ -117,9 +134,9 @@ def next_action(con, run: dict) -> str:
         waive = f'if the user judges it wrong: office approve waive {code} --quote "<words>"'
         head = f"plan defect {code} blocks {d.get('location') or 'the plan'}; "
         if d["category"] == "brief":
-            return head + ('request the fix: office amend plan --contract -- "<fix>"' if run.get("planner_mode") == "dedicated"
+            return head + ('request the fix: office amend plan --contract -- "<fix>"' if _planner_revises(con, run)
                            else f"fix {planpath.rel(run)}, then office amend plan --contract -- \"<fix>\"")
-        if run.get("planner_mode") == "dedicated":
+        if _planner_revises(con, run):
             return head + (f'have the planner trace it to its requirement or assumption: office amend plan --contract -- '
                            f'"resolve {code}". If the planner asks the user (plan Questions), ask them (native question '
                            f"tool), then {redirect}; {waive}")
@@ -258,7 +275,7 @@ def _plan_next_convergence(con, run: dict, rs: dict) -> str | None:
     if not rs["required"]:
         return None
     st = rs["status"]
-    dedicated = run.get("planner_mode") == "dedicated"
+    dedicated = _planner_revises(con, run)
     revise = ('have the planner revise it: office amend plan --contract -- "<the findings>"' if dedicated
               else f'revise {planpath.rel(run)}, then office amend plan --contract -- "<what changed>"')
     owned = [f for f in rs["blocking"] if f["code"] != "INTAKE_GAP"]
