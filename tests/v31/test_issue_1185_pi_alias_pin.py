@@ -26,7 +26,8 @@ def _argv(model, effort):
 
 def test_bare_alias_resolves_to_the_one_registered_pi_slug(monkeypatch):
     _rows(monkeypatch, LUNA)
-    cand = candidates.declared_candidate("pi", "luna", "high")
+    # #1457 denies pi Luna as an executor; alias resolution is checked on a role that may use it.
+    cand = candidates.declared_candidate("pi", "luna", "high", role="code_reviewer")
     assert cand["invocation_model_id"] == "openai/gpt-6-luna"
     argv = _argv(cand["invocation_model_id"], cand["effort"])
     assert argv[argv.index("--model") + 1] == "openai/gpt-6-luna"
@@ -48,5 +49,5 @@ def test_several_matching_slugs_are_refused(monkeypatch):
 
 def test_qualified_slug_and_other_harnesses_are_unchanged(monkeypatch):
     _rows(monkeypatch, LUNA)
-    assert candidates.declared_candidate("pi", "openai/gpt-6-luna", "high")["invocation_model_id"] == "openai/gpt-6-luna"
+    assert candidates.declared_candidate("pi", "openai/gpt-6-luna", "high", role="code_reviewer")["invocation_model_id"] == "openai/gpt-6-luna"
     assert candidates.declared_candidate("codex", "gpt-6-luna", "high")["invocation_model_id"] == "gpt-6-luna"
