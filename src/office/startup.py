@@ -140,6 +140,23 @@ def _agent_status(name: str) -> str | None:
     return (agent.get("agent_status") or agent.get("status")) if isinstance(agent, dict) else None
 
 
+def _account_up(text: str, harness: str, dispatch: dict) -> bool:
+    """Claude's account-switch dialog holds the pane (#1483): Office answers it, never the orchestrator."""
+    from office import account_dialog
+    return "claude" in (harness, dispatch.get("harness")) and account_dialog.menu(text) is not None
+
+
+def _on_account(run: dict, dispatch: dict, pane: str):
+    from office import dispatch as dispatch_mod
+    return lambda step, choice: dispatch_mod._record_account_answer(run, dispatch, pane, step, choice)
+
+
+def _answer_account(run: dict, dispatch: dict, pane: str) -> list:
+    from office import dispatch as dispatch_mod
+    return dispatch_mod._answer_account(pane, lambda: visible_text(pane), dispatch_mod._herdr_quiet,
+                                        _on_account(run, dispatch, pane))
+
+
 def _ready(name: str, text: str, fp: str) -> bool:
     """Past the prompt: Herdr reports the agent usable and the prompt screen is gone."""
     return (_agent_status(name) in ("idle", "working", "done") and fingerprint(text) != fp
@@ -211,8 +228,14 @@ def hold(run: dict, dispatch: dict, spec: dict, pane: str, name: str, harness: s
     """Hold a pane whose harness is blocked on a startup prompt until it is answered and
     the harness is ready. Returns 'ready' (deliver the brief now), 'fallback' (run headless;
     spec['startup_prompt'] says why), 'cancelled' (the dispatch ended meanwhile) or
-    'not-a-prompt' (nothing recognisable holds the pane: the old failure path applies)."""
+    'not-a-prompt' (nothing recognisable holds the pane: the old failure path applies).
+    Claude's account-switch dialog is answered here with Copy (#1483), not held for the orchestrator."""
     text = screen_text(pane)
+    if text and _account_up(text, harness, dispatch):
+        from office import dispatch as dispatch_mod
+        if dispatch_mod._answer_startup_account(pane, name, _settle_s(), _on_account(run, dispatch, pane)):
+            return "ready"
+        text = screen_text(pane)
     status = _agent_status(name)
     if not text or (status != "blocked" and label(text) == UNRECOGNIZED):
         return "not-a-prompt"
@@ -269,6 +292,9 @@ def hold(run: dict, dispatch: dict, spec: dict, pane: str, name: str, harness: s
                 return "ready"
         elif row["state"] == "waiting":
             text = screen_text(pane)
+            if (text and time.time() < deadline and _account_up(text, harness, dispatch)
+                    and _answer_account(run, dispatch, pane)):
+                continue  # answered (#1483); the next poll sees what the pane shows now
             if text and _ready(name, text, row["fingerprint"]):
                 # Someone answered it in the pane directly.
                 _close(run, dispatch, prompt_id, "resolved", "answered in the pane; harness ready")
@@ -288,6 +314,9 @@ def _settle(run: dict, dispatch: dict, row: dict, name: str, pane: str, ddir: Pa
     deadline = time.time() + _settle_s()
     while True:
         text = screen_text(pane)
+        if (text and time.time() < deadline and _account_up(text, row.get("harness") or "", dispatch)
+                and _answer_account(run, dispatch, pane)):
+            continue  # the answer opened Claude's account-switch dialog: answered too (#1483)
         if text and _ready(name, text, row["fingerprint"]):
             _close(run, dispatch, row["id"], "resolved", f"answered ({row['answer']}); harness ready")
             return "ready"

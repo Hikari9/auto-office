@@ -50,6 +50,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | Legacy module | Disposition |
 |---|---|
 | `tests/test_aa_v5_research.py` | keep |
+| `tests/test_account_dialog.py` | keep |
 | `tests/test_adapters.py` | keep |
 | `tests/test_agy_credit_cooldown.py` | keep |
 | `tests/test_agy_usage.py` | keep |

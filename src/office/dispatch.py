@@ -8,6 +8,7 @@ injects the environment, and launches through a durable outbox job.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import hashlib
 import json
 import math
@@ -68,6 +69,11 @@ _STARTUP_SCREEN_MARKERS = (
     ("allow external claude.md file imports", EXTERNAL_IMPORTS_SCREEN),
     ("update available", "'Update available' prompt"),
 )
+# Claude Code's account-switch dialog after a cswap (#1483). Office answers it by label (Copy, never Exit) on the
+# user's standing order, whatever claude.auto_trust says; `account_dialog` recognises it.
+ACCOUNT_SCREEN = "Claude account-switch dialog"
+# Account-dialog answers in a row at one wait: the menu, then its confirm screen, with room for one redraw.
+MAX_ACCOUNT_ANSWERS = 3
 
 
 # A launch receipt must never turn adapter arguments or a prompt into a credential leak.
@@ -3323,6 +3329,8 @@ _UPDATE_CHOICE = re.compile(r"^\s*[❯›>▸▶]\s*\d+[.)]\s", re.M)  # the sel
 
 def _startup_screen(text: str | None) -> str | None:
     clean = _strip_ansi(text)
+    if _account_menu(clean):
+        return ACCOUNT_SCREEN
     low = clean.lower()
     for marker, label in _STARTUP_SCREEN_MARKERS:
         if marker in low and not (marker == _UPDATE_MARKER and not _UPDATE_CHOICE.search(clean)):
@@ -3656,6 +3664,16 @@ def _herdr_agent_start(run: dict, dispatch: dict, spec: dict, env: dict, inter: 
     def on_trust(folder: str | None) -> None:
         _record_auto_trust(run, dispatch, pane, folder or str(cwd), "add-directory" if folder else "folder")
 
+    # Claude's account-switch dialog is answered on the user's standing order, not claude.auto_trust (#1483).
+    claude = "claude" in (herdr_kind, dispatch.get("harness"))
+
+    def on_account(step: str, choice: str) -> None:
+        _record_account_answer(run, dispatch, pane, step, choice)
+
+    if proc.returncode != 0 and claude and "agent_not_ready" in (proc.stdout or "") + (proc.stderr or "") \
+            and _account_menu(_pane_visible(pane)) and _answer_startup_account(pane, name, _land_timeout(), on_account):
+        # Held on "This session belongs to another account": answered with Copy, the agent is up.
+        proc = subprocess.CompletedProcess(proc.args, 0, "", "")
     if proc.returncode != 0 and trusted(cwd) and "agent_not_ready" in (proc.stdout or "") + (proc.stderr or "") \
             and _answer_startup_trust(pane, name, _land_timeout(), owned=trusted, on_trust=on_trust):
         # The harness opened Office's own worktree on its folder-trust dialog and Herdr
@@ -3755,6 +3773,7 @@ def _herdr_agent_start(run: dict, dispatch: dict, spec: dict, env: dict, inter: 
         try:
             landed = _deliver_prompt(name, pane, pointer, answer_trust=trusted(cwd), seen=seen_cb,
                                      owned=trusted, on_trust=on_trust,
+                                     answer_account=claude, on_account=on_account,
                                      guard=guard, max_enter_tries=1 if codex_reviewer else None,
                                      enter_budget=enter_budget)
         except PaneMismatch as exc:
@@ -4102,19 +4121,27 @@ def _landed_in(text: str | None, baseline_ctx: float | None, baseline_screen: st
 
 
 def _prompt_landed(name: str, timeout: float, *, baseline_ctx: float | None = None,
-                   baseline_screen: str | None = None, prompt: str | None = None, seen=None) -> str:
+                   baseline_screen: str | None = None, prompt: str | None = None, seen=None,
+                   account: bool = False) -> str:
     """'landed' once the pane shows a busy footer (a screen that already had one
     before the prompt must also have changed from `baseline_screen`), the Claude
     status line's ctx rises above its pre-prompt value, or the harness transcript
     logs the prompt (`seen`); 'trust' when a folder-trust dialog holds the composer;
     else '' at the deadline. `agent prompt` returning without error proves
     nothing, and neither does a `working` status: codex reports it while the
-    trust dialog holds the composer empty, and agy reads `idle` mid-turn."""
+    trust dialog holds the composer empty, and agy reads `idle` mid-turn.
+    With `account` (#1483): 'account' when Claude's account-switch menu is up, 'nothing-sent'
+    when its "nothing was sent" notice appeared since `baseline_screen`."""
     deadline = time.time() + timeout
+    stale_notice = account and _account_notice(baseline_screen)
     while True:
         text = _pane_view(name)
+        if account and _account_menu(text):
+            return "account"
         if _startup_screen(text):
             return "trust"
+        if account and not stale_notice and _account_notice(text):
+            return "nothing-sent"
         if _landed_in(text, baseline_ctx, baseline_screen, prompt):
             return "landed"
         if seen is not None and seen():
@@ -4129,16 +4156,21 @@ MAX_TRUST_ANSWERS = 4
 
 
 def _await_agent_ui(name: str, pane: str, timeout: float, *, answer_trust: bool, herdr, owned=None,
-                    on_trust=None) -> str:
+                    on_trust=None, answer_account: bool = False, on_account=None) -> str:
     """Wait for the agent's UI before anything is sent. 'ready' once herdr sees
     the agent in the pane; 'trust' when a folder-trust dialog is up that Office
     may not answer; 'down' when no agent appeared by the deadline. A dialog on
     an Office-owned directory is answered with option 1 (Trust and continue);
-    an added-directory prompt only when `owned` accepts the directory it names."""
+    an added-directory prompt only when `owned` accepts the directory it names.
+    With `answer_account` (Claude panes, #1483) Claude's account-switch dialog is answered
+    with Copy and the wait goes on; `on_account(step, label)` records each answer."""
     deadline = time.time() + timeout
-    answered = 0
+    answered = accounts = 0
     while True:
         text = _pane_view(name)
+        if answer_account and accounts < MAX_ACCOUNT_ANSWERS and _account_menu(text):
+            accounts += len(_answer_account(pane, lambda: _pane_view(name), herdr, on_account)) or 1
+            continue
         if _startup_screen(text) and not _trust_dialog(text):
             return "trust"  # hook trust and updates always need a user decision
         if _trust_dialog(text):
@@ -4263,6 +4295,92 @@ def _answer_startup_trust(pane: str, name: str, timeout: float, owned=None, on_t
         if time.time() >= deadline:
             return False
         time.sleep(1)
+
+
+def _account_menu(text: str | None):
+    """Claude's account-switch menu or its confirm screen (#1483), answerable now, or None."""
+    from office import account_dialog
+    return account_dialog.menu(text)
+
+
+def _account_notice(text: str | None) -> bool:
+    """Claude's "nothing was sent" notice for a message typed while the account dialog was open."""
+    from office import account_dialog
+    return account_dialog.nothing_sent(text)
+
+
+def _answer_account(pane: str | None, read, herdr, on_account=None, *, name: str | None = None) -> list:
+    """Answer Claude's account-switch dialog with Copy (an "always"/"permanently" option first), never
+    Exit, Go Back or Use current account (#1483). Keys go to `pane`, else to agent `name`. Returns the
+    (step, label) pairs answered."""
+    from office import account_dialog
+
+    def send(target, key):
+        if pane:
+            herdr("pane", "send-keys", pane, key)
+        else:
+            herdr("agent", "send-keys", name, key)
+
+    return account_dialog.answer(pane or name or "", lambda: read() or "", send, max_steps=MAX_ACCOUNT_ANSWERS,
+                                 on_answer=on_account)
+
+
+def _answer_startup_account(pane: str, name: str, timeout: float, on_account=None) -> bool:
+    """`herdr agent start` gave up on a Claude pane held by the account-switch dialog (#1483): answer it,
+    then wait until Herdr reports the agent ready. True when the agent is up past the dialog."""
+    read = lambda: _pane_visible(pane)  # noqa: E731  the screen now, not scrollback
+    if not _answer_account(pane, read, _herdr_quiet, on_account):
+        return False
+    deadline = time.time() + timeout
+    while True:
+        text = read()
+        if _account_menu(text):
+            # A menu that keeps coming back is answered only until the deadline, never for ever.
+            if time.time() >= deadline or not _answer_account(pane, read, _herdr_quiet, on_account):
+                return False
+            continue
+        res = _herdr_json(["agent", "get", name])
+        agent = res.get("agent") or res
+        status = (agent.get("status") or agent.get("agent_status")) if isinstance(agent, dict) else None
+        if status in ("idle", "working", "done") and not _startup_screen(text):
+            return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(1)
+
+
+# The audit callback for account-dialog answers inside `submit_prompt` when its caller passed none (#1483).
+_ACCOUNT_AUDIT: contextvars.ContextVar = contextvars.ContextVar("office_account_audit", default=None)
+
+
+@contextlib.contextmanager
+def account_audit(on_account):
+    """Record each account-switch answer `submit_prompt` makes in this block with `on_account(step, label)`."""
+    token = _ACCOUNT_AUDIT.set(on_account)
+    try:
+        yield
+    finally:
+        _ACCOUNT_AUDIT.reset(token)
+
+
+def _record_account_answer(run: dict, dispatch: dict | None, pane: str, step: str, label: str) -> None:
+    """Audit one account-switch dialog step Office answered (#1483). A failed write never aborts the launch."""
+    dispatch = dispatch or {}
+    who = dispatch.get("task_id") or dispatch.get("id") or "orchestrator"
+    try:
+        con = db.connect()
+        try:
+            with db.transaction(con):
+                state.emit(con, run, "account.auto_answered",
+                           f"{who}: Office answered Claude Code's account-switch {step} screen with '{label}' "
+                           f"in pane {pane}", audience="runtime", task_id=dispatch.get("task_id"),
+                           dispatch_id=dispatch.get("id"),
+                           payload={"step": step, "label": label, "pane": pane, "run": run["id"],
+                                    "dispatch": dispatch.get("id"), "harness": dispatch.get("harness")})
+        finally:
+            con.close()
+    except Exception:  # noqa: BLE001  the audit row must never break a launch already under way
+        pass
 
 
 def _office_owned(run: dict, cwd: Path | str | None) -> bool:
@@ -4523,46 +4641,98 @@ def _submit_held(name: str, pane: str | None, prompt: str, timeout: float, *, ba
 
 
 def submit_prompt(name: str, text: str, *, pane: str | None = None, guard=None,
-                  max_enter_tries: int | None = None) -> str:
+                  max_enter_tries: int | None = None, answer_account: bool = True, on_account=None) -> str:
     """Send `text` to a live herdr agent with `agent prompt` and confirm it was
     submitted, pressing Enter for it when it is left in the composer. Returns
     'landed', 'held' (still unsubmitted after the bounded Enters) or '' (no
-    landed signal, nothing left in the composer). Never sends the text twice.
+    landed signal, nothing left in the composer). Never sends the text twice, except once more
+    after Claude's account-switch dialog swallowed it (#1483): the dialog is answered first,
+    `on_account(step, label)` records each answer.
     `guard` (a fenced pane's `.guard`, taken from `pane` when it is one) wraps each send; it may raise PaneMismatch."""
     timeout = _land_timeout()
     herdr = _guarded_herdr(guard or getattr(pane, "guard", None))
+    on_account = on_account or _ACCOUNT_AUDIT.get()
+    read = lambda: _pane_view(name)  # noqa: E731
     screen = _pane_view(name)
+    if answer_account and _account_menu(screen):
+        _answer_account(pane, read, herdr, on_account, name=name)
+        screen = _pane_view(name)
     baseline = _ctx_k(screen)
     herdr("agent", "prompt", name, text)
-    if _prompt_landed(name, timeout, baseline_ctx=baseline, baseline_screen=screen,
-                      prompt=text) == "landed":
+    got = _prompt_landed(name, timeout, baseline_ctx=baseline, baseline_screen=screen, prompt=text,
+                         account=answer_account)
+    if got == "landed":
         return "landed"
+    if got in ("account", "nothing-sent"):
+        resent = _resend_after_account(name, pane, text, herdr, read, on_account, got, baseline_ctx=baseline,
+                                       baseline_screen=screen, timeout=timeout)
+        if resent == "landed":
+            return "landed"
+        if resent == "unsent":
+            return ""
     got = _submit_held(name, pane, text, timeout, baseline_ctx=baseline, baseline_screen=screen, herdr=herdr,
                        max_tries=max_enter_tries)
     return "" if got in ("absent", "unknown") else got
 
 
+def _resend_after_account(name: str, pane: str | None, prompt: str, herdr, read, on_account, got: str, *,
+                          baseline_ctx: float | None, baseline_screen: str | None, timeout: float,
+                          seen=None) -> str:
+    """Claude's account-switch dialog took a prompt (#1483): `got` is 'account' (the menu came up) or
+    'nothing-sent' (the notice did). Answer any menu, then send the prompt once more, but only when the
+    pane shows neither the prompt landed nor it held in the composer. 'landed'; 'held-check' (the prompt
+    may sit in the composer: submit it with Enter, never type it again); 'resent' (sent again, no landed
+    signal yet); 'unsent' (the menu is still up or the pane cannot be read: nothing was sent again)."""
+    if got == "account":
+        _answer_account(pane, read, herdr, on_account, name=name)
+    view = read()
+    if view is None or _account_menu(view):
+        return "unsent"
+    if _landed_in(view, baseline_ctx, baseline_screen, prompt) or (seen is not None and seen()):
+        return "landed"
+    if _composer_holds(view, prompt):
+        return "held-check"
+    after = view
+    herdr("agent", "prompt", name, prompt)
+    if _prompt_landed(name, timeout, baseline_ctx=_ctx_k(after), baseline_screen=after, prompt=prompt,
+                      seen=seen) == "landed":
+        return "landed"
+    return "resent"
+
+
 def _deliver_prompt(name: str, pane: str, pointer: str, *, answer_trust: bool = False, seen=None, guard=None,
                     max_enter_tries: int | None = None, enter_budget: list[int] | None = None, owned=None,
-                    on_trust=None) -> bool:
+                    on_trust=None, answer_account: bool = False, on_account=None) -> bool:
     """Wait for the agent UI, send the one-line pointer and confirm it landed.
     A pointer left in the composer is submitted with Enter; a lost one is typed
     into the pane once and submitted (agy can drop a prompt sent right after
     `agent start` returns). Nothing is typed into a pane where herdr sees no
     agent: that text would go to the shell. `guard` (a send guard) wraps every
-    send and may raise PaneMismatch."""
+    send and may raise PaneMismatch. With `answer_account` (Claude panes, #1483) Claude's account-switch
+    dialog is answered whenever it is up, and a pointer it swallowed is sent once more."""
     timeout = _land_timeout()
     herdr = _guarded_herdr(guard)
-    ui = _await_agent_ui(name, pane, timeout, answer_trust=answer_trust, herdr=herdr, owned=owned, on_trust=on_trust)
+    ui = _await_agent_ui(name, pane, timeout, answer_trust=answer_trust, herdr=herdr, owned=owned, on_trust=on_trust,
+                         answer_account=answer_account, on_account=on_account)
     if ui == "trust":
         return False
     screen = _pane_view(name)
     baseline = _ctx_k(screen)
     herdr("agent", "prompt", name, pointer)
-    got = _prompt_landed(name, timeout, baseline_ctx=baseline, baseline_screen=screen, prompt=pointer, seen=seen)
+    got = _prompt_landed(name, timeout, baseline_ctx=baseline, baseline_screen=screen, prompt=pointer, seen=seen,
+                         account=answer_account)
     if got == "landed":
         return True
-    if got == "trust":
+    resent = False
+    if got in ("account", "nothing-sent"):
+        again = _resend_after_account(name, pane, pointer, herdr, lambda: _pane_view(name), on_account, got,
+                                      baseline_ctx=baseline, baseline_screen=screen, timeout=timeout, seen=seen)
+        if again == "landed":
+            return True
+        if again == "unsent":
+            return False
+        resent = again == "resent"  # a second send already happened: it is never typed a third time
+    elif got == "trust":
         # The dialog came up after the prompt was sent (a slow start): answer
         # it if Office may, then send the pointer again.
         if not answer_trust or not _confirm_trust(pane, lambda: _pane_view(name), herdr, _pane_view(name),
@@ -4578,7 +4748,7 @@ def _deliver_prompt(name: str, pane: str, pointer: str, *, answer_trust: bool = 
         return False
     held = _submit_held(name, pane, pointer, timeout, baseline_ctx=baseline, baseline_screen=screen,
                         seen=seen, herdr=herdr, max_tries=max_enter_tries, enter_budget=enter_budget)
-    if held != "absent":
+    if held != "absent" or resent:
         return held == "landed"
     # Look again right before typing: a pointer held in any form, or a pane
     # that cannot be read, is never typed a second time.
