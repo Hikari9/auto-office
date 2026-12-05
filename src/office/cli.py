@@ -547,6 +547,9 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--probe-vision", action="store_true", help="run image-capability probes on visual routes (uses quota)")
     s.add_argument("--probe-route", metavar="HARNESS[@MAJOR]/MODEL@EFFORT",
                    help="run one exact-route conformance probe (uses quota; counts against --run's probe cap)")
+    s.add_argument("--lock", action="store_true", help="report who holds the runs.db write lock and for how long (read-only)")
+    s.add_argument("--threshold", type=float, default=60.0, metavar="SECONDS",
+                   help="with --lock: exit 1 when a recorded holder has held the lock longer than this (default 60)")
     s = sp.add_parser("update", parents=[common])
     s.add_argument("--check", action="store_true", help="check the release on GitHub main and a source checkout's upstream without installing updates")
     s = sp.add_parser("upgrade", parents=[common])
@@ -918,6 +921,11 @@ def _run(args, unknown) -> int:
         from office import supervisor
         return supervisor.serve()
     from office.state import OfficeError
+    if cmd == "doctor" and getattr(args, "lock", False):
+        # Read-only lock report: it must not reach the sweep below, which can write runs.db.
+        from office import doctor
+        res = doctor.lock(threshold=args.threshold)
+        return emit(res, args, ok=res.exit_code == 0)
     if cmd not in _NO_SWEEP:
         # Expire probe reservations whose owner died (the outbox dead-claim pattern). Never fails a command.
         from office import route_probe

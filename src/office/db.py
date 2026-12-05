@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-from office import paths
+from office import db_lock, paths
 
 # Bump when SHARED_COLUMNS or the DDL changes. The version is a record, not the
 # gate: every open also runs the additive column pass (see `migrate`), so a
@@ -251,6 +251,7 @@ DEFAULT_BUSY_TIMEOUT = 30.0
 class _Connection(sqlite3.Connection):
     """A connection that may carry a wall-clock budget for every lock wait it makes."""
     lock_deadline: float | None = None  # time.monotonic() value; None means the default 30 s waits
+    lock_record: Path | None = None  # where transaction records the write-lock holder (db_lock)
 
 
 def connect(path: Path | None = None, *, busy_timeout: float | None = None) -> sqlite3.Connection:
@@ -267,6 +268,7 @@ def connect(path: Path | None = None, *, busy_timeout: float | None = None) -> s
     wait = DEFAULT_BUSY_TIMEOUT if busy_timeout is None else 0.0
     con = sqlite3.connect(str(db_path), timeout=wait, isolation_level=None, factory=_Connection)
     con.lock_deadline = deadline
+    con.lock_record = db_lock.attach(db_path)
     con.row_factory = sqlite3.Row
     con.execute(f"PRAGMA busy_timeout={int(wait * 1000)}")
     _enter_wal(con, deadline=deadline)
@@ -411,13 +413,17 @@ def transaction(con: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
             delay = min(delay * 2, 1.0)
     else:  # pragma: no cover - only under pathological contention
         raise sqlite3.OperationalError("runs.db stayed locked")
+    record = getattr(con, "lock_record", None)
+    db_lock.begin(record)  # one small write, now that BEGIN IMMEDIATE has succeeded
     try:
         _check_fence(con)
         yield con
     except BaseException:
+        db_lock.end(record)
         con.execute("ROLLBACK")
         raise
     else:
+        db_lock.end(record)  # cleared while the lock is still held, so before COMMIT
         con.execute("COMMIT")
 
 
