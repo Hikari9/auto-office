@@ -222,16 +222,40 @@ def test_revision_pending_when_a_planner_ends_goes_to_the_eligible_orchestrator_
     assert "no planner is dispatched" in nxt and f".office/plans/{run['id'][:8]}/PLAN.md" in nxt, nxt
 
 def test_a_dedicated_planner_picked_at_start_keeps_revising_after_1459():
-    """#1459 records who picked a dedicated planner at start (Office for size, or the user's --planner); that
-    planner resumes for amendments, so an eligible orchestrator does not take revisions over. Runs started before
-    the pick was recorded keep #1438's inline handoff."""
+    """#1459: a dedicated planner Office picked at start for size resumes for amendments, so an eligible
+    orchestrator does not take its revisions over. A user's --planner dedicated and runs started before the pick
+    was recorded keep #1438's inline handoff."""
     from office import planner_eligibility
 
     record = {"declared": True, "listed": True, "matched": "claude/claude-opus-5-5@medium",
               "orchestrator": "claude/claude-opus-5-5@medium"}
-    for by in ("office", "user"):
-        run = {"planner_mode": "dedicated",
-               "gates": {"planner_eligibility": {**record, "planner_choice_by": by, "planner_choice_reason": "x"}}}
-        assert planner_eligibility.revision_mode(run) == ("dedicated", None)
+    office_pick = {"planner_mode": "dedicated",
+                   "gates": {"planner_eligibility": {**record, "planner_choice_by": "office", "planner_choice_reason": "x"}}}
+    assert planner_eligibility.revision_mode(office_pick) == ("dedicated", None)
+    user_pick = {"planner_mode": "dedicated", "gates": {"planner_eligibility": {
+        **record, "planner_choice_by": "user", "planner_choice_reason": "--planner dedicated"}}}
+    assert planner_eligibility.revision_mode(user_pick)[0] == "inline"
     legacy = {"planner_mode": "dedicated", "gates": {"planner_eligibility": record}}
     assert planner_eligibility.revision_mode(legacy)[0] == "inline"
+
+
+def test_declaring_the_orchestrator_keeps_the_planner_pick_recorded_at_start(monkeypatch):
+    """A run that started undeclared but with an Office-picked dedicated planner (#1459) keeps that pick when an
+    amendment declares the orchestrator, so its dedicated planner still resumes instead of handing over inline."""
+    from office import planner_eligibility, state
+
+    run = {"id": "r1", "gear": "XL", "planner_mode": "dedicated",
+           "gates": {"planner_eligibility": {"declared": False, "planner": "dedicated", "planner_choice_by": "office",
+                                             "planner_choice_reason": "size XL plans with a dedicated planner"}}}
+    saved = {}
+    monkeypatch.setattr(state, "pinned_config", lambda r: {})
+    monkeypatch.setattr(planner_eligibility, "check", lambda config, gear, orch: {
+        "declared": True, "listed": True, "matched": orch, "orchestrator": orch,
+        "harness": "claude", "model": "claude-opus-5-5", "effort": "medium"})
+    monkeypatch.setattr(state, "update_run", lambda con, rid, **kw: saved.update(kw))
+    monkeypatch.setattr(state, "emit", lambda *a, **k: None)
+    monkeypatch.setattr(state, "get_run", lambda con, rid: {**run, "gates": saved["gates"]})
+    declared = planner_eligibility.declare(None, run, "claude/claude-opus-5-5@medium")
+    record = declared["gates"]["planner_eligibility"]
+    assert record["planner_choice_by"] == "office"
+    assert planner_eligibility.revision_mode(declared) == ("dedicated", None)

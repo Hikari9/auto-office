@@ -6,7 +6,7 @@ One line or short list per version, newest first. The version itself lives only 
 
 - An eligible orchestrator plans every plan revision and amendment inline, and `office amend` takes `--orchestrator` (#1438).
 - XL executor rung 1 Opus 5.5 medium (#1439) shipped in 3.35.2 via #1442; this release aligns its tests and docs with that rung.
-- A dedicated planner picked at start (#1459, by Office for size or by --planner) keeps planning amendments; #1438's inline handoff applies only to runs started before that pick was recorded. `office amend route` refuses `--fresh`.
+- A dedicated planner Office picks at start for size (#1459) keeps planning amendments; #1438's inline handoff applies only to runs started before that pick was recorded. `office amend route` refuses `--fresh`.
 
 ## 3.35.3
 

@@ -441,9 +441,9 @@ def revision_mode(run: dict) -> tuple[str, str | None]:
     record = (run.get("gates") or {}).get("planner_eligibility") or {}
     if not record.get("declared"):
         return mode, None
-    if record.get("planner_choice_by"):
-        # #1459: a dedicated planner picked at start (by Office for size, or by the user's --planner) stays
-        # dedicated and resumes its session; only runs started before that pick existed revert to inline.
+    if record.get("planner_choice_by") == "office":
+        # #1459: Office picked a dedicated planner at start for the run's size, so it stays dedicated and resumes
+        # its session on amendment. A user's --planner dedicated and runs from before that pick keep #1438's rule.
         return mode, None
     listed, matched = bool(record.get("listed")), record.get("matched")
     if not listed:
@@ -469,7 +469,8 @@ def declare(con, run: dict, orchestrator: str) -> dict:
     if prior is not None and prior.get("declared"):
         return run
     record = check(state.pinned_config(run), run["gear"], orchestrator)
-    keep = {k: v for k, v in (prior or {}).items() if k in ("planner", "quote")}
+    keep = {k: v for k, v in (prior or {}).items()
+            if k in ("planner", "quote", "planner_choice_by", "planner_choice_reason")}
     gates["planner_eligibility"] = {**record, "planner": run.get("planner_mode") or "inline", **keep,
                                     "declared_at": "revision"}
     state.update_run(con, run["id"], gates=gates)
