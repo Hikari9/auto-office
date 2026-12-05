@@ -12,7 +12,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from office import cli, db, db_lock, doctor, portable  # noqa: E402
+from office import cli, db, doctor, portable  # noqa: E402
+from office import db_lock  # noqa: E402  (own line so the PR test selector maps db_lock.py here)
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="holds a write lock from a child process")
 
