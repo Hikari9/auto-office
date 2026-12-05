@@ -64,15 +64,14 @@ def test_shipped_role_policy_allows_haiku_xhigh_at_s_only_and_denies_it_unsized(
     assert max_s["state"] == "deny"
 
 
-def test_a_user_allow_for_haiku_xhigh_at_s_changes_no_slate_row_or_floor_result():
-    cand = _haiku_xhigh()
-    before = (slates.ideal_seed("S"), slates.floor_exception(cand, "S", "executor", slates.POLICY))
+def test_a_user_allow_for_haiku_xhigh_at_s_keeps_the_s_state_allow_and_only_relabels_its_source():
+    cand = _cand("claude", "claude-haiku-5-5", "xhigh")
     user = route_policy.user_policy({"routing": {"user_policy": {"role_rules": [
         {"role": "executor", "route": "claude/claude-haiku-5-5@xhigh", "state": "allow", "sizes": ["S"]}]}}})
-    after = (slates.ideal_seed("S"), slates.floor_exception(cand, "S", "executor", slates.POLICY))
-    assert after == before
-    rule = route_policy.effective_role_state(_cand("claude", "claude-haiku-5-5", "xhigh"), "executor", [user], "S")
-    assert (rule["state"], rule["source"]) == ("allow", "user"), "only the admitting rule's source label changes"
+    shipped = route_policy.effective_role_state(cand, "executor", [], "S")
+    with_user = route_policy.effective_role_state(cand, "executor", [user], "S")
+    assert (shipped["state"], shipped["source"]) == ("allow", "shipped"), "the shipped allow alone admits S"
+    assert (with_user["state"], with_user["source"]) == ("allow", "user")
 
 
 def test_neon_is_denied_at_every_effort_as_an_xs_s_or_m_executor_in_the_shipped_role_policy():
