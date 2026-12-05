@@ -372,6 +372,8 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1384_worktree_gc.py` | keep |  |
 | `tests/v31/test_issue_1393_worktree_lifecycle.py` | keep |  |
 | `tests/v31/test_issue_1438_inline_revision.py` | keep |  |
+| `tests/v31/test_issue_1460_g3b_g4.py` | keep |  |
+| `tests/v31/test_issue_1460_supervisor.py` | keep |  |
 | `tests/v31/test_issue_267.py` | keep |  |
 | `tests/v31/test_issue_268.py` | keep |  |
 | `tests/v31/test_issue_399_dispatch_recovery.py` | keep |  |
@@ -618,7 +620,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_858_quoted_amend_route.py` | keep |  |
 | `tests/v31/test_plan_requires_task_size.py` | keep |  |
 
-Totals: {'keep': 393, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 395, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

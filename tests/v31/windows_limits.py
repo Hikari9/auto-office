@@ -20,6 +20,7 @@ WINDOWS_LIMITS = {
     },
     'the fake `du` is a launcher whose shell child keeps the output pipe open after the timeout ends the launcher; a real du.exe has no such child': {
         'test_issue_1393_worktree_lifecycle::test_size_gives_up_on_a_slow_du_without_walking',
+        'test_issue_1460_g3b_g4::test_the_worktrees_root_total_is_inexact_once_its_budget_runs_out',
     },
 }
 

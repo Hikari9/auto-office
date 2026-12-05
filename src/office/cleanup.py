@@ -97,31 +97,151 @@ def _candidates(con, run: dict, registered: dict[Path, dict]) -> list[Path]:
     return sorted(found)
 
 
-def _size(directory: Path, *, timeout: float = 900.0) -> int:
-    """Bytes under a directory. du is far faster than a Python walk over
-    node_modules-sized trees (#1387). The walk is the fallback only when du is
-    unusable; a du that outlives `timeout` yields 0 (a lower bound), never a
-    second, unbounded walk."""
-    if not directory.exists():
-        return 0
+SIZE_CACHE_TTL_S = 3 * 86400.0  # an unchanged tree is trusted this long; deep-only growth waits for it
+_SIZE_CACHES: dict[str, dict] = {}  # size-cache.json contents per state home, read once per process
+
+
+class Measured(int):
+    """Bytes under a tree. `exact` is False when the measurement gave up (a
+    du that outlived its timeout), so the number is a lower bound, not a fact."""
+    exact: bool = True
+
+    def __new__(cls, value: int, exact: bool = True):
+        self = super().__new__(cls, value)
+        self.exact = exact
+        return self
+
+
+def _all_exact(*sizes) -> bool:
+    return all(getattr(s, "exact", True) for s in sizes)
+
+
+def _signature(directory: Path) -> str | None:
+    """A cheap change signal: the directory's and its immediate entries' names,
+    sizes and mtimes. One scandir, no recursion. Deep-only edits do not show in
+    it, which SIZE_CACHE_TTL_S bounds. None when it cannot be read."""
+    import hashlib
+    try:
+        info = directory.lstat()
+        digest = hashlib.sha1(f"{info.st_ino}:{info.st_mtime_ns}".encode())
+        with os.scandir(directory) as entries:
+            for entry in sorted(entries, key=lambda e: e.name):
+                st = entry.stat(follow_symlinks=False)
+                digest.update(f"|{entry.name}:{st.st_size}:{st.st_mtime_ns}".encode())
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def _size_cache() -> tuple[Path, dict]:
+    path = paths.state_home() / "size-cache.json"
+    cache = _SIZE_CACHES.get(str(path))
+    if cache is None:
+        try:
+            loaded = json.loads(path.read_text())
+            cache = loaded if isinstance(loaded, dict) else {}
+        except (OSError, ValueError):
+            cache = {}
+        _SIZE_CACHES[str(path)] = cache
+    return path, cache
+
+
+def _cached_size(directory: Path, signature: str | None) -> int | None:
+    import time
+    entry = _size_cache()[1].get(str(directory))
+    if (signature is None or not isinstance(entry, dict) or entry.get("sig") != signature
+            or not isinstance(entry.get("bytes"), int) or not isinstance(entry.get("at"), (int, float))
+            or not 0 <= time.time() - entry["at"] < SIZE_CACHE_TTL_S):
+        return None
+    return entry["bytes"]
+
+
+def _remember_size(directory: Path, signature: str | None, size: int) -> None:
+    """Persist a finished measurement so the next process does not rescan an
+    unchanged tree. Best effort: a cache that cannot be written is just slower."""
+    import time
+    if signature is None:
+        return
+    path, cache = _size_cache()
+    cache[str(directory)] = {"sig": signature, "bytes": int(size), "at": time.time()}
+    for key in [k for k in cache if not Path(k).exists()]:
+        del cache[key]
+    try:
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(cache))
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _measure(directory: Path, timeout: float) -> Measured:
+    """One du (or, when du is unusable, one walk). A du that outlives `timeout`
+    is a lower bound of 0, flagged inexact, never a second unbounded walk."""
     try:
         proc = subprocess.run(["du", "-sk", str(directory)], capture_output=True, text=True, timeout=timeout)
         first = proc.stdout.split()[:1]
         if proc.returncode == 0 and first and first[0].isdigit():
-            return int(first[0]) * 1024
+            return Measured(int(first[0]) * 1024)
     except subprocess.TimeoutExpired:
-        return 0
+        return Measured(0, exact=False)
     except (OSError, subprocess.SubprocessError):
         pass
     total = 0
-    if directory.exists():
-        for root, _dirs, files in os.walk(directory, followlinks=False):
-            for name in files:
-                try:
-                    total += (Path(root) / name).lstat().st_size
-                except OSError:
-                    pass
-    return total
+    for root, _dirs, files in os.walk(directory, followlinks=False):
+        for name in files:
+            try:
+                total += (Path(root) / name).lstat().st_size
+            except OSError:
+                pass
+    return Measured(total)
+
+
+def _worktrees_root_size(root: Path, timeout: float) -> Measured:
+    """The worktrees root is the sum of its run directories, each measured and
+    cached on its own: a run added or removed re-measures only itself. One
+    shared deadline bounds the whole pass; what it did not reach makes the total
+    a lower bound."""
+    import time
+    start, total, exact = time.monotonic(), 0, True
+    for child in sorted(root.iterdir()):
+        try:
+            if child.is_symlink() or not child.is_dir():
+                info = child.lstat()
+                total += info.st_blocks * 512 if hasattr(info, "st_blocks") else info.st_size  # Windows has none
+                continue
+        except OSError:
+            continue
+        left = timeout - (time.monotonic() - start)
+        if left <= 0:
+            exact = False
+            break
+        part = _size(child, timeout=left)
+        total += part
+        exact = exact and _all_exact(part)
+    return Measured(total, exact)
+
+
+def _size(directory: Path, *, timeout: float = 900.0) -> int:
+    """Bytes under a directory (a `Measured`: `.exact` is False when du gave
+    up and the figure is only a lower bound). du is far faster than a Python
+    walk over node_modules-sized trees (#1387).
+
+    Callers that reran this over the same unchanged trees on every pass (the
+    daily `office gc --max-gb` launchd job, gc --dry-run, cleanup previews, the
+    update prompt, prune) hit a persisted cache keyed by path and a cheap
+    change signal, so an unchanged tree is not rescanned (#1460)."""
+    if not directory.exists():
+        return Measured(0)
+    if directory == paths.worktrees_dir():
+        return _worktrees_root_size(directory, timeout)
+    signature = _signature(directory)
+    cached = _cached_size(directory, signature)
+    if cached is not None:
+        return Measured(cached)
+    size = _measure(directory, timeout)
+    if size.exact:
+        _remember_size(directory, signature, size)
+    return size
 
 
 def _cached_tips(run: dict, cache: dict | None, *, refresh: bool) -> list[str]:
@@ -614,8 +734,11 @@ def preview(con, run: dict, *, inspect: bool = False, tips_cache: dict | None = 
                             if wt.exists() else None)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 blocker, modified = str(exc), None
-            details.append({"path": str(wt), "modified_at": modified,
-                            "bytes": _size(wt), "blocker": blocker, "proof": facts.get("proof")})
+            size = _size(wt)
+            details.append({"path": str(wt), "modified_at": modified, "bytes": size,
+                            **({} if _all_exact(size) else {"bytes_exact": False}),
+                            "blocker": blocker, "proof": facts.get("proof")})
+    sizes = [d["bytes"] for d in details] if details else [_size(p) for p in worktrees]
     return {
         "run_id": run["id"], "repo": run.get("repo_root"), "office_version": run.get("office_version"),
         "phase": run["phase"], "issue": landing.get("issue"),
@@ -623,7 +746,8 @@ def preview(con, run: dict, *, inspect: bool = False, tips_cache: dict | None = 
         "landing": landing.get("detail") or landing.get("status"),
         "terminal_at": run.get("terminal_at"),
         "worktrees": [str(p) for p in worktrees],
-        "bytes": sum(d["bytes"] for d in details) if details else sum(_size(p) for p in worktrees),
+        "bytes": sum(sizes),
+        **({} if _all_exact(*sizes) else {"bytes_exact": False}),
         "details": details, "blocker": why,
     }
 
@@ -653,6 +777,7 @@ def sweep(con, run: dict, *, override_decline: bool = False, refresh: bool = Tru
             return report
         _record(con, current, "in_progress", {})
         removed, kept, branch_deleted, branch_kept, bytes_reclaimed = [], [], [], [], 0
+        measured = True  # False once any removed tree's size was only a lower bound
         repo = Path(current["repo_root"])
         try:
             registered = _registered(repo)
@@ -719,6 +844,7 @@ def sweep(con, run: dict, *, override_decline: bool = False, refresh: bool = Tru
                 else:
                     removed.append(str(wt))
                     bytes_reclaimed += size
+                    measured = measured and _all_exact(size)
             except (OSError, ValueError, Refused, subprocess.SubprocessError) as exc:
                 kept.append({"path": str(wt), "reason": clip(str(exc))})
             finally:
@@ -730,7 +856,8 @@ def sweep(con, run: dict, *, override_decline: bool = False, refresh: bool = Tru
             _git(repo, "worktree", "prune")
         branch_deleted, branch_kept = _delete_merged_branches(current, repo, tips, base)
         report = {"removed": removed, "kept": kept, "branches": branch_deleted,
-                  "branches_kept": branch_kept, "bytes": bytes_reclaimed, "patches": patches}
+                  "branches_kept": branch_kept, "bytes": bytes_reclaimed, "patches": patches,
+                  **({} if measured else {"bytes_exact": False})}
         _record(con, current, "incomplete" if kept else "complete", report)
         return report
 
@@ -859,6 +986,9 @@ def _cap(con, out: dict, *, max_bytes: int, dry_run: bool, skip_run: str | None,
     root = paths.worktrees_dir()
     total = _size(root)
     out["cap"] = {"max_bytes": max_bytes, "before": total, "after": total}
+    if not _all_exact(total):
+        # du did not finish: the total is a lower bound, never an exact figure.
+        out["cap"]["exact"] = False
     if total <= max_bytes:
         return
     done = {item["run_id"] for item in out["removed"] + out["would_remove"]}
@@ -892,6 +1022,8 @@ def _gc_one(con, run: dict, out: dict, *, dry_run: bool, fetched: set[str], dead
             if d["blocker"] is None:
                 out["would_remove"].append({"run_id": run["id"], "path": d["path"], "proof": d.get("proof")})
                 out["bytes"] += d["bytes"]
+                if d.get("bytes_exact") is False:
+                    out["bytes_exact"] = False
             elif d["blocker"] != "already absent":
                 out["kept"].append({"run_id": run["id"], "path": d["path"], "reason": d["blocker"]})
         return
@@ -908,13 +1040,16 @@ def _gc_one(con, run: dict, out: dict, *, dry_run: bool, fetched: set[str], dead
     out["branches"].extend(report.get("branches", []))
     out["patches"].extend(report.get("patches", []))
     out["bytes"] += report["bytes"]
+    if report.get("bytes_exact") is False:
+        out["bytes_exact"] = False
 
 
 def _gc_summary(report: dict) -> str:
     verb = "would remove" if report["dry_run"] else "removed"
     count = len(report["would_remove"] if report["dry_run"] else report["removed"])
+    lower = "at least " if report.get("bytes_exact") is False else ""
     line = (f"gc: {report['runs']} finished run(s) checked; {verb} {count} worktree(s), kept {len(report['kept'])}, "
-            f"~{report['bytes']/1e9:.2f} GB {'reclaimable' if report['dry_run'] else 'freed'}")
+            f"{lower}~{report['bytes']/1e9:.2f} GB {'reclaimable' if report['dry_run'] else 'freed'}")
     if report["branches"]:
         line += f", deleted {len(report['branches'])} merged local branch(es)"
     if report.get("patches"):
@@ -923,8 +1058,10 @@ def _gc_summary(report: dict) -> str:
         line += f"; {len(report['deferred'])} run(s) left for the next close or office gc (time budget)"
     if report.get("cap"):
         cap = report["cap"]
-        line += (f"; cap {cap['max_bytes']/1e9:.0f} GB: worktrees ~{cap['before']/1e9:.1f} GB"
-                 + (f" -> ~{cap['after']/1e9:.1f} GB" if cap["after"] != cap["before"] else " (under cap)"))
+        floor = "at least " if cap.get("exact") is False else ""
+        line += (f"; cap {cap['max_bytes']/1e9:.0f} GB: worktrees {floor}~{cap['before']/1e9:.1f} GB"
+                 + (f" -> ~{cap['after']/1e9:.1f} GB" if cap["after"] != cap["before"]
+                    else " (cap not checked: du timed out)" if floor else " (under cap)"))
     return line
 
 
@@ -941,7 +1078,8 @@ def auto_gc(con, run: dict, *, sweep_own: bool = True) -> list[str]:
             held = [k for k in own["kept"] if k.get("path")]
             if current["phase"] == "abandoned" or own["removed"] or held:
                 lines.append(f"{current['phase']} run cleanup: removed {len(own['removed'])} worktree(s), "
-                             f"kept {len(held)}, ~{own['bytes']/1e9:.3f} GB reclaimed"
+                             f"kept {len(held)}, {'at least ' if own.get('bytes_exact') is False else ''}"
+                             f"~{own['bytes']/1e9:.3f} GB reclaimed"
                              + (f", {len(own.get('patches', []))} patch file(s) saved" if own.get("patches") else ""))
             lines.extend(f"kept worktree {k['path']} ({k['reason']})" for k in held)
         lines.append(_gc_summary(gc(con, skip_run=run["id"], budget=GC_BUDGET_SECONDS)))
@@ -996,8 +1134,9 @@ def leftovers(con, *, older_than: float = LEFTOVER_DAYS) -> dict:
         left = LEFTOVER_SIZE_SECONDS - (time.monotonic() - start)
         if left <= 0:
             break
-        total += _size(wt, timeout=max(1.0, min(left, 10.0)))
-        sized += 1
+        size = _size(wt, timeout=max(1.0, min(left, 10.0)))
+        total += size
+        sized += 1 if _all_exact(size) else 0
     return {"worktrees": [str(p) for p in found], "count": len(found), "bytes": total, "sized": sized}
 
 
@@ -1047,8 +1186,9 @@ def offer(con, run: dict) -> list[str]:
     if not candidates:
         return []
     amount = sum(item["bytes"] for item in candidates)
+    floor = "at least " if any(item.get("bytes_exact") is False for item in candidates) else ""
     return [f"optional: {len(candidates)} older finished run(s) have {sum(len(c['worktrees']) for c in candidates)} "
-            f"recorded worktree(s) (~{amount/1e9:.2f} GB); preview with office cleanup --older "
+            f"recorded worktree(s) ({floor}~{amount/1e9:.2f} GB); preview with office cleanup --older "
             "(opt in per run; no older worktrees were deleted)"]
 
 
@@ -1059,7 +1199,7 @@ def command(con, *, run_id: str | None = None, apply: bool = False, decline: boo
         for item in items:
             res.add(f"{short(item['run_id'])} {item['repo']} created {item['office_version']} "
                     f"{item['phase']} at {item['terminal_at']}; {len(item['worktrees'])} worktree(s), "
-                    f"~{item['bytes']/1e9:.3f} GB" +
+                    f"{'at least ' if item.get('bytes_exact') is False else ''}~{item['bytes']/1e9:.3f} GB" +
                     (f"; blocked: {item['blocker']}" if item["blocker"] else ""))
             for detail in item["details"]:
                 res.add(f"  {detail['path']} ({detail['modified_at']}): " +
@@ -1077,7 +1217,7 @@ def command(con, *, run_id: str | None = None, apply: bool = False, decline: boo
     if not apply:
         info = preview(con, run, inspect=True)
         res = Result(lines=[f"{short(run['id'])} cleanup preview: {len(info['worktrees'])} worktrees, "
-                            f"~{info['bytes']/1e9:.3f} GB" +
+                            f"{'at least ' if info.get('bytes_exact') is False else ''}~{info['bytes']/1e9:.3f} GB" +
                             (f"; blocked: {info['blocker']}" if info["blocker"] else "")])
         for detail in info["details"]:
             res.add(f"  {detail['path']} ({detail['modified_at']}): " +
@@ -1087,7 +1227,8 @@ def command(con, *, run_id: str | None = None, apply: bool = False, decline: boo
         return res
     report = sweep(con, run, override_decline=True)
     res = Result(lines=[f"{short(run['id'])} cleanup: removed {len(report['removed'])}, "
-                        f"retained {len(report['kept'])}; reclaimed ~{report['bytes']/1e9:.3f} GB"])
+                        f"retained {len(report['kept'])}; reclaimed "
+                        f"{'at least ' if report.get('bytes_exact') is False else ''}~{report['bytes']/1e9:.3f} GB"])
     for item in report["kept"]:
         res.add(f"kept {item['path']}: {item['reason']}")
     res.data = {"dry_run": False, "cleanup": report}
