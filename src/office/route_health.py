@@ -20,8 +20,9 @@ LIMIT_WINDOW = timedelta(hours=5)
 # A bench younger than this is not lifted by a probe reading: the reading may predate the wall, and a route
 # lifted at once and walled again within seconds is what the doubling cooldown exists to stop (#860).
 LIFT_MIN_AGE = timedelta(minutes=5)
-# Reasons a usage probe can end. An auth failure or an account-wide credits wall is not about quota headroom.
-PROBE_LIFTABLE = frozenset({"usage_limit", "quota"})
+# Only a usage-limit bench is probe-lifted. A plain quota wall (a rate limit) can show headroom on the usage
+# windows while still blocking, and an auth failure or credits wall is not about quota headroom at all.
+PROBE_LIFTABLE = frozenset({"usage_limit"})
 CLEARED_KIND = "route.bench_cleared"
 RECOVERED_KIND = "route.recovered"
 

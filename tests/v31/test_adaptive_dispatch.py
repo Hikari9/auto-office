@@ -51,16 +51,21 @@ def test_fresh_quota_forces_the_recorded_fallback_and_says_why(env):
     assert "after fallback: claude@1/claude-opus-5-5@medium" in out, out
 
 
-def test_an_exhausted_slate_returns_for_reroute_and_never_picks_an_unplanned_route(env):
+def test_an_exhausted_slate_falls_through_to_the_next_allowed_rung_without_a_route_question(env):
     _approve(env)
     # agy joins the exhausted harnesses: T2's ranked slate carries gemini-4-neon as a planned fallback.
     code, out = env.office("dispatch", "T1", env=_quota(env, claude=1, codex=1, agy=1))
-    assert code != 0 and "every planned route is unavailable" in out and "--reroute" in out, out
-    # The only route left outside claude and codex is agy Flash, retired by a shipped deny (2026-11-19); the user lifts it.
+    # The only route left outside claude and codex is agy Flash, retired by a shipped deny (2026-11-19): nothing
+    # qualifies, so the refusal is informational (the rejections and the policy to read), never a route menu.
+    assert code != 0 and "every planned route and every other allowed rung is unavailable" in out, out
+    assert "--reroute" not in out and "office inspect route T1" in out, out
+    # The user lifts the deny: the same plain dispatch (no --reroute) walks on to the next allowed rung and says so.
     env.office("route", "neutral", "agy/gemini-3.8-flash", "--wildcard", "--role", "executor")
-    code, out = env.office("dispatch", "T1", "--reroute", env=_quota(env, claude=1, codex=1))
-    assert code == 0 and "rerouted from current evidence" in out, out
+    code, out = env.office("dispatch", "T1", env=_quota(env, claude=1, codex=1))
+    assert code == 0 and "fell through to the next allowed rung" in out, out
     assert "claude@" not in out.split("executor/")[1].split()[0] and "codex@" not in out.split("executor/")[1].split()[0]
+    kinds = [r[0] for r in env.con().execute("SELECT kind FROM events WHERE kind='route.fallback'")]
+    assert kinds == ["route.fallback"]
 
 
 def test_a_primary_far_from_the_best_needs_route_why(env):
