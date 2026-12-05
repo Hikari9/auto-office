@@ -10,7 +10,7 @@ from office import guide
 from office import route_health
 from office import routecmd
 from office import routing
-from office.state import Refused
+from office.state import OfficeError, Refused
 
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
 ROUTE = "claude/claude-sonnet-5-5"
@@ -132,8 +132,9 @@ def test_a_runtime_failure_bench_is_never_lifted_by_the_quota_probe(home, reason
 
 def test_health_lists_each_bench_with_reason_expiry_and_source(home):
     bench(home, KEY, reason="usage_limit")
-    bench(home, "claude/*", reason="auth", ttl=timedelta(minutes=30))
-    bench(home, "pool:opencode:free", reason="quota", ttl=timedelta(hours=1))
+    # Default ttl (4h): NOW is fixed at import, so a short ttl expires during a long suite run.
+    bench(home, "claude/*", reason="auth")
+    bench(home, "pool:opencode:free", reason="quota")
     with db.transaction(home):  # a row written before the reason column existed
         home.execute("INSERT INTO route_cooldowns(route, expires_at, updated_at) VALUES('old/m@x', '2999-01-01T00:00:00+00:00', 'x')")
     result = routecmd.health()
@@ -142,7 +143,7 @@ def test_health_lists_each_bench_with_reason_expiry_and_source(home):
         (KEY, "usage_limit", "route"), ("claude/*", "auth", "harness"),
         ("pool:opencode:free", "quota", "pool"), ("old/m@x", "unknown", "route")}
     assert all(b["expires_at"] for b in by_route.values())
-    assert all(line.split()[0] in by_route for line in result.lines)
+    assert sorted(line.split()[0] for line in result.lines) == sorted(by_route)
 
 
 def test_health_with_no_bench_says_so(home):
@@ -190,9 +191,9 @@ def test_a_worker_cannot_clear_a_bench_but_can_list(home, monkeypatch, env_name)
 
 
 def test_clear_and_all_together_are_a_usage_error(home):
-    with pytest.raises(Exception) as exc:
+    with pytest.raises(OfficeError) as exc:
         routecmd.health(clear=KEY, clear_all=True)
-    assert "not both" in str(exc.value)
+    assert exc.value.category == "usage" and "not both" in str(exc.value)
 
 
 @pytest.mark.parametrize("empty", ["", "  "])
