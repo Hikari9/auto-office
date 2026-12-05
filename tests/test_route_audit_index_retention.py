@@ -132,6 +132,24 @@ def test_db_connect_builds_the_indexes_once_outside_any_transaction(tmp_path):
         assert "USING" in plan and "INDEX" in plan, (name, plan)
 
 
+def test_a_locked_database_postpones_the_build_instead_of_raising(tmp_path):
+    path = tmp_path / "runs.db"
+    _old_db_with_rows(path)
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")  # e.g. another process is building the same indexes
+    try:
+        con = sqlite3.connect(path, isolation_level=None, timeout=0.2)
+        con.execute("PRAGMA busy_timeout=200")
+        assert not con.in_transaction and route_learning.audit_indexes_missing(con)
+        assert route_learning.ensure_audit_indexes(con) is False
+        assert _audit_index_names(con) == set()
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    assert route_learning.ensure_audit_indexes(con) is True  # a later connect retries and builds
+    assert not route_learning.audit_indexes_missing(con)
+
+
 class _BudgetedConnection(sqlite3.Connection):
     """Stands in for db.connect(busy_timeout=...), which sets lock_deadline on the connection."""
     lock_deadline = None
