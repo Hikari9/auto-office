@@ -366,3 +366,11 @@ def test_the_audit_event_names_step_label_pane_and_dispatch(monkeypatch):
         raise RuntimeError("db locked")
     monkeypatch.setattr(state, "emit", boom)
     dispatch._record_account_answer({"id": "r1"}, None, "w1:p0", "confirm", "Copy")  # never raises
+
+
+def test_a_menu_heading_without_its_options_is_not_the_nothing_sent_notice():
+    # Review F2: the heading alone (option rows scrolled out of the tail) must not trigger a resend.
+    from office import account_dialog
+    screen = "\n".join(["x"] * 50 + ["This session belongs to another account"])
+    assert account_dialog.classify(screen) is None
+    assert not account_dialog.nothing_sent(screen)

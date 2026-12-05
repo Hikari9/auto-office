@@ -24,7 +24,8 @@ TAIL = 40
 NOTICE_TAIL = 15
 _CONFIRM = re.compile(r"shares its history|copy this session", re.I)
 _ACCOUNT = re.compile(r"belongs to another account", re.I)
-_NOTICE = re.compile(r"nothing was sent|belongs to another account", re.I)
+# Only the swallowed-message notice itself: a menu heading whose options scrolled away is not a reason to resend.
+_NOTICE = re.compile(r"nothing was sent", re.I)
 _CONFIRM_PICK = re.compile(r"^copy\b(?!.*go back)", re.I)
 _COPY_PICK = re.compile(r"^copy to .*and continue", re.I)
 _ALWAYS = re.compile(r"always|permanent", re.I)
