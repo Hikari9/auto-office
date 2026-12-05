@@ -923,6 +923,8 @@ def _run(args, unknown) -> int:
     from office.state import OfficeError
     if cmd == "doctor" and getattr(args, "lock", False):
         # Read-only lock report: it must not reach the sweep below, which can write runs.db.
+        if args.fix or args.probe_vision or args.probe_route:
+            raise OfficeError("usage", "office doctor --lock only reports; it does not combine with --fix, --probe-vision or --probe-route", exit_code=2)
         from office import doctor
         res = doctor.lock(threshold=args.threshold)
         return emit(res, args, ok=res.exit_code == 0)

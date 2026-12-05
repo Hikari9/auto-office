@@ -16,7 +16,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from office import paths
+from office import paths, portable
 
 ARGV_LIMIT = 300
 
@@ -82,26 +82,24 @@ def probe(db_path: Path) -> str:
 
 
 def _read(record: Path) -> dict | None:
-    """The record, or None when it is absent or unreadable (a write cut short reads as no record)."""
+    """The record, or None when it is absent or malformed. A write cut short, or a value no pid or epoch can hold,
+    reads as absent."""
     try:
         rec = json.loads(record.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(rec, dict) or not isinstance(rec.get("pid"), int) or not isinstance(rec.get("started_at"), (int, float)):
+    if not isinstance(rec, dict):
+        return None
+    pid, started = rec.get("pid"), rec.get("started_at")
+    if type(pid) is not int or not 0 < pid < 2**31 or type(started) not in (int, float) or not 0 <= started < 2.5e11:
         return None
     return rec
 
 
 def _alive(pid: int) -> bool:
-    if pid <= 0:  # os.kill(0, ...) would signal this process group
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+    """Not dead: portable.pid_exists is False only for a process that is gone. Never os.kill(pid, 0) directly: on
+    native Windows that call terminates the process."""
+    return portable.pid_exists(pid) is not False
 
 
 def _iso(epoch: float) -> str:

@@ -424,7 +424,11 @@ def transaction(con: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
         raise
     else:
         db_lock.end(record)  # cleared while the lock is still held, so before COMMIT
-        con.execute("COMMIT")
+        try:
+            con.execute("COMMIT")
+        except BaseException:
+            db_lock.begin(record)  # COMMIT refused: the transaction may still hold the lock
+            raise
 
 
 class StaleAttempt(Exception):
