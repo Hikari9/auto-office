@@ -76,6 +76,10 @@ XS to XL). A route not listed is neutral and stays eligible. The order in which 
 in that file: executors use `executor_slates.IDEAL`, reviewers and the visual reviewer use
 `roles.<role>.preferred_seed` in `config.default.yaml`.
 
+Shipped denies (#1457) that used to live only in user config: pi Luna is never an executor or worker; on code
+and plan review, Sonnet 5.5 at medium and high and Opus 5.5 above low are denied on pi and Hermes as on claude;
+Sol (6.2, 6.1, 5.6) is never a reviewer.
+
 A rule with sizes only applies when the task size is known, so a role check with no size (a reviewer, a
 legacy run) ignores it. Your own `routing.user_policy.role_rules` outrank the shipped file and accept the same
 `sizes: [XS, S]` list; a size-scoped rule of yours outranks an unsized one, and a deny outranks an allow only

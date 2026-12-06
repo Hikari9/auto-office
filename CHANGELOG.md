@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.37.1
+
+- Shipped role policy now carries rules that lived only in user config (#1457): pi Luna is never an executor or worker; Sonnet 5.5 medium/high and Opus 5.5 above low never review code or plans on pi or Hermes either; Sol (6.2, 6.1, 5.6) is never a code or plan reviewer.
+
 ## 3.37.0
 
 - Visual reviews no longer stall on a reviewer that skims a large screenshot set (#1501). A vision profile may set `max_images` (agy: 120), and a bigger set routes to another harness. A full verdict that leaves screenshots undescribed now moves to the next reviewer route instead of re-dispatching the same route. Route cooldowns after a usage-limit, rate-limit or quota wall now last `quota.cooldown_minutes` (10 by default) instead of the provider's whole usage window, and a repeat hit cools the route again. `office route cooldown list` and `office route cooldown clear <route>|--all --quote "<words>"` show and end them, and each clear is recorded in route_audit.
