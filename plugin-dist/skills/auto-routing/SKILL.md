@@ -29,7 +29,7 @@ and up to two fallbacks, each with a reason, one strength and one weakness.
 
 **Planner and reviewer routes** use the separate advisory `preferred_seed` and cost-policy ranking after qualification (including `balanced_money_band_percent`), NOT executor adaptive expected-cost utility. A manual reviewer pin or one-off override is recorded subject to real capability/deny/quota/independence gates; unsupported invocation and stale model IDs are rejected with their actual reason.
 
-Quota-wall cooldowns block only the exact route that hit the wall, across runs and Office processes. A provider reset time sets the expiry; otherwise `quota.cooldown_minutes` applies (15 minutes by default). A successful dispatch on that route clears the cooldown early.
+Quota-wall cooldowns block only the exact route that hit the wall, across runs and Office processes. Each lasts `quota.cooldown_minutes` (10 minutes by default), never the provider's whole usage window, and a repeat hit starts another one. A successful dispatch on that route clears the cooldown early. `office route cooldown list` shows them, and `office route cooldown clear <route>|--all --quote "<user's words>"` ends them now (recorded in `route_audit`).
 
 ## Who decides what
 

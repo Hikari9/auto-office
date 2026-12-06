@@ -60,8 +60,8 @@ def test_agy_credits_wall_writes_harness_key_with_model_expiry(con, tmp_path):
     d["terminal_classification"] = "nonzero"
     until = dispatch._record_route_cooldown(con, run, d, now=NOW)
     routes = _routes(con)
-    expected = (NOW + timedelta(minutes=15)).isoformat()
-    assert until == NOW + timedelta(minutes=15)
+    expected = (NOW + timedelta(minutes=10)).isoformat()  # the short default cooldown (#1501 addendum)
+    assert until == NOW + timedelta(minutes=10)
     assert routes[routing.harness_demotion_key("agy")] == expected
     assert routes[routing.cooldown_key("agy", "m1")] == expected
 

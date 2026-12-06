@@ -37,6 +37,7 @@ class Parsed:
     resolved: list[str] = field(default_factory=list)
     retracted: list[dict] = field(default_factory=list)
     observations: list[dict] = field(default_factory=list)  # visual: one {screenshot, text} per screenshot (#1078)
+    missing_observations: list[str] = field(default_factory=list)  # visual: screenshots the reply left undescribed
     cleared: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     # Convergence contract only.
@@ -53,6 +54,11 @@ class Parsed:
     @property
     def valid(self) -> bool:
         return not self.errors
+
+    @property
+    def coverage_only(self) -> bool:
+        """The reply's only fault is screenshots it did not describe: a complete verdict on part of the evidence (#1501)."""
+        return bool(self.missing_observations) and all(e.startswith("no OBSERVATION line") for e in self.errors)
 
 
 # What a TUI puts around a reply line when it is read off a pane: message
@@ -270,6 +276,7 @@ def parse_convergence(text: str, *, visual: bool = False, screenshots: list[str]
         # A verdict on screenshots nobody described is not a review (#1078: a bare two-line APPROVED passed).
         seen = {o["screenshot"].rsplit("/", 1)[-1] for o in out.observations}
         missing = [s for s in (screenshots or []) if s.rsplit("/", 1)[-1] not in seen]
+        out.missing_observations = missing
         if not out.observations:
             out.errors.append("no OBSERVATION lines: write one `OBSERVATION <screenshot file> | <what is on screen>` "
                               "per screenshot before the verdict")

@@ -31,7 +31,7 @@ A catalog route becomes probe-able only when the catalog marks it `discovery: el
 
 Availability states are `available`, `discovered-unconfirmed`, `probe-pending`, `probe-passed`, `temporarily-unavailable` and `confirmed-unsupported`. Availability still leaves role, permission, capability, trust, task and quota gates to check.
 
-Dispatches that end on a harness quota or rate-limit wall temporarily block that harness invocation across effort variants, runs, and Office processes. A reset time reported in the output sets the expiry; otherwise `quota.cooldown_minutes` applies (15 minutes by default). A successful dispatch of the same invocation clears its cooldown early. Other models on the same harness remain eligible.
+Dispatches that end on a harness quota or rate-limit wall temporarily block that harness invocation across effort variants, runs, and Office processes. The block lasts `quota.cooldown_minutes` (10 minutes by default), never the provider's whole usage window: after it the next dispatch tries the route again, and a repeat hit blocks it for another short stretch. A successful dispatch of the same invocation clears its cooldown early. `office route cooldown list` shows the active cooldowns, and `office route cooldown clear <route>|--all --quote "<words>"` ends them now and records the clear in `route_audit`. Other models on the same harness remain eligible.
 
 ## Policy and config
 
