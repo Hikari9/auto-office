@@ -113,6 +113,8 @@ office_profiles:
     prompt: argv-bound
     prompt_flag: "--prompt="
     image_transport: prompt-path
+    # Hydrogen low described 104 of 104 screenshots but 14 of 332 (#1501): a bigger set routes to another harness.
+    max_images: 120
     output: stdout
     herdr_kind: agy
     interactive:

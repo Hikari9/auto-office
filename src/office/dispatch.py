@@ -6401,7 +6401,10 @@ def _queue_route_fallback(con, run: dict, task: dict, d: dict) -> bool:
         return False
     reason, detail = failure
     now = datetime.now(timezone.utc)
-    expires = (now + timedelta(minutes=route_policy.ROUTE_FAILURE_TTL_MINUTES)).isoformat()
+    from office import cooldowns
+    ttl = cooldowns.ttl(state.pinned_config(run)) if reason == "quota" \
+        else timedelta(minutes=route_policy.ROUTE_FAILURE_TTL_MINUTES)
+    expires = (now + ttl).isoformat()
     keys = [routing.demotion_key(d.get("harness"), d.get("invocation_model_id"), d.get("effort"))]
     if reason == "auth":
         keys.append(routing.harness_demotion_key(d.get("harness")))  # every route on a signed-out harness fails alike
@@ -7156,15 +7159,11 @@ def _ai_credits_wall(run: dict, d: dict) -> bool:
 def _record_route_cooldown(con, run: dict, d: dict, *, now: datetime | None = None) -> datetime | None:
     """Persist a quota wall for this invocation across efforts, runs and processes. An agy AI-credits wall
     also cools the whole harness; returns that expiry, else None."""
-    cfg = state.pinned_config(run)
-    minutes = max(0.0, float((cfg.get("quota") or {}).get("cooldown_minutes", 15)))
+    from office import cooldowns
     now = now or datetime.now(timezone.utc)
-    log_path = paths.run_dir(run["id"]) / "dispatches" / d["id"]
-    from office import gates
-    limit = _usage_limit(gates._log_text(d, log_path), now=now)
-    expires = limit.get("resets_at") if limit else None
-    expires = expires or (now + timedelta(minutes=minutes))
-    expires = expires.astimezone(timezone.utc)
+    # A short cooldown, never the provider's whole usage window: the next dispatch after it tries the route again, and a
+    # repeat hit cools it once more. An account switch can restore headroom long before the window resets.
+    expires = (now + cooldowns.ttl(state.pinned_config(run))).astimezone(timezone.utc)
     keys = [_cooldown_key(d.get("triple") or "", d.get("harness"), d.get("invocation_model_id"))]
     credits = d.get("harness") == "agy" and _ai_credits_wall(run, d)
     if credits:

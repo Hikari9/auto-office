@@ -106,6 +106,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_review_no_verdict_rate.py` | keep |
 | `tests/test_review_only_short_tx.py` | keep |
 | `tests/test_route_audit_index_retention.py` | keep |
+| `tests/test_route_cooldown_short.py` | keep |
 | `tests/test_route_policy.py` | consolidate |
 | `tests/test_route_probe.py` | keep |
 | `tests/test_route_probe_agy.py` | keep |
@@ -426,6 +427,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_upstream_reaccept.py` | keep |
 | `tests/v31/test_verification_coverage.py` | keep |
 | `tests/v31/test_visual.py` | keep |
+| `tests/v31/test_visual_coverage_1501.py` | keep |
 | `tests/v31/test_visual_port_conflict.py` | keep |
 | `tests/v31/test_visual_preflight.py` | keep |
 | `tests/v31/test_visual_session.py` | keep |

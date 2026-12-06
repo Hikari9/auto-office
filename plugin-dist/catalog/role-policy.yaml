@@ -70,6 +70,9 @@ executor:
     deny: {"*": all}
   codex@0/gpt-5.6-terra:
     deny: {"*": all}
+  # Rico 2026-11-23 (#1457): "I haven't approved a pi luna executor". Codex Luna keeps its own rule above.
+  pi/gpt-6-luna: &no-pi-luna-executor
+    deny: {"*": all}
 
 # Code review and plan review have separate rule blocks. Order is roles.<role>.preferred_seed. Opus never reviews
 # above low, and Sonnet 5.5 medium/high never reviews. Code review is Luna high then Opus low (Rico 2026-11-19);
@@ -84,6 +87,17 @@ code_reviewer:
     deny: {medium: all, high: all, xhigh: all, max: all}
   claude@2|agy@1/claude-sonnet-5-5:
     deny: {medium: all, high: all}
+  # #1457: the same Opus and Sonnet bounds on every harness that launches them. Opus low is admitted only above.
+  pi|hermes/claude-opus-5-5: &opus-above-low
+    deny: {medium: all, high: all, xhigh: all, max: all}
+  pi|hermes/claude-sonnet-5-5: &sonnet-never-reviews
+    deny: {medium: all, high: all}
+  # #1457: Sol is never a reviewer.
+  codex@0/gpt-6.2-sol: &never-reviews
+    deny: {"*": all}
+  codex@0/gpt-6.1-sol: *never-reviews
+  codex@0/gpt-5.6-sol: *never-reviews
+  hermes/gpt-6.1-sol: *never-reviews
   # Neon has an agy reviewer launch profile (#1414), but review needs the user's own allow: a user rule outranks this.
   agy@1/gemini-4-neon:
     deny: {medium: all, high: all}
@@ -99,6 +113,12 @@ plan_reviewer:
     deny: {medium: all, high: all, xhigh: all, max: all}
   claude@2|agy@1/claude-sonnet-5-5:
     deny: {medium: all, high: all}
+  pi|hermes/claude-opus-5-5: *opus-above-low
+  pi|hermes/claude-sonnet-5-5: *sonnet-never-reviews
+  codex@0/gpt-6.2-sol: *never-reviews
+  codex@0/gpt-6.1-sol: *never-reviews
+  codex@0/gpt-5.6-sol: *never-reviews
+  hermes/gpt-6.1-sol: *never-reviews
   agy@1/gemini-4-neon:
     deny: {medium: all, high: all}
   agy@1/gemini-3.8-flash: *retired
@@ -112,6 +132,7 @@ visual_reviewer:
 
 worker:
   agy@1/gemini-3.8-flash: *retired
+  pi/gpt-6-luna: *no-pi-luna-executor
 
 planner:
   agy@1/gemini-3.8-flash: *retired

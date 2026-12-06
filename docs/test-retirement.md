@@ -244,6 +244,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_review_no_verdict_rate.py` | keep |  |
 | `tests/test_review_only_short_tx.py` | keep |  |
 | `tests/test_route_audit_index_retention.py` | keep |  |
+| `tests/test_route_cooldown_short.py` | keep |  |
 | `tests/test_route_policy.py` | consolidate | 1 node pinned the exact set of discovery-eligible shipped routes; the rest stay |
 | `tests/test_route_probe.py` | keep |  |
 | `tests/test_route_probe_agy.py` | keep |  |
@@ -562,6 +563,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_upstream_reaccept.py` | keep |  |
 | `tests/v31/test_verification_coverage.py` | keep |  |
 | `tests/v31/test_visual.py` | keep |  |
+| `tests/v31/test_visual_coverage_1501.py` | keep |  |
 | `tests/v31/test_visual_port_conflict.py` | keep |  |
 | `tests/v31/test_visual_preflight.py` | keep |  |
 | `tests/v31/test_visual_session.py` | keep |  |
@@ -625,7 +627,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_858_quoted_amend_route.py` | keep |  |
 | `tests/v31/test_plan_requires_task_size.py` | keep |  |
 
-Totals: {'keep': 400, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 402, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

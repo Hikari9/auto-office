@@ -145,7 +145,7 @@ _SCOPED_GATE_SHA256 = {
     "tests/contracts/core/test_receipts_replay.py": "b68f18a9a44c2303fcf3c56daca4bda9e7f3452bc502eda97a9c0fef687bcdb9",
     "tests/contracts/core/test_runtime_selection.py": "14504c923f75b69a66f5a38763abe99ed387a53507bc89c979a5c6902ed7254f",
     "tests/contracts/core/test_safety_invariants.py": "e5c921b7259299858f45b8b3a820bdaadbaf92f803bf724ce70e6e23acf084fc",
-    "tests/contracts/test_route_policy_effective.py": "b80dd27ba04c4416aa97c16e99b9af190f0c8f541494c673c46c5670ee5e9571",
+    "tests/contracts/test_route_policy_effective.py": "6761d5da61ca930fc14de9dafa9311cf9e4f21167e4536f6308522ffc2777df7",
 }
 
 

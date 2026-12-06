@@ -38,8 +38,10 @@ quota:
   reserve_percent_by_role:
     executor: 20
     reviewer: 5
-  # Block a route after a quota wall when the provider gives no reset time.
-  cooldown_minutes: 15
+  # How long a usage-limit, rate-limit or quota wall keeps its route out of routing. Never the provider's whole
+  # usage window: after it the next dispatch tries the route again, and a repeat hit cools it again. Revocable
+  # with `office route cooldown clear`.
+  cooldown_minutes: 10
   # Opt-in per-route daily dispatch budget (#831), for credit-limited routes: {"<harness>/<model>[@effort]": N}.
   # Dispatches started on the route since local midnight (all runs) count against N; at N the route reads as
   # quota-exhausted, so a reviewer chain falls through to its next route. A warning is recorded at 80%. Empty: none.
