@@ -2258,16 +2258,15 @@ def recapture_visual(con, run: dict, task_id: str, amendment_id: str) -> list[st
     return lines
 
 
-def review_only(con, run: dict, spec: str, *, pin: dict | None = None) -> list[str]:
-    """`office review <scope>[:convergence|visual] [--as <route>]`: re-dispatch only the review of the
-    scope's current composition for each gate that returned no verdict, on the named route or the next
-    fallback one. No executor starts and no round is spent. A pinned reviewer is kept unless `pin`
-    re-pins it. Returns the result lines. Caller holds the tx."""
+def _review_only_targets(con, run_id: str, spec: str, pin: dict | None) -> dict:
+    """What a review-only re-run of `spec` acts on, and a fingerprint of it: the scope, the gates to re-run, the
+    reviewer pin in force and the plan they were read under. Only cheap, indexed reads, so the write transaction
+    reads it again to prove the state the slow reads were made under still holds."""
     m = re.fullmatch(r"([LS]-[\w+.-]+)(?::(\w+))?", spec.strip(), re.I)
     kind = KIND_ALIASES.get(m.group(2).lower()) if m and m.group(2) else None
     if not m or (m.group(2) and kind is None):
         raise Usage("bad-review-target", f"cannot review {spec!r}", next_step="office review L-T1[:convergence|visual] --as <route>")
-    run = state.get_run(con, run["id"])
+    run = state.get_run(con, run_id)
     if state.is_terminal(run):
         raise Refused("run-terminal", f"{run['id'][:8]} is {run['phase']}; nothing to review")
     scope = find_scope(con, run, m.group(1))
@@ -2281,38 +2280,70 @@ def review_only(con, run: dict, spec: str, *, pin: dict | None = None) -> list[s
     if not blocked:
         raise Refused("nothing-to-review", f"{scope['id']} has no review that returned no verdict on its current composition; "
                       "there is no review-only recovery to run", scope=scope["id"], next_step="office status")
+    st = scope_state(run, scope["id"])
+    overrides = {tid: (state.get_task(con, run["id"], tid) or {}).get("review_override") for tid in scope["tasks"]}
+    pinned = pin or next((o for o in overrides.values() if o), None)
+    seen = (scope["id"], tuple(scope["tasks"]), run["plan_version"],
+            tuple(st.get(k) for k in ("commit", "cycle", "status", "key")),
+            tuple(sorted((g["id"], g["status"], g.get("review_status"), g.get("evidence_status"), g["verdict"],
+                          g["round"], g.get("cycle")) for g in blocked)),
+            tuple(sorted(dropped)), dumps(pinned), dumps(overrides))
+    return {"run": run, "scope": scope, "blocked": blocked, "dropped": dropped, "st": st, "pinned": pinned, "seen": seen}
+
+
+def review_only(con, run: dict, spec: str, *, pin: dict | None = None) -> list[str]:
+    """`office review <scope>[:convergence|visual] [--as <route>]`: re-dispatch only the review of the
+    scope's current composition for each gate that returned no verdict, on the named route or the next
+    fallback one. No executor starts and no round is spent. A pinned reviewer is kept unless `pin`
+    re-pins it. Returns the result lines.
+
+    The reads (the pinned route's capability check, the routes each gate already tried) run before the write
+    lock is taken: they scan the dispatch history, and a transaction that held the lock across them stalled
+    every other Office writer for minutes (#1486). The transaction reads the targets again, refuses if they
+    moved since, and only writes."""
+    t = _review_only_targets(con, run["id"], spec, pin)
+    run, scope, blocked, dropped, pinned = t["run"], t["scope"], t["blocked"], t["dropped"], t["pinned"]
+    roles = sorted({"visual_reviewer" if g["kind"] == "visual" else "code_reviewer" for g in blocked})
     if pin:  # the route must fit the role of every gate it re-runs
-        for role in sorted({"visual_reviewer" if g["kind"] == "visual" else "code_reviewer" for g in blocked}):
+        for role in roles:
             candidates.declared_decision(pin["as"], flag="--as", role=role, config=state.pinned_config(run),
                                         run_id=run["id"])
-        gates.store_review_pin(con, run, scope["id"], scope["tasks"], pin)
-    st = scope_state(run, scope["id"])
-    pinned = pin or next((t["review_override"] for t in (state.get_task(con, run["id"], tid) for tid in scope["tasks"])
-                          if t and t.get("review_override")), None)
-    lines = []
-    for g in blocked:
-        visual = g["kind"] == "visual"
-        payload: dict = {"scope": scope["id"], "review_only": True}
-        if not pinned and g["id"] not in dropped:  # a dropped review's route did not fail: it may run it again
-            tried = gates.tried_reviewer_routes(con, "g.run_id=? AND g.scope=? AND g.kind=? AND g.input_key=?",
-                                                (run["id"], scope["id"], g["kind"], g["input_key"]))
-            if tried:
-                payload["exclude_routes"] = tried
-        gid, _ = _new_gate(con, run, scope, _rev(scope["id"], st["commit"]), g["kind"], int(g["round"] or 1),
-                           int(g.get("cycle") or 1))
-        state.enqueue(con, run, "lane_visual" if visual else "convergence_review", {"gate_id": gid, **payload},
-                      dedup_key=f"{g['kind']}:{gid}", max_attempts=2)
-        who = (pin or pinned or {}).get("as")
-        how = (f"reviewer {who}" + ("" if pin else ", pinned by the user and kept; --as names another")) if who \
-            else "next fallback reviewer route"
-        lines.append(f"{scope['id']} {'visual' if visual else 'convergence'} review re-run on {st['commit'][:10]} "
-                     f"(gate {gid}, {how}); no executor launched, no round spent")
-    if pinned and not pin:  # a stored pin the re-run keeps: say where it does not apply
-        lines += gates.pin_notices(con, run, scope["tasks"], pinned,
-                                   sorted({"visual_reviewer" if g["kind"] == "visual" else "code_reviewer" for g in blocked}))
-    _set_scope(con, run, scope["id"], status="reviewing", detail="re-running the review on another reviewer route")
-    state.emit(con, run, "convergence.review_only", f"{scope['id']}: review-only re-run of "
-               f"{', '.join(g['kind'] for g in blocked)}" + (f" on {pin['as']}" if pin else ""))
+    tried: dict[str, list[str]] = {}
+    if not pinned:
+        for g in blocked:
+            if g["id"] not in dropped:  # a dropped review's route did not fail: it may run it again
+                tried[g["id"]] = gates.tried_reviewer_routes(
+                    con, "g.run_id=? AND g.scope=? AND g.kind=? AND g.input_key=?",
+                    (run["id"], scope["id"], g["kind"], g["input_key"]))
+    notices = gates.pin_notices(con, run, scope["tasks"], pinned, roles) if pinned and not pin else []
+    with db.transaction(con):
+        now = _review_only_targets(con, run["id"], spec, pin)
+        if now["seen"] != t["seen"]:
+            raise Refused("review-state-changed", f"{scope['id']}: its reviews, composition or reviewer pin changed while "
+                          "this command prepared the re-run; nothing was written", scope=scope["id"],
+                          next_step=f"office status, then office review {spec} again")
+        run, st = now["run"], now["st"]
+        if pin:
+            gates.store_review_pin(con, run, scope["id"], scope["tasks"], pin)
+        lines = []
+        for g in blocked:
+            visual = g["kind"] == "visual"
+            payload: dict = {"scope": scope["id"], "review_only": True}
+            if tried.get(g["id"]):
+                payload["exclude_routes"] = tried[g["id"]]
+            gid, _ = _new_gate(con, run, scope, _rev(scope["id"], st["commit"]), g["kind"], int(g["round"] or 1),
+                               int(g.get("cycle") or 1))
+            state.enqueue(con, run, "lane_visual" if visual else "convergence_review", {"gate_id": gid, **payload},
+                          dedup_key=f"{g['kind']}:{gid}", max_attempts=2)
+            who = (pin or pinned or {}).get("as")
+            how = (f"reviewer {who}" + ("" if pin else ", pinned by the user and kept; --as names another")) if who \
+                else "next fallback reviewer route"
+            lines.append(f"{scope['id']} {'visual' if visual else 'convergence'} review re-run on {st['commit'][:10]} "
+                         f"(gate {gid}, {how}); no executor launched, no round spent")
+        lines += notices
+        _set_scope(con, run, scope["id"], status="reviewing", detail="re-running the review on another reviewer route")
+        state.emit(con, run, "convergence.review_only", f"{scope['id']}: review-only re-run of "
+                   f"{', '.join(g['kind'] for g in blocked)}" + (f" on {pin['as']}" if pin else ""))
     return lines
 
 
