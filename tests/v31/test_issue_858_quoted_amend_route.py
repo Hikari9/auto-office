@@ -24,18 +24,30 @@ def test_a_quoted_amend_route_to_a_gated_row_with_no_allow_dispatches(env):
     assert route["declared"] is True and route["route_authority"]["quote"] == QUOTE
 
 
-def test_a_role_deny_still_refuses_a_quoted_amend_route(env):
+def _assert_walled_route_did_not_run(env, out, reason):
+    """#1454: a quoted route that cannot run now falls through to the next allowed rung. The invariant (#858) is
+    that the walled route never runs and the swap is never silent."""
+    rows = [t for (t,) in _dispatches(env)]
+    assert rows and not any(SOL_HIGH.split("/", 1)[1] in t for t in rows), rows  # the quoted route did not run
+    assert reason in out.lower(), out  # the reason is disclosed in the dispatch output
+    assert f"fell back from codex@1/gpt-6.1-sol@high to" in out, out
+    events = env.con().execute("SELECT payload_json FROM events WHERE kind='route.fallback' AND task_id='T1'").fetchall()
+    assert events and reason in events[-1][0].lower(), events  # the route change is recorded
+
+
+def test_a_role_deny_never_runs_a_quoted_amend_route_and_discloses_the_swap(env):
     from office import routecmd
     _approve(env)
     env.office("amend", "route", "T1", "--as", SOL_HIGH, "--quote", QUOTE, check=0)
     routecmd.change("deny", role="executor", route=SOL_HIGH)
     code, out = env.office("dispatch", "T1", env=_quota(env))
-    assert code != 0 and "deny" in out.lower(), out
-    assert _dispatches(env) == []
+    assert code == 0, out
+    _assert_walled_route_did_not_run(env, out, "policy deny by user")
 
 
-def test_a_quoted_amend_route_still_stops_on_quota(env):
+def test_a_walled_quoted_amend_route_never_runs_and_discloses_the_swap(env):
     _approve(env)
     env.office("amend", "route", "T1", "--as", SOL_HIGH, "--quote", QUOTE, check=0)
     code, out = env.office("dispatch", "T1", env=_quota(env, codex=1))
-    assert code != 0 and _dispatches(env) == [], out
+    assert code == 0, out
+    _assert_walled_route_did_not_run(env, out, "exact effort conformance probe required")
