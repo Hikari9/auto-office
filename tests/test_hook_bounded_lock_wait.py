@@ -21,8 +21,6 @@ from office import db, discovery, hooks, paths, root_wake  # noqa: E402
 from office.util import sha256_obj  # noqa: E402
 from office import version  # noqa: E402
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="holds POSIX flocks from a child process")
-
 RUN = "run-1486"
 KEY = "claude:4242:sat-dec-05"
 SESSION = "native-session-1486"
@@ -36,12 +34,14 @@ con.execute("BEGIN IMMEDIATE")
 print("held", flush=True)
 sys.stdin.read()
 """
-_HOLD_FLOCK = """
-import fcntl, sys
-import os
+# Held the way root_wake takes it: portable.lock_exclusive is flock on POSIX and a byte-range lock on Windows.
+_HOLD_FLOCK = f"""
+import os, sys
+sys.path.insert(0, {str(ROOT / "src")!r})
+from office import portable
 os.makedirs(os.path.dirname(sys.argv[1]), exist_ok=True)
 fh = open(sys.argv[1], "a+")
-fcntl.flock(fh, fcntl.LOCK_EX)
+portable.lock_exclusive(fh)
 print("held", flush=True)
 sys.stdin.read()
 """
