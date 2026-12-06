@@ -173,6 +173,11 @@
           "image_arg": {
             "type": "array"
           },
+          "max_images": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Most screenshots one reviewer on this profile is given; a bigger visual review routes elsewhere (#1501)."
+          },
           "image_transport": {
             "enum": [
               "argv",

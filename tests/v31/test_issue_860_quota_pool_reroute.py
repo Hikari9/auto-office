@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from office import dispatch, route_policy, routing
+from office import dispatch, routing
 from test_adaptive_dispatch import PLANNED, _approve as _approve_slate, _quota
 from test_wait import MANILA_LIMIT, _as_herdr, _go, _herdr, _limit_row, _store_episode, _wait
 
@@ -41,7 +41,7 @@ def test_real_usage_limit_screen_records_one_cooldown_episode_and_audit_event(en
     rows = {row["route"]: row["expires_at"] for row in con.execute("SELECT route, expires_at FROM route_cooldowns")}
     assert route in rows and pool in rows and rows[route] == rows[pool]
     remaining = datetime.fromisoformat(rows[pool]) - datetime.now(timezone.utc)
-    ttl = timedelta(minutes=route_policy.ROUTE_FAILURE_TTL_MINUTES)
+    ttl = timedelta(minutes=10)  # a short cooldown, never the usage window (#1501 addendum)
     assert ttl - timedelta(seconds=3) < remaining <= ttl, remaining
     [event] = con.execute("SELECT payload_json FROM events WHERE kind='route.failed' AND dispatch_id=?",
                           (d["id"],)).fetchall()
@@ -91,10 +91,12 @@ def test_a_later_limit_episode_after_its_reset_records_a_fresh_cooldown_and_even
     assert stored == reset_at.isoformat(), stored
     second = {row["route"]: (row["expires_at"], row["updated_at"]) for row in con.execute(cooldowns)}
     assert second.keys() == first.keys() and all(second[r][1] > first[r][1] for r in first), (first, second)
-    assert all(expires == stored for expires, _updated in second.values()), second
+    # The new episode cools the route for the short cooldown, never until the provider's reset (#1501 addendum).
+    [expires] = {expires for expires, _updated in second.values()}
+    assert expires < stored, (expires, stored)
     newest = con.execute("SELECT payload_json FROM events WHERE kind='route.failed' AND dispatch_id=? "
                          "ORDER BY seq DESC LIMIT 1", (d["id"],)).fetchone()[0]
-    assert json.loads(newest)["demoted_until"] == stored, newest
+    assert json.loads(newest)["demoted_until"] == expires, newest
     # Repeated polls of the new episode add no event, move no reset, and leave the cooldowns alone.
     _wait(env, e, timeout="3")
     assert con.execute(failed, (d["id"],)).fetchone()[0] == 2
@@ -127,7 +129,9 @@ def test_a_resolved_reset_refreshes_the_current_cooldown_without_a_second_event(
     assert code == 3 and "usage_limit" in out, out
     after = {row["route"]: row["expires_at"]
              for row in con.execute("SELECT route, expires_at FROM route_cooldowns")}
-    assert after.keys() == before.keys() and set(after.values()) == {reset_at.isoformat()}, (before, after)
+    # Refreshed for the short cooldown, never pushed out to the reset (#1501 addendum).
+    assert after.keys() == before.keys() and all(
+        datetime.fromisoformat(v) < reset_at for v in after.values()), (before, after)
     assert con.execute("SELECT count(*) FROM events WHERE kind='route.failed' AND dispatch_id=?",
                        (d["id"],)).fetchone()[0] == 1
 
@@ -237,39 +241,13 @@ def test_actual_router_skips_same_pool_fallback_then_recovers_after_ttl():
     assert after["selected"] == "opencode@1/glm-5.3-flash-free@max", after
 
 
-def test_repeated_usage_limits_with_no_known_reset_escalate_the_cooldown(env):
-    """#860 (553f1ddc on 3.15.29): a free pool with an unknown reset lapsed after its base TTL, was re-picked and
-    walled again within seconds, four times an afternoon. Each repeat today doubles the cooldown, capped at the next
-    local midnight; yesterday's hits do not count."""
-    from conftest import PLAN_ONE, approved_run, strip_gear_model
-    from office import guide
-    approved_run(env)
-    strip_gear_model(env, resubmit_plan=PLAN_ONE)
-    con = env.con()
-    run_id = con.execute("SELECT id FROM runs").fetchone()[0]
-    now = datetime.now(timezone.utc)
-    base = timedelta(minutes=route_policy.ROUTE_FAILURE_TTL_MINUTES)
-    pool, route = "pool:opencode:free", "opencode@1/glm-5.3-flash-free@max"
-    next_midnight = datetime.fromisoformat(routing.local_midnight_utc()) + timedelta(days=1)
-    cap = lambda ttl: min(ttl, max(base, next_midnight - now))  # noqa: E731
-    assert guide._usage_limit_cooldown(con, now, pool, route) == cap(base)
-
-    def hit(at):
-        con.execute("INSERT INTO events(run_id, kind, audience, summary, payload_json, office_version, created_at) "
-                    "VALUES(?, 'route.failed', 'orchestrator', 'x', ?, '3', ?)",
-                    (run_id, json.dumps({"reason": "usage_limit", "quota_pool": pool, "route": route}), at))
-        con.commit()
-
-    hit((datetime.fromisoformat(routing.local_midnight_utc()) - timedelta(hours=1)).isoformat())  # yesterday
-    assert guide._usage_limit_cooldown(con, now, pool, route) == cap(base)
-    hit(now.isoformat())
-    hit(now.isoformat())
-    assert guide._usage_limit_cooldown(con, now, pool, route) == cap(base * 4)
-    for _ in range(12):
-        hit(now.isoformat())
-    assert guide._usage_limit_cooldown(con, now, pool, route) == max(base, next_midnight - now)
-    # Another pool's hits never escalate this one.
-    assert guide._usage_limit_cooldown(con, now, "pool:other", "other@1/m@high") == cap(base)
+def test_repeated_usage_limits_each_get_the_same_short_cooldown(env):
+    """#860 doubled the cooldown on each repeat hit, up to local midnight. Rico 2026-12-06 (#1501 addendum): "The cool
+    down should just take 10mins and should be revokable." A repeat hit cools the route again for the same short
+    stretch; nothing escalates to a long bench."""
+    from office import cooldowns
+    assert cooldowns.ttl(None) == timedelta(minutes=10)
+    assert cooldowns.ttl({"quota": {"cooldown_minutes": 10}}) == cooldowns.ttl(None)
 
 
 def test_agy_credit_wall_in_an_idle_pane_is_a_usage_limit_that_demotes_the_route_1194(env):

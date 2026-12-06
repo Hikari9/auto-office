@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.37.0
+
+- Visual reviews no longer stall on a reviewer that skims a large screenshot set (#1501). A vision profile may set `max_images` (agy: 120), and a bigger set routes to another harness. A full verdict that leaves screenshots undescribed now moves to the next reviewer route instead of re-dispatching the same route. Route cooldowns after a usage-limit, rate-limit or quota wall now last `quota.cooldown_minutes` (10 by default) instead of the provider's whole usage window, and a repeat hit cools the route again. `office route cooldown list` and `office route cooldown clear <route>|--all --quote "<words>"` show and end them, and each clear is recorded in route_audit.
+
 ## 3.36.3
 
 - The prompt hook bounds its runs.db and root-wake lock waits to one 3 s budget and records a missed write as pending (#1486); `office doctor --lock [--json] [--threshold SECONDS]` reports who holds the runs.db write lock and for how long, read-only, and exits 1 past the threshold (docs/doctor-lock.md).

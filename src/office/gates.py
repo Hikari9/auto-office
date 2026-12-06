@@ -1074,6 +1074,17 @@ def route_exclusions(attempts: list[dict]) -> set[str]:
     return out
 
 
+def image_cap_exclusions(kind: str, count: int) -> set[str]:
+    """`harness:<id>` for every harness whose `kind` launch profile sets `max_images` below `count` (#1501)."""
+    from office import adapters
+    out: set[str] = set()
+    for hid, adapter in adapters.load_all().items():
+        cap = (adapters.profile(adapter, kind) or {}).get("max_images")
+        if isinstance(cap, int) and not isinstance(cap, bool) and 0 < cap < count:
+            out.add(f"harness:{hid}")
+    return out
+
+
 def _record_failure(con, gate: dict, dispatch_id: str, cls: str, reason: str, *, harness_wide: bool = False,
                     environment: bool = True, count: bool = True) -> None:
     """Record on the dispatch row why this reviewer attempt did not settle its review. `environment` also labels it
@@ -1348,10 +1359,23 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
         # The failed attempt's full exclusions, so a harness-wide wall also rules out the rest of that harness.
         excluded |= {dropped_pin[0]} | route_exclusions([a for a in history if a["triple"] == dropped_pin[0]])
     profile_kind = kind or ("vision" if visual else "reviewer")
+    capped = image_cap_exclusions(profile_kind, len(images or [])) if visual and not pinned else set()
+    if capped:
+        # A harness whose launch profile caps the images one reviewer reads does not take a bigger set (#1501).
+        excluded |= capped
+        if first:
+            with db.transaction(con):
+                state.emit(con, run, "review.image_cap", f"{gate.get('task_id') or gate.get('scope') or 'plan'} {role}: "
+                           f"{len(images or [])} screenshots exceed the max_images of "
+                           f"{', '.join(sorted(c.split(':', 1)[1] for c in capped))}; those harnesses are skipped",
+                           task_id=gate.get("task_id"), payload={"gate": gate["id"], "screenshots": len(images or []),
+                                                                 "excluded": sorted(capped)})
     if first and resume_from:
         resume, same_route = _reviewer_resume(con, run, resume_from, profile_kind, cwd, gate_id=gate["id"])
     else:
         resume, same_route = None, None
+    if same_route and f"harness:{same_route.split('/', 1)[0].split('@', 1)[0]}" in capped:
+        resume, same_route = None, None  # the resumed reviewer's harness cannot take this many images
     if pinned and same_route and routing.candidate_id(
             candidates.declared_decision(pinned["as"], flag="--review-as", role=role,
                                          config=state.pinned_config(run), run_id=run["id"])["candidate"]) != same_route:
@@ -1698,6 +1722,19 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
             dispatch_mod.reclaim_pane(run, dispatch_id)
             return failed("silent", f"{triple}: no reply after re-prompts" + (f" [{wall}]" if wall else ""),
                           harness_wide=True)
+        if attention and replied and parsed.coverage_only and convergence and not pinned:
+            # A full verdict that left screenshots undescribed (#1501: Hydrogen low described 14 of 332). The same route
+            # given the same images fails the same way, so the next route runs instead of a same-route redispatch.
+            total = len(screenshots or [])
+            reason = (f"{triple}: its reply described {total - len(parsed.missing_observations)} of {total} screenshots "
+                      f"({'; '.join(parsed.errors[:1])})")
+            with db.transaction(con):
+                state.emit(con, run, "review.coverage_miss", f"{gate.get('task_id') or gate.get('scope') or 'plan'} "
+                           f"{role} {dispatch_id}: {reason}; the next reviewer route runs", task_id=gate.get("task_id"),
+                           dispatch_id=dispatch_id, payload={"route": triple, "gate": gate["id"], "screenshots": total,
+                                                             "missing": len(parsed.missing_observations)})
+            dispatch_mod.reclaim_pane(run, dispatch_id)
+            return failed("coverage", reason, environment=False, count=False)
         if attention:
             with db.transaction(con):
                 state.record_evidence(con, run["id"], "review_output", output if output.is_file() else None,
