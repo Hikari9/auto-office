@@ -137,6 +137,10 @@ Every executor and worker pick holds to the task size's intelligence floor, incl
 - Never run commands inside a task worktree yourself: tools leave files (`uv run` writes `uv.lock`) and `office submit` then
   refuses them as out of scope. Reproduce a check in a scratch copy.
 
+## Route audit retention (#1486)
+
+`OFFICE_ROUTE_AUDIT_RETENTION_DAYS` (default 14, or `off`) sets how old a `route_audit` row gets before its `disclosure_json` is compacted. Compaction reuses the freed pages for later rows but does not shrink `runs.db` on disk (there is no VACUUM).
+
 ## Idle-only outcome QA (#904)
 
 The orchestrator may sanity-check what executors returned against what the user asked for, but only in time it

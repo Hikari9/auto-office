@@ -2,9 +2,13 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
-## 3.36.3
+## 3.36.4
 
 - Shipped role policy now carries rules that lived only in user config (#1457): pi Luna is never an executor or worker; Sonnet 5.5 medium/high and Opus 5.5 above low never review code or plans on pi or Hermes either; Sol (6.2, 6.1, 5.6) is never a code or plan reviewer.
+
+## 3.36.3
+
+- The prompt hook bounds its runs.db and root-wake lock waits to one 3 s budget and records a missed write as pending (#1486); `office doctor --lock [--json] [--threshold SECONDS]` reports who holds the runs.db write lock and for how long, read-only, and exits 1 past the threshold (docs/doctor-lock.md).
 
 ## 3.36.2
 
