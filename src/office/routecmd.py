@@ -416,6 +416,34 @@ def override(*, route: str | None, role: str | None, run: str | None, reason: st
                   data={"receipt": {k: v for k, v in receipt.items() if k != "mac"}})
 
 
+def cooldown(action: str | None, target: str | None, *, all_: bool = False, quote: str | None = None) -> Result:
+    """`office route cooldown list` shows the routes a usage or quota wall holds out of routing; `office route cooldown
+    clear <route>|--all --quote "<words>"` ends them now and records each clear in route_audit."""
+    from office import cooldowns, db
+    if action not in ("list", "clear"):
+        raise configcmd._usage("route cooldown takes list or clear")
+    con = db.connect()
+    try:
+        if action == "list":
+            rows = cooldowns.active(con)
+            lines = [f"{r['route']} until {r['expires_at'][:16]}Z (set {r['updated_at'][:16]}Z)" for r in rows] \
+                or ["no active route cooldowns"]
+            return Result(lines=lines, data={"cooldowns": rows})
+        if bool(target) == bool(all_):
+            raise configcmd._usage("route cooldown clear takes one route or --all")
+        if not (quote or "").strip():
+            raise configcmd._usage('route cooldown clear needs --quote "<the user\'s words asking for it>"')
+        with db.transaction(con):
+            rows = cooldowns.clear(con, target, all_=all_, quote=quote.strip())
+    finally:
+        con.close()
+    if not rows:
+        return Result(lines=[f"no active cooldown matches {target or 'any route'}"], data={"cleared": []})
+    return Result(lines=[f"cleared {r['route']} (was until {r['expires_at'][:16]}Z)" for r in rows]
+                  + ["recorded in route_audit; the next dispatch may pick these routes again"],
+                  data={"cleared": rows})
+
+
 _MIGRATION_BACKUP = ".pre-837-migrate.bak"
 _MIGRATION_ADDED = ".837-added.json"
 

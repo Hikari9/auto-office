@@ -461,7 +461,7 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--allow-unsafe-flags", action="store_true",
                    help="smoke: launch a form carrying a permission/trust flag when no safer form exists")
     s = sp.add_parser("route", parents=[common])
-    s.add_argument("action", choices=["policy", "allow", "neutral", "deny", "clear", "override", "migrate"])
+    s.add_argument("action", choices=["policy", "allow", "neutral", "deny", "clear", "override", "migrate", "cooldown"])
     s.add_argument("ident", nargs="?", help="harness/model@effort or harness@major/model@effort; override also takes "
                    "harness/model, a bare harness (agy) or a model family (gemini), effort inferred from the task size")
     s.add_argument("--reason", help="override: why this denied route should run")
@@ -476,6 +476,9 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--effective", action="store_true", help="inspect effective allow/neutral/deny with origin")
     s.add_argument("--wildcard", action="store_true", help="deliberately apply broad route/role rule")
     s.add_argument("--size", help="task size scope: XS|S|M|L|XL (policy: show that size; allow/neutral/deny/clear: comma list)")
+    s.add_argument("target", nargs="?", help="cooldown clear: the route (harness/model[@effort]) whose cooldown ends now")
+    s.add_argument("--all", dest="cooldown_all", action="store_true", help="cooldown clear: every active cooldown")
+    s.add_argument("--quote", help="cooldown clear: the user's words asking for it (recorded in route_audit)")
     s = sp.add_parser("model", parents=[common])
     s.add_argument("action", choices=["add", "list", "disable", "enable", "verify", "registry", "policy", "ceiling", "unceil"])
     s.add_argument("ident", nargs="?", help="add: harness/slug; disable/enable: harness/model[@effort]; ceiling: provider/lineage")
@@ -1017,6 +1020,8 @@ def _run(args, unknown) -> int:
                                           quoted_at=args.quoted_at), args)
         if args.action == "migrate":
             return emit(routecmd.migrate(apply=args.apply, rollback=args.rollback), args)
+        if args.action == "cooldown":
+            return emit(routecmd.cooldown(args.ident, args.target, all_=args.cooldown_all, quote=args.quote), args)
         if args.effective:
             raise OfficeError("usage", "--effective applies to route policy inspection only", exit_code=2)
         return emit(routecmd.change(args.action, role=args.role, route=args.ident, wildcard=args.wildcard,
