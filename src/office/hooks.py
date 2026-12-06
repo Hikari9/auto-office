@@ -13,8 +13,10 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
+PROMPT_HOOK_BUDGET_SECONDS = 3.0  # total lock-wait budget of one prompt.submit hook; Claude Code's hook timeout is 20 s
 INJECT_MAX_LINES = 12
 INJECT_MAX_BYTES = 1024
 EVENT_ALIASES = {
@@ -111,6 +113,7 @@ def main(argv: list[str]) -> int:
     if not argv:
         return 0
     event = EVENT_ALIASES.get(argv[0], argv[0])
+    deadline = time.monotonic() + PROMPT_HOOK_BUDGET_SECONDS if event == "prompt.submit" else None
     harness = "claude"
     if "--harness" in argv:
         i = argv.index("--harness")
@@ -133,12 +136,14 @@ def main(argv: list[str]) -> int:
     # payload has a native session ID, but no pre-existing .office/sessions file
     # for that ID: the verified `office resume` bound the ancestor Claude process.
     # Never select a run merely because it is the sole active run here.
+    # prompt.submit blocks the user's prompt behind Claude Code's hook timeout, so every lock it waits on shares the
+    # one `deadline` budget; a write it cannot make in time is deferred (root_wake.apply_pending), never waited for.
     if harness == "claude" and event in ("turn.stop", "prompt.submit") and not _disabled(primary):
         try:
             from office import root_wake
             if event == "turn.stop":
                 return root_wake.native_stop_hook(payload)
-            root_wake.native_prompt_started(payload)
+            root_wake.native_prompt_started(payload, deadline=deadline)
         except Exception as exc:
             _log_error(primary, event, harness, exc)
             if event == "turn.stop":
@@ -155,20 +160,22 @@ def main(argv: list[str]) -> int:
     if _disabled(primary):
         return 0
     try:
-        return _bound(event, harness, payload, bound_files, worker)
+        return _bound(event, harness, payload, bound_files, worker, deadline)
     except Exception as exc:  # fail open, but leave a trace for office doctor
         _log_error(primary, event, harness, exc)
         return 0
 
 
-def _bound(event: str, harness: str, payload: dict, bound_files: list[Path], worker: bool) -> int:
+def _bound(event: str, harness: str, payload: dict, bound_files: list[Path], worker: bool,
+           deadline: float | None = None) -> int:
+    import sqlite3
     from office import db, guide, state
     run_id = os.environ.get("OFFICE_RUN_ID")
     if not run_id and bound_files:
         run_id = json.loads(bound_files[0].read_text()).get("run_id")
     if not run_id:
         return 0
-    con = db.connect()
+    con = db.connect(busy_timeout=None if deadline is None else max(0.0, deadline - time.monotonic()))
     try:
         run = state.get_run(con, run_id)
         if run is None or state.is_terminal(run):
@@ -199,13 +206,24 @@ def _bound(event: str, harness: str, payload: dict, bound_files: list[Path], wor
                 lines = (amend.pending_block(con, run, os.environ["OFFICE_DISPATCH_ID"])
                          + amend.pending_messages(con, run, os.environ["OFFICE_DISPATCH_ID"]))
             else:
+                from office import root_wake
+                try:  # a cursor advance an earlier hook deferred, so its events are not shown twice
+                    root_wake.apply_pending(con, run["id"], deadline=deadline)
+                except (root_wake.LockTimeout, sqlite3.OperationalError):
+                    pass
                 events = state.unread_events(con, run["id"], "orchestrator", ("orchestrator",), limit=8)
                 lines = [f"office: {e['summary']}" for e in events]
                 if events:
                     text = _budget(lines)
                     shown = text.count("\n") + 1
-                    with db.transaction(con):
-                        state.advance_cursor(con, run["id"], "orchestrator", events[min(shown, len(events)) - 1]["seq"])
+                    through = events[min(shown, len(events)) - 1]["seq"]
+                    try:
+                        with db.transaction(con):
+                            state.advance_cursor(con, run["id"], "orchestrator", through)
+                    except sqlite3.OperationalError:
+                        if deadline is None:
+                            raise
+                        root_wake.defer_cursor(run["id"], "orchestrator", through)
             if lines:
                 _say(harness, event, _budget(lines + ["office status --verbose"]))
             return 0

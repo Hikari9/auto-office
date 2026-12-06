@@ -201,6 +201,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_claude_auto_permission_mode.py` | keep |  |
 | `tests/test_db_connect.py` | keep |  |
 | `tests/test_derived_routing.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
+| `tests/test_doctor_lock.py` | keep |  |
 | `tests/test_dogfood.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
 | `tests/test_executor_scoreboard_1356.py` | keep |  |
 | `tests/test_families.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
@@ -212,6 +213,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_hc_stale_env.py` | keep |  |
 | `tests/test_hermes_adapter.py` | keep |  |
 | `tests/test_hermes_catalog.py` | keep |  |
+| `tests/test_hook_bounded_lock_wait.py` | keep |  |
 | `tests/test_hooks.py` | keep |  |
 | `tests/test_hydrogen_shadow_scorecard.py` | keep |  |
 | `tests/test_instruction_conformance.py` | keep |  |
@@ -240,6 +242,8 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_reuse_compact.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
 | `tests/test_review.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
 | `tests/test_review_no_verdict_rate.py` | keep |  |
+| `tests/test_review_only_short_tx.py` | keep |  |
+| `tests/test_route_audit_index_retention.py` | keep |  |
 | `tests/test_route_policy.py` | consolidate | 1 node pinned the exact set of discovery-eligible shipped routes; the rest stay |
 | `tests/test_route_probe.py` | keep |  |
 | `tests/test_route_probe_agy.py` | keep |  |
@@ -621,7 +625,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_858_quoted_amend_route.py` | keep |  |
 | `tests/v31/test_plan_requires_task_size.py` | keep |  |
 
-Totals: {'keep': 396, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 400, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

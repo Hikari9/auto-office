@@ -66,6 +66,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_claude_auto_permission_mode.py` | keep |
 | `tests/test_db_connect.py` | keep |
 | `tests/test_derived_routing.py` | retire |
+| `tests/test_doctor_lock.py` | keep |
 | `tests/test_dogfood.py` | retire |
 | `tests/test_executor_scoreboard_1356.py` | keep |
 | `tests/test_families.py` | retire |
@@ -76,6 +77,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_hc_stale_env.py` | keep |
 | `tests/test_hermes_adapter.py` | keep |
 | `tests/test_hermes_catalog.py` | keep |
+| `tests/test_hook_bounded_lock_wait.py` | keep |
 | `tests/test_hooks.py` | keep |
 | `tests/test_hydrogen_shadow_scorecard.py` | keep |
 | `tests/test_instruction_conformance.py` | keep |
@@ -102,6 +104,8 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_reuse_compact.py` | retire |
 | `tests/test_review.py` | retire |
 | `tests/test_review_no_verdict_rate.py` | keep |
+| `tests/test_review_only_short_tx.py` | keep |
+| `tests/test_route_audit_index_retention.py` | keep |
 | `tests/test_route_policy.py` | consolidate |
 | `tests/test_route_probe.py` | keep |
 | `tests/test_route_probe_agy.py` | keep |

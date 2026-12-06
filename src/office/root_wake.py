@@ -13,6 +13,7 @@ import sys
 import time
 import uuid
 import re
+import sqlite3
 import threading
 from datetime import timedelta
 from pathlib import Path
@@ -46,6 +47,8 @@ ACTIONABLE = frozenset({
     "route.recovered",
 })
 MIN_POLL = 0.5
+LOCK_POLL_SECONDS = 0.02  # retry interval of a flock taken with a wait budget
+PENDING_WAIT_SECONDS = 1.0  # budget for applying a deferred marker outside a hook
 # A delivered wake the root has not yet observed (`office context`) holds back a newer wake this long. The root reads
 # fresh Office state when it handles the first wake, so a second prompt is redundant. If the root never observes, the
 # held receipts are delivered once, with the latest event id, when the window ends: the at-least-once guarantee of
@@ -70,9 +73,29 @@ def _held() -> dict[str, int]:
     return _LOCAL.held
 
 
+class LockTimeout(OSError):
+    """A lock was still held when the caller's wait budget ran out."""
+
+
+def _acquire(fh, deadline: float | None, label: str) -> None:
+    """Take the exclusive lock: blocking without a deadline, otherwise a non-blocking retry loop that gives
+    up (LockTimeout) once time.monotonic() passes `deadline`. One try is always made."""
+    if deadline is None:
+        portable.lock_exclusive(fh)
+        return
+    while True:
+        try:
+            portable.lock_exclusive(fh, blocking=False)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise LockTimeout(f"{label} lock still held at the wait budget") from None
+            time.sleep(LOCK_POLL_SECONDS)
+
+
 @contextlib.contextmanager
-def _flock(key: str, path: Path):
-    """Exclusive file lock, reentrant within one thread; other threads block."""
+def _flock(key: str, path: Path, deadline: float | None = None):
+    """Exclusive file lock, reentrant within one thread; other threads block (or, with a `deadline`, time out)."""
     held = _held()
     if key in held:
         held[key] += 1
@@ -83,7 +106,7 @@ def _flock(key: str, path: Path):
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+") as fh:
-        portable.lock_exclusive(fh)
+        _acquire(fh, deadline, key)
         held[key] = 1
         try:
             yield
@@ -191,15 +214,15 @@ def _pane_lock(pane: str):
     return _flock(f"pane:{pane}", paths.state_home() / "root-wake-locks" / f"{name}.lock")
 
 
-def _native_proc_lock(key: str):
+def _native_proc_lock(key: str, deadline: float | None = None):
     """Fence a native Claude root's process binding across a wake and rebind."""
     name = sha256_obj(("proc", key))[:32]
-    return _flock(f"proc:{key}", paths.state_home() / "root-wake-locks" / f"{name}.lock")
+    return _flock(f"proc:{key}", paths.state_home() / "root-wake-locks" / f"{name}.lock", deadline)
 
 
-def _delivery_lock(run_id: str):
+def _delivery_lock(run_id: str, deadline: float | None = None):
     """Serializes the final pre-send check and prompt with --wake-off and attach."""
-    return _flock(f"run:{run_id}", paths.run_dir(run_id) / "root-wake.deliver.lock")
+    return _flock(f"run:{run_id}", paths.run_dir(run_id) / "root-wake.deliver.lock", deadline)
 
 
 @contextlib.contextmanager
@@ -952,6 +975,10 @@ def _supervise_tick(run_id: str) -> bool:
         run = state.get_run(con, run_id)
         if not run or state.is_terminal(run) or not _binding(con, run_id):
             return False
+        try:  # writes a hook deferred under lock contention; a still-busy lock only postpones them
+            apply_pending(con, run_id, deadline=time.monotonic() + PENDING_WAIT_SECONDS)
+        except (LockTimeout, sqlite3.OperationalError):
+            pass
         # A lost process might have delivered the prompt right before its
         # crash; NEVER automatically replay the ambiguous model turn.
         with db.transaction(con):
@@ -1048,34 +1075,122 @@ def _native_poll(con, run: dict, key: str, session: str, generation: int) -> str
         return "delivered"
 
 
-def native_prompt_started(payload: dict) -> None:
+# A hook that cannot get a lock inside its budget leaves a marker here instead of waiting: the next hook, Stop hook or
+# supervisor tick of the same run applies it. Markers are not lifecycle authority; they only defer two idempotent writes
+# (the prompt's invalidation of an idle Stop watcher, and an orchestrator cursor advance).
+def _pending_dir() -> Path:
+    return paths.state_home() / "root-wake-pending"
+
+
+def _defer(kind: str, run_id: str, **fields) -> None:
+    """Record one marker. One file per call, so concurrent hooks never overwrite each other."""
+    directory = _pending_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    name = f"{kind}.{run_id}.{uuid.uuid4().hex}"
+    tmp = directory / f"{name}.tmp"
+    tmp.write_text(json.dumps({"kind": kind, "run_id": run_id, **fields}), encoding="utf-8")
+    os.replace(tmp, directory / f"{name}.json")
+
+
+def defer_cursor(run_id: str, consumer: str, seq: int) -> None:
+    """Record a cursor advance a hook could not write inside its budget (applied by `apply_pending`)."""
+    _defer("cursor", run_id, consumer=consumer, seq=seq)
+
+
+def _read_markers(run_id: str) -> list[tuple[Path, dict]]:
+    out = []
+    for path in sorted(_pending_dir().glob(f"*.{run_id}.*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            path.unlink(missing_ok=True)  # unreadable: a foreign or damaged file is not a pending write
+            continue
+        if isinstance(data, dict) and data.get("run_id") == run_id:
+            out.append((path, data))
+    return out
+
+
+def _invalidate_native(con, run_id: str, key: str, session_id: str) -> None:
+    """The prompt's effect on the idle Stop watcher: the binding gets a new generation and claimed receipts are
+    re-armed. Caller holds the proc and delivery locks and a transaction."""
+    binding = _binding(con, run_id)
+    if binding and binding["harness"] == "proc" and binding["session_id"] == key \
+            and binding["agent_name"] == session_id:
+        con.execute("UPDATE root_wake_bindings SET generation=generation+1, "
+                    "supervisor_pid=NULL WHERE run_id=? AND generation=?",
+                    (run_id, binding["generation"]))
+        con.execute("UPDATE root_wake_intents SET state='pending', token=NULL, "
+                    "lease_until=NULL, not_before=NULL WHERE run_id=? AND state='claimed'",
+                    (run_id,))
+
+
+def apply_pending(con, run_id: str, *, deadline: float | None = None) -> int:
+    """Apply the markers an earlier hook deferred for this run. Returns how many were applied.
+
+    A marker is deleted only after its write committed, so a timeout (LockTimeout, or a locked runs.db on a
+    connection opened with a lock budget) leaves it for the next caller. Both writes are safe to repeat."""
+    markers = _read_markers(run_id)
+    if not markers:
+        return 0
+    invalidations = [m for _, m in markers if m.get("kind") == "invalidate"]
+    cursors = [m for _, m in markers if m.get("kind") == "cursor"]
+    with contextlib.ExitStack() as stack:
+        if invalidations:
+            stack.enter_context(_native_proc_lock(invalidations[-1]["key"], deadline))
+            stack.enter_context(_delivery_lock(run_id, deadline))
+        stack.enter_context(db.transaction(con))
+        for m in invalidations:
+            _invalidate_native(con, run_id, m["key"], m["session_id"])
+        for m in cursors:
+            state.advance_cursor(con, run_id, m["consumer"], int(m["seq"]))
+    for path, _ in markers:
+        path.unlink(missing_ok=True)
+    return len(markers)
+
+
+def _apply_pending_quietly(run_id: str) -> None:
+    """For the Stop watcher's loop: a busy database or lock only postpones the markers."""
+    if not any(_pending_dir().glob(f"*.{run_id}.*.json")):
+        return
+    deadline = time.monotonic() + PENDING_WAIT_SECONDS
+    con = db.connect(busy_timeout=PENDING_WAIT_SECONDS)
+    try:
+        apply_pending(con, run_id, deadline=deadline)
+    except (LockTimeout, sqlite3.OperationalError):
+        pass
+    finally:
+        con.close()
+
+
+def native_prompt_started(payload: dict, *, deadline: float | None = None) -> None:
     """An actual new user prompt invalidates the former idle Stop watcher.
 
     Prompt-submit already has a managed Claude hook; no turn is synthesized.
     Its immediate action cannot be mistaken for an idle agent to wake later.
+
+    With a `deadline` (a time.monotonic() value; the prompt hook passes one) no lock is waited on past it: the
+    invalidation is recorded as a pending marker instead and applied by the next hook, Stop hook or supervisor tick.
     """
     if os.environ.get("OFFICE_DISPATCH_ID") or not payload.get("session_id"):
         return
     key = _native_proc_key()
     if not key:
         return
-    con = db.connect()
+    con = db.connect(busy_timeout=None if deadline is None else max(0.0, deadline - time.monotonic()))
     try:
         row = con.execute("SELECT run_id FROM session_bindings WHERE harness='proc' AND session_id=? "
                           "AND ended_at IS NULL", (key,)).fetchone()
         if not row:
             return
         run_id = row[0]
-        with _native_proc_lock(key), _delivery_lock(run_id), db.transaction(con):
-            binding = _binding(con, run_id)
-            if binding and binding["harness"] == "proc" and binding["session_id"] == key \
-                    and binding["agent_name"] == payload["session_id"]:
-                con.execute("UPDATE root_wake_bindings SET generation=generation+1, "
-                            "supervisor_pid=NULL WHERE run_id=? AND generation=?",
-                            (run_id, binding["generation"]))
-                con.execute("UPDATE root_wake_intents SET state='pending', token=NULL, "
-                            "lease_until=NULL, not_before=NULL WHERE run_id=? AND state='claimed'",
-                            (run_id,))
+        try:
+            apply_pending(con, run_id, deadline=deadline)
+            with _native_proc_lock(key, deadline), _delivery_lock(run_id, deadline), db.transaction(con):
+                _invalidate_native(con, run_id, key, payload["session_id"])
+        except (LockTimeout, sqlite3.OperationalError):
+            if deadline is None:
+                raise
+            _defer("invalidate", run_id, key=key, session_id=payload["session_id"])
     finally:
         con.close()
 
@@ -1099,6 +1214,7 @@ def native_stop_hook(payload: dict, *, timeout: float = NATIVE_WATCH_SECONDS,
                           "AND ended_at IS NULL", (key,)).fetchone()
         if not row:
             return 0
+        apply_pending(con, row[0])  # a prompt's deferred invalidation must land before this watcher registers
         run = state.get_run(con, row[0])
         if not run or state.is_terminal(run):
             return 0
@@ -1139,6 +1255,7 @@ def native_stop_hook(payload: dict, *, timeout: float = NATIVE_WATCH_SECONDS,
                                  name=f"office-native-stall-{run['id'][:8]}").start()
                 deadline = time.monotonic() + timeout
                 while time.monotonic() < deadline:
+                    _apply_pending_quietly(run["id"])
                     if not _native_valid(con, run, key, session, generation):
                         return 0
                     outcome = _native_poll(con, run, key, session, generation)

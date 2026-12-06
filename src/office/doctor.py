@@ -6,13 +6,14 @@ import os
 import re
 import shlex
 import shutil
+import sqlite3
 import sys
 import tomllib
 from pathlib import Path
 
 import yaml
 
-from office import adapters, closeout, config_repairs, db, frontdoor, install, paths, read_scope, runtime_default, state, version
+from office import adapters, closeout, config_repairs, db, db_lock, frontdoor, install, paths, read_scope, runtime_default, state, version
 from office.result import Result
 
 
@@ -72,6 +73,36 @@ def _effective_config() -> dict | None:
         return cfg.resolve(repo[0] if repo else None)[0]
     except (ValueError, yaml.YAMLError, OSError):
         return None
+
+
+def lock(threshold: float = 60.0, *, now: float | None = None) -> Result:
+    """`office doctor --lock`: who holds the runs.db write lock and for how long. Read-only: no sweep, no migration.
+    Exit 1 when a recorded holder has held the lock longer than `threshold` seconds."""
+    res = Result()
+    try:
+        rep = db_lock.inspect(now=now)
+    except sqlite3.Error as exc:
+        res.add(f"runs.db write lock: could not be probed ({exc})")
+        res.data = {"lock": "error", "error": str(exc), "threshold_seconds": threshold, "over_threshold": False}
+        res.exit_code = 1
+        return res
+    held, holder = rep["held_seconds"], rep["holder"]
+    over = held is not None and held > threshold
+    if rep["lock"] == "missing":
+        res.add(f"runs.db write lock: no database at {rep['database']}")
+    elif rep["lock"] == "free":
+        res.add(f"runs.db write lock: free ({rep['database']})")
+    elif holder is not None:
+        res.add(f"runs.db write lock: held for {held:.1f} s by pid {holder['pid']}: {holder['argv']}")
+    else:
+        res.add("runs.db write lock: held by a holder with no record; hold time unknown")
+    if stale := rep["stale_record"]:
+        res.add(f"stale holder record: pid {stale['pid']} ({stale['reason']}), not counted as held")
+    if over:
+        res.add(f"held longer than the {threshold:g} s threshold")
+    res.data = {**rep, "threshold_seconds": threshold, "over_threshold": over}
+    res.exit_code = 1 if over else 0
+    return res
 
 
 def doctor(fix: bool = False, probe_vision: bool = False, probe_route: str | None = None,
