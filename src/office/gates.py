@@ -1359,7 +1359,14 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
         # The failed attempt's full exclusions, so a harness-wide wall also rules out the rest of that harness.
         excluded |= {dropped_pin[0]} | route_exclusions([a for a in history if a["triple"] == dropped_pin[0]])
     profile_kind = kind or ("vision" if visual else "reviewer")
-    capped = image_cap_exclusions(profile_kind, len(images or [])) if visual and not pinned else set()
+    capped = image_cap_exclusions(profile_kind, len(images or [])) if visual else set()
+    # A pinned route whose harness caps the images one reviewer reads is not handed a bigger set: the same coverage
+    # miss would follow (#1501). The review moves to the next eligible route with a notice; the pin stays on the task.
+    capped_pin = None
+    if pinned and f"harness:{pinned['as'].split('/', 1)[0].split('@', 1)[0]}" in capped:
+        capped_pin = (pinned["as"], f"the pinned route {pinned['as']} cannot take {len(images or [])} screenshots "
+                                    "(its harness's vision profile sets max_images below that)")
+        pinned = None
     if capped:
         # A harness whose launch profile caps the images one reviewer reads does not take a bigger set (#1501).
         excluded |= capped
@@ -1388,6 +1395,8 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
         last_failed = (cooled_pin[0], f"the pinned route {cooled_pin[0]} is in a cooldown until {cooled_pin[1][:16]}Z")
     elif reserved_pin:
         last_failed = (reserved_pin[0], f"the pinned route {reserved_pin[0]}: {reserved_pin[1]}")
+    elif capped_pin:
+        last_failed = capped_pin
     if role_dropped and not (cooled_pin or reserved_pin):
         last_failed = (role_dropped["as"], f"the pinned route {role_dropped['as']} cannot serve the {role}; routed normally")
     if recorded:

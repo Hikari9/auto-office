@@ -42,6 +42,23 @@ def test_a_vision_profile_max_images_skips_its_harness_only_above_the_cap():
     assert gates.image_cap_exclusions("vision", 0) == set()
 
 
+def test_a_pinned_visual_reviewer_whose_harness_is_capped_is_routed_away(env, monkeypatch, tmp_path):
+    """A --review-as pin is not handed more screenshots than its harness's max_images (#1501 review F1): the review
+    moves to the next eligible route with a notice, as a cooled or reserve-blocked pin does."""
+    _fake_capture(monkeypatch, tmp_path)
+    _start(env, plan=PLAN_VISUAL, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}],
+           convergence_reviewer=[{"reply": APPROVED}], visual_reviewer=[{"exit": 1}], probe=[{"reply": "auto"}])
+    env.office("dispatch", "T1", "--as", "claude/claude-opus-5-5@medium", check=0)
+    pin = "claude/claude-opus-5-5@high"
+    monkeypatch.setattr(gates, "image_cap_exclusions", lambda kind, count: {"harness:claude"} if count else set())
+    env.script(visual_reviewer=[{"reply": FULL}])
+    env.office("review", "L-T1:visual", "--as", pin, check=0)
+    last = _q(env, "SELECT harness, triple FROM dispatches WHERE role='visual_reviewer' AND kind='reviewer' "
+                   "ORDER BY started_at DESC LIMIT 1")[0]
+    assert last["harness"] != "claude", last["triple"]
+    assert _q(env, "SELECT 1 FROM events WHERE summary LIKE '%cannot take 1 screenshots%'")
+
+
 def test_a_visual_coverage_miss_runs_the_next_route_not_the_same_one_again(env, monkeypatch, tmp_path):
     _fake_capture(monkeypatch, tmp_path)
     _start(env, plan=PLAN_VISUAL, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}],
