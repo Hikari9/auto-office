@@ -125,6 +125,24 @@ def test_a_pointer_that_never_landed_retries_the_same_route_once_only(settle):
     assert seen["reprompt"] == 0
 
 
+@pytest.mark.parametrize("launcher, spec", [("herdr", {}), ("herdr", {"supervisor": "pane"}), ("process", {}),
+                                           ("sync", {}), ("hc", {"supervisor": "pane"}), ("external", {"external": True})])
+def test_a_valid_verdict_without_the_nonce_is_a_failed_launch_in_every_form(settle, launcher, spec):
+    go, con, ddir, seen = settle
+    con.execute("UPDATE dispatches SET launcher=? WHERE id='D1'", (launcher,))
+    (ddir / "launch.json").write_text(json.dumps(spec))
+    (ddir / gates.CANARY_RECORD).write_text(json.dumps({"nonce": "0123456789abcdef", "launched_at": 0}))
+    (ddir / "reply.txt").write_text("VERDICT: APPROVED\nNEXT proceed\n")
+    outcome, step = go()
+    assert outcome is None and step and "never acknowledged its brief" in step["reason"], (outcome, step)
+    assert _failure(con)["class"] == "launch" and seen["reprompt"] == 0
+    assert con.execute("SELECT 1 FROM events WHERE kind='review.canary_failed'").fetchone()
+    con.execute("UPDATE dispatches SET route_json='{}' WHERE id='D1'")
+    (ddir / "reply.txt").write_text("0123456789abcdef\nVERDICT: APPROVED\nNEXT proceed\n")
+    outcome, step = go()
+    assert step is None and outcome["verdict"] in ("APPROVED", "PASS"), "the nonce line acknowledges; the verdict stands"
+
+
 def test_a_canary_failure_left_by_the_supervise_job_is_a_launch_failure(settle):
     go, con, ddir, seen = settle
     (ddir / gates.CANARY_FAILED).write_text("codex@1/luna@high: canary: reviewer never acknowledged its brief (x)")

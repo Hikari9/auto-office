@@ -100,11 +100,19 @@ def test_an_output_that_only_echoes_the_brief_is_no_ack(canary, form):
     assert gates.await_canary(con, run, "D1", ddir) and stopped == ["D1"]
 
 
-def test_a_reply_file_already_there_passes(canary):
-    con, run, ddir, *_ = canary
+@pytest.mark.parametrize("form", list(FORMS))
+def test_a_nonempty_reply_file_without_the_nonce_is_no_ack(canary, form):
+    con, run, ddir, brief, nonce, closed, stopped = canary
+    _form(con, ddir, form)
+    (ddir / "reply.txt").write_text("VERDICT: APPROVED\nNEXT proceed\n")
+    assert gates.await_canary(con, run, "D1", ddir) and stopped == ["D1"]
+
+
+def test_the_nonce_alone_on_a_line_of_the_reply_file_is_an_ack(canary):
+    con, run, ddir, brief, nonce, closed, stopped = canary
     _form(con, ddir, "pane-agent")
-    (ddir / "reply.txt").write_text("VERDICT: APPROVED\n")
-    assert gates.await_canary(con, run, "D1", ddir) is None
+    (ddir / "reply.txt").write_text(f"{nonce}\nVERDICT: APPROVED\n")
+    assert gates.await_canary(con, run, "D1", ddir) is None and not stopped
 
 
 @pytest.mark.parametrize("form", list(FORMS))
@@ -128,16 +136,53 @@ def test_no_ack_in_the_window_fails_the_launch_stops_it_and_closes_its_pane_in_e
 
 @pytest.mark.parametrize("harness, form", [("agy", "headless"), ("agy", "pane-supervisor"), ("agy", "sync"),
                                            ("pi", "headless"), ("opencode", "headless")])
-def test_a_read_only_output_only_launch_still_working_past_the_window_is_not_stopped(canary, harness, form):
+def test_a_read_only_output_only_launch_still_working_past_180s_is_not_stopped(canary, harness, form, monkeypatch):
     import time
     con, run, ddir, brief, nonce, closed, stopped = canary
     _form(con, ddir, form, harness)
-    assert not gates.acks_early(dict(con.execute("SELECT * FROM dispatches WHERE id='D1'").fetchone()), ddir)
-    time.sleep(0.4)  # past the 0.3 s window, still running, nothing acknowledged
+    d = dict(con.execute("SELECT * FROM dispatches WHERE id='D1'").fetchone())
+    assert not gates.acks_early(d, ddir)
+    bound = gates.canary_deadline_seconds(run, d, ddir)
+    assert bound >= 30 * 60, "bounded by the review's own hard timeout, never by the 180 s window"
+    # The session ends (its buffered output lands) while the canary still waits on it, well past 0.3 s.
+    import threading
+    threading.Timer(0.6, lambda: (ddir / "output.log").write_text(f"{nonce}\nVERDICT: APPROVED\n")).start()
     assert gates.await_canary(con, run, "D1", ddir) is None
     assert not stopped and not closed and not (ddir / gates.CANARY_FAILED).exists()
     row = con.execute("SELECT status, ended_at FROM dispatches WHERE id='D1'").fetchone()
     assert row["status"] == "running" and not row["ended_at"]
+
+
+def _read_only_profile(monkeypatch, **prof):
+    from office import adapters
+    fake = {"office_profiles": {"reviewer": {"argv": ["--mode", "plan"], "output": "stdout", **prof}}}
+    monkeypatch.setattr(adapters, "load_all", lambda: {"ro": fake})
+
+
+@pytest.mark.parametrize("bound", [{"max_minutes": 0.01}, {}])
+def test_a_read_only_launch_past_its_bound_with_no_nonce_is_stopped(canary, monkeypatch, bound):
+    """The read-only bound is the profile's hard timeout (max_minutes), else gates.review_canary_readonly_seconds."""
+    con, run, ddir, brief, nonce, closed, stopped = canary
+    _read_only_profile(monkeypatch, **bound)
+    monkeypatch.setenv("OFFICE_REVIEW_CANARY_READONLY_SECONDS", "0.6")
+    _form(con, ddir, "headless", "ro")
+    d = dict(con.execute("SELECT * FROM dispatches WHERE id='D1'").fetchone())
+    assert gates.canary_deadline_seconds(run, d, ddir) == 0.6
+    reason = gates.await_canary(con, run, "D1", ddir)
+    assert reason and "within 0.6s" in reason and stopped == ["D1"]
+    assert con.execute("SELECT terminal_classification FROM dispatches WHERE id='D1'").fetchone()[0] == "canary"
+
+
+def test_the_read_only_bound_is_configurable(canary, monkeypatch):
+    con, run, ddir, *_ = canary
+    _read_only_profile(monkeypatch)
+    _form(con, ddir, "headless", "ro")
+    d = dict(con.execute("SELECT * FROM dispatches WHERE id='D1'").fetchone())
+    monkeypatch.delenv("OFFICE_REVIEW_CANARY_READONLY_SECONDS", raising=False)
+    assert gates.canary_deadline_seconds({**run, "gates": {"review_canary_readonly_seconds": 1200}}, d, ddir) == 1200
+    assert gates.canary_deadline_seconds(run, d, ddir) == gates.REVIEW_CANARY_READONLY_SECONDS
+    monkeypatch.setenv("OFFICE_REVIEW_CANARY_SECONDS", "0")
+    assert gates.canary_deadline_seconds(run, d, ddir) == 0, "an off canary is off for every form"
 
 
 @pytest.mark.parametrize("harness, early", [("claude", True), ("codex", True), ("agy", False), ("pi", False)])
@@ -159,35 +204,35 @@ def test_a_profile_may_declare_its_dispatch_dir_write_itself(canary, monkeypatch
     assert gates.acks_early({"harness": "x", "launcher": "herdr"}, ddir) is False
 
 
-def test_a_read_only_launch_is_judged_when_it_ends(canary):
+@pytest.mark.parametrize("form", list(FORMS))
+@pytest.mark.parametrize("harness", ["claude", "agy"])
+def test_every_ended_launch_is_judged_on_its_nonce(canary, form, harness):
     con, run, ddir, brief, nonce, closed, stopped = canary
-    _form(con, ddir, "headless", "agy", status="exited", ended=True)
+    _form(con, ddir, form, harness, status="exited", ended=True)
     d = dict(con.execute("SELECT * FROM dispatches WHERE id='D1'").fetchone())
-    (ddir / "output.log").write_text("VERDICT APPROVED, I think\n")
-    assert "its session ended with no nonce line" in gates.unacked_at_end(d, ddir)
-    (ddir / "output.log").write_text(f"{nonce}\nVERDICT APPROVED, I think\n")
-    assert gates.unacked_at_end(d, ddir) is None
-    claude = {**d, "harness": "claude"}
-    (ddir / "output.log").write_text("no nonce\n")
-    assert gates.unacked_at_end(claude, ddir) is None, "a launch held to the deadline is not judged again at the end"
+    (ddir / "reply.txt").write_text("VERDICT: APPROVED\n")
+    (ddir / "output.log").write_text("VERDICT: APPROVED\n")
+    assert "ended with no nonce" in gates.unacked_at_end(run, d, ddir), "a verdict alone is no acknowledgement"
+    (ddir / gates.CANARY_ACK).write_text(nonce)
+    assert gates.unacked_at_end(run, d, ddir) is None
 
 
-def test_an_ended_read_only_launch_with_no_nonce_falls_back_with_no_reprompt(env, monkeypatch):
+@pytest.mark.parametrize("reply", ["looks fine to me", "VERDICT: APPROVED\nNEXT proceed"])
+def test_an_ended_reviewer_with_no_nonce_falls_back_with_no_reprompt_even_with_a_valid_verdict(env, monkeypatch, reply):
     from test_convergence_contract import APPROVED, _start
     from test_review_reroute import EXECUTOR, _q
     env.hide_agy = True
-    first = []
-    monkeypatch.setattr(gates, "acks_early", lambda d, ddir: (first.append(d["id"]) or first[0]) != d["id"])
     reprompts = []
     real = gates._reprompt_until_valid
     monkeypatch.setattr(gates, "_reprompt_until_valid", lambda *a, **k: reprompts.append(a[2]["id"]) or real(*a, **k))
-    _start(env, executor=EXECUTOR, convergence_reviewer=[{"reply": "looks fine to me"}, {"reply": APPROVED}])
+    _start(env, executor=EXECUTOR, convergence_reviewer=[{"reply": reply, "ack": False}, {"reply": APPROVED}])
     env.office("dispatch", "T1", check=0)
     reviewers = _q(env, "SELECT id, triple, route_json FROM dispatches WHERE role='code_reviewer' ORDER BY started_at")
     assert len(reviewers) == 2 and reviewers[0]["triple"] != reviewers[1]["triple"], reviewers
     assert not reprompts and not _q(env, "SELECT 1 FROM events WHERE kind='review.reprompt'")
     failure = json.loads(reviewers[0]["route_json"])["review_attempt"]["failure"]
-    assert failure["class"] == "launch" and "no nonce line" in failure["reason"]
+    assert failure["class"] == "launch" and "ended with no nonce" in failure["reason"]
+    assert _q(env, "SELECT 1 FROM events WHERE kind='review.canary_failed' AND dispatch_id=?", (reviewers[0]["id"],))
     assert _q(env, "SELECT review_status FROM gates WHERE kind='convergence_review'")[-1]["review_status"] == "COMPLETED"
 
 
@@ -286,7 +331,7 @@ def test_a_reviewer_that_never_acknowledged_falls_back_to_the_next_route_with_no
     from test_review_reroute import EXECUTOR, _q
     env.hide_agy = True  # the patches reach only review jobs that run in this process
     _as_live_form(monkeypatch, form)
-    _start(env, executor=EXECUTOR, convergence_reviewer=[{"reply": APPROVED}, {"reply": APPROVED}])
+    _start(env, executor=EXECUTOR, convergence_reviewer=[{"reply": APPROVED, "ack": False}, {"reply": APPROVED}])
     env.office("dispatch", "T1", check=0)
     reviewers = _q(env, "SELECT id, triple FROM dispatches WHERE role='code_reviewer' ORDER BY started_at")
     assert len(reviewers) == 2 and reviewers[0]["triple"] != reviewers[1]["triple"], reviewers

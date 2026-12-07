@@ -236,6 +236,8 @@ def _herdr_reviewer_run(env, monkeypatch, *, classification: str, reply: str | N
     def launch(_run, reviewer, _kind, ddir, *, output, **_kwargs):
         # A live herdr pane (herdr reports it idle), the reviewer's own exit classification, and its reply file.
         launched_ids.append(reviewer["id"])
+        # A reviewer that took its brief acknowledges the startup canary first (#1516).
+        (ddir / gates.CANARY_ACK).write_text(json.loads((ddir / gates.CANARY_RECORD).read_text())["nonce"])
         if reply is not None:
             output.write_text(reply)
         con.execute("UPDATE dispatches SET launcher='herdr', pane_id='w1:p790', status='exited', "
