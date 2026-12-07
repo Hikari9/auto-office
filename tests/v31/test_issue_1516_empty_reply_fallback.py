@@ -132,3 +132,33 @@ def test_a_canary_failure_left_by_the_supervise_job_is_a_launch_failure(settle):
     assert step and "canary" in step["reason"] and _failure(con)["class"] == "launch"
     assert seen["reprompt"] == 0 and seen["reclaimed"] == ["D1"]
     assert not con.execute("SELECT 1 FROM events WHERE kind='review.empty_reply'").fetchone()
+
+
+# ------------------------------------------------------------------ an attempt into a gate a re-pin superseded
+
+def test_an_attempt_queued_before_a_re_pin_never_launches_or_reopens_the_superseded_gate(tmp_path, monkeypatch):
+    from office import candidates, db, routing, state
+    con = db.connect(tmp_path / "runs.db")
+    con.execute("PRAGMA foreign_keys=OFF")
+    con.execute("INSERT INTO gates(id, run_id, subject, kind, input_key, status, created_at) VALUES('G1','R1','plan',"
+                "'plan_review','plan:1','stale','2026-01-01')")
+    run = {"id": "R1", "gates": {}, "office_version": "3.1", "repo_root": str(tmp_path)}
+    cand = {"harness": "codex", "adapter_id": "codex", "model_id": "m", "invocation_model_id": "m", "effort": "high"}
+    monkeypatch.setattr(state, "get_run", lambda con_, rid: run)
+    monkeypatch.setattr(gates, "reviewer_pin", lambda *a, **k: None)
+    monkeypatch.setattr(gates, "stored_review_pin", lambda *a, **k: None)
+    monkeypatch.setattr(gates, "_producer_route", lambda *a: None)
+    monkeypatch.setattr(candidates, "route_role", lambda *a, **k: {
+        "status": "selected", "candidate": cand, "selected": routing.candidate_id(cand), "selection_disclosure": {}})
+    monkeypatch.setattr(gates, "_reviewer_dispatch", lambda *a, **k: pytest.fail("no reviewer launches into a closed gate"))
+    gate = {"id": "G1", "task_id": None, "scope": None}
+    try:
+        outcome, step = gates._review_attempt(con, run, gate, "plan_reviewer", "ROLE x", cwd=tmp_path, plan_review=True,
+                                              visual=False, images=None, include_dirs=None, exclude=None, kind=None,
+                                              resume_from=None, prefer_not=None, epoch=0)
+        assert outcome is None and step == {"closed": "stale"}
+        assert con.execute("SELECT status FROM gates WHERE id='G1'").fetchone()[0] == "stale"
+        concluded = gates._conclude_attempt(con, run, gate, {"kind": "plan_review", "payload": {}}, outcome, step)
+        assert concluded["fallback_queued"] and concluded["skipped"] == "stale", "the caller ingests nothing"
+    finally:
+        con.close()

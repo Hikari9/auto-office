@@ -1166,6 +1166,9 @@ def _conclude_attempt(con, run: dict, gate: dict, job: dict | None, outcome: dic
     """What `run_reviewer` returns for one attempt's (outcome, step), or None when the next attempt runs in this call."""
     if step is None:
         return outcome
+    if step.get("closed"):
+        # The gate closed before the attempt launched: nothing to ingest, and the caller leaves the gate as it is.
+        return {"fallback_queued": f"none: gate {step['closed']}", "skipped": step["closed"]}
     if step.get("launched"):
         queued = queue_review_supervise(con, run, gate, job, step["launched"])
         return {"supervise_queued": queued, "fallback_queued": queued, "dispatch_id": step["launched"]}
@@ -1471,7 +1474,18 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
     cand = decision["candidate"]
     triple = routing.candidate_id(cand)
     with db.transaction(con):
-        dispatch_id = _reviewer_dispatch(con, run, gate, role, decision, epoch=epoch)
+        # The gate may have closed since this attempt was queued (a re-pin superseded it, #1516): no reviewer launches
+        # into it and it is never set back to running.
+        closed = con.execute("SELECT status FROM gates WHERE id=? AND status NOT IN ('queued', 'running')",
+                             (gate["id"],)).fetchone()
+        if closed is None:
+            dispatch_id = _reviewer_dispatch(con, run, gate, role, decision, epoch=epoch)
+            con.execute("UPDATE gates SET status='running', route=?, route_json=?, started_at=COALESCE(started_at, ?) "
+                        "WHERE id=? AND status IN ('queued', 'running')",
+                        (triple, dumps(decision.get("selection_disclosure")), now_iso(), gate["id"]))
+    if closed is not None:
+        return None, {"closed": closed["status"]}
+    with db.transaction(con):
         from office import dispatch as dispatch_budget
         dispatch_budget.note_daily_budget(con, run, cand, task_id=gate.get("task_id"))
         if last_failed and last_failed[0] != triple:
@@ -1484,8 +1498,6 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
             review_route_notice(con, run, gate, role, pinned["as"], triple,
                                 f"the pin covers only some tasks of {gate.get('scope')}; no pin on {', '.join(uncovered)}",
                                 dispatch_id=dispatch_id, kind="pin-partial")
-        con.execute("UPDATE gates SET status='running', route=?, route_json=?, started_at=COALESCE(started_at, ?) "
-                    "WHERE id=?", (triple, dumps(decision.get("selection_disclosure")), now_iso(), gate["id"]))
     ddir = paths.run_dir(run["id"]) / "dispatches" / dispatch_id
     ddir.mkdir(parents=True, exist_ok=True)
     output = ddir / "reply.txt"

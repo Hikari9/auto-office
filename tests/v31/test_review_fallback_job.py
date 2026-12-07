@@ -62,7 +62,7 @@ def test_a_failed_attempt_queues_one_fallback_job_and_the_failure_is_recorded_on
     gate = _lane(env)
     first, second = _attempts(env, gate["id"])
     assert first["triple"] != second["triple"], "the next route runs, not the same one"
-    assert first["failure"]["class"] == "silent" and "no reply after re-prompts" in first["failure"]["reason"]
+    assert first["failure"]["class"] == "silent" and "not re-prompted" in first["failure"]["reason"]
     assert second["failure"] is None
     (job,) = _jobs(env)
     assert job["status"] == "done" and job["payload"]["gate_id"] == gate["id"]
