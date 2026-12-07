@@ -87,7 +87,7 @@ def test_an_ack_file_with_the_nonce_passes_in_every_launch_form(canary, form, ha
 @pytest.mark.parametrize("where", ["output.log", "supervisor.log", "last-message.txt"])
 def test_the_nonce_printed_in_the_launchs_own_output_passes(canary, form, where):
     con, run, ddir, brief, nonce, closed, stopped = canary
-    _form(con, ddir, form, "agy")
+    _form(con, ddir, form, "claude")
     (ddir / where).write_text(f"{nonce}\nreading the diff\n")
     assert gates.await_canary(con, run, "D1", ddir) is None and not stopped
 
@@ -108,7 +108,7 @@ def test_a_reply_file_already_there_passes(canary):
 
 
 @pytest.mark.parametrize("form", list(FORMS))
-@pytest.mark.parametrize("harness", ["claude", "codex", "agy", "pi"])
+@pytest.mark.parametrize("harness", ["claude", "codex"])  # profiles whose reviewer writes to its dispatch dir
 def test_no_ack_in_the_window_fails_the_launch_stops_it_and_closes_its_pane_in_every_form(canary, form, harness):
     con, run, ddir, brief, nonce, closed, stopped = canary
     _form(con, ddir, form, harness)
@@ -122,6 +122,73 @@ def test_no_ack_in_the_window_fails_the_launch_stops_it_and_closes_its_pane_in_e
     (event,) = con.execute("SELECT summary FROM events WHERE kind='review.canary_failed'").fetchall()
     assert "next reviewer route runs" in event["summary"]
     assert gates.await_canary(con, run, "D1", ddir) == reason, "a retried settle reads the first verdict"
+
+
+# ------------------------------------------------------------------ a launch that cannot ack early is never cut off
+
+@pytest.mark.parametrize("harness, form", [("agy", "headless"), ("agy", "pane-supervisor"), ("agy", "sync"),
+                                           ("pi", "headless"), ("opencode", "headless")])
+def test_a_read_only_output_only_launch_still_working_past_the_window_is_not_stopped(canary, harness, form):
+    import time
+    con, run, ddir, brief, nonce, closed, stopped = canary
+    _form(con, ddir, form, harness)
+    assert not gates.acks_early(dict(con.execute("SELECT * FROM dispatches WHERE id='D1'").fetchone()), ddir)
+    time.sleep(0.4)  # past the 0.3 s window, still running, nothing acknowledged
+    assert gates.await_canary(con, run, "D1", ddir) is None
+    assert not stopped and not closed and not (ddir / gates.CANARY_FAILED).exists()
+    row = con.execute("SELECT status, ended_at FROM dispatches WHERE id='D1'").fetchone()
+    assert row["status"] == "running" and not row["ended_at"]
+
+
+@pytest.mark.parametrize("harness, early", [("claude", True), ("codex", True), ("agy", False), ("pi", False)])
+def test_ack_early_is_read_from_the_launch_profiles_write_grant(canary, harness, early):
+    con, run, ddir, *_ = canary
+    (ddir / "launch.json").write_text(json.dumps({"kind": "reviewer"}))
+    assert gates.acks_early({"harness": harness, "launcher": "process"}, ddir) is early
+    assert gates.acks_early({"harness": harness, "launcher": "external"}, ddir), "a person can always write the ack"
+
+
+def test_a_profile_may_declare_its_dispatch_dir_write_itself(canary, monkeypatch):
+    from office import adapters
+    con, run, ddir, *_ = canary
+    (ddir / "launch.json").write_text(json.dumps({"kind": "reviewer"}))
+    fake = {"office_profiles": {"reviewer": {"argv": ["--yolo"], "dispatch_dir_write": True,
+                                             "interactive": {"argv": ["{write_allow}"], "dispatch_dir_write": False}}}}
+    monkeypatch.setattr(adapters, "load_all", lambda: {"x": fake})
+    assert gates.acks_early({"harness": "x", "launcher": "process"}, ddir) is True
+    assert gates.acks_early({"harness": "x", "launcher": "herdr"}, ddir) is False
+
+
+def test_a_read_only_launch_is_judged_when_it_ends(canary):
+    con, run, ddir, brief, nonce, closed, stopped = canary
+    _form(con, ddir, "headless", "agy", status="exited", ended=True)
+    d = dict(con.execute("SELECT * FROM dispatches WHERE id='D1'").fetchone())
+    (ddir / "output.log").write_text("VERDICT APPROVED, I think\n")
+    assert "its session ended with no nonce line" in gates.unacked_at_end(d, ddir)
+    (ddir / "output.log").write_text(f"{nonce}\nVERDICT APPROVED, I think\n")
+    assert gates.unacked_at_end(d, ddir) is None
+    claude = {**d, "harness": "claude"}
+    (ddir / "output.log").write_text("no nonce\n")
+    assert gates.unacked_at_end(claude, ddir) is None, "a launch held to the deadline is not judged again at the end"
+
+
+def test_an_ended_read_only_launch_with_no_nonce_falls_back_with_no_reprompt(env, monkeypatch):
+    from test_convergence_contract import APPROVED, _start
+    from test_review_reroute import EXECUTOR, _q
+    env.hide_agy = True
+    first = []
+    monkeypatch.setattr(gates, "acks_early", lambda d, ddir: (first.append(d["id"]) or first[0]) != d["id"])
+    reprompts = []
+    real = gates._reprompt_until_valid
+    monkeypatch.setattr(gates, "_reprompt_until_valid", lambda *a, **k: reprompts.append(a[2]["id"]) or real(*a, **k))
+    _start(env, executor=EXECUTOR, convergence_reviewer=[{"reply": "looks fine to me"}, {"reply": APPROVED}])
+    env.office("dispatch", "T1", check=0)
+    reviewers = _q(env, "SELECT id, triple, route_json FROM dispatches WHERE role='code_reviewer' ORDER BY started_at")
+    assert len(reviewers) == 2 and reviewers[0]["triple"] != reviewers[1]["triple"], reviewers
+    assert not reprompts and not _q(env, "SELECT 1 FROM events WHERE kind='review.reprompt'")
+    failure = json.loads(reviewers[0]["route_json"])["review_attempt"]["failure"]
+    assert failure["class"] == "launch" and "no nonce line" in failure["reason"]
+    assert _q(env, "SELECT review_status FROM gates WHERE kind='convergence_review'")[-1]["review_status"] == "COMPLETED"
 
 
 def test_an_external_reviewers_window_starts_when_office_records_its_launch(canary):

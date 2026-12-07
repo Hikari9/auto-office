@@ -1712,6 +1712,16 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
         # next one runs at once. Nothing is re-prompted.
         dispatch_mod.reclaim_pane(run, dispatch_id)
         return failed("launch", canary)
+    if not parsed.valid and not launch_failed and text.strip() and (late := unacked_at_end(d, ddir)):
+        # A read-only launch that buffers its output to the end is never cut off; it is judged here, once it ended. Its
+        # output carries no nonce line and no readable reply: it never took its brief, so the next route runs and
+        # nothing is re-prompted (#1516). One that left nothing at all falls under the empty-reply rule below.
+        with db.transaction(con):
+            state.emit(con, run, "review.canary_failed", f"{gate.get('task_id') or gate.get('scope') or 'plan'} {role} "
+                       f"{dispatch_id}: {late}; the next reviewer route runs", task_id=gate.get("task_id"),
+                       dispatch_id=dispatch_id, payload={"route": triple, "gate": gate["id"], "at_end": True})
+        dispatch_mod.reclaim_pane(run, dispatch_id)
+        return failed("launch", late)
     if not parsed.valid and not launch_failed and not text.strip() and not wrote_file:
         # The reviewer ended with no reply file and no reply text (#1516): it never worked (a brief it could not read,
         # a startup dialog, a quota wall the harness did not report). That is a failed launch: no re-prompt goes to
@@ -2060,6 +2070,41 @@ def _canary_acked(d: dict, ddir: Path, nonce: str) -> bool:
     return False
 
 
+# A launch form whose argv carries one of these grants the reviewer writes to its dispatch dir (claude's Edit allow on
+# it, a codex or hermes run whose writable sandbox is the dispatch dir).
+DISPATCH_DIR_WRITE_GRANTS = ("{write_allow}", "{sandbox_dir}", "{sandbox_dir_toml}")
+
+
+def acks_early(d: dict, ddir: Path) -> bool:
+    """Whether this launch can acknowledge its brief soon after launch, so the canary deadline holds it: its reviewer
+    can write to its dispatch dir (an interactive pane agent with a write grant, an external reviewer, a headless form
+    with one) or not. A launch profile may say so itself (`dispatch_dir_write: true|false`, on the profile for the
+    headless form or under `interactive` for the pane form); otherwise it is read from the grants its argv carries.
+    A read-only launch that buffers its output to the end (agy `--print` in plan mode) cannot ack early: it is never
+    cut off, and is judged when it ends (`unacked_at_end`). Keyed on the profile, never on the harness name."""
+    if d.get("launcher") == "external":
+        return True  # a person runs it, with the dispatch dir in hand
+    from office import adapters
+    spec = _launch_spec(ddir)
+    adapter = adapters.load_all().get(d.get("adapter_id") or d.get("harness") or "") or {}
+    prof = adapters.profile(adapter, spec.get("kind") or "reviewer") or {}
+    pane_agent = d.get("launcher") == "herdr" and spec.get("supervisor") != "pane"
+    form = (prof.get("interactive") or {}) if pane_agent else prof
+    if isinstance(form.get("dispatch_dir_write"), bool):
+        return form["dispatch_dir_write"]
+    return any(grant in str(arg) for arg in form.get("argv") or [] for grant in DISPATCH_DIR_WRITE_GRANTS)
+
+
+def unacked_at_end(d: dict, ddir: Path) -> str | None:
+    """Why a launch the deadline does not hold (`acks_early` false) failed its canary, judged once it ended: no ack
+    file, reply file or nonce line in its output. None when it acknowledged, the canary is off or does not apply."""
+    nonce = _launch_spec_file(ddir / CANARY_RECORD).get("nonce")
+    if not nonce or acks_early(d, ddir) or _canary_acked(d, ddir, nonce):
+        return None
+    return (f"{d.get('triple')}: canary: reviewer never acknowledged its brief (its session ended with no nonce line "
+            "in its output)")
+
+
 def _canary_start(d: dict, rec: dict) -> float | None:
     """When the canary window opens: the brief's launch, or for an external reviewer (a person starts it) the moment
     Office first recorded the launch as started. None while an external launch is not recorded yet."""
@@ -2092,8 +2137,9 @@ def _canary_failure(ddir: Path) -> str | None:
 
 def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
     """Wait, up to the canary window, for the reviewer to acknowledge its brief (`_canary_acked`). One path for every
-    launch form (interactive pane, pane-hosted supervisor, headless, sync, hc, external) and every harness. Returns
-    None when it did, when the canary is off, or when the session ended first (the settle reads what it left: a reply,
+    launch form (interactive pane, pane-hosted supervisor, headless, sync, hc, external) and every harness; only a
+    launch that can ack early (`acks_early`) is held to the deadline. Returns None when it acknowledged, when the
+    canary is off or does not hold this launch, or when the session ended first (the settle reads what it left: a reply,
     a wall, or an empty reply, itself a failed launch). Else the window closed on a live session that never
     acknowledged: the dispatch is stopped, its pane closed, CANARY_FAILED left for the settle (which records the
     route failure, so the next route runs with no re-prompt) and the reason returned."""
@@ -2104,8 +2150,8 @@ def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
     rec = _launch_spec_file(ddir / CANARY_RECORD)
     nonce, window = rec.get("nonce"), review_canary_seconds(run)
     d = state.get_dispatch(con, dispatch_id)
-    if not nonce or not window or not d:
-        return None
+    if not nonce or not window or not d or not acks_early(d, ddir):
+        return None  # a launch that cannot ack early is never cut off: the settle judges it once it ends
     poll = float(os.environ.get("OFFICE_REVIEW_CANARY_POLL") or 2)
     while True:
         if _canary_acked(d, ddir, nonce):
