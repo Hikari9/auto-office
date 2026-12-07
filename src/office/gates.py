@@ -1693,7 +1693,7 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
                        f"{role} {dispatch_id} on {triple}: {changed}", task_id=gate.get("task_id"),
                        dispatch_id=dispatch_id, payload={"route": triple, "gate": gate["id"], "changed": changed})
         return failed("degraded", reason)
-    text = _reply_text(d, ddir, output)
+    text = _strip_canary(_reply_text(d, ddir, output), ddir)
     parsed = review_parse.parse(_last_block(text), plan_review=plan_review, visual=visual, contract=rc,
                                 screenshots=screenshots if visual else None)
     wrote_file = output.is_file() and output.stat().st_size > 0
@@ -2017,23 +2017,69 @@ def review_canary_seconds(run: dict) -> float:
 
 def canary_brief(ddir: Path, brief: str) -> str:
     """`brief` with the startup canary right after its first line: a fresh per-dispatch nonce the reviewer writes to
-    its ack file before anything else. The nonce and launch time are kept in the dispatch dir for `await_canary`."""
+    its ack file (or prints as its first output line) before anything else. The nonce and launch time are kept in the
+    dispatch dir for `await_canary`."""
     nonce = uuid.uuid4().hex[:16]
     atomic_write_json(ddir / CANARY_RECORD, {"nonce": nonce, "launched_at": time.time()})
     check = (f"STARTUP CHECK: before anything else, write this nonce, alone, to {ddir / CANARY_ACK}: {nonce}\n"
-             "Office reads that file to confirm you received this brief. A reviewer that does not write it soon after "
-             "launch is treated as never started and replaced. If your tools cannot write files, skip this step.\n")
+             "If your tools cannot write files, print the nonce alone as the first line of your output instead. "
+             "Office reads it to confirm you received this brief: a reviewer that does not acknowledge it soon after "
+             "launch is treated as never started and replaced.\n")
     # After the brief's ROLE line, which names the role to the reviewer (and to whatever reads the first line).
     head, _, rest = brief.partition("\n")
     return f"{head}\n{check}{rest}"
 
 
-def _canary_armed(d: dict, ddir: Path) -> bool:
-    """Whether the reviewer must acknowledge its brief: an interactive agent session in a Herdr pane, which writes its
-    own reply file and can stall before its first turn (a startup dialog, a brief it cannot read). A headless or
-    pane-hosted supervisor run captures stdout as the reply and ends on its own, and an external reviewer waits on a
-    person. Keyed on the launch form only, never on the harness."""
-    return d.get("launcher") == "herdr" and _launch_spec(ddir).get("supervisor") != "pane"
+def _canary_outputs(d: dict, ddir: Path) -> list[Path]:
+    """Where a launch's own output lands, by launch form (never by harness): the harness's stdout log (headless, sync,
+    hc and a pane-hosted supervisor), the supervisor's log and the harness's last-message file. An interactive pane
+    agent and an external reviewer acknowledge through the ack file."""
+    if d.get("launcher") == "external" or (d.get("launcher") == "herdr" and _launch_spec(ddir).get("supervisor") != "pane"):
+        return []
+    return [log_path(d, ddir), ddir / "supervisor.log", ddir / "last-message.txt"]
+
+
+def _canary_acked(d: dict, ddir: Path, nonce: str) -> bool:
+    """The reviewer acknowledged its brief: the ack file holds the nonce, a reply file is already there, or the nonce
+    stands alone on a line of the launch's own output (a log that echoes the brief holds it only mid-line)."""
+    try:
+        if nonce in (ddir / CANARY_ACK).read_text(encoding="utf-8", errors="replace"):
+            return True
+    except OSError:
+        pass
+    reply = ddir / "reply.txt"
+    if reply.is_file() and reply.stat().st_size:
+        return True
+    alone = re.compile(rf"^\W*{re.escape(nonce)}\W*$", re.M)
+    for path in _canary_outputs(d, ddir):
+        try:
+            if alone.search(path.read_text(encoding="utf-8", errors="replace")):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _canary_start(d: dict, rec: dict) -> float | None:
+    """When the canary window opens: the brief's launch, or for an external reviewer (a person starts it) the moment
+    Office first recorded the launch as started. None while an external launch is not recorded yet."""
+    if d.get("launcher") != "external":
+        return float(rec.get("launched_at") or time.time())
+    if not d.get("launched_at"):
+        return None
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(d["launched_at"]).timestamp()
+    except ValueError:
+        return float(rec.get("launched_at") or time.time())
+
+
+def _strip_canary(text: str, ddir: Path) -> str:
+    """A reply without the nonce line a reviewer printed as its acknowledgement: that line is no part of the review."""
+    nonce = _launch_spec_file(ddir / CANARY_RECORD).get("nonce")
+    if not nonce or nonce not in text:
+        return text
+    return "\n".join(l for l in text.splitlines() if l.strip(" \t`*>-") != nonce)
 
 
 def _canary_failure(ddir: Path) -> str | None:
@@ -2045,11 +2091,12 @@ def _canary_failure(ddir: Path) -> str | None:
 
 
 def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
-    """Wait, up to the canary window from launch, for the reviewer to acknowledge its brief: its ack file holds the
-    nonce, or a reply file is already there. Returns None when it did, when no canary applies, or when the session
-    ended first (the settle reads what it left: a reply, a wall, or an empty reply, itself a failed launch). Else the
-    window closed on a live session that never acknowledged: the dispatch is stopped, its pane closed, CANARY_FAILED
-    left for the settle (which records the route failure) and the reason returned."""
+    """Wait, up to the canary window, for the reviewer to acknowledge its brief (`_canary_acked`). One path for every
+    launch form (interactive pane, pane-hosted supervisor, headless, sync, hc, external) and every harness. Returns
+    None when it did, when the canary is off, or when the session ended first (the settle reads what it left: a reply,
+    a wall, or an empty reply, itself a failed launch). Else the window closed on a live session that never
+    acknowledged: the dispatch is stopped, its pane closed, CANARY_FAILED left for the settle (which records the
+    route failure, so the next route runs with no re-prompt) and the reason returned."""
     from office import dispatch as dispatch_mod
     failed_file = ddir / CANARY_FAILED
     if (earlier := _canary_failure(ddir)):  # a supervise job that retries keeps the first verdict
@@ -2057,27 +2104,22 @@ def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
     rec = _launch_spec_file(ddir / CANARY_RECORD)
     nonce, window = rec.get("nonce"), review_canary_seconds(run)
     d = state.get_dispatch(con, dispatch_id)
-    if not nonce or not window or not d or not _canary_armed(d, ddir):
+    if not nonce or not window or not d:
         return None
-    deadline = float(rec.get("launched_at") or time.time()) + window
     poll = float(os.environ.get("OFFICE_REVIEW_CANARY_POLL") or 2)
-    output = ddir / "reply.txt"
     while True:
-        try:
-            if nonce in (ddir / CANARY_ACK).read_text(encoding="utf-8", errors="replace"):
-                return None
-        except OSError:
-            pass
-        if output.is_file() and output.stat().st_size:
+        if _canary_acked(d, ddir, nonce):
             return None
         d = state.get_dispatch(con, dispatch_id)
         if d.get("ended_at") or d["status"] in ("exited", "failed", "cancelled"):
             return None
-        if time.time() >= deadline:
+        start = _canary_start(d, rec)
+        left = (start + window - time.time()) if start is not None else poll
+        if left <= 0:
             break
-        time.sleep(max(0.05, min(poll, deadline - time.time())))
-    reason = (f"{d.get('triple')}: canary: reviewer never acknowledged its brief (no {CANARY_ACK} with its nonce "
-              f"within {window:g}s of launch)")
+        time.sleep(max(0.05, min(poll, left)))
+    reason = (f"{d.get('triple')}: canary: reviewer never acknowledged its brief (no nonce in {CANARY_ACK} or its "
+              f"output within {window:g}s of {'its recorded start' if d.get('launcher') == 'external' else 'launch'})")
     failed_file.write_text(reason, encoding="utf-8")
     with contextlib.suppress(Exception):  # a failed stop still records the end below
         dispatch_mod.stop_dispatch(run, d)

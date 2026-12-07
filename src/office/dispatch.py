@@ -2864,8 +2864,8 @@ def launch(run: dict, dispatch: dict, kind: str, ddir: Path, *, cwd: Path, wait:
            resume: dict | None = None, before_wait=None) -> dict:
     """Start `office _supervise` for a dispatch, in a Herdr pane when running
     inside Herdr (visible delegation), else in an hc terminal when running inside herdr-core, else as a
-    detached process. With `wait`, `before_wait` runs once an interactive Herdr agent has started, before the wait
-    for its end (a reviewer's startup canary, #1516)."""
+    detached process. With `wait`, `before_wait` runs once the agent has started, in every launch form, before the
+    wait for its end (a reviewer's startup canary, #1516)."""
     spec = {"dispatch_id": dispatch["id"], "kind": kind, "cwd": str(cwd), "output": str(output) if output else None,
             "images": [str(i) for i in images or []], "include_dirs": [str(d) for d in include_dirs or []],
             "prompt_file": str(prompt_file or ddir / "brief.md"), "log_path": str(ddir / "output.log")}
@@ -2905,14 +2905,15 @@ def launch(run: dict, dispatch: dict, kind: str, ddir: Path, *, cwd: Path, wait:
         # Hosted outside Office's process control (an interactive session the
         # user or a test drives). A worker is live until it submits; a reviewer
         # ends when its output file is written.
-        return _launch_external(run, dispatch, kind, spec, ddir, sup, env, cwd, wait=wait, announce=external)
+        return _launch_external(run, dispatch, kind, spec, ddir, sup, env, cwd, wait=wait, announce=external,
+                                before_wait=before_wait)
     # The brief tells the agent to source agent.env whichever way it starts (the Herdr path rewrites it identically).
     write_agent_env(run, dispatch, ddir, worker=kind == "worker", harness_env=_harness_env(run, dispatch, spec))
     if launcher == "sync":
         # Deterministic mode for tests and fixtures: supervise in the foreground.
         _record_launch(run, dispatch["id"], launcher="sync", pid=os.getpid())
         _supervise_in_process(dispatch["id"], cwd, extra)
-        return _wait_terminal(dispatch["id"], timeout=5) if wait else {"launcher": "sync"}
+        return _awaited(dispatch["id"], before_wait, timeout=5) if wait else {"launcher": "sync"}
     headless = "process"
     if use_herdr:
         if resume:
@@ -2939,20 +2940,19 @@ def launch(run: dict, dispatch: dict, kind: str, ddir: Path, *, cwd: Path, wait:
         if pane and inter and adapters.pane_hosts_supervisor(adapters.load_all().get(dispatch.get("adapter_id") or ""), kind):
             started = _pane_supervise(run, dispatch, spec, sup, pane, cwd, ddir, label=label)
             if started:
-                return _wait_terminal(dispatch["id"]) if wait else started
+                return _awaited(dispatch["id"], before_wait) if wait else started
             headless = "process-fallback"
         elif pane:
             started = _herdr_agent_start(run, dispatch, spec, env, inter, pane, cwd, ddir, label=label)
             if started:
                 if wait:
-                    if before_wait:
-                        before_wait()
-                    return _wait_terminal(dispatch["id"])
+                    return _awaited(dispatch["id"], before_wait)
                 return started
             if cli:
                 # Running the adapter's own argv headless would not be what the user asked for.
                 _launch_notice(run, dispatch, f"--cli agent did not start in herdr; left external. Start it by hand: {cli}")
-                return _launch_external(run, dispatch, kind, spec, ddir, sup, env, cwd, wait=wait, announce=False)
+                return _launch_external(run, dispatch, kind, spec, ddir, sup, env, cwd, wait=wait, announce=False,
+                                        before_wait=before_wait)
             # The agent never came up in the pane: fall back to a plain process,
             # and keep that visible on the dispatch (its notice says why).
             headless = "process-fallback"
@@ -2964,7 +2964,7 @@ def launch(run: dict, dispatch: dict, kind: str, ddir: Path, *, cwd: Path, wait:
             _headless_resume(run, dispatch, kind, spec, resume)
         started = _hc_supervise(run, dispatch, spec, sup, extra, cwd, ddir, kind=kind)
         if started:
-            return _wait_terminal(dispatch["id"]) if wait else started
+            return _awaited(dispatch["id"], before_wait) if wait else started
         headless = "process-fallback"
     log = open(ddir / "supervisor.log", "ab")
     try:
@@ -2974,6 +2974,8 @@ def launch(run: dict, dispatch: dict, kind: str, ddir: Path, *, cwd: Path, wait:
         log.close()
     _record_launch(run, dispatch["id"], launcher=headless, pid=proc.pid)
     if wait:
+        if before_wait:
+            before_wait()  # a failed canary stops the supervisor, so the wait below ends with it
         proc.wait()
         return _wait_terminal(dispatch["id"])
     return {"launcher": headless, "pid": proc.pid}
@@ -3142,7 +3144,7 @@ def _spawn_agent(argv: list[str], cwd: str, env: dict, stdin: int) -> subprocess
 
 
 def _launch_external(run: dict, dispatch: dict, kind: str, spec: dict, ddir: Path, sup: list[str], env: dict,
-                     cwd: Path, *, wait: bool, announce: bool) -> dict:
+                     cwd: Path, *, wait: bool, announce: bool, before_wait=None) -> dict:
     worker = kind == "worker"
     write_agent_env(run, dispatch, ddir, worker=worker, harness_env=_harness_env(run, dispatch, spec))
     _record_launch(run, dispatch["id"], launcher="external")
@@ -3161,8 +3163,15 @@ def _launch_external(run: dict, dispatch: dict, kind: str, spec: dict, ddir: Pat
     finally:
         log.close()
     if wait:
-        return _wait_terminal(dispatch["id"])
+        return _awaited(dispatch["id"], before_wait)
     return {"launcher": "external", "watcher_pid": watcher.pid}
+
+
+def _awaited(dispatch_id: str, before_wait=None, *, timeout: float | None = None) -> dict:
+    """`_wait_terminal`, after `before_wait` (a reviewer's startup canary, #1516) when there is one."""
+    if before_wait:
+        before_wait()
+    return _wait_terminal(dispatch_id, timeout=timeout)
 
 
 def state_dispatch(dispatch_id: str) -> dict:
