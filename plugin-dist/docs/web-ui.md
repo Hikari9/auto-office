@@ -371,3 +371,20 @@ Measured on an Apple M1 Pro (8 cores, 16 GB), macOS 26.6.2, Python 3.14, Playwri
 | first render (navigation to first issue row) | 0.67 s | 3.0 s |
 | table scroll, p95 frame over 60 jumps | 7.5 ms | 40 ms |
 | reconnect to resync (fresh stream to full snapshot) | 0.56 s | 3.0 s |
+
+#### Budgets on a loaded host
+
+A busy host gives the test process only part of a core, so its wall times grow without the code getting slower.
+`test_perf.py` runs a busy sampler process beside the tests. For each measurement window, `measure()` takes the share
+of a core the sampler got (its CPU time over its wall time) and checks the time at its idle-host equivalent: the wall
+time times that share. The exception is `waits`, a sleep that load does not stretch. Delta latency counts its 0.2 s
+poll interval unscaled, so a poll regression still fails on a busy host. On an idle host the share is 1 and the check
+is the measured time, so a slowdown at idle size still fails. Payload size is checked as measured. `OFFICE_PERF_SCALE`
+still scales every time budget for a slower machine. `pytest -s` prints the share and the idle-equivalent for each
+measure.
+
+Measured on an 18-core Apple M5 Pro at a load average of 31 to 47 from other processes, the snapshot build ran at a
+share of 0.3 to 0.6: 1.3 to 2.5 s wall for about 0.75 s of CPU per build, an idle-equivalent of 0.7 to 0.9 s against the
+2 s budget. The scroll frame is the noisiest measure under such load: its p95 over 60 frames is scaled by one share, and
+its idle-equivalent ranged from 22 to 54 ms against the 40 ms budget.
+

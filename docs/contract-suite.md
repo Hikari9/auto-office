@@ -50,7 +50,6 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | Legacy module | Disposition |
 |---|---|
 | `tests/test_aa_v5_research.py` | keep |
-| `tests/test_account_dialog.py` | keep |
 | `tests/test_adapters.py` | keep |
 | `tests/test_agy_credit_cooldown.py` | keep |
 | `tests/test_agy_usage.py` | keep |
@@ -66,7 +65,6 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_claude_auto_permission_mode.py` | keep |
 | `tests/test_db_connect.py` | keep |
 | `tests/test_derived_routing.py` | retire |
-| `tests/test_doctor_lock.py` | keep |
 | `tests/test_dogfood.py` | retire |
 | `tests/test_executor_scoreboard_1356.py` | keep |
 | `tests/test_families.py` | retire |
@@ -74,10 +72,8 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_h4_agy_hydrogen_reviewer.py` | keep |
 | `tests/test_h5_hydrogen_plan_reviewer.py` | keep |
 | `tests/test_harness_preference.py` | keep |
-| `tests/test_hc_stale_env.py` | keep |
 | `tests/test_hermes_adapter.py` | keep |
 | `tests/test_hermes_catalog.py` | keep |
-| `tests/test_hook_bounded_lock_wait.py` | keep |
 | `tests/test_hooks.py` | keep |
 | `tests/test_hydrogen_shadow_scorecard.py` | keep |
 | `tests/test_instruction_conformance.py` | keep |
@@ -104,9 +100,6 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_reuse_compact.py` | retire |
 | `tests/test_review.py` | retire |
 | `tests/test_review_no_verdict_rate.py` | keep |
-| `tests/test_review_only_short_tx.py` | keep |
-| `tests/test_route_audit_index_retention.py` | keep |
-| `tests/test_route_cooldown_short.py` | keep |
 | `tests/test_route_policy.py` | consolidate |
 | `tests/test_route_probe.py` | keep |
 | `tests/test_route_probe_agy.py` | keep |
@@ -117,7 +110,6 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_session_end_hook.py` | retire |
 | `tests/test_shipped_catalog_tables.py` | keep |
 | `tests/test_spoke_receipt_integrity.py` | retire |
-| `tests/test_spotlight_marker.py` | keep |
 | `tests/test_test_retirement_inventory.py` | keep |
 | `tests/test_test_retirement_record.py` | keep |
 | `tests/test_trust_alias_625.py` | keep |
@@ -242,8 +234,6 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_issue_1384_worktree_gc.py` | keep |
 | `tests/v31/test_issue_1393_worktree_lifecycle.py` | keep |
 | `tests/v31/test_issue_1438_inline_revision.py` | keep |
-| `tests/v31/test_issue_1460_g3b_g4.py` | keep |
-| `tests/v31/test_issue_1460_supervisor.py` | keep |
 | `tests/v31/test_issue_267.py` | keep |
 | `tests/v31/test_issue_268.py` | keep |
 | `tests/v31/test_issue_399_dispatch_recovery.py` | keep |
@@ -427,7 +417,6 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_upstream_reaccept.py` | keep |
 | `tests/v31/test_verification_coverage.py` | keep |
 | `tests/v31/test_visual.py` | keep |
-| `tests/v31/test_visual_coverage_1501.py` | keep |
 | `tests/v31/test_visual_port_conflict.py` | keep |
 | `tests/v31/test_visual_preflight.py` | keep |
 | `tests/v31/test_visual_session.py` | keep |
@@ -491,3 +480,14 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_issue_1414_gemini_reviewers_stale_probes.py` | keep |
 | `tests/v31/test_engineering_index_null_score.py` | keep |
 | `tests/v31/test_plan_requires_task_size.py` | keep |
+| `tests/test_account_dialog.py` | keep |
+| `tests/test_doctor_lock.py` | keep |
+| `tests/test_hc_stale_env.py` | keep |
+| `tests/test_hook_bounded_lock_wait.py` | keep |
+| `tests/test_review_only_short_tx.py` | keep |
+| `tests/test_route_audit_index_retention.py` | keep |
+| `tests/test_route_cooldown_short.py` | keep |
+| `tests/test_spotlight_marker.py` | keep |
+| `tests/v31/test_issue_1460_g3b_g4.py` | keep |
+| `tests/v31/test_issue_1460_supervisor.py` | keep |
+| `tests/v31/test_visual_coverage_1501.py` | keep |
