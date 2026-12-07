@@ -40,6 +40,11 @@ from office.util import atomic_write_json, dumps, now_iso, pid_alive, sha256_byt
 TASK_GATES = ("checks", "code_review", "visual")
 ATTEMPT_FILE = "review-attempt.json"  # what a launched reviewer dispatch leaves for the job that settles it
 SETTLE_KEY = "review_settle"  # the job payload key naming the launched dispatch a re-entered review job settles
+# #1516 startup canary: every reviewer brief asks the reviewer to write its per-dispatch nonce to CANARY_ACK first.
+CANARY_RECORD = "canary.json"  # the nonce and launch time Office keeps in the dispatch dir
+CANARY_ACK = "ack.txt"  # where the reviewer writes the nonce
+CANARY_FAILED = "canary-failed.txt"  # why the canary failed, for the settle that follows
+REVIEW_CANARY_SECONDS = 180
 MAX_DIFF_CHARS = 120_000
 
 
@@ -1269,6 +1274,8 @@ def job_review_supervise(con, run: dict, job: dict) -> dict:
         _reclaim_ended_reviewer(con, run, p["dispatch_id"])
         return {"skipped": gate["status"] if gate else "missing"}
     from office import dispatch as dispatch_mod
+    ddir = paths.run_dir(run["id"]) / "dispatches" / p["dispatch_id"]
+    await_canary(con, run, p["dispatch_id"], ddir)  # a reviewer that never acknowledged its brief ends here (#1516)
     ended = dispatch_mod._wait_terminal(p["dispatch_id"])
     origin = p["origin"]
     inner = {**job, "kind": origin["kind"],
@@ -1503,7 +1510,8 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
         brief = _retarget_text(brief, cwd, snapshot)
         include_dirs = [_retarget_path(p, cwd, snapshot) for p in include_dirs] if include_dirs else include_dirs
         images = [_retarget_path(p, cwd, snapshot) for p in images] if images else images
-    (ddir / "brief.md").write_text(brief, encoding="utf-8")  # what the reviewer is shown, after any retargeting
+    # What the reviewer is shown, after any retargeting, with its startup canary first (#1516).
+    (ddir / "brief.md").write_text(canary_brief(ddir, brief), encoding="utf-8")
     if guard and not snapshot:
         # This harness has no read-only sandbox: the snapshot is its only isolation, so it never runs in the shared
         # checkout (an edit another process makes there would pass for the reviewer's write). The attempt fails and
@@ -1534,7 +1542,8 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
                                                     "before": before, "repo": run["repo_root"]})
         dispatch_mod.launch(run, d, profile_kind, ddir, cwd=snapshot or cwd, wait=not detach, output=output,
                             images=images, include_dirs=include_dirs, cli=launch_form.get("cli"),
-                            external=bool(launch_form.get("external")), resume=resume)
+                            external=bool(launch_form.get("external")), resume=resume,
+                            before_wait=lambda: await_canary(con, run, dispatch_id, ddir))
         launched = True
     finally:
         if snapshot and not launched:  # once launched, its settle fingerprints the snapshot and then removes it
@@ -1685,27 +1694,23 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
     pane_wall = None if wrote_file else _pane_quota_wall(d, ddir)
     launch_failed = ((d.get("terminal_classification") != "success" or pane_terminal_status) and not wrote_file) \
         or _quota_signature(log_text) or _auth_signature(log_text) or bool(pane_wall)
-    if not parsed.valid and not launch_failed:
-        # The reviewer answered (or ended cleanly) but its reply file is
-        # missing or unparseable. Its work is not discarded and no other
-        # reviewer is substituted: the same session is asked to rewrite the
-        # file with the exact errors (R11). Results come only from the file
-        # (R13), never from pane or transcript text.
-        # Read before re-prompting: the loop moves an unreadable reply aside to reply.invalid-N.txt,
-        # and a headless reply may have come from the harness log rather than the file (#399).
-        replied = bool(text.strip())
-        text, parsed, attention = _reprompt_until_valid(con, run, d, ddir, output, parsed,
-                                                        plan_review=plan_review, visual=visual,
-                                                        screenshots=screenshots if visual else None)
-        never_replied = not replied and not (output.is_file() and output.stat().st_size > 0)
-        if never_replied:
-            with db.transaction(con):
-                state.emit(con, run, "review.empty_reply", f"{gate.get('task_id') or gate.get('scope') or 'plan'} {role} "
-                           f"{dispatch_id} on {triple} ended: {d.get('terminal_classification')} with an empty reply: "
-                           "no reply file was written", task_id=gate.get("task_id"), dispatch_id=dispatch_id,
-                           payload={"route": triple, "gate": gate["id"], "classification": d.get("terminal_classification")})
-        if attention and never_replied and not pointer_retried_on(attempts, triple) \
-                and _launch_spec(ddir).get("retry_same_route"):
+    canary = None if wrote_file else _canary_failure(ddir)
+    if canary:
+        # The reviewer never acknowledged its brief (#1516): it never started, so the route failed to launch and the
+        # next one runs at once. Nothing is re-prompted.
+        dispatch_mod.reclaim_pane(run, dispatch_id)
+        return failed("launch", canary)
+    if not parsed.valid and not launch_failed and not text.strip() and not wrote_file:
+        # The reviewer ended with no reply file and no reply text (#1516): it never worked (a brief it could not read,
+        # a startup dialog, a quota wall the harness did not report). That is a failed launch: no re-prompt goes to
+        # the ended session and the next route runs, for every harness and every contract.
+        with db.transaction(con):
+            state.emit(con, run, "review.empty_reply", f"{gate.get('task_id') or gate.get('scope') or 'plan'} {role} "
+                       f"{dispatch_id} on {triple} ended: {d.get('terminal_classification')} with an empty reply: "
+                       "no reply file was written", task_id=gate.get("task_id"), dispatch_id=dispatch_id,
+                       payload={"route": triple, "gate": gate["id"], "classification": d.get("terminal_classification")})
+        dispatch_mod.reclaim_pane(run, dispatch_id)
+        if not pointer_retried_on(attempts, triple) and _launch_spec(ddir).get("retry_same_route"):
             # T1 recorded that this reviewer's brief pointer never reached its agent (#790): the route is not at
             # fault, so it runs once more, in a fresh session, before any fallback route is taken.
             with db.transaction(con):
@@ -1713,24 +1718,23 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
                            f"{role} {dispatch_id}: its brief pointer never landed; re-running once on the same route "
                            f"{triple} before any fallback", task_id=gate.get("task_id"), dispatch_id=dispatch_id,
                            payload={"route": triple, "gate": gate["id"]})
-            dispatch_mod.reclaim_pane(run, dispatch_id)
-            with db.transaction(con):
                 _record_failure(con, gate, dispatch_id, "pointer", f"{triple}: launch pointer never landed", count=False)
             return None, {"reason": f"{triple}: launch pointer never landed", "dispatch_id": dispatch_id}
-        if attention and never_replied and convergence and not pinned:
-            # Every re-prompt came back empty: the reviewer never worked (a
-            # quota wall the harness did not report, a brief that never
-            # landed). That is a launch failure, so the next route runs
-            # instead of the gate ending INVALID_RESULT on this one (#384).
-            (ddir / "pane-tail.txt").unlink(missing_ok=True)  # re-read after the re-prompts
-            log_text = _log_text(state.get_dispatch(con, dispatch_id), ddir, pane=True)
-            wall = "quota" if _quota_signature(log_text) else "auth" if _auth_signature(log_text) else None
-            # A harness that silently answers nothing is walled for every model on it, so the chain moves to
-            # another harness.
-            # The silent session may still be alive: close its pane before the next route opens another.
-            dispatch_mod.reclaim_pane(run, dispatch_id)
-            return failed("silent", f"{triple}: no reply after re-prompts" + (f" [{wall}]" if wall else ""),
-                          harness_wide=True)
+        log_text = _log_text(state.get_dispatch(con, dispatch_id), ddir, pane=True)
+        wall = "quota" if _quota_signature(log_text) else "auth" if _auth_signature(log_text) else None
+        # A harness that silently answers nothing is walled for every model on it, so the chain moves to another harness.
+        return failed("silent", f"{triple}: no reply, the session ended with an empty reply and was not re-prompted"
+                      + (f" [{wall}]" if wall else ""), harness_wide=True)
+    if not parsed.valid and not launch_failed:
+        # The reviewer wrote a reply that is missing its parts or unparseable. Its work is not discarded and no other
+        # reviewer is substituted: the same session is asked to rewrite the file with the exact errors (R11). Results
+        # come only from the file (R13), never from pane or transcript text.
+        # Read before re-prompting: the loop moves an unreadable reply aside to reply.invalid-N.txt,
+        # and a headless reply may have come from the harness log rather than the file (#399).
+        replied = bool(text.strip())
+        text, parsed, attention = _reprompt_until_valid(con, run, d, ddir, output, parsed,
+                                                        plan_review=plan_review, visual=visual,
+                                                        screenshots=screenshots if visual else None)
         if attention and replied and parsed.coverage_only and convergence and not pinned:
             # A full verdict that left screenshots undescribed (#1501: Hydrogen low described 14 of 332). The same route
             # given the same images fails the same way, so the next route runs instead of a same-route redispatch.
@@ -1987,6 +1991,93 @@ def review_route_lines(con, run_id: str, *, skip_task: str | None = None, limit:
 
 
 REPLY_FILE_RULE = ("Office reads your review only from that file; text you print in the terminal is not read.")
+
+
+def review_canary_seconds(run: dict) -> float:
+    """How long a launched reviewer has to acknowledge its brief (#1516): OFFICE_REVIEW_CANARY_SECONDS, else
+    gates.review_canary_seconds, else 180. Zero turns the canary off."""
+    raw = os.environ.get("OFFICE_REVIEW_CANARY_SECONDS") or (run.get("gates") or {}).get("review_canary_seconds")
+    try:
+        return max(0.0, float(REVIEW_CANARY_SECONDS if raw is None else raw))
+    except (TypeError, ValueError):
+        return float(REVIEW_CANARY_SECONDS)
+
+
+def canary_brief(ddir: Path, brief: str) -> str:
+    """`brief` with the startup canary right after its first line: a fresh per-dispatch nonce the reviewer writes to
+    its ack file before anything else. The nonce and launch time are kept in the dispatch dir for `await_canary`."""
+    nonce = uuid.uuid4().hex[:16]
+    atomic_write_json(ddir / CANARY_RECORD, {"nonce": nonce, "launched_at": time.time()})
+    check = (f"STARTUP CHECK: before anything else, write this nonce, alone, to {ddir / CANARY_ACK}: {nonce}\n"
+             "Office reads that file to confirm you received this brief. A reviewer that does not write it soon after "
+             "launch is treated as never started and replaced. If your tools cannot write files, skip this step.\n")
+    # After the brief's ROLE line, which names the role to the reviewer (and to whatever reads the first line).
+    head, _, rest = brief.partition("\n")
+    return f"{head}\n{check}{rest}"
+
+
+def _canary_armed(d: dict, ddir: Path) -> bool:
+    """Whether the reviewer must acknowledge its brief: an interactive agent session in a Herdr pane, which writes its
+    own reply file and can stall before its first turn (a startup dialog, a brief it cannot read). A headless or
+    pane-hosted supervisor run captures stdout as the reply and ends on its own, and an external reviewer waits on a
+    person. Keyed on the launch form only, never on the harness."""
+    return d.get("launcher") == "herdr" and _launch_spec(ddir).get("supervisor") != "pane"
+
+
+def _canary_failure(ddir: Path) -> str | None:
+    """Why this reviewer's startup canary failed, as `await_canary` recorded it, or None."""
+    try:
+        return (ddir / CANARY_FAILED).read_text(encoding="utf-8", errors="replace").strip() or None
+    except OSError:
+        return None
+
+
+def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
+    """Wait, up to the canary window from launch, for the reviewer to acknowledge its brief: its ack file holds the
+    nonce, or a reply file is already there. Returns None when it did, when no canary applies, or when the session
+    ended first (the settle reads what it left: a reply, a wall, or an empty reply, itself a failed launch). Else the
+    window closed on a live session that never acknowledged: the dispatch is stopped, its pane closed, CANARY_FAILED
+    left for the settle (which records the route failure) and the reason returned."""
+    from office import dispatch as dispatch_mod
+    failed_file = ddir / CANARY_FAILED
+    if (earlier := _canary_failure(ddir)):  # a supervise job that retries keeps the first verdict
+        return earlier
+    rec = _launch_spec_file(ddir / CANARY_RECORD)
+    nonce, window = rec.get("nonce"), review_canary_seconds(run)
+    d = state.get_dispatch(con, dispatch_id)
+    if not nonce or not window or not d or not _canary_armed(d, ddir):
+        return None
+    deadline = float(rec.get("launched_at") or time.time()) + window
+    poll = float(os.environ.get("OFFICE_REVIEW_CANARY_POLL") or 2)
+    output = ddir / "reply.txt"
+    while True:
+        try:
+            if nonce in (ddir / CANARY_ACK).read_text(encoding="utf-8", errors="replace"):
+                return None
+        except OSError:
+            pass
+        if output.is_file() and output.stat().st_size:
+            return None
+        d = state.get_dispatch(con, dispatch_id)
+        if d.get("ended_at") or d["status"] in ("exited", "failed", "cancelled"):
+            return None
+        if time.time() >= deadline:
+            break
+        time.sleep(max(0.05, min(poll, deadline - time.time())))
+    reason = (f"{d.get('triple')}: canary: reviewer never acknowledged its brief (no {CANARY_ACK} with its nonce "
+              f"within {window:g}s of launch)")
+    failed_file.write_text(reason, encoding="utf-8")
+    with contextlib.suppress(Exception):  # a failed stop still records the end below
+        dispatch_mod.stop_dispatch(run, d)
+    with db.transaction(con):
+        dispatch_mod._end_failed_dispatch(con, run, dispatch_id, "canary")
+    with contextlib.suppress(Exception):
+        dispatch_mod.reclaim_pane(run, dispatch_id, explicit=True)
+    with db.transaction(con):
+        state.emit(con, run, "review.canary_failed", f"{d.get('task_id') or 'plan'} {d['role']} {dispatch_id}: {reason}; "
+                   "the next reviewer route runs", task_id=d.get("task_id"), dispatch_id=dispatch_id,
+                   payload={"route": d.get("triple"), "gate": d.get("gate_id"), "window": window})
+    return reason
 
 
 def _reply_text(d: dict, ddir: Path, output: Path) -> str:

@@ -1111,19 +1111,41 @@ def request_review(con, run: dict, quote: str | None, rounds: int | None = None,
                   next="no action; the verdict returns here (office status)")
 
 
+def reviewer_ended_without_verdict(con, gate: dict) -> str | None:
+    """The last reviewer dispatch of an open plan-review gate when every reviewer it launched has ended and the gate
+    holds no verdict (#1516), else None. Such a gate waits only on Office's own fallback, so a re-pin may replace it."""
+    if gate.get("verdict") or gate.get("review_status") == contract.COMPLETED:
+        return None
+    rows = con.execute("SELECT id, status, ended_at FROM dispatches WHERE gate_id=? AND kind='reviewer' "
+                       "ORDER BY started_at, rowid", (gate["id"],)).fetchall()
+    if not rows or any(not r["ended_at"] and r["status"] not in ("exited", "failed", "cancelled") for r in rows):
+        return None
+    return rows[-1]["id"]
+
+
 def _repin_open_review(con, run: dict, pin: dict) -> Result:
     """`office review plan --as <route>` while plan review is open: pin the plan reviewer to `pin` and queue one
     fresh plan-review attempt. Only a completed review spends a round, so an attempt that returned no verdict
-    (unavailable, unreadable reply) costs none. A running attempt is left to finish."""
+    (unavailable, unreadable reply) costs none. A running attempt is left to finish; an open attempt whose reviewer
+    already ended with no verdict is closed as superseded, with no round spent (#1516)."""
     with db.transaction(con):
         run = state.get_run(con, run["id"])
         pr = _pr(run)
         gates = plan_gates(con, run["id"])
         live = [g for g in gates if g["status"] in ("queued", "running")]
-        if live:
-            raise Refused("plan-review-running", f"plan review round {live[-1]['id']} is still running"
-                          + (f" on {live[-1]['route']}" if live[-1].get("route") else ""), scope="plan",
+        ended = {g["id"]: d for g in live if (d := reviewer_ended_without_verdict(con, g))}
+        running = [g for g in live if g["id"] not in ended]
+        if running:
+            raise Refused("plan-review-running", f"plan review round {running[-1]['id']} is still running"
+                          + (f" on {running[-1]['route']}" if running[-1].get("route") else ""), scope="plan",
                           next_step="wait for its result (office status); re-pin once it returns no verdict")
+        for gid, did in ended.items():
+            con.execute("UPDATE gates SET status='stale', stale_reason=?, finished_at=? WHERE id=?",
+                        (f"superseded by a re-pin: reviewer {did} ended with no verdict", now_iso(), gid))
+            state.emit(con, run, "plan.review_superseded", f"plan review {gid}: reviewer {did} ended with no verdict; "
+                       f"superseded by the re-pin to {pin['as']}, no round spent", audience="runtime",
+                       payload={"gate": gid, "dispatch_id": did, "route": pin["as"]})
+        gates = plan_gates(con, run["id"])
         before = (pr.get("review_override") or {}).get("as") or (gates[-1].get("route") if gates else None)
         pr["review_override"] = pin
         state.update_run(con, run["id"], plan_review=pr)

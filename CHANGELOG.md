@@ -2,6 +2,13 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.37.3
+
+- Claude reviewers get their dispatch directory through `--settings` `permissions.additionalDirectories`, so Claude Code no longer stops them on an add-directory dialog before they can read the brief or write the reply (#1516, #1499).
+- Every reviewer brief now starts with a per-dispatch nonce the reviewer writes to `ack.txt` in its dispatch directory (#1516). An interactive pane reviewer that does not acknowledge within `gates.review_canary_seconds` (180 by default, `OFFICE_REVIEW_CANARY_SECONDS` overrides, 0 turns it off), or whose session ends first, is a failed launch: its pane closes, its route is dropped for the gate, and the next reviewer route launches at once.
+- A reviewer that ended with no reply file and no reply text is a failed launch on every harness: Office no longer re-prompts the ended session, and the next route runs (a launch pointer that never landed still gets one same-route retry). A reviewer that wrote an unreadable reply is still re-prompted.
+- `office review plan --as <route>` now re-pins while the open plan-review round's reviewer has already ended with no verdict: that round is closed as superseded with no round spent. A live reviewer still refuses, and `office status` names the re-pin as the next action in that state.
+
 ## 3.37.2
 
 - The test retirement inventory and its contract-suite legacy table list the eleven test modules main added without a row (#1504), and the inventory Totals line counts them.

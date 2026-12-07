@@ -430,6 +430,49 @@ def test_review_plan_as_is_refused_while_a_round_is_still_running(env):
     assert len(_plan_gates(env)) == 1 and "review_override" not in _run(env)["plan_review"]
 
 
+def _reviewer_on_open_round(env, *, ended: bool, status: str | None = None):
+    """A reviewer dispatch on the open plan-review round: live, or already ended with no verdict."""
+    (gate,) = _queued(env)
+    con = env.con()
+    try:
+        with con:
+            con.execute("INSERT INTO dispatches(id, run_id, gate_id, kind, role, triple, harness, status, ended_at, "
+                        "terminal_classification, route_json, started_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        ("Dplan1", _run(env)["id"], gate["id"], "reviewer", "plan_reviewer", "claude@1/opus@low", "claude",
+                         status or ("exited" if ended else "running"), "2026-01-01T00:00:01+00:00" if ended else None,
+                         "success" if ended else None, "{}", "2026-01-01T00:00:00+00:00"))
+    finally:
+        con.close()
+    return gate
+
+
+def test_review_plan_as_is_refused_while_the_rounds_reviewer_is_live(env):
+    _start(env)
+    _reviewer_on_open_round(env, ended=False)
+    code, out = _o(env, "review", "plan", "--as", REPIN)
+    assert code == 4 and "plan-review-running" in out, out
+    assert len(_plan_gates(env)) == 1 and "review_override" not in _run(env)["plan_review"]
+    code, status = _o(env, "status")
+    assert "review plan --as" not in status, status
+
+
+@pytest.mark.parametrize("status", ["exited", "failed", "cancelled"])
+def test_review_plan_as_re_pins_once_the_rounds_reviewer_ended_with_no_verdict(env, status):
+    _start(env)
+    old = _reviewer_on_open_round(env, ended=True, status=status)
+    code, out = _o(env, "status")
+    assert "ended with no verdict" in out and "office review plan --as <route>" in out, out
+    code, out = _o(env, "review", "plan", "--as", REPIN)
+    assert code == 0 and "no round is spent" in out, out
+    gates = {g["id"]: g for g in _plan_gates(env)}
+    assert gates[old["id"]]["status"] == "stale" and "Dplan1" in gates[old["id"]]["stale_reason"]
+    (new,) = _queued(env)
+    assert new["id"] != old["id"] and new["round"] == 1, "the superseded attempt spent no round"
+    assert _run(env)["plan_review"]["review_override"]["as"] == REPIN
+    (superseded,) = _events(env, "plan.review_superseded")
+    assert old["id"] in superseded["summary"] and REPIN in superseded["summary"]
+
+
 def test_review_plan_as_validates_the_route_before_pinning_anything(env):
     _start(env)
     _ingest(env, status="UNAVAILABLE")

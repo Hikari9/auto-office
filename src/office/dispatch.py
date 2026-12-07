@@ -2861,10 +2861,11 @@ def pane_backend(run: dict | None = None) -> str | None:
 def launch(run: dict, dispatch: dict, kind: str, ddir: Path, *, cwd: Path, wait: bool = False,
            output: Path | None = None, images: list[Path] | None = None, include_dirs: list[Path] | None = None,
            prompt_file: Path | None = None, cli: str | None = None, external: bool = False,
-           resume: dict | None = None) -> dict:
+           resume: dict | None = None, before_wait=None) -> dict:
     """Start `office _supervise` for a dispatch, in a Herdr pane when running
     inside Herdr (visible delegation), else in an hc terminal when running inside herdr-core, else as a
-    detached process."""
+    detached process. With `wait`, `before_wait` runs once an interactive Herdr agent has started, before the wait
+    for its end (a reviewer's startup canary, #1516)."""
     spec = {"dispatch_id": dispatch["id"], "kind": kind, "cwd": str(cwd), "output": str(output) if output else None,
             "images": [str(i) for i in images or []], "include_dirs": [str(d) for d in include_dirs or []],
             "prompt_file": str(prompt_file or ddir / "brief.md"), "log_path": str(ddir / "output.log")}
@@ -2944,6 +2945,8 @@ def launch(run: dict, dispatch: dict, kind: str, ddir: Path, *, cwd: Path, wait:
             started = _herdr_agent_start(run, dispatch, spec, env, inter, pane, cwd, ddir, label=label)
             if started:
                 if wait:
+                    if before_wait:
+                        before_wait()
                     return _wait_terminal(dispatch["id"])
                 return started
             if cli:

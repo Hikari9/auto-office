@@ -1,0 +1,134 @@
+"""#1516: a reviewer that ended with no reply file and no reply text is a failed launch. Office sends the ended session
+no re-prompt, drops its route for the gate and runs the next route; a reviewer that wrote an unreadable reply into a
+live session is still re-prompted. Scripted fake harnesses; no real agent runs.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from office import gates
+from test_convergence_contract import APPROVED, _start
+from test_review_reroute import EXECUTOR, _q
+
+EMPTY = {"reply": ""}
+
+
+def _reviewers(env):
+    return _q(env, "SELECT id, triple, harness, route_json FROM dispatches WHERE role='code_reviewer' ORDER BY started_at")
+
+
+def test_an_ended_reviewer_with_an_empty_reply_is_not_reprompted_and_the_next_route_runs(env, monkeypatch):
+    env.hide_agy = True  # the spy reaches only review jobs that run in this process
+    reprompts = []
+    real = gates._reprompt_until_valid
+    monkeypatch.setattr(gates, "_reprompt_until_valid", lambda *a, **k: reprompts.append(a[2]["id"]) or real(*a, **k))
+    _start(env, executor=EXECUTOR, convergence_reviewer=[EMPTY, {"reply": APPROVED}])
+    env.office("dispatch", "T1", check=0)
+    first, second = _reviewers(env)[:2]
+    assert first["triple"] != second["triple"]
+    assert not reprompts and not _q(env, "SELECT 1 FROM events WHERE kind='review.reprompt'")
+    failure = json.loads(first["route_json"])["review_attempt"]["failure"]
+    assert failure["class"] == "silent" and "not re-prompted" in failure["reason"], failure
+    assert first["triple"] in gates.route_exclusions([{"triple": first["triple"], "harness": first["harness"],
+                                                       "failure": failure}]), "the route is dropped for the gate"
+    (empty,) = _q(env, "SELECT * FROM events WHERE kind='review.empty_reply'")
+    assert empty["dispatch_id"] == first["id"]
+    gate = _q(env, "SELECT status, review_status FROM gates WHERE kind='convergence_review'")[-1]
+    assert gate["status"] == "done" and gate["review_status"] == "COMPLETED", "the gate does not stay running"
+
+
+def test_an_unparseable_reply_still_goes_to_the_reprompt_loop(env, monkeypatch):
+    env.hide_agy = True
+    reprompts = []
+    real = gates._reprompt_until_valid
+    monkeypatch.setattr(gates, "_reprompt_until_valid", lambda *a, **k: reprompts.append(a[2]["id"]) or real(*a, **k))
+    _start(env, executor=EXECUTOR, convergence_reviewer=[{"reply": "looks fine to me"}, {"reply": APPROVED}])
+    env.office("dispatch", "T1", check=0)
+    assert reprompts and reprompts[0] == _reviewers(env)[0]["id"]
+    assert not _q(env, "SELECT 1 FROM events WHERE kind='review.empty_reply'")
+
+
+# ------------------------------------------------------------------ the settle, unit tier
+
+class _Parsed:
+    valid, errors, verdict, coverage_only = False, ["no reply file"], None, False
+
+
+@pytest.fixture
+def settle(tmp_path, monkeypatch):
+    """_settle_review for one ended pane reviewer with no reply, every outside effect recorded."""
+    from office import contract, db, dispatch, state
+    con = db.connect(tmp_path / "runs.db")
+    con.execute("PRAGMA foreign_keys=OFF")
+    ddir = tmp_path / "D1"
+    ddir.mkdir()
+    con.execute("INSERT INTO gates(id, run_id, subject, kind, input_key, status, created_at) VALUES('G1','R1','lane',"
+                "'convergence_review','k','running','2026-01-01')")
+    con.execute("INSERT INTO dispatches(id, run_id, gate_id, kind, role, triple, harness, launcher, pane_id, status, "
+                "terminal_classification, ended_at, route_json, started_at) VALUES('D1','R1','G1','reviewer',"
+                "'code_reviewer','codex@1/luna@high','codex','herdr','w1:p1','exited','success','2026-01-01','{}',"
+                "'2026-01-01')")
+    run = {"id": "R1", "office_version": "3.1", "repo_root": str(tmp_path)}
+    seen = {"reprompt": 0, "reclaimed": []}
+    monkeypatch.setattr(contract, "is_convergence", lambda run_: True)
+    monkeypatch.setattr(gates, "_reprompt_until_valid", lambda *a, **k: seen.__setitem__("reprompt", seen["reprompt"] + 1)
+                        or ("", _Parsed(), "attention"))
+    monkeypatch.setattr(dispatch, "reclaim_pane", lambda run_, did, **kw: seen["reclaimed"].append(did) or "closed")
+    monkeypatch.setattr(dispatch, "backfill_session", lambda *a, **k: None)
+    monkeypatch.setattr(dispatch, "was_revoked", lambda *a, **k: False)
+    monkeypatch.setattr(gates, "_note_headless_reviewer", lambda *a, **k: None)
+    monkeypatch.setattr(gates, "_reviewer_pane_terminal_without_reply", lambda *a, **k: None)
+    monkeypatch.setattr(gates, "_pane_quota_wall", lambda *a, **k: None)
+    monkeypatch.setattr(gates, "_log_text", lambda *a, **k: "")
+    monkeypatch.setattr(state, "get_run", lambda con_, rid: run)
+
+    def go(*, pinned=False, attempts=()):
+        a = gates._Attempt(run=run, gate={"id": "G1", "task_id": None, "scope": "L-T1"}, role="code_reviewer",
+                           plan_review=False, visual=False, profile_kind="reviewer", screenshots=[],
+                           triple="codex@1/luna@high", dispatch_id="D1", pinned=pinned, cooled_pin=None, failures=[],
+                           attempts=list(attempts), producer=None, ddir=ddir, drop_cwd=tmp_path)
+        return gates._settle_review(con, a, guard=None, before=None, snapshot=None)
+    yield go, con, ddir, seen
+    con.close()
+
+
+def _failure(con):
+    return json.loads(con.execute("SELECT route_json FROM dispatches WHERE id='D1'").fetchone()[0])["review_attempt"]["failure"]
+
+
+def test_settle_records_a_route_failure_closes_the_pane_and_sends_no_reprompt(settle):
+    go, con, ddir, seen = settle
+    outcome, step = go()
+    assert outcome is None and step["dispatch_id"] == "D1", "the next route runs"
+    assert seen["reprompt"] == 0 and seen["reclaimed"] == ["D1"]
+    assert _failure(con)["class"] == "silent" and _failure(con).get("harness_wide")
+
+
+def test_a_pinned_reviewer_that_ended_empty_ends_the_gate_unavailable_with_its_pin_failed(settle):
+    go, con, ddir, seen = settle
+    outcome, step = go(pinned=True)
+    assert step is None and outcome.get("exhausted") and seen["reprompt"] == 0
+    assert _failure(con)["class"] in gates.ROUTE_FAILURE_CLASSES, "_failed_pin drops the pin on the next attempt"
+
+
+def test_a_pointer_that_never_landed_retries_the_same_route_once_only(settle):
+    go, con, ddir, seen = settle
+    (ddir / "launch.json").write_text(json.dumps({"retry_same_route": "held-pointer"}))
+    outcome, step = go()
+    assert step and "launch pointer never landed" in step["reason"] and _failure(con)["class"] == "pointer"
+    con.execute("UPDATE dispatches SET route_json='{}' WHERE id='D1'")
+    retried = [{"triple": "codex@1/luna@high", "failure": {"class": "pointer", "reason": "x"}}]
+    outcome, step = go(attempts=retried)
+    assert step and _failure(con)["class"] == "silent", "the second empty reply on that route falls back"
+    assert seen["reprompt"] == 0
+
+
+def test_a_canary_failure_left_by_the_supervise_job_is_a_launch_failure(settle):
+    go, con, ddir, seen = settle
+    (ddir / gates.CANARY_FAILED).write_text("codex@1/luna@high: canary: reviewer never acknowledged its brief (x)")
+    outcome, step = go()
+    assert step and "canary" in step["reason"] and _failure(con)["class"] == "launch"
+    assert seen["reprompt"] == 0 and seen["reclaimed"] == ["D1"]
+    assert not con.execute("SELECT 1 FROM events WHERE kind='review.empty_reply'").fetchone()
