@@ -78,9 +78,9 @@ def test_atomic_booking_requires_writer_transaction(database):
 
 
 def test_seed_peers_are_equal_weight_and_arrows_remain_distinct():
-    # Rico 2026-12-02 (#1414): the Claude route and conditional Hydrogen are rung 1 peers at XS, S and M; L and XL are
-    # strict ladders (L has five rungs), so there the arrow order is the rung order.
-    expected = {size: [1, 1, 2] for size in ("XS", "S", "M")} | {"L": [1, 2, 3, 4, 5], "XL": [1, 2, 3]}
+    # Rico 2026-12-02 (#1414): the Claude route and conditional Hydrogen are rung 1 peers at XS and M. Rico 2026-12-04
+    # 13:46: S is Haiku xhigh at rung 1, then Terra, then Hydrogen at rung 3. L and XL are strict ladders.
+    expected = {"XS": [1, 1, 2], "M": [1, 1, 2], "S": [1, 2, 3]} | {"L": [1, 2, 3, 4, 5], "XL": [1, 2, 3]}
     for size, rungs in expected.items():
         seed = executor_slates.ideal_seed(size)
         assert [entry["rung"] for entry in seed] == rungs

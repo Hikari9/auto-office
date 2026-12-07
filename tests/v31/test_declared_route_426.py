@@ -54,13 +54,17 @@ def test_a_deliberate_reroute_of_a_pending_task_is_recorded_and_dispatch_follows
     assert "route change" in out and "by user" in out and f"effective route {CODEX} (declared)" in out, out
 
 
-def test_a_declared_route_is_never_swapped_silently_when_it_cannot_run(env):
+def test_a_declared_route_that_cannot_run_falls_through_with_a_logged_notice(env):
+    """#1454: the swap is never silent (route.changed, route.fallback) and never a route question."""
     _approve(env)
     env.office("amend", "route", "T1", "--as", "codex/gpt-6-astra@low", "--quote", "use astra here", check=0)
     code, out = env.office("dispatch", "T1", env=_quota(env, codex=1))
-    assert code != 0 and "every planned route is unavailable" in out and "--reroute" in out, out
-    assert env.con().execute("SELECT COUNT(*) FROM dispatches WHERE task_id='T1'").fetchone()[0] == 0
-    assert len(_events(env)) == 1, "no fallback change was recorded: nothing was swapped"
+    assert code == 0 and "fell through to the next allowed rung" in out and "--reroute" not in out, out
+    assert _triple(env) != CODEX
+    swap = _events(env)[-1]
+    assert swap["before"] == CODEX and swap["after"] == _triple(env) and swap["kind"] == "quota", swap
+    fallback = [json.loads(r[0]) for r in env.con().execute("SELECT payload_json FROM events WHERE kind='route.fallback'")]
+    assert [(f["before"], f["after"]) for f in fallback] == [(CODEX, _triple(env))]
 
 
 def test_a_quota_driven_fallback_records_the_swap_and_its_reason(env):
@@ -152,24 +156,26 @@ def test_a_redispatch_follows_a_declared_unverified_route_on_the_users_authority
     assert _task_route(env)["declared"] is True
 
 
-def test_a_declared_unverified_route_still_stops_on_quota(env, monkeypatch):
+def test_a_declared_unverified_route_still_leaves_on_quota(env, monkeypatch):
     _approve(env)
     _trust(monkeypatch, CODEX)
     env.office("amend", "route", "T1", "--as", "codex/gpt-6-astra@low", "--quote", "use astra here", check=0)
     code, out = env.office("dispatch", "T1", env=_quota(env, codex=1))
-    assert code != 0 and "every planned route is unavailable" in out and "quota" in out, out
+    assert code == 0 and "quota" in out and _triple(env) != CODEX, out
     assert "adapter trust" not in out, out  # trust passed; the later quota stage stopped it
 
 
 def test_a_declared_route_denied_for_the_executor_is_never_launched(env, monkeypatch):
-    """#837: a quote cannot lift a role deny; the user's deny wins and nothing launches."""
+    """#837: a quote cannot lift a role deny; the user's deny wins and the denied route never launches (#1454:
+    the next allowed rung runs instead)."""
     from office import routecmd
     _approve(env)
     env.office("amend", "route", "T1", "--as", "codex/gpt-6-astra@low", "--quote", "use astra here", check=0)
     routecmd.change("deny", role="executor", route="codex/gpt-6-astra@low")
     code, out = env.office("dispatch", "T1", env=_quota(env))
-    assert code != 0 and "deny" in out.lower(), out
-    assert env.con().execute("SELECT COUNT(*) FROM dispatches WHERE task_id='T1'").fetchone()[0] == 0
+    assert code == 0 and "deny" in out.lower(), out
+    assert _triple(env) != CODEX
+    assert env.con().execute("SELECT COUNT(*) FROM dispatches WHERE task_id='T1' AND triple=?", (CODEX,)).fetchone()[0] == 0
 
 
 def test_a_recorded_unverified_route_stays_eligible_under_role_policy(env, monkeypatch):
@@ -223,14 +229,13 @@ def test_the_same_overkill_route_stays_skipped_for_an_undeclared_task(env):
     _overkill_codex(env)
     code, out = env.office("dispatch", "T1", env=_quota(env, claude=1))
     # Every planned route is dispatchable (#1313 restored claude-opus-5-5@high), so with both Opus rungs over the
-    # quota reserve the planned slate is exhausted: dispatch stops on no-route instead of running the overkill route,
-    # and names the overkill rule as the reason that route was skipped.
-    assert code != 0 and "no-route" in out, out
-    assert f"{CODEX}: overkill by user routing.user_policy.overkill_rules" in out, out
-    assert env.con().execute("SELECT COUNT(*) FROM dispatches WHERE task_id='T1'").fetchone()[0] == 0
+    # quota reserve the planned slate is exhausted: dispatch falls through to the next allowed rung instead of
+    # running the overkill route (#1454), and names the overkill rule as the reason that route was skipped.
+    assert code == 0 and f"{CODEX}: overkill by user routing.user_policy.overkill_rules" in out, out
+    assert _triple(env) != CODEX
 
 
-def test_a_declared_route_denied_later_is_refused_not_dispatched(env):
+def test_a_declared_route_denied_later_is_not_dispatched(env):
     _approve(env)
     env.office("amend", "route", "T1", "--as", "codex/gpt-6-astra@low", "--quote", "use astra here", check=0)
     from pathlib import Path
@@ -238,8 +243,8 @@ def test_a_declared_route_denied_later_is_refused_not_dispatched(env):
     Path(os.environ["OFFICE_USER_CONFIG"]).write_text(
         "routing:\n  user_policy:\n    denied_models: [codex/gpt-6-astra@low]\n")
     code, out = env.office("dispatch", "T1", env=_quota(env))
-    assert code != 0 and "denied by user routing.user_policy.denied_models" in out, out
-    assert env.con().execute("SELECT COUNT(*) FROM dispatches WHERE task_id='T1'").fetchone()[0] == 0
+    assert code == 0 and "denied by user routing.user_policy.denied_models" in out, out
+    assert _triple(env) != CODEX
 
 
 def test_auto_clears_a_declared_route_and_dispatch_routes_automatically_again(env):

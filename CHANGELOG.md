@@ -2,6 +2,11 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.37.3
+
+- A route that is out no longer stops a task to ask which route to use (#1454). When every planned route is out (quota or usage-limit cooldown, outage, deny), dispatch and rerun fall through to the next allowed rung of the size slate and log `route.fallback`. A route the user or orchestrator declared falls through the same way, with the notice; only an authorization failure stops. When every allowed rung is cooling down (#1501), the task waits for the earliest cooldown expiry and launches on its own (`route.waiting`; `office route cooldown clear` ends a cooldown early). The route-question menus are gone from dispatch, rerun and status.
+- The S executor slate is Haiku 5.5 xhigh, then Terra medium, then Hydrogen medium; Neon is denied for XS, S and M; Hermes is split off in the shipped defaults; `office route policy --effective` shows each rule's source (#1454).
+
 ## 3.37.2
 
 - The test retirement inventory and its contract-suite legacy table list the eleven test modules main added without a row (#1504), and the inventory Totals line counts them.

@@ -99,7 +99,10 @@ def test_gone_executor_prompt_delegates_route_recovery_to_status(env, monkeypatc
     if restriction == "nonresumable":
         assert "office rerun T1 --fresh" in nxt and "--resume" not in nxt, out
     else:
-        assert "office inspect route T1" in nxt and "denied" in nxt and "office rerun" not in nxt, out
+        # The denied route is not retried: only a fresh rerun is named (it cannot resume the denied route) and it
+        # falls through to the next allowed rung (#1454).
+        assert "office inspect route T1" in nxt and "denied" in nxt, out
+        assert "--resume" not in nxt and "office rerun T1 --fresh" in nxt and "falls through" in nxt, out
     assert _sent(_calls(state_file)) == ([], [])
 
 

@@ -81,15 +81,15 @@ def test_harness_only_and_model_family_resolve_to_the_size_rung(home):
     assert found(home, cand("medium"), "S")["id"] == family["id"]
     assert found(home, cand("high"), "S") is None
     route_override.revoke(home, family["id"])
-    # `claude` is a harness first: the S rung for the claude harness is Sonnet medium
+    # `claude` is a harness first: the S rung for the claude harness is Haiku xhigh (Rico 2026-12-04 13:46)
     claude = quoted(home, route="claude")
     assert claude["route"] == "claude/*"
-    assert found(home, cand("medium", harness="claude", model="claude-sonnet-5-5"), "S")["id"] == claude["id"]
-    assert found(home, cand("xhigh", harness="claude", model="claude-haiku-5-5"), "S") is None
+    assert found(home, cand("xhigh", harness="claude", model="claude-haiku-5-5"), "S")["id"] == claude["id"]
+    assert found(home, cand("medium", harness="claude", model="claude-sonnet-5-5"), "S") is None
 
 
 def test_an_ambiguous_or_missing_rung_is_refused_with_the_choices():
-    assert candidates.infer_route("S", "executor", family="claude")["effort"] == "medium"  # one S rung on the claude harness
+    assert candidates.infer_route("S", "executor", family="claude")["effort"] == "xhigh"  # one S rung on the claude harness
     with pytest.raises(Refused) as exc:
         candidates.infer_route("XL", "executor", harness="hermes")
     assert exc.value.category == "effort-not-inferable" and "claude/claude-opus-5-5@medium" in exc.value.message
@@ -103,7 +103,7 @@ def test_an_ambiguous_or_missing_rung_is_refused_with_the_choices():
     ("M", "agy", "gemini-4-hydrogen", "high"),
     ("L", "agy", "claude-sonnet-5-5", "high"),      # L rung 3
     ("S", "agy", "claude-sonnet-5-5", "medium"),    # no S rung: lowest catalog effort meeting the S floor
-    ("S", "claude", "claude-sonnet-5-5", "medium"),  # S rung 1
+    ("S", "claude", "claude-haiku-5-5", "xhigh"),   # S rung 1
     ("L", "codex", "gpt-6.1-terra", "high"),
     ("S", "codex", "gpt-6.1-terra", "medium"),
 ])
