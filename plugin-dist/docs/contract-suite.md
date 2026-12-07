@@ -480,3 +480,14 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_issue_1414_gemini_reviewers_stale_probes.py` | keep |
 | `tests/v31/test_engineering_index_null_score.py` | keep |
 | `tests/v31/test_plan_requires_task_size.py` | keep |
+| `tests/test_account_dialog.py` | keep |
+| `tests/test_doctor_lock.py` | keep |
+| `tests/test_hc_stale_env.py` | keep |
+| `tests/test_hook_bounded_lock_wait.py` | keep |
+| `tests/test_review_only_short_tx.py` | keep |
+| `tests/test_route_audit_index_retention.py` | keep |
+| `tests/test_route_cooldown_short.py` | keep |
+| `tests/test_spotlight_marker.py` | keep |
+| `tests/v31/test_issue_1460_g3b_g4.py` | keep |
+| `tests/v31/test_issue_1460_supervisor.py` | keep |
+| `tests/v31/test_visual_coverage_1501.py` | keep |
