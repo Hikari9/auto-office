@@ -18,7 +18,7 @@ import threading
 from datetime import timedelta
 from pathlib import Path
 
-from office import db, discovery, paths, portable, state
+from office import db, discovery, hooks, paths, portable, state
 from office.util import now_iso, parse_iso, pid_alive, sha256_obj
 
 # Event families with an actual lifecycle outcome or a possible next step.
@@ -327,6 +327,16 @@ def _native_proc_key() -> str | None:
     return key if key and key.split(":", 1)[0].lower() == "claude" else None
 
 
+def _index_proc(run: dict, key: str) -> None:
+    """Record this native root in the checkout's stat-only index (hooks.proc_index_*) so prompt.submit can skip an
+    unmanaged pane without opening runs.db. Best effort and idempotent: runs.db stays the authority, and a failed
+    write is repaired by the next Stop watcher registration."""
+    try:
+        hooks.proc_index_add(paths.primary_checkout(Path(run["git_common_dir"])), key, run["id"])
+    except (OSError, TypeError):
+        pass
+
+
 def _native_hook_installed() -> bool:
     """Do not promise a wake the Claude Code host has not been configured to run."""
     from office import install
@@ -369,6 +379,7 @@ def _attach_native(con, run: dict) -> str:
             con.execute("UPDATE root_wake_intents SET state='awaiting_attachment', token=NULL, "
                         "lease_until=NULL, last_error='root binding replaced; inspect original session' "
                         "WHERE run_id=? AND state='claimed'", (run["id"],))
+    _index_proc(run, key)
     return "auto-wake enabled for Claude native Stop/asyncRewake (starts when this root turn ends)"
 
 
@@ -1162,7 +1173,7 @@ def _apply_pending_quietly(run_id: str) -> None:
         con.close()
 
 
-def native_prompt_started(payload: dict, *, deadline: float | None = None) -> None:
+def native_prompt_started(payload: dict, *, deadline: float | None = None, primary: Path | None = None) -> None:
     """An actual new user prompt invalidates the former idle Stop watcher.
 
     Prompt-submit already has a managed Claude hook; no turn is synthesized.
@@ -1170,17 +1181,22 @@ def native_prompt_started(payload: dict, *, deadline: float | None = None) -> No
 
     With a `deadline` (a time.monotonic() value; the prompt hook passes one) no lock is waited on past it: the
     invalidation is recorded as a pending marker instead and applied by the next hook, Stop hook or supervisor tick.
+
+    With the checkout's `primary` (the prompt hook passes it) a process the proc index does not list returns before
+    runs.db is opened, and an indexed process whose binding has ended is dropped from the index.
     """
     if os.environ.get("OFFICE_DISPATCH_ID") or not payload.get("session_id"):
         return
     key = _native_proc_key()
-    if not key:
+    if not key or (primary is not None and not hooks.proc_index_file(primary, key).exists()):
         return
     con = db.connect(busy_timeout=None if deadline is None else max(0.0, deadline - time.monotonic()))
     try:
         row = con.execute("SELECT run_id FROM session_bindings WHERE harness='proc' AND session_id=? "
                           "AND ended_at IS NULL", (key,)).fetchone()
         if not row:
+            if primary is not None:
+                hooks.proc_index_remove(primary, key)
             return
         run_id = row[0]
         try:
@@ -1250,6 +1266,7 @@ def native_stop_hook(payload: dict, *, timeout: float = NATIVE_WATCH_SECONDS,
                     con.execute("UPDATE root_wake_bindings SET agent_name=?, supervisor_pid=? "
                                 "WHERE run_id=? AND generation=?", (session, os.getpid(), run["id"], live["generation"]))
                     generation = live["generation"]
+                _index_proc(run, key)  # also restores an entry a runtime without the index never wrote
                 # The slow 3.15.0 stall/review watchdog is *reused*, not reimplemented.
                 threading.Thread(target=_watchdog_loop, args=(run["id"],), daemon=True,
                                  name=f"office-native-stall-{run['id'][:8]}").start()

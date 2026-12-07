@@ -12,11 +12,22 @@ from __future__ import annotations
 import json
 import os
 import re
+import hashlib
 import sys
+import threading
 import time
 from pathlib import Path
 
-PROMPT_HOOK_BUDGET_SECONDS = 3.0  # total lock-wait budget of one prompt.submit hook; Claude Code's hook timeout is 20 s
+# prompt.submit blocks the user's prompt until the hook exits or the host kills it, so it gets a tight timeout
+# (`office install` writes PROMPT_HOOK_TIMEOUT_S; every other Office hook keeps 20 s) and three nested bounds:
+#   process start + imports   PROMPT_HOOK_STARTUP_MARGIN_S, spent before main() runs and not measurable from inside it
+#   wall-clock cap on main()  PROMPT_HOOK_WALL_CLOCK_SECONDS = timeout - margin; main() answers 0 at the cap whatever hangs
+#   lock-wait budget          PROMPT_HOOK_BUDGET_SECONDS, shared by runs.db and the root-wake flocks, below the cap so
+#                             the deferral marker and the output still fit after a lock wait is given up
+PROMPT_HOOK_TIMEOUT_S = 5
+PROMPT_HOOK_STARTUP_MARGIN_S = 1.5
+PROMPT_HOOK_WALL_CLOCK_SECONDS = PROMPT_HOOK_TIMEOUT_S - PROMPT_HOOK_STARTUP_MARGIN_S
+PROMPT_HOOK_BUDGET_SECONDS = 2.0
 INJECT_MAX_LINES = 12
 INJECT_MAX_BYTES = 1024
 EVENT_ALIASES = {
@@ -87,6 +98,48 @@ def _active_runs(primary: Path) -> list[tuple[str, str]]:
     return out
 
 
+# Stat-only index of the native Claude roots (harness='proc' session bindings with a root wake) in this checkout, one
+# file per process key under `.office/proc/`. It lets prompt.submit tell an unmanaged pane from a managed one without
+# opening runs.db. root_wake writes an entry when `office resume` arms the wake and when the Stop watcher registers, and
+# drops it when a prompt finds the binding ended. runs.db decides, never the index: a stale entry only sends the hook
+# down the bounded DB path, which finds no binding.
+def _proc_index_dir(primary: Path) -> Path:
+    return primary / ".office" / "proc"
+
+
+def proc_index_file(primary: Path, key: str) -> Path:
+    return _proc_index_dir(primary) / hashlib.sha256(f"proc:{key}".encode()).hexdigest()[:32]
+
+
+def proc_index_populated(primary: Path) -> bool:
+    try:
+        return any(not p.name.endswith(".tmp") for p in _proc_index_dir(primary).iterdir())
+    except OSError:
+        return False
+
+
+PROC_INDEX_MAX_AGE_S = 14 * 86400  # a live root refreshes its entry on every Stop; an older one belongs to a dead process
+
+
+def proc_index_add(primary: Path, key: str, run_id: str) -> None:
+    target = proc_index_file(primary, key)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    cutoff = time.time() - PROC_INDEX_MAX_AGE_S
+    for old in target.parent.iterdir():
+        try:
+            if old.stat().st_mtime < cutoff:
+                old.unlink()
+        except OSError:
+            pass
+    tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    tmp.write_text(f"{run_id}\t{key}\n")
+    os.replace(tmp, target)
+
+
+def proc_index_remove(primary: Path, key: str) -> None:
+    proc_index_file(primary, key).unlink(missing_ok=True)
+
+
 def _disabled(primary: Path) -> bool:
     if (primary / ".office" / "hooks.on").exists():
         return False
@@ -109,11 +162,42 @@ def _read_stdin() -> dict:
         return {}
 
 
+_CAPPED = threading.Event()  # set when the wall-clock cap passed: nothing the abandoned worker still does may print
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         return 0
     event = EVENT_ALIASES.get(argv[0], argv[0])
-    deadline = time.monotonic() + PROMPT_HOOK_BUDGET_SECONDS if event == "prompt.submit" else None
+    if event != "prompt.submit":
+        return _run(event, argv)
+    # The work runs on a daemon thread so a call that hangs (a wedged filesystem, `ps`, a lock the budget cannot
+    # reach) cannot hold the prompt: at the cap this returns 0 and the process exits without the thread.
+    _CAPPED.clear()
+    started = time.monotonic()
+    done: list[int] = []
+
+    def work() -> None:
+        try:
+            done.append(_run(event, argv, started))
+        except BaseException as exc:  # fail open: a prompt is never blocked by Office
+            _log_error(None, event, "claude", exc)
+            done.append(0)
+
+    worker = threading.Thread(target=work, name="office-prompt-hook", daemon=True)
+    worker.start()
+    worker.join(PROMPT_HOOK_WALL_CLOCK_SECONDS)
+    if worker.is_alive():
+        _CAPPED.set()
+        logger = threading.Thread(target=_log_error, daemon=True, args=(
+            None, event, "claude", TimeoutError(f"prompt.submit passed its {PROMPT_HOOK_WALL_CLOCK_SECONDS:g} s wall-clock cap")))
+        logger.start()
+        logger.join(0.25)
+    return 0
+
+
+def _run(event: str, argv: list[str], started: float | None = None) -> int:
+    deadline = started + PROMPT_HOOK_BUDGET_SECONDS if started is not None else None
     harness = "claude"
     if "--harness" in argv:
         i = argv.index("--harness")
@@ -132,24 +216,27 @@ def main(argv: list[str]) -> int:
     runs = _active_runs(primary)
     if not runs:
         return 0
+    bound_files = [p for p in _session_files(primary, harness, session) if p.exists()]
+    worker = bool(os.environ.get("OFFICE_DISPATCH_ID"))
     # Claude Stop's asyncRewake hook is deliberately process-bound. The Stop
     # payload has a native session ID, but no pre-existing .office/sessions file
     # for that ID: the verified `office resume` bound the ancestor Claude process.
     # Never select a run merely because it is the sole active run here.
     # prompt.submit blocks the user's prompt behind Claude Code's hook timeout, so every lock it waits on shares the
     # one `deadline` budget; a write it cannot make in time is deferred (root_wake.apply_pending), never waited for.
-    if harness == "claude" and event in ("turn.stop", "prompt.submit") and not _disabled(primary):
+    # An unmanaged pane (no session file, no dispatch env, no indexed native root) touches nothing but the stat-only
+    # indexes above: it never opens runs.db.
+    if harness == "claude" and event in ("turn.stop", "prompt.submit") and not _disabled(primary) \
+            and (event == "turn.stop" or (not worker and proc_index_populated(primary))):
         try:
             from office import root_wake
             if event == "turn.stop":
                 return root_wake.native_stop_hook(payload)
-            root_wake.native_prompt_started(payload, deadline=deadline)
+            root_wake.native_prompt_started(payload, deadline=deadline, primary=primary)
         except Exception as exc:
             _log_error(primary, event, harness, exc)
             if event == "turn.stop":
                 return 0  # fail open: never accidentally block Claude's turn
-    bound_files = [p for p in _session_files(primary, harness, session) if p.exists()]
-    worker = bool(os.environ.get("OFFICE_DISPATCH_ID"))
     if not bound_files and not worker:
         if event == "session.start" and not _disabled(primary):
             if len(runs) == 1:
@@ -337,7 +424,7 @@ def _budget(lines: list[str]) -> str:
 
 
 def _say(harness: str, event: str, text: str) -> None:
-    if not text:
+    if not text or _CAPPED.is_set():
         return
     if harness in ("claude",):
         print(text)

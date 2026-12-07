@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.37.3
+
+- The prompt hook is bounded, fail-open and stat-only for a pane Office does not manage: `office install` writes a 5 s timeout for the Claude prompt.submit hook (other hooks keep 20 s) and repairs an existing 20 s entry, the hook's lock budget is 2 s inside a 3.5 s wall-clock cap that exits 0 whatever hangs, an unmanaged pane never opens runs.db (a stat-only `.office/proc` index marks native Claude roots), and a budgeted `db.connect` skips the migration slow path as well as the route_audit index build.
+
 ## 3.37.2
 
 - The test retirement inventory and its contract-suite legacy table list the eleven test modules main added without a row (#1504), and the inventory Totals line counts them.
