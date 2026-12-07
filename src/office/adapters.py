@@ -623,12 +623,14 @@ def build_argv(adapter: dict, kind: str, *, model: str, effort: str, cwd: Path,
         # keeps the #1030 posture (the one submit command, the built-in read-only commands denied).
         shell = granted and read_scope.claude_sandbox_available()
         if "{sandbox_settings}" in arg:
-            if not shell:
+            if not granted:
                 if argv and argv[-1].startswith("-"):
                     argv.pop()
                 continue
             # Appended as is: the JSON holds paths, which must not go through the placeholder substitution below.
-            argv.append(arg.replace("{sandbox_settings}", read_scope.claude_sandbox_settings(cwd, output, include_dirs)))
+            # Without a sandbox it still carries permissions.additionalDirectories (#1516), just no sandbox block.
+            argv.append(arg.replace("{sandbox_settings}",
+                                    read_scope.claude_sandbox_settings(cwd, output, include_dirs, sandbox=shell)))
             continue
         if "{submit_extension}" in arg:  # pi: the per-dispatch extension holding the one submit tool (#1231)
             if not granted:

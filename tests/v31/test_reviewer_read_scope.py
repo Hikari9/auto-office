@@ -146,14 +146,21 @@ def _reviewer_argv(adapters, adapter_id, kind, env, out=None, **kw):
                                include_dirs=[env.repo], **kw)[0]
 
 
-@pytest.mark.parametrize("adapter_id,flag", [("claude", "--add-dir"), ("agy", "--add-dir")])
+def _granted_dirs(argv, adapter_id):
+    if adapter_id == "claude":  # #1516: settings permissions.additionalDirectories, never --add-dir
+        assert "--add-dir" not in argv
+        return json.loads(argv[argv.index("--settings") + 1])["permissions"]["additionalDirectories"]
+    return [argv[i + 1] for i, a in enumerate(argv) if a == "--add-dir"]
+
+
+@pytest.mark.parametrize("adapter_id", ["claude", "agy"])
 @pytest.mark.parametrize("kind", ["reviewer", "vision"])
-def test_reviewer_argv_includes_read_roots(scope, adapter_id, flag, kind):
+def test_reviewer_argv_includes_read_roots(scope, adapter_id, kind):
     env, adapters, read_scope = scope
     if kind not in (adapters.load_all()[adapter_id].get("office_profiles") or {}):
         pytest.skip(f"{adapter_id} has no {kind} profile")
     argv = _reviewer_argv(adapters, adapter_id, kind, env, out=_reply(env))
-    granted = [argv[i + 1] for i, a in enumerate(argv) if a == flag]
+    granted = _granted_dirs(argv, adapter_id)
     assert str(env.repo) in granted
     for d in read_scope.add_dirs(_reply(env)):
         assert str(d) in granted, (d, argv)
@@ -174,7 +181,9 @@ def test_interactive_reviewer_argv_includes_read_roots(scope):
     adapter = adapters.load_all()["claude"]
     args, _ = adapters.interactive_argv(adapter, "reviewer", model="m", effort="high", cwd=env.repo,
                                         include_dirs=[env.repo], output=_reply(env))
-    assert str(env.state / "runs" / RUN) in args and str(env.state) not in args
+    assert "--add-dir" not in args
+    granted = json.loads(args[args.index("--settings") + 1])["permissions"]["additionalDirectories"]
+    assert str(env.state / "runs" / RUN) in granted and str(env.state) not in granted
 
 
 def test_read_roots_skip_missing_directories(scope):

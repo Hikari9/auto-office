@@ -70,22 +70,20 @@ office_profiles:
       resume_argv: [--resume, "{session_id}"]
   reviewer:
     submit: shell
-    argv: [-p, --model, "{model}", --effort, "{effort}", --permission-mode, dontAsk, --restricted, --tools, "Read,Grep,Glob,Write,Bash,Task,Skill", --settings, "{sandbox_settings}", --allowedTools, "Read,Grep,Glob{write_allow}{submit_allow}{bash_allow}", --disallowedTools, "Edit,NotebookEdit{bash_deny}{write_deny}", --add-dir, "{output_dir}", --output-format, text, "{include_dirs}"]
-    include_arg: [--add-dir, "{dir}"]
+    argv: [-p, --model, "{model}", --effort, "{effort}", --permission-mode, dontAsk, --restricted, --tools, "Read,Grep,Glob,Write,Bash,Task,Skill", --settings, "{sandbox_settings}", --allowedTools, "Read,Grep,Glob{write_allow}{submit_allow}{bash_allow}", --disallowedTools, "Edit,NotebookEdit{bash_deny}{write_deny}", --output-format, text]
     prompt: stdin
     output: stdout
     herdr_kind: claude
     interactive:
-      argv: [--model, "{model}", --effort, "{effort}", --permission-mode, dontAsk, --restricted, --tools, "Read,Grep,Glob,Write,Bash,Task,Skill", --settings, "{sandbox_settings}", --allowedTools, "Read,Grep,Glob{write_allow}{submit_allow}{bash_allow}", --disallowedTools, "Edit,NotebookEdit{bash_deny}{write_deny}", --add-dir, "{output_dir}", "{include_dirs}"]
+      argv: [--model, "{model}", --effort, "{effort}", --permission-mode, dontAsk, --restricted, --tools, "Read,Grep,Glob,Write,Bash,Task,Skill", --settings, "{sandbox_settings}", --allowedTools, "Read,Grep,Glob{write_allow}{submit_allow}{bash_allow}", --disallowedTools, "Edit,NotebookEdit{bash_deny}{write_deny}"]
       resume_argv: [--resume, "{session_id}"]
   vision:
     submit: shell
-    argv: [-p, --model, "{model}", --effort, "{effort}", --permission-mode, dontAsk, --restricted, --tools, "Read,Grep,Glob,Write,Bash,Task,Skill", --settings, "{sandbox_settings}", --allowedTools, "Read,Grep,Glob{write_allow}{submit_allow}{bash_allow}", --disallowedTools, "Edit,NotebookEdit{bash_deny}{write_deny}", --add-dir, "{output_dir}", --output-format, text, "{include_dirs}"]
-    include_arg: [--add-dir, "{dir}"]
+    argv: [-p, --model, "{model}", --effort, "{effort}", --permission-mode, dontAsk, --restricted, --tools, "Read,Grep,Glob,Write,Bash,Task,Skill", --settings, "{sandbox_settings}", --allowedTools, "Read,Grep,Glob{write_allow}{submit_allow}{bash_allow}", --disallowedTools, "Edit,NotebookEdit{bash_deny}{write_deny}", --output-format, text]
     image_transport: prompt-path
     prompt: stdin
     output: stdout
     herdr_kind: claude
     interactive:
-      argv: [--model, "{model}", --effort, "{effort}", --permission-mode, dontAsk, --restricted, --tools, "Read,Grep,Glob,Write,Bash,Task,Skill", --settings, "{sandbox_settings}", --allowedTools, "Read,Grep,Glob{write_allow}{submit_allow}{bash_allow}", --disallowedTools, "Edit,NotebookEdit{bash_deny}{write_deny}", --add-dir, "{output_dir}", "{include_dirs}"]
+      argv: [--model, "{model}", --effort, "{effort}", --permission-mode, dontAsk, --restricted, --tools, "Read,Grep,Glob,Write,Bash,Task,Skill", --settings, "{sandbox_settings}", --allowedTools, "Read,Grep,Glob{write_allow}{submit_allow}{bash_allow}", --disallowedTools, "Edit,NotebookEdit{bash_deny}{write_deny}"]
       resume_argv: [--resume, "{session_id}"]
