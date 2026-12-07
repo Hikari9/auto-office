@@ -14,6 +14,7 @@ so a client that reconnects to a restarted service resyncs.
 from __future__ import annotations
 
 import collections
+import copy
 import json
 import logging
 import os
@@ -1035,10 +1036,20 @@ def _loads(raw) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+# The default-scope effective config with the file texts it was resolved from. Snapshot builds and some requests
+# ask for it again and again, and resolving parses the shipped and the user config files.
+_config_memo: tuple[tuple[str | None, str | None], dict] | None = None
+
+
 def _effective_config() -> dict:
-    from office import config as cfg
+    global _config_memo
+    from office import config as cfg, paths
     try:
-        return cfg.resolve(None)[0]
+        key = tuple(path.read_text(encoding="utf-8") if path.is_file() else None
+                    for path in (cfg.default_config_path(), paths.user_config_path()))
+        if _config_memo is None or _config_memo[0] != key:
+            _config_memo = (key, cfg.resolve(None, files={"user": key[1]})[0])
+        return copy.deepcopy(_config_memo[1])
     except (OSError, ValueError):
         return {}
 
