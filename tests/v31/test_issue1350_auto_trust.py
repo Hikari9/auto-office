@@ -230,26 +230,37 @@ def _capture(monkeypatch, name):
 
 
 @pytest.mark.approved
-def test_a_reviewer_launch_trusts_its_own_add_dirs_and_records_through_on_trust(env, monkeypatch):
-    """The ~/.claude/rules stall, end to end: the dirs the launch argv passes with --add-dir reach the trust check
-    at the agent_not_ready branch, a dir the argv does not pass does not, and answers are recorded."""
+def test_a_claude_reviewer_launch_passes_no_add_dirs_to_trust(env, monkeypatch):
+    """#1516: a claude reviewer passes no --add-dir (its dirs travel in --settings), so no dialog appears and the
+    trust check has no added dir to answer for."""
     from test_herdr_agent_launch import launch_in_herdr
     rules = read_scope.guidance_dirs()[0]
     rules.mkdir(parents=True, exist_ok=True)
-    image_dir = Path(env.repo)  # a plan's reference screenshot in the user's repo (visual reviewer include dir)
     seen = _capture(monkeypatch, "_answer_startup_trust")
     monkeypatch.setenv("FAKE_HERDR_TRUST_DIALOG", "1")
     launch_in_herdr(env, monkeypatch, adapter="claude", model="fake-model", effort="high", role="reviewer",
-                    output=True, owned_cwd=True, include_dirs=[rules, image_dir])
+                    output=True, owned_cwd=True, include_dirs=[rules, Path(env.repo)])
     assert seen, "the startup trust branch ran"
-    owned, on_trust = seen[0]["owned"], seen[0]["on_trust"]
-    assert owned(str(rules)), "a guidance dir the launch passed with --add-dir is trusted"
-    assert not owned(str(image_dir)), "the user's repo, though passed with --add-dir, is not"
-    assert not owned(str(Path.home())), "nor $HOME"
-    on_trust(str(rules))
-    payload = yaml.safe_load(env.con().execute(
-        "SELECT payload_json FROM events WHERE kind='trust.auto_answered'").fetchone()[0])
-    assert payload["folder"] == str(rules) and payload["prompt"] == "add-directory" and payload["harness"] == "claude"
+    assert not seen[0]["owned"](str(rules)) and not seen[0]["owned"](str(Path(env.repo)))
+
+
+@pytest.mark.approved
+def test_a_reviewer_launch_trusts_its_own_add_dirs_and_records_through_on_trust(env, monkeypatch):
+    """The ~/.claude/rules stall, end to end, on a harness that still passes --add-dir (agy): the dirs the launch
+    argv passes with --add-dir reach the trust check at the agent_not_ready branch, a dir the argv does not pass
+    does not, and answers are recorded."""
+    from office import adapters
+    rules = read_scope.guidance_dirs()[0]
+    rules.mkdir(parents=True, exist_ok=True)
+    image_dir = Path(env.repo)  # a plan's reference screenshot in the user's repo (visual reviewer include dir)
+    args, _ = adapters.interactive_argv(adapters.load_all()["agy"], "reviewer", model="gemini-4-hydrogen-high",
+                                        effort="high", cwd=env.repo / "elsewhere", include_dirs=[rules, image_dir])
+    add_dirs = dispatch._launch_add_dirs(args, env.repo / "elsewhere")
+    assert str(rules) in add_dirs and str(image_dir) not in add_dirs, "only guidance dirs passed with --add-dir"
+    run = dict(env.con().execute("SELECT * FROM runs").fetchone())
+    assert dispatch._trustable(run, str(rules), add_dirs), "a guidance dir the launch passed with --add-dir is trusted"
+    assert not dispatch._trustable(run, str(image_dir), add_dirs), "the user's repo, though passed, is not"
+    assert not dispatch._trustable(run, str(Path.home()), add_dirs), "nor $HOME"
 
 
 @pytest.mark.approved

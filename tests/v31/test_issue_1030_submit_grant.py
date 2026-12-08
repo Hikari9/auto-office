@@ -3,6 +3,7 @@ exactly `office review submit --file <its dispatch dir>/review-submit.txt` and n
 posture is otherwise unchanged. pi gets no grant: it cannot restrict bash to one command."""
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -34,7 +35,7 @@ def test_claude_reviewers_may_run_exactly_the_submit_command(kind, pane, monkeyp
     allowed = _tools(argv, "--allowedTools")
     assert [t for t in allowed if t.startswith("Bash")] == [f"Bash({EXACT})"], allowed
     # #1186: `--restricted` removes Bash unless `--tools` names it, which left this allow dead.
-    assert "--restricted" in argv and "Bash" in _tools(argv, "--tools") and "--settings" not in argv
+    assert "--restricted" in argv and "Bash" in _tools(argv, "--tools") and "sandbox" not in json.loads(argv[argv.index("--settings") + 1])
     denied = _tools(argv, "--disallowedTools")
     assert "Bash" not in denied, "the blanket deny would override the one allow (deny wins)"
     for cmd in review_submit.CLAUDE_READONLY_BASH:
