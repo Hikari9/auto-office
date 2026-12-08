@@ -367,7 +367,6 @@ def test_unavailable_plan_review_attempts_spend_no_round(env):
         con.close()
 
 
-
 # ------------------------------------------------------------------ re-pinning the plan reviewer (#790)
 
 REPIN = "codex/gpt-6-luna@medium"
@@ -430,6 +429,87 @@ def test_review_plan_as_is_refused_while_a_round_is_still_running(env):
     assert len(_plan_gates(env)) == 1 and "review_override" not in _run(env)["plan_review"]
 
 
+def _reviewer_on_open_round(env, *, ended: bool, status: str | None = None):
+    """A reviewer dispatch on the open plan-review round: live, or already ended with no verdict."""
+    (gate,) = _queued(env)
+    con = env.con()
+    try:
+        with con:
+            con.execute("INSERT INTO dispatches(id, run_id, gate_id, kind, role, triple, harness, status, ended_at, "
+                        "terminal_classification, route_json, started_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        ("Dplan1", _run(env)["id"], gate["id"], "reviewer", "plan_reviewer", "claude@1/opus@low", "claude",
+                         status or ("exited" if ended else "running"), "2026-01-01T00:00:01+00:00" if ended else None,
+                         "success" if ended else None, "{}", "2026-01-01T00:00:00+00:00"))
+    finally:
+        con.close()
+    return gate
+
+
+def _reply_on_disk(env, text: str, *, submitted: bool):
+    """The reply an ended reviewer left before its review_supervise job recorded it (#1516 F4), with the canary record
+    its brief carried (nonce NONCE0123456789)."""
+    from office import gates, paths, review_submit
+    ddir = paths.run_dir(_run(env)["id"]) / "dispatches" / "Dplan1"
+    ddir.mkdir(parents=True, exist_ok=True)
+    (ddir / gates.CANARY_RECORD).write_text(json.dumps({"nonce": "NONCE0123456789", "launched_at": 0}))
+    (ddir / "reply.txt").write_text(text)
+    if submitted:
+        (ddir / review_submit.SUBMITTED_FILE).write_text("{}")
+    return ddir
+
+
+def test_review_plan_as_re_pins_when_the_ended_reviewers_reply_was_already_judged_a_failure(env):
+    _start(env)
+    old = _reviewer_on_open_round(env, ended=True)
+    _reply_on_disk(env, APPROVED, submitted=True)
+    con = env.con()
+    try:
+        with con:
+            con.execute("UPDATE dispatches SET route_json=? WHERE id='Dplan1'", (json.dumps(
+                {"review_attempt": {"failure": {"class": "launch", "reason": "canary: never acknowledged"}}}),))
+    finally:
+        con.close()
+    code, out = _o(env, "review", "plan", "--as", REPIN)
+    assert code == 0 and "no round is spent" in out, out
+    assert {g["id"]: g for g in _plan_gates(env)}[old["id"]]["status"] == "stale"
+
+
+def test_review_plan_as_re_pins_past_an_unreadable_reply_that_carries_no_verdict(env):
+    _start(env)
+    old = _reviewer_on_open_round(env, ended=True)
+    _reply_on_disk(env, "looks fine to me", submitted=False)
+    code, out = _o(env, "review", "plan", "--as", REPIN)
+    assert code == 0, out
+    assert {g["id"]: g for g in _plan_gates(env)}[old["id"]]["status"] == "stale"
+
+
+def test_review_plan_as_is_refused_while_the_rounds_reviewer_is_live(env):
+    _start(env)
+    _reviewer_on_open_round(env, ended=False)
+    code, out = _o(env, "review", "plan", "--as", REPIN)
+    assert code == 4 and "plan-review-running" in out, out
+    assert len(_plan_gates(env)) == 1 and "review_override" not in _run(env)["plan_review"]
+    code, status = _o(env, "status")
+    assert "review plan --as" not in status, status
+
+
+@pytest.mark.parametrize("status", ["exited", "failed", "cancelled"])
+def test_review_plan_as_re_pins_once_the_rounds_reviewer_ended_with_no_verdict(env, status):
+    _start(env)
+    old = _reviewer_on_open_round(env, ended=True, status=status)
+    code, out = _o(env, "status")
+    assert "ended with no verdict" in out and "office review plan --as <route>" in out, out
+    code, out = _o(env, "review", "plan", "--as", REPIN)
+    assert code == 0 and "no round is spent" in out, out
+    gates = {g["id"]: g for g in _plan_gates(env)}
+    assert gates[old["id"]]["status"] == "stale" and "Dplan1" in gates[old["id"]]["stale_reason"]
+    (new,) = _queued(env)
+    assert new["id"] != old["id"] and new["round"] == 1, "the superseded attempt spent no round"
+    assert _run(env)["plan_review"]["review_override"]["as"] == REPIN
+    (superseded,) = _events(env, "plan.review_superseded")
+    assert old["id"] in superseded["summary"] and REPIN in superseded["summary"]
+
+
 def test_review_plan_as_validates_the_route_before_pinning_anything(env):
     _start(env)
     _ingest(env, status="UNAVAILABLE")
@@ -473,3 +553,47 @@ def test_review_plan_cli_and_external_need_as(env):
     _ingest(env, status="UNAVAILABLE")
     code, out = _o(env, "review", "plan", "--external")
     assert code == 2 and "invalid-override" in out and not _queued(env), out
+
+
+class TestRepinKeepsOnlyAcknowledgedVerdicts:
+    """A re-pin of an open plan review (#1516 F4, F9): it never supersedes a verdict an ended reviewer left unrecorded,
+    and a verdict its reviewer never acknowledged is never kept."""
+
+    @pytest.mark.parametrize("submitted", [True, False])
+    def test_review_plan_as_keeps_a_verdict_the_ended_reviewer_left_before_it_was_recorded(self, env, submitted):
+        _start(env)
+        old = _reviewer_on_open_round(env, ended=True)
+        ddir = _reply_on_disk(env, "NONCE0123456789\n" + APPROVED, submitted=submitted)
+        code, out = _o(env, "review", "plan", "--as", REPIN)
+        assert code == 4 and "plan-review-running" in out, out
+        (gate,) = _queued(env)
+        assert gate["id"] == old["id"] and gate["status"] != "stale", "the round holding the verdict is not superseded"
+        assert "review_override" not in _run(env)["plan_review"] and not _events(env, "plan.review_superseded")
+        code, status = _o(env, "status")
+        assert "review plan --as" not in status, status
+        # The same ended attempt with no reply left: nothing to keep, so the re-pin supersedes it at once.
+        for name in ("reply.txt", "reply.submitted"):
+            (ddir / name).unlink(missing_ok=True)
+        code, out = _o(env, "review", "plan", "--as", REPIN)
+        assert code == 0 and "no round is spent" in out, out
+        assert {g["id"]: g for g in _plan_gates(env)}[old["id"]]["status"] == "stale"
+
+    @pytest.mark.parametrize("submitted", [True, False])
+    def test_review_plan_as_re_pins_past_a_verdict_its_reviewer_never_acknowledged(self, env, submitted):
+        """F9: a valid verdict with no canary nonce is a failed launch at settle, so it is never kept and a re-pin goes
+        through; with the canary off the same reply is kept."""
+        _start(env)
+        old = _reviewer_on_open_round(env, ended=True)
+        _reply_on_disk(env, APPROVED, submitted=submitted)
+        from office import plans
+        con = env.con()
+        try:
+            gate, run = dict(old), _run(env)
+            rows = con.execute("SELECT * FROM dispatches WHERE id='Dplan1'").fetchall()
+            assert not plans._unsettled_reply(rows[0], gate, {**run, "gates": {"review_canary_seconds": 180}})
+            assert plans._unsettled_reply(rows[0], gate, {**run, "gates": {"review_canary_seconds": 0}}), "canary off"
+        finally:
+            con.close()
+        code, out = _o(env, "review", "plan", "--as", REPIN)
+        assert code == 0 and "no round is spent" in out, out
+        assert {g["id"]: g for g in _plan_gates(env)}[old["id"]]["status"] == "stale"

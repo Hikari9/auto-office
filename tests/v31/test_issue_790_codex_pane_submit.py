@@ -200,12 +200,12 @@ def test_reviewer_route_left_for_another_logs_route_fallback_with_its_reason(env
     assert len(fallbacks) == 1, [r["summary"] for r in fallbacks]
     payload = json.loads(fallbacks[0]["payload_json"])
     assert payload["before"] and payload["after"] and payload["before"] != payload["after"]
-    assert payload["stage"] == "code_reviewer" and "no reply after re-prompts" in payload["reason"]
+    assert payload["stage"] == "code_reviewer" and "not re-prompted" in payload["reason"]
     assert payload["reason"] in fallbacks[0]["summary"]
 
 
-# D1 (#827 wins): a live herdr reviewer that ended its turn normally and left an empty or verdict-less reply is
-# re-prompted before any fallback. A reviewer that crashed, exited or reached a non-success status is not.
+# D1 (#827 wins): a live herdr reviewer that ended its turn normally and left a verdict-less reply is re-prompted before
+# any fallback. One that left no reply at all (#1516), crashed, exited or reached a non-success status is not.
 
 def _herdr_reviewer_run(env, monkeypatch, *, classification: str, reply: str | None, reprompt_calls: list):
     approved_run(env, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}],
@@ -236,6 +236,8 @@ def _herdr_reviewer_run(env, monkeypatch, *, classification: str, reply: str | N
     def launch(_run, reviewer, _kind, ddir, *, output, **_kwargs):
         # A live herdr pane (herdr reports it idle), the reviewer's own exit classification, and its reply file.
         launched_ids.append(reviewer["id"])
+        # A reviewer that took its brief acknowledges the startup canary first (#1516).
+        (ddir / gates.CANARY_ACK).write_text(json.loads((ddir / gates.CANARY_RECORD).read_text())["nonce"])
         if reply is not None:
             output.write_text(reply)
         con.execute("UPDATE dispatches SET launcher='herdr', pane_id='w1:p790', status='exited', "
@@ -259,11 +261,18 @@ def _herdr_reviewer_run(env, monkeypatch, *, classification: str, reply: str | N
     return result, calls, launched_ids
 
 
-@pytest.mark.parametrize("reply", [None, "Looks fine to me, no verdict line."])
-def test_live_reviewer_with_empty_or_verdictless_reply_is_reprompted_before_fallback(env, monkeypatch, reply):
+def test_reviewer_that_ended_with_no_reply_falls_back_without_reprompt(env, monkeypatch):
+    reprompts: list = []
+    result, calls, _launched_ids = _herdr_reviewer_run(
+        env, monkeypatch, classification="success", reply=None, reprompt_calls=reprompts)
+    assert reprompts == [], "an ended session with an empty reply is a failed launch, never re-prompted (#1516)"
+    assert calls == ["opencode", "claude"], calls
+
+
+def test_live_reviewer_with_a_verdictless_reply_is_reprompted_before_fallback(env, monkeypatch):
     reprompts: list = []
     result, calls, launched_ids = _herdr_reviewer_run(
-        env, monkeypatch, classification="success", reply=reply, reprompt_calls=reprompts)
+        env, monkeypatch, classification="success", reply="Looks fine to me, no verdict line.", reprompt_calls=reprompts)
     assert len(reprompts) >= 1, "the same reviewer must be re-prompted before any fallback"
     assert reprompts == launched_ids, "the re-prompt must target the reviewer that left the empty reply"
     assert calls == ["opencode"], calls

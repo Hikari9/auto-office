@@ -171,7 +171,7 @@ def test_revoking_a_lane_review_ends_its_launched_subagents_and_frees_what_they_
     from office import convergence
     real = dispatch.launch
     monkeypatch.setattr(dispatch, "launch", lambda run, d, kind, ddir, **kw: real(run, d, kind, ddir, **kw) if kind == "worker"
-                        else {"launcher": "parked"})
+                        else _parked(ddir))
     monkeypatch.setattr(dispatch, "_wait_terminal", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("parked")))
     _start(env, gear="S", executor=EXECUTOR, convergence_reviewer=[{"reply": APPROVED}])
     env.office("dispatch", "T1", check=None)
@@ -273,12 +273,20 @@ def test_settling_records_a_session_for_a_harness_that_assigns_none_at_launch(en
     assert asked == [d["id"]]
 
 
+def _parked(ddir):
+    """A reviewer that is launched and never ends, working: it acknowledged its brief (#1516), so the startup canary
+    leaves it running."""
+    nonce = json.loads((ddir / gates.CANARY_RECORD).read_text())["nonce"]
+    (ddir / gates.CANARY_ACK).write_text(nonce)
+    return {"launcher": "parked"}
+
+
 def _open_review(env, monkeypatch):
     """A convergence review whose reviewer is launched and never ends: the gate and dispatch stay open."""
     real = dispatch.launch
 
     def launch(run, d, kind, ddir, **kw):
-        return real(run, d, kind, ddir, **kw) if kind == "worker" else {"launcher": "parked"}
+        return real(run, d, kind, ddir, **kw) if kind == "worker" else _parked(ddir)
 
     monkeypatch.setattr(dispatch, "launch", launch)
     monkeypatch.setattr(dispatch, "_wait_terminal", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("parked")))
