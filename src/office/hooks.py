@@ -111,6 +111,13 @@ def proc_index_file(primary: Path, key: str) -> Path:
     return _proc_index_dir(primary) / hashlib.sha256(f"proc:{key}".encode()).hexdigest()[:32]
 
 
+def native_proc_key() -> str | None:
+    """Only a real Claude parent process is eligible for native Stop-hook wake. Imports no database code."""
+    from office import discovery
+    key = discovery.process_key()
+    return key if key and key.split(":", 1)[0].lower() == "claude" else None
+
+
 def proc_index_populated(primary: Path) -> bool:
     try:
         return any(not p.name.endswith(".tmp") for p in _proc_index_dir(primary).iterdir())
@@ -229,10 +236,15 @@ def _run(event: str, argv: list[str], started: float | None = None) -> int:
     if harness == "claude" and event in ("turn.stop", "prompt.submit") and not _disabled(primary) \
             and (event == "turn.stop" or (not worker and proc_index_populated(primary))):
         try:
-            from office import root_wake
             if event == "turn.stop":
+                from office import root_wake
                 return root_wake.native_stop_hook(payload)
-            root_wake.native_prompt_started(payload, deadline=deadline, primary=primary)
+            # Another native root's entry is not this pane's: only an entry for this pane's own process sends it on to
+            # root_wake (and runs.db). Without one it falls through having imported neither.
+            key = native_proc_key()
+            if key and proc_index_file(primary, key).exists():
+                from office import root_wake
+                root_wake.native_prompt_started(payload, deadline=deadline, primary=primary, key=key)
         except Exception as exc:
             _log_error(primary, event, harness, exc)
             if event == "turn.stop":

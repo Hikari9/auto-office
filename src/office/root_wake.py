@@ -322,9 +322,7 @@ def _off_marker(run_id: str) -> Path:
 
 
 def _native_proc_key() -> str | None:
-    """Only a real Claude parent process is eligible for native Stop-hook wake."""
-    key = discovery.process_key()
-    return key if key and key.split(":", 1)[0].lower() == "claude" else None
+    return hooks.native_proc_key()
 
 
 def _index_proc(run: dict, key: str) -> None:
@@ -1173,7 +1171,8 @@ def _apply_pending_quietly(run_id: str) -> None:
         con.close()
 
 
-def native_prompt_started(payload: dict, *, deadline: float | None = None, primary: Path | None = None) -> None:
+def native_prompt_started(payload: dict, *, deadline: float | None = None, primary: Path | None = None,
+                          key: str | None = None) -> None:
     """An actual new user prompt invalidates the former idle Stop watcher.
 
     Prompt-submit already has a managed Claude hook; no turn is synthesized.
@@ -1183,11 +1182,12 @@ def native_prompt_started(payload: dict, *, deadline: float | None = None, prima
     invalidation is recorded as a pending marker instead and applied by the next hook, Stop hook or supervisor tick.
 
     With the checkout's `primary` (the prompt hook passes it) a process the proc index does not list returns before
-    runs.db is opened, and an indexed process whose binding has ended is dropped from the index.
+    runs.db is opened, and an indexed process whose binding has ended is dropped from the index. The hook has already
+    looked the process key up and passes it as `key`.
     """
     if os.environ.get("OFFICE_DISPATCH_ID") or not payload.get("session_id"):
         return
-    key = _native_proc_key()
+    key = key or _native_proc_key()
     if not key or (primary is not None and not hooks.proc_index_file(primary, key).exists()):
         return
     con = db.connect(busy_timeout=None if deadline is None else max(0.0, deadline - time.monotonic()))

@@ -5,7 +5,9 @@
 index that tells it apart is written on bind and healed on unbind, and a stale index never overrides runs.db.
 """
 import json
+import os
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 
@@ -91,8 +93,28 @@ def test_unmanaged_pane_never_opens_runs_db(world, monkeypatch, capsys):
 def test_unmanaged_pane_beside_a_managed_root_never_opens_runs_db(world, monkeypatch, capsys):
     hooks.proc_index_add(world, OTHER_KEY, RUN)  # another Claude process in this checkout is a managed root
     _no_db(monkeypatch)
+
+    def refuse_root_wake(*_a, **_k):
+        raise AssertionError("an unmanaged pane was sent on to root_wake")
+
+    monkeypatch.setattr(root_wake, "native_prompt_started", refuse_root_wake)
     assert _hook(capsys) == ""
     assert not _error_log().exists()
+
+
+def test_unmanaged_pane_beside_a_managed_root_imports_neither_root_wake_nor_db(world, tmp_path):
+    hooks.proc_index_add(world, OTHER_KEY, RUN)
+    script = (
+        "import sys, json\n"
+        "from office import discovery, hooks\n"
+        f"discovery.process_key = lambda: {KEY!r}\n"
+        f"hooks._read_stdin = lambda: {{'session_id': {SESSION!r}, 'cwd': {str(world)!r}}}\n"
+        "rc = hooks.main(['prompt.submit', '--harness', 'claude'])\n"
+        "print(json.dumps([rc, 'office.root_wake' in sys.modules, 'office.db' in sys.modules]))\n")
+    proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "PYTHONPATH": str(ROOT / "src")})
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout.splitlines()[-1]) == [0, False, False], proc.stdout + proc.stderr
 
 
 def test_unmanaged_pane_does_not_need_a_readable_runs_db(world, capsys):
