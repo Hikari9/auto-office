@@ -273,7 +273,8 @@ print(json.dumps({"result": result}))
         print(f"ISSUE_723_FAKE_HERDR_WAKE_LATENCY_MS={int(elapsed*1000)}")
         assert marker.exists() and elapsed < 15, f"no wake within fifteen seconds: {elapsed:.2f}s"
         assert json.loads(marker.read_text())["agent"] == "root-claude"
-        while not responded.exists() and time.monotonic() - start < 30:
+        # The responder runs two real `office` subprocesses; allow for host load (SO67). The wake latency bound above is unchanged.
+        while not responded.exists() and time.monotonic() - start < 120:
             time.sleep(0.05)
         assert responded.exists(), (env.tmp / "root-wake.log")
         result = json.loads(responded.read_text())
