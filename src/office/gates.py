@@ -2110,7 +2110,8 @@ REVIEW_CANARY_READONLY_SECONDS = 3600
 
 def canary_deadline_seconds(run: dict, d: dict, ddir: Path) -> float:
     """The acknowledgment deadline, in seconds from the window's start, for this launch (0: the canary is off).
-    A launch that can ack early gets `review_canary_seconds` (180). A read-only launch that buffers its output to the
+    The rule (requirements r3): a reviewer that can write to its dispatch dir acknowledges within 180 s; a read-only,
+    output-only reviewer acknowledges by its review's hard timeout. A launch that can ack early gets `review_canary_seconds` (180). A read-only launch that buffers its output to the
     end cannot show its nonce before its output lands, so 180 s would stop a working review: its bound is the review's
     own hard timeout (the profile's `max_minutes`, the wall cap the supervisor enforces), else
     `gates.review_canary_readonly_seconds` (`OFFICE_REVIEW_CANARY_READONLY_SECONDS`; 3600 by default)."""
