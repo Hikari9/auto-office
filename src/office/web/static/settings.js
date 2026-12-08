@@ -11,7 +11,7 @@ const APPLY_LABEL = { immediate: "applies immediately", "before-dispatch": "appl
   "future-runs": "applies to future runs", restart: "applies after restart" };
 
 const ui = { scope: "machine", repo: "", run: "", query: "", inspect: new Set(), edit: null, data: null, loadedFor: null,
-  error: null, loading: false, retryAt: 0, retryTimer: 0, seen: new Set() };
+  error: null, loading: false, retryAt: 0, retryTimer: 0, seen: new Set(), gen: 0 };
 
 export const settingsUi = ui; // inspected by browser tests
 
@@ -28,15 +28,18 @@ async function load(ctx, force = false) {
   if (!force && (ui.loadedFor === q || ui.loading || Date.now() < ui.retryAt)) return;
   ui.loading = true;
   ui.loadedFor = q;
+  const gen = ui.gen;
   try {
     const res = await fetch(`/api/settings${q}`, { headers: { "X-Office-Token": ctx.token } });
     const body = await res.json().catch(() => null);
-    if (query() !== q) return; // the scope moved on while this was in flight
+    // The scope moved on while this was in flight, even if it has come back to the same one since: a read
+    // started before the round trip may predate a change, so it is dropped and the next render reads again.
+    if (gen !== ui.gen || query() !== q) return;
     if (res.ok && body && Array.isArray(body.entries)) { ui.data = body; ui.error = null; } else {
       fail(ctx, `${(body && (body.message || body.reason)) || `settings unavailable (HTTP ${res.status})`}`);
     }
   } catch {
-    if (query() === q) fail(ctx, "the Office service did not answer; settings unavailable");
+    if (gen === ui.gen && query() === q) fail(ctx, "the Office service did not answer; settings unavailable");
   } finally {
     ui.loading = false;
     ctx.rerender();
@@ -155,7 +158,7 @@ function scopePicker(ctx) {
     Object.assign(ui, patch);
     // Rows of the previous scope must not be shown (or edited) under the new one.
     clearTimeout(ui.retryTimer);
-    Object.assign(ui, { edit: null, data: null, error: null, retryAt: 0 });
+    Object.assign(ui, { edit: null, data: null, error: null, retryAt: 0, loadedFor: null, gen: ui.gen + 1 });
     ui.inspect.clear();
     load(ctx);
     ctx.rerender();

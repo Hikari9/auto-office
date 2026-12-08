@@ -5,7 +5,6 @@ The process tests start the real `office _supervisor` under the isolated state h
 from __future__ import annotations
 
 import os
-import signal
 import subprocess
 import threading
 import time
@@ -13,7 +12,8 @@ import time
 import pytest
 
 from conftest import approved_run
-from office import db, discovery, root_wake, state
+from office import db, discovery, paths, portable, root_wake, state
+from office.util import pid_alive
 
 PANE = "fake-workspace:p-root"
 
@@ -33,7 +33,9 @@ def arm(env, monkeypatch):
 
 def supervisor_children() -> list[int]:
     """Live (not zombie) `office _supervisor` processes this test process started."""
-    out = subprocess.run(["ps", "-axo", "pid=,ppid=,stat=,command="], capture_output=True, text=True).stdout
+    if portable.IS_WINDOWS:
+        return _windows_supervisors()
+    out = subprocess.run(["ps", "-axwwo", "pid=,ppid=,stat=,command="], capture_output=True, text=True).stdout
     pids = []
     for line in out.splitlines():
         parts = line.split(None, 3)
@@ -41,6 +43,28 @@ def supervisor_children() -> list[int]:
                 and "office _supervisor" in parts[3]:
             pids.append(int(parts[0]))
     return pids
+
+
+def _windows_supervisors() -> list[int]:
+    """Windows has no `ps` and shows no other process's command line. A supervisor starts in the state home, which
+    is this test's own; where a venv's python.exe launcher started it, the interpreter is the launcher's child and
+    the one that serves, so a process with a child there is not counted."""
+    home = os.path.normcase(os.path.normpath(str(paths.state_home())))
+    there = {pid for pid, cwd in (portable.windows_cwds() or {}).items()
+             if os.path.normcase(os.path.normpath(cwd)) == home}
+    launchers = {ppid for pid, ppid, _start, _name in portable.windows_process_table() or [] if pid in there}
+    return sorted(there - launchers)
+
+
+def bound_pid(con, run) -> int:
+    """The supervisor pid the run's binding records. On Windows a starter records the pid it started, which in a
+    venv is the python.exe launcher; the supervisor names itself in the pid file once it holds the lock, and the
+    next ensure records that pid."""
+    from office import supervisor
+    if portable.IS_WINDOWS:
+        assert wait_for(lambda: supervisor.live_pid() in supervisor_children()), "a supervisor holds the lock"
+        root_wake.ensure(run)
+    return root_wake._binding(con, run["id"])["supervisor_pid"]
 
 
 def wait_for(predicate, timeout: float = 30.0):
@@ -54,6 +78,19 @@ def wait_for(predicate, timeout: float = 30.0):
 
 
 def reap(pid: int, timeout: float = 30.0) -> bool:
+    if portable.IS_WINDOWS:
+        # No waitpid for a process that is not a Popen child. Its handle is signalled once it has closed its own
+        # handles, its file locks with them; its exit code reads a moment before that.
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = ctypes.c_void_p
+        handle = k32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            return not pid_alive(pid)
+        try:
+            return k32.WaitForSingleObject(ctypes.c_void_p(handle), int(timeout * 1000)) == 0
+        finally:
+            k32.CloseHandle(ctypes.c_void_p(handle))
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -86,7 +123,7 @@ def disarm(con, run, pids) -> bool:
     for pid in pids:
         if not reap(pid, timeout=60):
             clean = False
-            os.kill(pid, signal.SIGKILL)
+            portable.kill(pid, portable.SIGKILL)
             reap(pid)
     return clean
 
@@ -97,7 +134,7 @@ def test_arming_and_ensuring_reuse_one_supervisor_that_does_the_runs_work(env, m
     con, run = arm(env, monkeypatch)
     expired_claim(con, run)
     root_wake.ensure(run)
-    first = root_wake._binding(con, run["id"])["supervisor_pid"]
+    first = bound_pid(con, run)
     assert first
     try:
         root_wake.ensure(run)
@@ -120,14 +157,14 @@ def test_a_killed_supervisor_is_replaced_by_the_next_ensure_and_the_run_is_serve
     approved_run(env)
     con, run = arm(env, monkeypatch)
     root_wake.ensure(run)
-    first = root_wake._binding(con, run["id"])["supervisor_pid"]
+    first = bound_pid(con, run)
     assert wait_for(lambda: supervisor.live_pid() == first)
-    os.kill(first, signal.SIGKILL)
+    portable.kill(first, portable.SIGKILL)
     assert reap(first)
     assert supervisor.live_pid() is None, "the lock dies with its process"
     expired_claim(con, run)
     root_wake.ensure(run)  # what office status / office wait run
-    second = root_wake._binding(con, run["id"])["supervisor_pid"]
+    second = bound_pid(con, run)
     try:
         assert second and second != first
         assert wait_for(lambda: supervisor.live_pid() == second)

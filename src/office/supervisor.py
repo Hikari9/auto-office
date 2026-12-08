@@ -57,7 +57,7 @@ def herdr_socket() -> str:
 
 def _name(socket: str | None) -> str:
     key = sha256_obj((sys.executable, herdr_socket() if socket is None else socket))[:12]
-    return f"supervisor-{key}"
+    return f"supervisor-{key.replace(':', '-') if portable.IS_WINDOWS else key}"  # `sha256:…`: no colon in a Windows name
 
 
 def lock_path(socket: str | None = None) -> Path:
@@ -131,9 +131,8 @@ def ensure_running(socket: str | None = None) -> int | None:
     else:
         env.pop("HERDR_SOCKET_PATH", None)
     with (lock_path(socket).parent / "supervisor.log").open("a") as log:
-        proc = subprocess.Popen([sys.executable, "-m", "office", "_supervisor"], cwd=str(home), env=env,
-                                stdin=subprocess.DEVNULL, stdout=log, stderr=log, **portable.session_kwargs(),
-                                close_fds=True)
+        proc = portable.popen_detached([sys.executable, "-m", "office", "_supervisor"], cwd=str(home), env=env,
+                                       stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True)
     with contextlib.suppress(OSError):  # advisory: the lock decides, and Windows refuses a replace while it is read
         _write_pid(proc.pid, socket)
     return proc.pid
@@ -192,7 +191,7 @@ def _write_pid(pid: int | None = None, socket: str | None = None) -> None:
     target = pid_path(socket)
     tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
     tmp.write_text(str(pid or os.getpid()))
-    os.replace(tmp, target)
+    portable.replace(tmp, target)  # Windows: wait out a reader of the pid file
 
 
 def _claim_pid() -> None:

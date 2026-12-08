@@ -15,8 +15,6 @@ sys.path.insert(0, str(ROOT / "src"))
 from office import cli, db, doctor, portable  # noqa: E402
 from office import db_lock  # noqa: E402  (own line so the PR test selector maps db_lock.py here)
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="holds a write lock from a child process")
-
 _HOLD = """
 import sqlite3, sys
 con = sqlite3.connect(sys.argv[1], isolation_level=None, timeout=30)

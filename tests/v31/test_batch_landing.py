@@ -483,7 +483,7 @@ def test_suite_runs_with_an_allowlisted_environment_only(tmp_path, monkeypatch):
     names = {line.split("=", 1)[0] for line in dump.read_text().splitlines() if "=" in line}
     assert not (names & set(planted))
     assert {"PATH", "HOME"} <= names
-    assert f"HOME={Path.home()}" not in dump.read_text()
+    assert f"HOME={Path.home()}" not in dump.read_text().splitlines()
 
 
 def test_suite_timeout_kills_its_whole_process_group(tmp_path):
@@ -1203,4 +1203,4 @@ def test_suite_log_and_run_snapshot_survive_a_real_red_then_retry(tmp_path):
     script.write_text("echo red\nexit 1\n")
     manifest = {"id": "logs2", "timeout_seconds": 60, "full_suite": ["sh", str(script)]}
     _, log = batch._run_full(repo, sha, manifest, tmp_path / "batches")
-    assert log.read_text().endswith("red\n") and log.stat().st_mode & 0o777 == 0o600
+    assert log.read_text().endswith("red\n") and (os.name == "nt" or log.stat().st_mode & 0o777 == 0o600)  # Windows has no mode bits

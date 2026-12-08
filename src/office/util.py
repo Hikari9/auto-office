@@ -59,7 +59,7 @@ def atomic_write_text(path: Path, text: str, mode: int | None = None) -> None:
         os.fsync(fh.fileno())
     if mode is not None:
         os.chmod(tmp, mode)
-    os.replace(tmp, path)
+    portable.replace(tmp, path)
 
 
 def atomic_write_json(path: Path, obj: Any, mode: int | None = None) -> None:
@@ -112,6 +112,8 @@ def process_start(pid: int | None) -> str | None:
     own = pid == os.getpid()
     if own and pid in _OWN_START:
         return _OWN_START[pid]
+    if portable.IS_WINDOWS:
+        return portable.windows_process_start(pid)
     import subprocess
     try:
         proc = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10)

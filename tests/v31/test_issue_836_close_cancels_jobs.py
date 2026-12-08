@@ -27,7 +27,7 @@ from host_tools import write_launcher  # noqa: E402
 # when it was stopped instead of finishing.
 PROBE = r'''
 import json, os, sys, time
-from office import portable
+from office import portable  # flock on POSIX, LockFileEx on Windows
 d, secs = sys.argv[1], float(sys.argv[2])
 os.makedirs(d, exist_ok=True)
 lock = open(os.path.join(d, "probe.lock"), "a")
@@ -56,7 +56,7 @@ def _probe_plan(env, secs: float) -> tuple[str, Path]:
     probe = env.tmp / "probe.py"
     probe.write_text(PROBE)
     out = env.tmp / "probe"
-    command = " ".join(["python3", str(probe), str(out), str(secs)])
+    command = " ".join(["python3", probe.as_posix(), out.as_posix(), str(secs)])
     return PLAN_ONE.replace('checks: python3 -c "import calc; assert calc.add(2, 3) == 5"', f"checks: {command}"), out
 
 

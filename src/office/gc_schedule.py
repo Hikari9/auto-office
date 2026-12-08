@@ -49,7 +49,7 @@ def _launchctl() -> str | None:
 
 
 def _domain() -> str:
-    return f"gui/{os.getuid()}"
+    return f"gui/{os.getuid() if hasattr(os, 'getuid') else 0}"  # launchd is macOS only; Windows has no uid
 
 
 def _office() -> str:

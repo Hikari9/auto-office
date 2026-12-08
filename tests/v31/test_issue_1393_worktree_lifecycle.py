@@ -138,11 +138,11 @@ def _fake_launchctl(tmp_path, monkeypatch):
     marker, log = tmp_path / "loaded", tmp_path / "launchctl.log"
     exe = tmp_path / "launchctl"
     exe.write_text(f"""#!/bin/sh
-echo "$@" >> {log}
+echo "$@" >> {log.as_posix()}
 case "$1" in
-  print) test -f {marker} ;;
-  bootstrap) touch {marker} ;;
-  bootout) rm -f {marker} ;;
+  print) test -f {marker.as_posix()} ;;
+  bootstrap) touch {marker.as_posix()} ;;
+  bootout) rm -f {marker.as_posix()} ;;
 esac
 """)
     exe.chmod(0o755)

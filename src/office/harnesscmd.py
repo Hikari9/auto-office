@@ -160,7 +160,8 @@ def _resolve_adapter(ident: str | None, file: str | None = None) -> tuple[dict, 
 
 def _probe(argv: list[str]) -> str:
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+        proc = subprocess.run(portable.resolve_argv(argv), capture_output=True, text=True, timeout=15,
+                              stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return ""
     return (proc.stdout or "") + (proc.stderr or "")
