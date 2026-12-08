@@ -1706,12 +1706,25 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
     pane_wall = None if wrote_file else _pane_quota_wall(d, ddir)
     launch_failed = ((d.get("terminal_classification") != "success" or pane_terminal_status) and not wrote_file) \
         or _quota_signature(log_text) or _auth_signature(log_text) or bool(pane_wall)
+    def pointer_retry() -> tuple[None, dict] | None:
+        """T1 recorded that this reviewer's brief pointer never reached its agent (#790): the route is not at fault, so
+        it runs once more, in a fresh session, before any fallback route is taken. Once per route and gate."""
+        if pointer_retried_on(attempts, triple) or not _launch_spec(ddir).get("retry_same_route"):
+            return None
+        with db.transaction(con):
+            state.emit(con, run, "review.retry_same_route", f"{gate.get('task_id') or gate.get('scope') or 'plan'} "
+                       f"{role} {dispatch_id}: its brief pointer never landed; re-running once on the same route "
+                       f"{triple} before any fallback", task_id=gate.get("task_id"), dispatch_id=dispatch_id,
+                       payload={"route": triple, "gate": gate["id"]})
+            _record_failure(con, gate, dispatch_id, "pointer", f"{triple}: launch pointer never landed", count=False)
+        return None, {"reason": f"{triple}: launch pointer never landed", "dispatch_id": dispatch_id}
+
     canary = _canary_failure(ddir)
     if canary:
         # The reviewer never acknowledged its brief (#1516): it never started, so the route failed to launch and the
-        # next one runs at once. Nothing is re-prompted.
+        # next one runs at once, after the one same-route retry a held brief pointer gets. Nothing is re-prompted.
         dispatch_mod.reclaim_pane(run, dispatch_id)
-        return failed("launch", canary)
+        return pointer_retry() or failed("launch", canary)
     if not launch_failed and (text.strip() or wrote_file) and (late := unacked_at_end(run, d, ddir)):
         # No verdict is accepted without the brief's nonce (#1516): a reviewer that left a reply, readable or not, but
         # never acknowledged its brief failed to launch, so the next route runs and nothing is re-prompted. One that
@@ -1721,7 +1734,7 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
                        f"{dispatch_id}: {late}; the next reviewer route runs", task_id=gate.get("task_id"),
                        dispatch_id=dispatch_id, payload={"route": triple, "gate": gate["id"], "at_end": True})
         dispatch_mod.reclaim_pane(run, dispatch_id)
-        return failed("launch", late)
+        return pointer_retry() or failed("launch", late)
     if not parsed.valid and not launch_failed and not text.strip() and not wrote_file:
         # The reviewer ended with no reply file and no reply text (#1516): it never worked (a brief it could not read,
         # a startup dialog, a quota wall the harness did not report). That is a failed launch: no re-prompt goes to
@@ -1732,21 +1745,16 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
                        "no reply file was written", task_id=gate.get("task_id"), dispatch_id=dispatch_id,
                        payload={"route": triple, "gate": gate["id"], "classification": d.get("terminal_classification")})
         dispatch_mod.reclaim_pane(run, dispatch_id)
-        if not pointer_retried_on(attempts, triple) and _launch_spec(ddir).get("retry_same_route"):
-            # T1 recorded that this reviewer's brief pointer never reached its agent (#790): the route is not at
-            # fault, so it runs once more, in a fresh session, before any fallback route is taken.
-            with db.transaction(con):
-                state.emit(con, run, "review.retry_same_route", f"{gate.get('task_id') or gate.get('scope') or 'plan'} "
-                           f"{role} {dispatch_id}: its brief pointer never landed; re-running once on the same route "
-                           f"{triple} before any fallback", task_id=gate.get("task_id"), dispatch_id=dispatch_id,
-                           payload={"route": triple, "gate": gate["id"]})
-                _record_failure(con, gate, dispatch_id, "pointer", f"{triple}: launch pointer never landed", count=False)
-            return None, {"reason": f"{triple}: launch pointer never landed", "dispatch_id": dispatch_id}
+        if (retried := pointer_retry()):
+            return retried
         log_text = _log_text(state.get_dispatch(con, dispatch_id), ddir, pane=True)
         wall = "quota" if _quota_signature(log_text) else "auth" if _auth_signature(log_text) else None
-        # A harness that silently answers nothing is walled for every model on it, so the chain moves to another harness.
+        # Only a recognised quota or auth wall, or a second silent route on the same harness, rules out the whole
+        # harness; one empty session drops only its own route.
+        repeated = any(a.get("harness") == d.get("harness") and (a.get("failure") or {}).get("class") == "silent"
+                       for a in attempts if a.get("id") != dispatch_id)
         return failed("silent", f"{triple}: no reply, the session ended with an empty reply and was not re-prompted"
-                      + (f" [{wall}]" if wall else ""), harness_wide=True)
+                      + (f" [{wall}]" if wall else ""), harness_wide=bool(wall) or repeated)
     if not parsed.valid and not launch_failed:
         # The reviewer wrote a reply that is missing its parts or unparseable. Its work is not discarded and no other
         # reviewer is substituted: the same session is asked to rewrite the file with the exact errors (R11). Results
@@ -2058,14 +2066,20 @@ def _canary_acked(d: dict, ddir: Path, nonce: str) -> bool:
             return True
     except OSError:
         pass
-    alone = re.compile(rf"^\W*{re.escape(nonce)}\W*$", re.M)
     for path in [*_canary_outputs(d, ddir), ddir / "reply.txt"]:
         try:
-            if alone.search(path.read_text(encoding="utf-8", errors="replace")):
-                return True
+            text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
+        if any(_is_nonce_line(line, nonce) for line in text.splitlines()):
+            return True
     return False
+
+
+def _is_nonce_line(line: str, nonce: str) -> bool:
+    """The one test of a nonce acknowledgement line, for the ack check and for stripping it from the reply: the nonce
+    alone on its line, wrapped in nothing but punctuation and spaces (a log that echoes the brief holds it mid-line)."""
+    return re.fullmatch(rf"\W*{re.escape(nonce)}\W*", line) is not None
 
 
 # A launch form whose argv carries one of these grants the reviewer writes to its dispatch dir (claude's Edit allow on
@@ -2096,10 +2110,15 @@ def acks_early(d: dict, ddir: Path) -> bool:
 
 def unacked_at_end(run: dict, d: dict, ddir: Path) -> str | None:
     """Why an ended reviewer failed its canary, for every launch form: it left no nonce in its ack file, its output or
-    its reply file, so no verdict it left is accepted. None when it acknowledged, the canary is off, or the launch
-    carries none (a dispatch launched before the canary)."""
+    its reply file, so no verdict it left is accepted. A dispatch with no nonce record (its brief carried no startup
+    check) is never exempt: nothing proves it took its brief. None when it acknowledged or the canary is off."""
+    if not review_canary_seconds(run):
+        return None
     nonce = _launch_spec_file(ddir / CANARY_RECORD).get("nonce")
-    if not nonce or not review_canary_seconds(run) or _canary_acked(d, ddir, nonce):
+    if not nonce:
+        return (f"{d.get('triple')}: canary: no startup-check record ({CANARY_RECORD}) for this reviewer, so nothing "
+                "proves it took its brief")
+    if _canary_acked(d, ddir, nonce):
         return None
     return (f"{d.get('triple')}: canary: reviewer never acknowledged its brief (its session ended with no nonce in "
             f"{CANARY_ACK}, its output or its reply)")
@@ -2151,7 +2170,7 @@ def _strip_canary(text: str, ddir: Path) -> str:
     nonce = _launch_spec_file(ddir / CANARY_RECORD).get("nonce")
     if not nonce or nonce not in text:
         return text
-    return "\n".join(l for l in text.splitlines() if l.strip(" \t`*>-") != nonce)
+    return "\n".join(line for line in text.splitlines() if not _is_nonce_line(line, nonce))
 
 
 def _canary_failure(ddir: Path) -> str | None:

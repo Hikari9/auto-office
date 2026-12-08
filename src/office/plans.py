@@ -1118,19 +1118,22 @@ def reviewer_ended_without_verdict(con, gate: dict) -> str | None:
     only on Office's own fallback, so a re-pin may replace it."""
     if gate.get("verdict") or gate.get("review_status") == contract.COMPLETED:
         return None
-    rows = con.execute("SELECT id, run_id, status, ended_at, route_json FROM dispatches WHERE gate_id=? AND "
+    rows = con.execute("SELECT * FROM dispatches WHERE gate_id=? AND "
                        "kind='reviewer' ORDER BY started_at, rowid", (gate["id"],)).fetchall()
     if not rows or any(not r["ended_at"] and r["status"] not in ("exited", "failed", "cancelled") for r in rows):
         return None
-    if any(_unsettled_reply(r, gate) for r in rows):
+    run = state.get_run(con, rows[-1]["run_id"]) or {}
+    if any(_unsettled_reply(r, gate, run) for r in rows):
         return None  # a reviewer left a verdict its settle has not recorded yet: it is kept, never superseded
     return rows[-1]["id"]
 
 
-def _unsettled_reply(row, gate: dict) -> bool:
+def _unsettled_reply(row, gate: dict, run: dict) -> bool:
     """Whether an ended reviewer dispatch left a reply that may carry a verdict and that no settle has judged yet: one
     with no recorded attempt failure whose reply was submitted (`office review submit`), or whose reply file, last
-    message or output log parses as a valid plan review. Its review_supervise job records it; a re-pin would discard it."""
+    message or output log parses as a valid plan review. Its review_supervise job records it; a re-pin would discard it.
+    With the reviewer canary on, only a reply its reviewer acknowledged (the canary nonce) counts: settle rejects any
+    other as a failed launch, so it cannot be kept (#1516)."""
     from office import gates as gate_engine, paths, review_submit
     try:
         meta = (json.loads(row["route_json"] or "{}") or {}).get("review_attempt") or {}
@@ -1140,6 +1143,8 @@ def _unsettled_reply(row, gate: dict) -> bool:
         return False  # its settle already ran and recorded why it gave no verdict
     ddir = paths.run_dir(row["run_id"]) / "dispatches" / row["id"]
     reply = ddir / "reply.txt"
+    if gate_engine.unacked_at_end(run, dict(row), ddir):
+        return False  # settle will record it as a failed launch; no verdict of it is ever kept
     if review_submit.submitted(reply):
         return True
     for path in (reply, ddir / "last-message.txt", ddir / "output.log"):

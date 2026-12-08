@@ -103,7 +103,7 @@ def test_settle_records_a_route_failure_closes_the_pane_and_sends_no_reprompt(se
     outcome, step = go()
     assert outcome is None and step["dispatch_id"] == "D1", "the next route runs"
     assert seen["reprompt"] == 0 and seen["reclaimed"] == ["D1"]
-    assert _failure(con)["class"] == "silent" and _failure(con).get("harness_wide")
+    assert _failure(con)["class"] == "silent" and not _failure(con).get("harness_wide"), "one silence drops one route"
 
 
 def test_a_pinned_reviewer_that_ended_empty_ends_the_gate_unavailable_with_its_pin_failed(settle):
@@ -123,24 +123,6 @@ def test_a_pointer_that_never_landed_retries_the_same_route_once_only(settle):
     outcome, step = go(attempts=retried)
     assert step and _failure(con)["class"] == "silent", "the second empty reply on that route falls back"
     assert seen["reprompt"] == 0
-
-
-@pytest.mark.parametrize("launcher, spec", [("herdr", {}), ("herdr", {"supervisor": "pane"}), ("process", {}),
-                                           ("sync", {}), ("hc", {"supervisor": "pane"}), ("external", {"external": True})])
-def test_a_valid_verdict_without_the_nonce_is_a_failed_launch_in_every_form(settle, launcher, spec):
-    go, con, ddir, seen = settle
-    con.execute("UPDATE dispatches SET launcher=? WHERE id='D1'", (launcher,))
-    (ddir / "launch.json").write_text(json.dumps(spec))
-    (ddir / gates.CANARY_RECORD).write_text(json.dumps({"nonce": "0123456789abcdef", "launched_at": 0}))
-    (ddir / "reply.txt").write_text("VERDICT: APPROVED\nNEXT proceed\n")
-    outcome, step = go()
-    assert outcome is None and step and "never acknowledged its brief" in step["reason"], (outcome, step)
-    assert _failure(con)["class"] == "launch" and seen["reprompt"] == 0
-    assert con.execute("SELECT 1 FROM events WHERE kind='review.canary_failed'").fetchone()
-    con.execute("UPDATE dispatches SET route_json='{}' WHERE id='D1'")
-    (ddir / "reply.txt").write_text("0123456789abcdef\nVERDICT: APPROVED\nNEXT proceed\n")
-    outcome, step = go()
-    assert step is None and outcome["verdict"] in ("APPROVED", "PASS"), "the nonce line acknowledges; the verdict stands"
 
 
 def test_a_canary_failure_left_by_the_supervise_job_is_a_launch_failure(settle):
@@ -180,3 +162,68 @@ def test_an_attempt_queued_before_a_re_pin_never_launches_or_reopens_the_superse
         assert concluded["fallback_queued"] and concluded["skipped"] == "stale", "the caller ingests nothing"
     finally:
         con.close()
+
+
+class TestSettleRejectsUnprovenLaunches:
+    """The settle's launch-failure rules (#1516 F2, F5, F6, F8): no verdict without proof the reviewer took its brief,
+    the held-pointer retry before any fallback, and a harness ruled out only for a wall or repeated silence."""
+
+    @pytest.mark.parametrize("launcher, spec", [("herdr", {}), ("herdr", {"supervisor": "pane"}), ("process", {}),
+                                               ("sync", {}), ("hc", {"supervisor": "pane"}), ("external", {"external": True})])
+    def test_a_valid_verdict_without_the_nonce_is_a_failed_launch_in_every_form(self, settle, launcher, spec):
+        go, con, ddir, seen = settle
+        con.execute("UPDATE dispatches SET launcher=? WHERE id='D1'", (launcher,))
+        (ddir / "launch.json").write_text(json.dumps(spec))
+        (ddir / gates.CANARY_RECORD).write_text(json.dumps({"nonce": "0123456789abcdef", "launched_at": 0}))
+        (ddir / "reply.txt").write_text("VERDICT: APPROVED\nNEXT proceed\n")
+        outcome, step = go()
+        assert outcome is None and step and "never acknowledged its brief" in step["reason"], (outcome, step)
+        assert _failure(con)["class"] == "launch" and seen["reprompt"] == 0
+        assert con.execute("SELECT 1 FROM events WHERE kind='review.canary_failed'").fetchone()
+        con.execute("UPDATE dispatches SET route_json='{}' WHERE id='D1'")
+        (ddir / "reply.txt").write_text("0123456789abcdef\nVERDICT: APPROVED\nNEXT proceed\n")
+        outcome, step = go()
+        assert step is None and outcome["verdict"] in ("APPROVED", "PASS"), "the nonce line acknowledges; the verdict stands"
+
+    def test_a_valid_verdict_with_no_canary_record_is_a_failed_launch(self, settle):
+        """F8: no canary.json means nothing proves the reviewer took its brief, so its verdict is not accepted."""
+        go, con, ddir, seen = settle
+        assert not (ddir / gates.CANARY_RECORD).exists()
+        (ddir / "reply.txt").write_text("VERDICT: APPROVED\nNEXT proceed\n")
+        outcome, step = go()
+        assert outcome is None and step and "no startup-check record" in step["reason"], (outcome, step)
+        assert _failure(con)["class"] == "launch" and seen["reprompt"] == 0
+
+    def test_a_live_held_pointer_that_fails_its_canary_retries_the_same_route_once_then_falls_back(self, settle):
+        """F5: a held-pointer launch still live when its canary expired gets the one #790 same-route retry (pointer class,
+        no route failure counted) before the launch-class fallback."""
+        go, con, ddir, seen = settle
+        (ddir / "launch.json").write_text(json.dumps({"retry_same_route": "held-pointer"}))
+        (ddir / gates.CANARY_FAILED).write_text("codex@1/luna@high: canary: reviewer never acknowledged its brief")
+        outcome, step = go()
+        assert outcome is None and step and "launch pointer never landed" in step["reason"]
+        assert _failure(con)["class"] == "pointer" and gates.pointer_retried_on(
+            [{"triple": "codex@1/luna@high", "failure": _failure(con)}], "codex@1/luna@high")
+        con.execute("UPDATE dispatches SET route_json='{}' WHERE id='D1'")
+        retried = [{"triple": "codex@1/luna@high", "failure": {"class": "pointer", "reason": "x"}}]
+        outcome, step = go(attempts=retried)
+        assert step and "never acknowledged its brief" in step["reason"] and _failure(con)["class"] == "launch"
+        assert seen["reprompt"] == 0
+
+    @pytest.mark.parametrize("case", ["single", "quota", "auth", "repeated"])
+    def test_only_a_wall_or_repeated_silence_rules_out_the_whole_harness(self, settle, monkeypatch, case):
+        """F6: a recognised quota or auth wall, or a second silent route on the same harness, excludes the harness; one
+        empty session drops only its own route."""
+        go, con, ddir, seen = settle
+        log = {"quota": "You've hit your usage limit", "auth": "Not logged in. Please run /login"}.get(case, "")
+        monkeypatch.setattr(gates, "_log_text", lambda *a, **k: log if k.get("pane") else "")
+        if case in ("quota", "auth"):
+            assert (gates._quota_signature if case == "quota" else gates._auth_signature)(log), "a recognised wall"
+        earlier = [{"id": "D0", "triple": "codex@1/luna@medium", "harness": "codex",
+                    "failure": {"class": "silent", "reason": "x"}}] if case == "repeated" else []
+        outcome, step = go(attempts=earlier)
+        failure = _failure(con)
+        assert step and failure["class"] == "silent"
+        excluded = gates.route_exclusions([{"triple": "codex@1/luna@high", "harness": "codex", "failure": failure}])
+        assert bool(failure.get("harness_wide")) is (case != "single")
+        assert ("harness:codex" in excluded) is (case != "single") and "codex@1/luna@high" in excluded

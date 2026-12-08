@@ -2974,11 +2974,29 @@ def launch(run: dict, dispatch: dict, kind: str, ddir: Path, *, cwd: Path, wait:
         log.close()
     _record_launch(run, dispatch["id"], launcher=headless, pid=proc.pid)
     if wait:
-        if before_wait:
-            before_wait()  # a failed canary stops the supervisor, so the wait below ends with it
-        proc.wait()
+        _wait_supervisor(proc, before_wait)
         return _wait_terminal(dispatch["id"])
     return {"launcher": headless, "pid": proc.pid}
+
+
+CANARY_STOP_GRACE = 10.0  # seconds a supervisor whose reviewer failed its canary gets to end before it is killed
+
+
+def _wait_supervisor(proc: subprocess.Popen, before_wait=None) -> None:
+    """Wait for a headless supervisor to end. When `before_wait` (a reviewer's startup canary, #1516) reports a failed
+    launch, the canary has already asked the supervisor to stop; the wait is then bounded, and a supervisor still
+    running past the grace (the stop itself failed) has its process group killed, so the launch never blocks on it."""
+    if not (before_wait and before_wait()):
+        proc.wait()
+        return
+    try:
+        proc.wait(timeout=CANARY_STOP_GRACE)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            portable.killpg(proc.pid, signal.SIGKILL)
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            proc.kill()
+            proc.wait(timeout=CANARY_STOP_GRACE)
 
 
 def _pane_supervise(run: dict, dispatch: dict, spec: dict, sup: list[str], pane: str, cwd: Path, ddir: Path, *,
