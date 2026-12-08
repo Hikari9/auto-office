@@ -273,6 +273,8 @@ def doctor(fix: bool = False, probe_vision: bool = False, probe_route: str | Non
         con.close()
     from office import hc, spotlight
     res.lines.extend(hc.doctor_lines())  # read-only; hc is optional and never a problem
+    if fix and (written := spotlight.ensure()):
+        res.add(f"spotlight: wrote {spotlight.MARKER} in {', '.join(map(str, written))}")
     if line := spotlight.doctor_line():
         res.add(line)  # a warning, not a problem: indexing slows the host, it never breaks a run
     errors = paths.state_home() / "hook-errors.jsonl"
