@@ -35,6 +35,7 @@ v3.1 contract — fork after the first plan-review verdict
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import uuid
@@ -1112,15 +1113,44 @@ def request_review(con, run: dict, quote: str | None, rounds: int | None = None,
 
 
 def reviewer_ended_without_verdict(con, gate: dict) -> str | None:
-    """The last reviewer dispatch of an open plan-review gate when every reviewer it launched has ended and the gate
-    holds no verdict (#1516), else None. Such a gate waits only on Office's own fallback, so a re-pin may replace it."""
+    """The last reviewer dispatch of an open plan-review gate when every reviewer it launched has ended, the gate holds
+    no verdict, and no ended reviewer left a reply its settle has yet to record (#1516), else None. Such a gate waits
+    only on Office's own fallback, so a re-pin may replace it."""
     if gate.get("verdict") or gate.get("review_status") == contract.COMPLETED:
         return None
-    rows = con.execute("SELECT id, status, ended_at FROM dispatches WHERE gate_id=? AND kind='reviewer' "
-                       "ORDER BY started_at, rowid", (gate["id"],)).fetchall()
+    rows = con.execute("SELECT id, run_id, status, ended_at, route_json FROM dispatches WHERE gate_id=? AND "
+                       "kind='reviewer' ORDER BY started_at, rowid", (gate["id"],)).fetchall()
     if not rows or any(not r["ended_at"] and r["status"] not in ("exited", "failed", "cancelled") for r in rows):
         return None
+    if any(_unsettled_reply(r, gate) for r in rows):
+        return None  # a reviewer left a verdict its settle has not recorded yet: it is kept, never superseded
     return rows[-1]["id"]
+
+
+def _unsettled_reply(row, gate: dict) -> bool:
+    """Whether an ended reviewer dispatch left a reply that may carry a verdict and that no settle has judged yet: one
+    with no recorded attempt failure whose reply was submitted (`office review submit`), or whose reply file, last
+    message or output log parses as a valid plan review. Its review_supervise job records it; a re-pin would discard it."""
+    from office import gates as gate_engine, paths, review_submit
+    try:
+        meta = (json.loads(row["route_json"] or "{}") or {}).get("review_attempt") or {}
+    except ValueError:
+        meta = {}
+    if meta.get("failure"):
+        return False  # its settle already ran and recorded why it gave no verdict
+    ddir = paths.run_dir(row["run_id"]) / "dispatches" / row["id"]
+    reply = ddir / "reply.txt"
+    if review_submit.submitted(reply):
+        return True
+    for path in (reply, ddir / "last-message.txt", ddir / "output.log"):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+        except OSError:
+            continue
+        if text.strip() and review_parse.parse(gate_engine._last_block(text), plan_review=True,
+                                               contract=gate.get("contract") or contract.CONVERGENCE).valid:
+            return True
+    return False
 
 
 def _repin_open_review(con, run: dict, pin: dict) -> Result:

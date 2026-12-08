@@ -446,6 +446,56 @@ def _reviewer_on_open_round(env, *, ended: bool, status: str | None = None):
     return gate
 
 
+def _reply_on_disk(env, text: str, *, submitted: bool):
+    """The reply an ended reviewer left before its review_supervise job recorded it (#1516 F4)."""
+    from office import paths, review_submit
+    ddir = paths.run_dir(_run(env)["id"]) / "dispatches" / "Dplan1"
+    ddir.mkdir(parents=True, exist_ok=True)
+    (ddir / "reply.txt").write_text(text)
+    if submitted:
+        (ddir / review_submit.SUBMITTED_FILE).write_text("{}")
+    return ddir
+
+
+@pytest.mark.parametrize("submitted", [True, False])
+def test_review_plan_as_keeps_a_verdict_the_ended_reviewer_left_before_it_was_recorded(env, submitted):
+    _start(env)
+    old = _reviewer_on_open_round(env, ended=True)
+    _reply_on_disk(env, "NONCE0123456789\n" + APPROVED, submitted=submitted)
+    code, out = _o(env, "review", "plan", "--as", REPIN)
+    assert code == 4 and "plan-review-running" in out, out
+    (gate,) = _queued(env)
+    assert gate["id"] == old["id"] and gate["status"] != "stale", "the round holding the verdict is not superseded"
+    assert "review_override" not in _run(env)["plan_review"] and not _events(env, "plan.review_superseded")
+    code, status = _o(env, "status")
+    assert "review plan --as" not in status, status
+
+
+def test_review_plan_as_re_pins_when_the_ended_reviewers_reply_was_already_judged_a_failure(env):
+    _start(env)
+    old = _reviewer_on_open_round(env, ended=True)
+    _reply_on_disk(env, APPROVED, submitted=True)
+    con = env.con()
+    try:
+        with con:
+            con.execute("UPDATE dispatches SET route_json=? WHERE id='Dplan1'", (json.dumps(
+                {"review_attempt": {"failure": {"class": "launch", "reason": "canary: never acknowledged"}}}),))
+    finally:
+        con.close()
+    code, out = _o(env, "review", "plan", "--as", REPIN)
+    assert code == 0 and "no round is spent" in out, out
+    assert {g["id"]: g for g in _plan_gates(env)}[old["id"]]["status"] == "stale"
+
+
+def test_review_plan_as_re_pins_past_an_unreadable_reply_that_carries_no_verdict(env):
+    _start(env)
+    old = _reviewer_on_open_round(env, ended=True)
+    _reply_on_disk(env, "looks fine to me", submitted=False)
+    code, out = _o(env, "review", "plan", "--as", REPIN)
+    assert code == 0, out
+    assert {g["id"]: g for g in _plan_gates(env)}[old["id"]]["status"] == "stale"
+
+
 def test_review_plan_as_is_refused_while_the_rounds_reviewer_is_live(env):
     _start(env)
     _reviewer_on_open_round(env, ended=False)
