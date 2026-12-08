@@ -220,11 +220,20 @@ def _run(event: str, argv: list[str], started: float | None = None) -> int:
     primary = _primary_checkout(cwd)
     if primary is None:
         return 0
+    bound_files = [p for p in _session_files(primary, harness, session) if p.exists()]
+    worker = bool(os.environ.get("OFFICE_DISPATCH_ID"))
+    native_key = None
+    if event == "prompt.submit" and harness == "claude" and not worker and proc_index_populated(primary):
+        # Another native root's entry is not this pane's: only an entry for this pane's own process key makes it a
+        # native root (the key lookup runs `ps` once, here, and root_wake reuses it).
+        key = native_proc_key()
+        if key and proc_index_file(primary, key).exists():
+            native_key = key
+    if event == "prompt.submit" and not worker and not bound_files and native_key is None:
+        return 0  # an unmanaged pane: stat-only checks above, no run projection reads, no root_wake, no runs.db
     runs = _active_runs(primary)
     if not runs:
         return 0
-    bound_files = [p for p in _session_files(primary, harness, session) if p.exists()]
-    worker = bool(os.environ.get("OFFICE_DISPATCH_ID"))
     # Claude Stop's asyncRewake hook is deliberately process-bound. The Stop
     # payload has a native session ID, but no pre-existing .office/sessions file
     # for that ID: the verified `office resume` bound the ancestor Claude process.
@@ -233,18 +242,12 @@ def _run(event: str, argv: list[str], started: float | None = None) -> int:
     # one `deadline` budget; a write it cannot make in time is deferred (root_wake.apply_pending), never waited for.
     # An unmanaged pane (no session file, no dispatch env, no indexed native root) touches nothing but the stat-only
     # indexes above: it never opens runs.db.
-    if harness == "claude" and event in ("turn.stop", "prompt.submit") and not _disabled(primary) \
-            and (event == "turn.stop" or (not worker and proc_index_populated(primary))):
+    if harness == "claude" and (event == "turn.stop" or native_key) and not _disabled(primary):
         try:
+            from office import root_wake
             if event == "turn.stop":
-                from office import root_wake
                 return root_wake.native_stop_hook(payload)
-            # Another native root's entry is not this pane's: only an entry for this pane's own process sends it on to
-            # root_wake (and runs.db). Without one it falls through having imported neither.
-            key = native_proc_key()
-            if key and proc_index_file(primary, key).exists():
-                from office import root_wake
-                root_wake.native_prompt_started(payload, deadline=deadline, primary=primary, key=key)
+            root_wake.native_prompt_started(payload, deadline=deadline, primary=primary, key=native_key)
         except Exception as exc:
             _log_error(primary, event, harness, exc)
             if event == "turn.stop":

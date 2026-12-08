@@ -90,6 +90,26 @@ def test_unmanaged_pane_never_opens_runs_db(world, monkeypatch, capsys):
     assert not _error_log().exists()  # fails open silently: nothing went wrong
 
 
+def _no_run_projection_reads(monkeypatch):
+    def refuse(*_a, **_k):
+        raise AssertionError("an unmanaged pane read the run projections")
+
+    monkeypatch.setattr(hooks, "_active_runs", refuse)
+
+
+def test_unmanaged_pane_never_reads_the_run_projections(world, monkeypatch, capsys):
+    _no_run_projection_reads(monkeypatch)
+    assert _hook(capsys) == ""
+    assert not _error_log().exists()
+
+
+def test_unmanaged_pane_beside_a_managed_root_never_reads_the_run_projections(world, monkeypatch, capsys):
+    hooks.proc_index_add(world, OTHER_KEY, RUN)
+    _no_run_projection_reads(monkeypatch)
+    assert _hook(capsys) == ""
+    assert not _error_log().exists()
+
+
 def test_unmanaged_pane_beside_a_managed_root_never_opens_runs_db(world, monkeypatch, capsys):
     hooks.proc_index_add(world, OTHER_KEY, RUN)  # another Claude process in this checkout is a managed root
     _no_db(monkeypatch)
