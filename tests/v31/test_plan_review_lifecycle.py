@@ -461,7 +461,7 @@ def _reply_on_disk(env, text: str, *, submitted: bool):
 def test_review_plan_as_keeps_a_verdict_the_ended_reviewer_left_before_it_was_recorded(env, submitted):
     _start(env)
     old = _reviewer_on_open_round(env, ended=True)
-    _reply_on_disk(env, "NONCE0123456789\n" + APPROVED, submitted=submitted)
+    ddir = _reply_on_disk(env, "NONCE0123456789\n" + APPROVED, submitted=submitted)
     code, out = _o(env, "review", "plan", "--as", REPIN)
     assert code == 4 and "plan-review-running" in out, out
     (gate,) = _queued(env)
@@ -469,6 +469,12 @@ def test_review_plan_as_keeps_a_verdict_the_ended_reviewer_left_before_it_was_re
     assert "review_override" not in _run(env)["plan_review"] and not _events(env, "plan.review_superseded")
     code, status = _o(env, "status")
     assert "review plan --as" not in status, status
+    # The same ended attempt with no reply left: nothing to keep, so the re-pin supersedes it at once.
+    for name in ("reply.txt", "reply.submitted"):
+        (ddir / name).unlink(missing_ok=True)
+    code, out = _o(env, "review", "plan", "--as", REPIN)
+    assert code == 0 and "no round is spent" in out, out
+    assert {g["id"]: g for g in _plan_gates(env)}[old["id"]]["status"] == "stale"
 
 
 def test_review_plan_as_re_pins_when_the_ended_reviewers_reply_was_already_judged_a_failure(env):
