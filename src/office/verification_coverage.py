@@ -25,7 +25,7 @@ def _show(repo: Path, commit: str, path: str) -> str | None:
     if not re.fullmatch(r"[0-9a-f]{40,64}", commit):
         return None
     proc = subprocess.run(["git", "-C", str(repo), "show", f"{commit}:{path}"],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8")
     return proc.stdout if proc.returncode == 0 else None
 
 
@@ -127,25 +127,25 @@ def is_full_suite(command: str) -> bool:
 
 
 _SCOPED_GATE_SHA256 = {
-    "scripts/validate.sh": "d4a2a80240af41596cd4a66abf36731753e5feef9a90c5c0d13096beb98617d6",
-    "scripts/select_pr_tests.py": "96e3fe6686dba9887976007c27b54ef9d5458c7ac6edfd26248f0a15c1101bf9",
-    "tests/test_pr_test_selection.py": "0e0b499cec96942fa5c44f09de8a5d32e54f6ef7b61c6a16d1171237fcf5da01",
+    "scripts/validate.sh": "0aab876cc701a45192c3b5fd66ffe097398648e2a5e5028530363c51aaddbbaf",
+    "scripts/select_pr_tests.py": "64af5b7689bf97b624878e6fcd7d83396c14fe555c339cd670f5cf4e8ec3a499",
+    "tests/test_pr_test_selection.py": "61961f870f3956f8cdedb9047114e1ca3cfe26c5164c1cf4e5738b557ce0d387",
     "tests/test_version_single_source.py": "fe6547051a4444ae0bc39575afcbc36fbfe613ad693cf4a2a78e7783c8fe35e3",
-    "tests/v31/test_verification_coverage.py": "bf29fd9cc81d84dbeffbeb21d042d1e42b592eca20e9022a2795eb397c0d283e",
+    "tests/v31/test_verification_coverage.py": "5fae8eceb4c9326239949437beb6540e1aa797ecf1a689efa2d306b2e71d384f",
     "tests/v31/test_issue_563_artifact_integrity.py": "5829d9ae9bce96cade8dab0b8ec7c239d48d4a214d26773f3ab1eb2526525c8b",
     ".githooks/pre-push": "56374f2e62e8bf67242b8ec91eace602e55bf880cce06751022de50124502072",
     "tests/contracts/test_executor_policy.py": "e8a4c12a459c500de35e1fd56d385d291be2287d4529c39acf8f6d8047395ecc",
-    "tests/contracts/test_plugin_distribution.py": "0d3178f088e954a59a1b8de9fb2b4e7a2117324ce74dcd0ce00a27875034d7b4",
+    "tests/contracts/test_plugin_distribution.py": "8d4c09b555fd4619d520a2224849b431831955a1bbf363d426b31ad7d73a7e90",
     "tests/contracts/test_route_parity.py": "f37c61cdc2080869f35e9b19a31a43bbfdcfbedea9f9a20555c94208b0004065",
     "tests/contracts/test_standalone_review_rounds.py": "306c183190a5ea81ceb92b0fb4ff7c669ca44b85768b117511f72c24d2249f19",
-    "tests/contracts/core/test_cli_smokes.py": "8b6b508995b8f41751f7ccb9224f2bc6ad49d4f45622438fec4816659f7d6a61",
+    "tests/contracts/core/test_cli_smokes.py": "e50aa8ff75f0fcc783457b47f701b511e62d7f336d5fad5ab4bbba9151d2c974",
     "tests/contracts/core/test_configuration_integrity.py": "c78a2dd1ac6431d0118d16f9a81acf55b99f666cb5b6c34f657bb110afa79d2d",
     "tests/contracts/core/test_helpers.py": "eadd0e39841e47bb986ed50ea6f3add47f944c1c1aacb65aea9bf82b3dfe599b",
     "tests/contracts/core/test_policy_precedence.py": "e685bc86e30fa398622f3b9f27dee53a58054e95d07d38bce1acdc962a9b97cb",
     "tests/contracts/core/test_receipts_replay.py": "b68f18a9a44c2303fcf3c56daca4bda9e7f3452bc502eda97a9c0fef687bcdb9",
     "tests/contracts/core/test_runtime_selection.py": "14504c923f75b69a66f5a38763abe99ed387a53507bc89c979a5c6902ed7254f",
     "tests/contracts/core/test_safety_invariants.py": "e5c921b7259299858f45b8b3a820bdaadbaf92f803bf724ce70e6e23acf084fc",
-    "tests/contracts/test_route_policy_effective.py": "61465fcaa65204f7756807abba06715867be54034195e0f3f25aab1a21833cd4",
+    "tests/contracts/test_route_policy_effective.py": "9777945c8d6e6685476b30ac7f910542e045c6631880929a821929fcbe42e1f0",
 }
 
 

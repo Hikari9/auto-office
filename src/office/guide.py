@@ -1118,7 +1118,7 @@ def wait_in_flight(run_id: str) -> bool:
         return False
     with marker.open("a") as fh:
         try:
-            portable.lock_exclusive(fh, blocking=False)
+            portable.lock_shared(fh, blocking=False)
         except BlockingIOError:
             return True
         portable.unlock(fh)

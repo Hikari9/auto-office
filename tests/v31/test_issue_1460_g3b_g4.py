@@ -29,8 +29,10 @@ def test_every_office_hook_entry_writes_a_20s_timeout():
     for harness, events in install.EVENTS.items():
         for portable in events:
             hook = install._entry(harness, portable, "office")["hooks"][0]
-            # The Stop hook is the one async re-entry hook: it waits for the session, not for the host.
-            assert hook["timeout"] == (86400 if portable == "turn.stop" else 20), (harness, portable, hook)
+            # The Stop hook is the one async re-entry hook: it waits for the session, not for the host. The Claude
+            # prompt.submit hook blocks the user's prompt and is 5 s (2026-12-07), bounded by the hook itself.
+            want = 86400 if portable == "turn.stop" else 5 if (harness, portable) == ("claude", "prompt.submit") else 20
+            assert hook["timeout"] == want, (harness, portable, hook)
     for harness, (portable, _event, _tool) in install.SHELL_GUARD.items():
         assert install._entry(harness, portable, "office")["hooks"][0]["timeout"] == 20
 
@@ -46,7 +48,8 @@ def test_reinstall_rewrites_an_existing_5s_office_hook_to_20(env, monkeypatch):
     code, out = env.office("install", "--only", "claude")
     assert code == 0 and "hooks installed" in out, out
     hooks = _managed_hooks(settings)
-    assert hooks and all(h["timeout"] in (20, 86400) for h in hooks), hooks
+    assert hooks and all(h["timeout"] in (20, 86400) or " hook prompt.submit " in h["command"] for h in hooks), hooks
+    assert [h["timeout"] for h in hooks if " hook prompt.submit " in h["command"]] == [5]
     data = json.loads(settings.read_text())
     for groups in data["hooks"].values():  # an install from before the change
         for group in groups:
@@ -57,9 +60,11 @@ def test_reinstall_rewrites_an_existing_5s_office_hook_to_20(env, monkeypatch):
     assert any(h["timeout"] == 5 for h in _managed_hooks(settings))
     code, out = env.office("install", "--only", "claude")
     assert code == 0 and "claude: hooks installed" in out and "hooks already current" not in out, out
-    assert not any(h["timeout"] == 5 for h in _managed_hooks(settings)), _managed_hooks(settings)
+    assert not any(h["timeout"] == 5 for h in _managed_hooks(settings) if " hook prompt.submit " not in h["command"])
+    assert [h["timeout"] for h in _managed_hooks(settings) if " hook prompt.submit " in h["command"]] == [5]
     assert sorted(h["timeout"] for h in _managed_hooks(settings)) == sorted(
-        86400 if "turn.stop" in h["command"] else 20 for h in _managed_hooks(settings))
+        86400 if "turn.stop" in h["command"] else 5 if " hook prompt.submit " in h["command"] else 20
+        for h in _managed_hooks(settings))
 
 
 # ---- G3b: du scan cache ----
@@ -71,7 +76,7 @@ def du(tmp_path, monkeypatch):
     (tmp_path / "state").mkdir()
     cleanup._SIZE_CACHES.clear()
     counter = tmp_path / "du-calls"
-    _fake_bin(tmp_path, monkeypatch, "du", f"echo x >> {counter}; printf '100\\t%s\\n' \"$2\"")
+    _fake_bin(tmp_path, monkeypatch, "du", f"echo x >> {counter.as_posix()}; printf '100\\t%s\\n' \"$2\"")
 
     def calls() -> int:
         return len(counter.read_text().split()) if counter.exists() else 0
@@ -161,6 +166,15 @@ def test_the_worktrees_root_is_cached_per_run_directory(tmp_path, du):
     assert cleanup._size(root) == 2 * 100 * 1024 and du() == 2  # nothing rescanned
     (root / "cccc3333" / "T1").mkdir(parents=True)  # a new run: only it is measured
     assert cleanup._size(root) == 3 * 100 * 1024 and du() == 3
+
+
+def test_a_file_beside_the_run_directories_is_counted_without_a_block_count(tmp_path, du):
+    # Windows' stat has no st_blocks: the stray file's size stands in, and the pass does not raise.
+    root = paths.worktrees_dir()
+    (root / "aaaa1111" / "T1").mkdir(parents=True)
+    (root / "stray.txt").write_text("x" * 10)
+    total = cleanup._size(root)
+    assert total >= 100 * 1024 and total.exact and du() == 1
 
 
 def test_the_worktrees_root_total_is_inexact_once_its_budget_runs_out(tmp_path, monkeypatch):

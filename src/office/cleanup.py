@@ -31,7 +31,7 @@ def clip(text: str, limit: int = 600) -> str:
     return text[:keep] + "..." + text[-keep:]
 
 def _git(repo: Path, *argv: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(repo), *argv], capture_output=True, text=True,
+    return subprocess.run(["git", "-C", str(repo), *argv], capture_output=True, text=True, encoding="utf-8",
                           timeout=45, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
 
 
@@ -206,7 +206,8 @@ def _worktrees_root_size(root: Path, timeout: float) -> Measured:
     for child in sorted(root.iterdir()):
         try:
             if child.is_symlink() or not child.is_dir():
-                total += child.lstat().st_blocks * 512
+                info = child.lstat()
+                total += info.st_blocks * 512 if hasattr(info, "st_blocks") else info.st_size  # Windows has none
                 continue
         except OSError:
             continue

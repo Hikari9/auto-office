@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from office import portable
 from office.web.executor import _env, office_argv
 
 VIEWPORTS = [(1440, 900), (1920, 1080), (1100, 800)]
@@ -52,11 +53,15 @@ class Server:
         pid = self.home / "state" / "web" / "web.pid"
         pid.unlink(missing_ok=True)
         self.log = open(self.home / "serve.log", "ab")  # noqa: SIM115 - closed in stop()
-        self.proc = subprocess.Popen([*office_argv(), "web", "serve", "--fixture", "small", "--port", str(self.port)],
-                                     env=self.env, stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True)
+        # The server names this launch in its pid file: on Windows the venv's python.exe redirector serves from a
+        # child process, so the pid it records is not self.proc.pid.
+        launch = os.urandom(8).hex()
+        self.proc = portable.popen_group(
+            [*office_argv(), "web", "serve", "--fixture", "small", "--port", str(self.port)],
+            env={**self.env, "OFFICE_WEB_LAUNCH": launch}, stdout=self.log, stderr=subprocess.STDOUT)
         while time.time() < deadline:
             info = json.loads(pid.read_text()) if pid.exists() else {}
-            if info.get("pid") == self.proc.pid:
+            if info.get("launch") == launch:
                 assert not self.port or info["port"] == self.port
                 self.port = info["port"]
                 return self
@@ -70,10 +75,10 @@ class Server:
 
     def stop(self) -> None:
         if self.proc:
-            group = self.proc.pid  # start_new_session: the leader's pid is its group; executor children go with it
-            for sig in (signal.SIGTERM, signal.SIGKILL):
+            group = self.proc.pid  # popen_group: the leader's pid is its group; executor children go with it
+            for sig in (signal.SIGTERM, portable.SIGKILL):
                 try:
-                    os.killpg(group, sig)
+                    portable.killpg(group, sig)
                 except ProcessLookupError:
                     break
                 try:
@@ -82,6 +87,7 @@ class Server:
                 except subprocess.TimeoutExpired:
                     continue
             self.proc.wait(5)
+            portable.release_group(group)
         if self.log:
             self.log.close()
             self.log = None

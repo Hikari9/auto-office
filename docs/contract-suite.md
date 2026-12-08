@@ -94,6 +94,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_portable.py` | keep |
 | `tests/test_pr_report.py` | keep |
 | `tests/test_pr_test_selection.py` | keep |
+| `tests/test_prompt_hook_fast.py` | keep |
 | `tests/test_pre_push_hook.py` | keep |
 | `tests/test_propose.py` | retire |
 | `tests/test_release_identity.py` | keep |

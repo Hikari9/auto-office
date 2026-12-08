@@ -21,8 +21,6 @@ from office import db, discovery, hooks, paths, root_wake  # noqa: E402
 from office.util import sha256_obj  # noqa: E402
 from office import version  # noqa: E402
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="holds POSIX flocks from a child process")
-
 RUN = "run-1486"
 KEY = "claude:4242:sat-dec-05"
 SESSION = "native-session-1486"
@@ -36,12 +34,14 @@ con.execute("BEGIN IMMEDIATE")
 print("held", flush=True)
 sys.stdin.read()
 """
-_HOLD_FLOCK = """
-import fcntl, sys
-import os
+# Held the way root_wake takes it: portable.lock_exclusive is flock on POSIX and a byte-range lock on Windows.
+_HOLD_FLOCK = f"""
+import os, sys
+sys.path.insert(0, {str(ROOT / "src")!r})
+from office import portable
 os.makedirs(os.path.dirname(sys.argv[1]), exist_ok=True)
 fh = open(sys.argv[1], "a+")
-fcntl.flock(fh, fcntl.LOCK_EX)
+portable.lock_exclusive(fh)
 print("held", flush=True)
 sys.stdin.read()
 """
@@ -78,6 +78,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(hooks, "PROMPT_HOOK_BUDGET_SECONDS", BUDGET)
     monkeypatch.setattr(discovery, "process_key", lambda: KEY)
     monkeypatch.setattr(root_wake, "_watchdog_loop", lambda _rid: None)
+    hooks.proc_index_add(repo, KEY, RUN)  # `office resume` armed the wake: the root is in the stat-only proc index
     con = db.connect()
     with db.transaction(con):
         con.execute("INSERT INTO runs(id, phase, office_version) VALUES(?, 'executing', ?)", (RUN, version.current()))
@@ -276,3 +277,50 @@ def test_supervisor_tick_postpones_markers_when_apply_pending_cannot_get_a_lock(
 
     assert root_wake._supervise_tick(RUN) is True
     assert polled == [RUN]  # the rest of the tick still ran
+
+
+def test_prompt_hook_budget_sits_below_the_hook_timeout_with_a_startup_margin():
+    import importlib
+    real = importlib.reload(hooks)  # the module's own constants, not this file's shortened budget
+    try:
+        assert real.PROMPT_HOOK_STARTUP_MARGIN_S > 0
+        assert real.PROMPT_HOOK_WALL_CLOCK_SECONDS + real.PROMPT_HOOK_STARTUP_MARGIN_S <= real.PROMPT_HOOK_TIMEOUT_S
+        assert real.PROMPT_HOOK_BUDGET_SECONDS < real.PROMPT_HOOK_WALL_CLOCK_SECONDS < real.PROMPT_HOOK_TIMEOUT_S
+    finally:
+        importlib.reload(hooks)
+    from office import install
+    assert install.PROMPT_HOOK_TIMEOUT_S == real.PROMPT_HOOK_TIMEOUT_S == 5
+    assert "timeout is 20" not in Path(hooks.__file__).read_text()
+
+
+def test_the_wall_clock_cap_exits_zero_when_a_call_on_the_hook_path_hangs(world, monkeypatch, capsys):
+    release = threading.Event()
+    monkeypatch.setattr(hooks, "PROMPT_HOOK_WALL_CLOCK_SECONDS", 0.5)
+
+    def hang(payload, **kw):
+        release.wait(30)  # a call that does not return inside the cap
+        hooks._say("claude", "prompt.submit", "late output of an abandoned worker")
+
+    monkeypatch.setattr(root_wake, "native_prompt_started", hang)
+    start = time.monotonic()
+    try:
+        assert hooks.main(["prompt.submit", "--harness", "claude"]) == 0
+        elapsed = time.monotonic() - start
+        assert _generation(world) == 1  # the hung call had written nothing when the cap answered
+    finally:
+        release.set()
+    assert 0.5 <= elapsed < 0.5 + SLACK
+    time.sleep(0.3)  # the abandoned worker finishes now; the cap already answered
+    assert "late output" not in capsys.readouterr().out
+
+
+def test_the_wall_clock_cap_also_covers_reading_a_stdin_that_never_closes(world, monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(hooks, "PROMPT_HOOK_WALL_CLOCK_SECONDS", 0.4)
+    monkeypatch.setattr(hooks, "_read_stdin", lambda: release.wait(30) and {})
+    start = time.monotonic()
+    try:
+        assert hooks.main(["prompt.submit", "--harness", "claude"]) == 0
+    finally:
+        release.set()
+    assert time.monotonic() - start < 0.4 + SLACK

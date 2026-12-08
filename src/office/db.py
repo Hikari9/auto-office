@@ -274,7 +274,8 @@ def connect(path: Path | None = None, *, busy_timeout: float | None = None) -> s
     _enter_wal(con, deadline=deadline)
     con.execute("PRAGMA foreign_keys=ON")
     migrate(con)
-    # One-time route_audit index build: autocommit, outside any caller transaction (see route_learning).
+    # One-time route_audit index build: autocommit, outside any caller transaction (see route_learning); a
+    # budgeted connection skips it, as it skips the migration's slow path.
     from office import route_learning
     route_learning.ensure_audit_indexes(con)
     return con
@@ -287,6 +288,8 @@ def migrate(con: sqlite3.Connection) -> None:
     # The fast path is read-only; the slow path re-checks under BEGIN IMMEDIATE.
     if _schema_version(con) >= SCHEMA_VERSION and not _drifted(con):
         return
+    if getattr(con, "lock_deadline", None) is not None:
+        return  # a budgeted connection (a hook's) never takes the migration's write lock: the next unbudgeted open does
     with transaction(con):
         if _schema_version(con) >= SCHEMA_VERSION and not _drifted(con):
             return

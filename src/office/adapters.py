@@ -424,8 +424,10 @@ def harness_version(adapter: dict) -> str | None:
         return version
 
     try:
-        argv = [str(resolved_path), *cmd_list[1:]] if portable.IS_WINDOWS and cmd_list and cmd_list[0] == exe else cmd_list
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+        # Windows runs a `.cmd` harness shim only by its full path: reuse the one already resolved above.
+        run_argv = ([raw_path, *cmd_list[1:]] if portable.IS_WINDOWS and cmd_list[:1] == [exe]
+                    else portable.resolve_argv(cmd_list))
+        proc = subprocess.run(run_argv, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
         out = (proc.stdout or "").strip()
         err = (proc.stderr or "").strip()
         text = (out or err).splitlines()

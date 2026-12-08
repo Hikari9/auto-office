@@ -431,7 +431,7 @@ def test_doctor_lines_report_version_core_and_a_minimal_core_path(env, monkeypat
 
 def test_office_doctor_includes_the_hc_section_and_does_not_fail_on_it(env, monkeypatch):
     from office import doctor
-    monkeypatch.setenv("PATH", f"{env.bin}:{os.environ['PATH']}")
+    monkeypatch.setenv("PATH", f"{env.bin}{os.pathsep}{os.environ['PATH']}")
     without = doctor.doctor()
     assert any(line.startswith("hc: ") for line in without.lines)
     install_hc(env, monkeypatch)
@@ -903,8 +903,11 @@ def test_launch_in_hc_keeps_the_orchestrators_own_tab_label(env, monkeypatch):
     assert "herdr.tab=tb-own" in argv and not any(a.startswith("herdr.tab=adopt") for a in argv)
 
 
-def _stale_env(monkeypatch, **extra):
+def _stale_env(env, monkeypatch, **extra):
     from office import hc
+    herdr = env.bin / "herdr"  # the inherited pane counts only where a herdr binary exists; do not depend on the host's
+    herdr.write_text("#!/bin/sh\nexit 0\n")
+    herdr.chmod(0o755)
     for key, value in {"OFFICE_LAUNCHER": "auto", "HC_TERMINAL_ID": ORCH, "HERDR_ENV": "1", "HERDR_PANE_ID": "wYT:p1",
                        "HERDR_WORKSPACE_ID": "wYT", "HERDR_TAB_ID": "wYT:t1", **extra}.items():
         monkeypatch.setenv(key, value)
@@ -921,7 +924,7 @@ def test_an_hc_terminal_ignores_a_herdr_pane_its_core_passed_on(env, monkeypatch
     not the pane is still open. Inside its own hc terminal Office drops them and is the hc terminal it is."""
     from office import dispatch, hc
     install_hc(env, monkeypatch, _orchestrator(os.getpid()))
-    _stale_env(monkeypatch)
+    _stale_env(env, monkeypatch)
     assert dispatch.pane_backend() == "herdr"  # before: the inherited pane wins
     assert hc.drop_stale_herdr_env() == "wYT:p1"
     assert not any(os.environ.get(k) for k in hc.HERDR_PANE_VARS)
@@ -936,7 +939,7 @@ def test_an_hc_terminal_ignores_a_herdr_pane_its_core_passed_on(env, monkeypatch
 def test_cli_entry_drops_a_stale_herdr_pane(env, monkeypatch, capsys):
     from office import cli, hc
     install_hc(env, monkeypatch, _orchestrator(os.getpid()))
-    _stale_env(monkeypatch)
+    _stale_env(env, monkeypatch)
     assert cli.main(["--version"]) == 0
     assert "HERDR_PANE_ID" not in os.environ and "HERDR_ENV" not in os.environ
     assert os.environ[hc.STALE_HERDR_PANE] == "wYT:p1"
@@ -948,7 +951,7 @@ def test_herdr_identity_is_kept_when_the_hc_terminal_is_not_this_process(env, mo
     no pid for, or one that has ended: the herdr identity stays and herdr is used as before."""
     from office import dispatch, hc
     install_hc(env, monkeypatch, _orchestrator(os.getpid() if pid == "own" else pid, state))
-    _stale_env(monkeypatch)
+    _stale_env(env, monkeypatch)
     assert hc.drop_stale_herdr_env() is None
     assert os.environ["HERDR_PANE_ID"] == "wYT:p1" and dispatch.pane_backend() == "herdr"
 
@@ -956,7 +959,7 @@ def test_herdr_identity_is_kept_when_the_hc_terminal_is_not_this_process(env, mo
 def test_herdr_identity_is_kept_when_hc_cannot_answer(env, monkeypatch):
     from office import hc
     install_hc(env, monkeypatch, _orchestrator(os.getpid()))
-    _stale_env(monkeypatch, HC_TERMINAL_ID="t99")  # hc get fails: unknown, not stale, and not remembered
+    _stale_env(env, monkeypatch, HC_TERMINAL_ID="t99")  # hc get fails: unknown, not stale, and not remembered
     assert hc.drop_stale_herdr_env() is None
     assert os.environ["HERDR_PANE_ID"] == "wYT:p1" and hc.HERDR_CHECKED not in os.environ
 
