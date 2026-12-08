@@ -492,4 +492,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_spotlight_marker.py` | keep |
 | `tests/v31/test_issue_1460_g3b_g4.py` | keep |
 | `tests/v31/test_issue_1460_supervisor.py` | keep |
+| `tests/v31/test_issue_1516_claude_reviewer_dirs.py` | keep |
+| `tests/v31/test_issue_1516_empty_reply_fallback.py` | keep |
+| `tests/v31/test_issue_1516_reviewer_canary.py` | keep |
 | `tests/v31/test_visual_coverage_1501.py` | keep |

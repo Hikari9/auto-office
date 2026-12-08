@@ -111,6 +111,16 @@ def test_briefs_require_the_reply_file():
     assert "Office reads only that file" in briefs.PLAN_REVIEW_FORMAT
 
 
+def _granted_dirs(aid, argv):
+    """The dirs an argv grants: Claude carries them in --settings permissions.additionalDirectories, never --add-dir,
+    whose dialog blocks the launch (#1516); Codex names them as plain arguments."""
+    import json
+    if aid == "claude":
+        assert "--add-dir" not in argv, argv
+        return json.loads(argv[argv.index("--settings") + 1])["permissions"]["additionalDirectories"]
+    return argv
+
+
 def test_reviewer_profiles_can_write_their_reply_file(tmp_path):
     # R12: no reviewer or vision profile bans writes, and each grants the reply
     # file's directory; a worker's argv carries no such grant.
@@ -122,9 +132,9 @@ def test_reviewer_profiles_can_write_their_reply_file(tmp_path):
             argv, _ = adapters.build_argv(a, kind, model="m", effort="high", cwd=tmp_path, output=out)
             joined = " ".join(argv)
             assert "read-only" not in joined and "Edit,Write" not in joined, (aid, kind, argv)
-            assert str(out.parent) in argv, (aid, kind, argv)
+            assert str(out.parent) in _granted_dirs(aid, argv), (aid, kind, argv)
             inter = adapters.interactive_argv(a, kind, model="m", effort="high", cwd=tmp_path, output=out)
-            assert inter and str(out.parent) in inter[0] and "read-only" not in " ".join(inter[0]), (aid, kind, inter)
+            assert inter and str(out.parent) in _granted_dirs(aid, inter[0]) and "read-only" not in " ".join(inter[0]), (aid, kind, inter)
         wargv, _ = adapters.build_argv(a, "worker", model="m", effort="high", cwd=tmp_path)
         assert "{output_dir}" not in " ".join(wargv)
 

@@ -12,6 +12,7 @@ import os
 import io
 import json
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -471,7 +472,7 @@ def test_inspect_task_says_when_no_session_id_could_be_captured(ledger):
 
 # ---------------------------------------------------------------- resume from the recorded id
 
-@pytest.mark.parametrize("harness,resume_form,reply_flag", [("claude", ["--resume", "rev-sess-1"], "--add-dir"),
+@pytest.mark.parametrize("harness,resume_form,reply_flag", [("claude", ["--resume", "rev-sess-1"], "--settings"),
                                                            ("codex", ["resume", "rev-sess-1"], "--cd")])
 def test_a_resumed_reviewer_launch_still_has_its_reply_dir(ledger, monkeypatch, harness, resume_form, reply_flag):
     did = ledger.dispatch(role="code_reviewer", kind="code_reviewer", harness=harness, adapter_id=harness,
@@ -485,9 +486,14 @@ def test_a_resumed_reviewer_launch_still_has_its_reply_dir(ledger, monkeypatch, 
     bare = {"parent": "D0", "session_id": "rev-sess-1", "argv": ["x", *resume_form], "herdr_kind": harness}
     dispatch_mod.launch(ledger.run, _row(ledger, did), "reviewer", ddir, cwd=ledger.tmp, output=ddir / "reply.txt", resume=bare)
     notice = next(e["summary"] for e in ledger.events("launch") if "resume needs a herdr session" in e["summary"])
-    args = notice.split("Start it by hand: ", 1)[1].split()[1:]
+    args = shlex.split(notice.split("Start it by hand: ", 1)[1])[1:]
     assert args[-2:] == resume_form, notice
-    assert str(ddir) in args[args.index(reply_flag) + 1:], notice
+    if reply_flag == "--settings":
+        # Claude gets its reply dir through --settings permissions.additionalDirectories, never --add-dir (#1516).
+        granted = json.loads(args[args.index("--settings") + 1])["permissions"]["additionalDirectories"]
+        assert str(ddir) in granted and "--add-dir" not in args, notice
+    else:
+        assert str(ddir) in args[args.index(reply_flag) + 1:], notice
 
 
 def test_reviewer_resume_argv_comes_from_the_recorded_id_after_the_pane_closed(ledger, monkeypatch):

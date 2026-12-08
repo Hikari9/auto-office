@@ -319,8 +319,11 @@ def test_reviewer_dispatch_launches_in_herdr_able_to_write_its_reply(env, monkey
         assert start[start.index("--kind") + 1] == kind
         args = start[start.index("--") + 1:]
         assert "fake-model" in args and "high" in " ".join(args)
-        # R12: a reviewer may write its reply file, and gets that file's directory.
-        assert str(out.parent) in args, args
+        # R12: a reviewer may write its reply file, and gets that file's directory. Claude gets it through --settings
+        # permissions.additionalDirectories, never --add-dir, whose dialog blocks the launch (#1516).
+        granted = (json.loads(args[args.index("--settings") + 1])["permissions"]["additionalDirectories"]
+                   if kind == "claude" else args)
+        assert str(out.parent) in granted, args
         if kind == "claude":
             # #1187: safe read commands such as ls are allowed, so the deny list starts at the mutating ones.
             denied = args[args.index("--disallowedTools") + 1]
@@ -334,7 +337,7 @@ def test_reviewer_dispatch_launches_in_herdr_able_to_write_its_reply(env, monkey
                 f"Bash(office review submit --file {out.parent}/review-submit.txt)",
                 *(f"Bash({r}{tail})" for r in runners for tail in ("", " *"))])
             assert args[args.index("--permission-mode") + 1] == "dontAsk"
-            assert str(env.tmp) in args
+            assert str(env.tmp) in granted and "--add-dir" not in args
         else:
             assert args[args.index("--sandbox") + 1] == "workspace-write"
         prompt = [c for c in calls if c[:2] == ["agent", "prompt"]][-1]

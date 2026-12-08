@@ -627,9 +627,12 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_spotlight_marker.py` | keep |  |
 | `tests/v31/test_issue_1460_g3b_g4.py` | keep |  |
 | `tests/v31/test_issue_1460_supervisor.py` | keep |  |
+| `tests/v31/test_issue_1516_claude_reviewer_dirs.py` | keep |  |
+| `tests/v31/test_issue_1516_empty_reply_fallback.py` | keep |  |
+| `tests/v31/test_issue_1516_reviewer_canary.py` | keep |  |
 | `tests/v31/test_visual_coverage_1501.py` | keep |  |
 
-Totals: {'keep': 404, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 407, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 
