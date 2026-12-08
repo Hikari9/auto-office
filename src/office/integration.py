@@ -290,6 +290,8 @@ def _integrate(con, run: dict, job: dict) -> dict:
     repo = Path(run["repo_root"])
     branch = f"office/{run['id'][:8]}/integration"
     wt = paths.worktrees_dir() / run["id"][:8] / "_integration"
+    from office import spotlight
+    spotlight.ensure()  # macOS: the integration checkout is never Spotlight-indexed (#1523)
     revs = {t["id"]: dict(con.execute("SELECT * FROM revisions WHERE id=?", (t["accepted_revision_id"],)).fetchone())
             for t in tasks}
     stale = stale_composition(run, tasks, revs)

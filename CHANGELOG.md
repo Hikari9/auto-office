@@ -2,12 +2,17 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
-## 3.37.4
+## 3.37.5
 
 - Claude reviewers get their dispatch directory through `--settings` `permissions.additionalDirectories`, so Claude Code no longer stops them on an add-directory dialog before they can read the brief or write the reply (#1516, #1499).
 - Every reviewer brief now carries a per-dispatch nonce right after its role line (#1516), and no verdict is accepted without it. The reviewer acknowledges by writing the nonce to `ack.txt` in its dispatch directory, or by printing it alone on a line of its output or its reply (Office reads the launch's stdout log, supervisor log, last-message file and reply file, and drops the nonce line from the reply). A reply, even one with a valid verdict, that comes with no nonce is a failed launch (`review.canary_failed`): its route is dropped for the gate and the next reviewer route launches at once, with no re-prompt. Every launch form (interactive pane, pane-hosted supervisor, headless, sync, hc, external) has a bounded acknowledgment deadline, past which a reviewer with no nonce is stopped, its pane closed, and the next route launched. A launch whose reviewer can write to its dispatch directory (an external reviewer, or a launch profile with a write grant to it, such as Claude's and Codex's; a profile may also declare `dispatch_dir_write`) must acknowledge within `gates.review_canary_seconds` (180 by default; `OFFICE_REVIEW_CANARY_SECONDS` overrides it; 0 turns the whole canary off). A read-only launch that buffers its output to the end (agy `--print` in plan mode) can show the nonce only when its output lands, so 180 s would stop a working review; its deadline is the review's own hard timeout (the profile's `max_minutes`), else `gates.review_canary_readonly_seconds` (3600 by default; `OFFICE_REVIEW_CANARY_READONLY_SECONDS` overrides it). An external reviewer's window starts when Office records its launch as started.
 - A reviewer that ended with no reply file and no reply text is a failed launch on every harness: Office no longer re-prompts the ended session, and the next route runs (a launch pointer that never landed still gets one same-route retry). A reviewer that wrote an unreadable reply is still re-prompted.
 - `office review plan --as <route>` now re-pins while the open plan-review round's reviewer has already ended with no verdict: that round is closed as superseded with no round spent, and an attempt queued before the re-pin never launches into it or reopens it. A live reviewer still refuses, and `office status` names the re-pin as the next action in that state.
+
+## 3.37.3
+
+- A route that is out no longer stops a task to ask which route to use (#1454). When every planned route is out (quota or usage-limit cooldown, outage, deny), dispatch and rerun fall through to the next allowed rung of the size slate and log `route.fallback`. A route the user or orchestrator declared falls through the same way, with the notice; only an authorization failure stops. When every allowed rung is cooling down (#1501), the task waits for the earliest cooldown expiry and launches on its own (`route.waiting`; `office route cooldown clear` ends a cooldown early). The route-question menus are gone from dispatch, rerun and status.
+- The S executor slate is Haiku 5.5 xhigh, then Terra medium, then Hydrogen medium; Neon is denied for XS, S and M; Hermes is split off in the shipped defaults; `office route policy --effective` shows each rule's source (#1454).
 
 ## 3.37.2
 

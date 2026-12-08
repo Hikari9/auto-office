@@ -140,7 +140,10 @@ def test_709_quota_blocked_route_is_not_repeated_in_recovery_guidance(env, monke
     run = state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
     hint = guide.next_action(con, run)
     assert "office inspect route T1" in hint and "projected quota crosses reserve" in hint, hint
-    assert "office rerun T1 --resume" not in hint and "office rerun T1 --fresh" not in hint, hint
+    # The blocked route is not the thing to retry: a resume cannot leave it, so only a fresh rerun is named,
+    # and that rerun falls through to the next allowed rung (#1454).
+    assert "office rerun T1 --resume" not in hint, hint
+    assert "office rerun T1 --fresh" in hint and "falls through to the next allowed rung" in hint, hint
 
 
 def test_recovery_hint_ignores_legacy_trust_rows_and_never_commits_the_callers_changes(env):
@@ -177,7 +180,9 @@ def test_recovery_hint_rechecks_a_changed_future_pin_before_offering_fresh(env):
     run = state.get_run(con, accepted["run_id"])
     hint = rerun.recovery_hint(con, run, "T1")
     assert "office inspect route T1" in hint and "denied" in hint and "gpt-6-astra" in hint, hint
-    assert "office rerun T1" not in hint, hint
+    # The denied pin is rechecked and never resumed: only a fresh rerun is named, and it falls through to
+    # the next allowed rung instead of repeating the denied route (#1454).
+    assert "--resume" not in hint and "office rerun T1 --fresh" in hint and "falls through" in hint, hint
 
 
 def test_665_last_recheck_dismissal_uses_remaining_round_without_waiver(env):

@@ -223,7 +223,7 @@ def test_a_blank_role_value_in_the_user_tier_keeps_the_shipped_reserve_for_its_f
     assert config.quota_reserve_percent(resolved, "plan_reviewer") == 5
 
 
-def test_a_user_quoted_executor_route_at_13_percent_is_refused_at_the_executor_reserve(monkeypatch):
+def test_a_user_quoted_executor_route_at_13_percent_is_refused_at_the_executor_reserve(monkeypatch, tmp_path):
     """qualify_recorded_route reads the executor reserve: 13% left is under the shipped 20%, so the reuse is refused."""
     from office import adapters, dispatch, state
     shipped = _shipped()
@@ -237,8 +237,12 @@ def test_a_user_quoted_executor_route_at_13_percent_is_refused_at_the_executor_r
         "status": "ok", "tightest_remaining_percent": 13, "projected_burn_percent": 0})
     route = {"candidate": dict(cand), "route_authority": {"quote": "use codex for this fix"}}
 
-    with pytest.raises(state.Refused, match="protected reserve"):
-        dispatch.qualify_recorded_route(None, {"id": "R1", "repo_root": None}, {"id": "T1"}, route)
+    con = db.connect(tmp_path / "runs.db")
+    try:
+        with pytest.raises(state.Refused, match="protected reserve"):
+            dispatch.qualify_recorded_route(con, {"id": "R1", "repo_root": None}, {"id": "T1"}, route)
+    finally:
+        con.close()
 
 
 def test_a_blank_role_block_keeps_the_shipped_family_reserves_not_the_base():

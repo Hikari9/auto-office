@@ -489,6 +489,8 @@ def _compose(con, run: dict, scope: dict) -> dict:
     wt = paths.worktrees_dir() / run["id"][:8] / f"_converge-{slug}"
     if (wt / ".git").exists():
         subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
+    from office import spotlight
+    spotlight.ensure()  # macOS: a convergence checkout is never Spotlight-indexed (#1523)
     wt.parent.mkdir(parents=True, exist_ok=True)
     try:
         paths.git(repo, "worktree", "add", "-B", branch, str(wt), _base(run))

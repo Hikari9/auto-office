@@ -53,10 +53,21 @@ def unaccepted_dependencies(task: dict, by_id: dict) -> list[str]:
     return out
 
 
+def route_waiting(con, run: dict) -> list[str]:
+    """Tasks whose dispatch waits for a benched route (#1454): they launch on their own, nothing to decide."""
+    if con is None:
+        return []
+    return [r[0] for r in con.execute(
+        "SELECT json_extract(payload_json,'$.task_id') FROM outbox WHERE run_id=? AND kind='route_wait' "
+        "AND status IN ('queued','claimed') ORDER BY created_at", (run["id"],))]
+
+
 def ready_tasks(con, run: dict) -> list[str]:
     tasks = state.tasks(con, run["id"])
     by_id = {t["id"]: t for t in tasks}
-    return [t["id"] for t in tasks if t["status"] == "planned" and not unaccepted_dependencies(t, by_id)]
+    waiting = set(route_waiting(con, run))
+    return [t["id"] for t in tasks if t["status"] == "planned" and t["id"] not in waiting
+            and not unaccepted_dependencies(t, by_id)]
 
 
 def trial_notes(con, tasks: list[dict]) -> list[str]:
@@ -155,7 +166,7 @@ def next_action(con, run: dict) -> str:
         from office import rerun
         a = stranded[0]
         return (f"{a['task_id']} awaits amendment {a['amendment_id']} ack, but its executor {a['dispatch_id']} "
-                f"has ended; {rerun.refused_route_next(con, run, a['task_id'], amend_route=True) or rerun.recovery_hint(con, run, a['task_id'], fresh=True)} "
+                f"has ended; {rerun.refused_route_next(con, run, a['task_id']) or rerun.recovery_hint(con, run, a['task_id'], fresh=True)} "
                 "to deliver/ack it")
     for status in ("blocked", "paused"):
         if c.get(status):
@@ -211,7 +222,7 @@ def next_action(con, run: dict) -> str:
                 (run["id"], t["id"])).fetchone()
             if awaiting_ack:
                 return (f"{t['id']} awaits amendment {awaiting_ack['amendment_id']} ack; "
-                        f"{rerun.refused_route_next(con, run, t['id'], amend_route=True) or rerun.recovery_hint(con, run, t['id'])} "
+                        f"{rerun.refused_route_next(con, run, t['id']) or rerun.recovery_hint(con, run, t['id'])} "
                         "to deliver/ack it")
             outstanding = con.execute("SELECT 1 FROM findings WHERE run_id=? AND task_id=? AND "
                                       + contract.TASK_WORK_FINDINGS + " LIMIT 1",
@@ -235,6 +246,11 @@ def next_action(con, run: dict) -> str:
     ready = ready_tasks(con, run)
     if ready:
         return "choose execution strategy; office dispatch " + " ".join(ready) + (" --parallel" if len(ready) > 1 else "")
+    waiting = [tid for tid in route_waiting(con, run) if tid in by_id and by_id[tid]["status"] == "planned"]
+    if waiting:
+        one = len(waiting) == 1
+        return (f"no action; {' '.join(waiting)} wait{'s' if one else ''} for a benched route and launch"
+                f"{'es' if one else ''} on {'its' if one else 'their'} own (office route cooldown list shows the cooldowns)")
     live = [t for t in tasks if t["status"] not in ("accepted", "cancelled", "planned")]
     if live:
         notes = [*trial_notes(con, live), *held_by_dependencies(con, run)[:1]]

@@ -475,6 +475,8 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_issue_752_recheck_next_requalifies.py` | keep |
 | `tests/v31/test_issue_814_amend_records_on_route_refusal.py` | keep |
 | `tests/v31/test_issue_858_quoted_amend_route.py` | keep |
+| `tests/test_s_slate_haiku_xhigh_1454.py` | keep |
+| `tests/v31/test_route_fall_through_1454.py` | keep |
 | `tests/test_frontend_bias.py` | keep |
 | `tests/test_issue_1282_hydrogen_gate.py` | keep |
 | `tests/test_issue_1414_gemini_reviewers_stale_probes.py` | keep |

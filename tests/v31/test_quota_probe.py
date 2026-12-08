@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from office import candidates, db, plan_view, state
+from office import candidates, db, gates, plan_view, state
 
 
 @pytest.fixture(autouse=True)
@@ -17,6 +17,8 @@ def isolated_quota_state(tmp_path, monkeypatch):
     monkeypatch.setattr(candidates.paths, "state_home", lambda: tmp_path)
     monkeypatch.delenv("OFFICE_QUOTA_FIXTURE", raising=False)
     monkeypatch.setenv("OFFICE_QUOTA_PROBE", "on")
+    # A loaded host turns a timeout into `unavailable` (gates.host_overloaded); pin the load so the suite is deterministic.
+    monkeypatch.setattr(gates, "host_overloaded", lambda: None)
 
 
 def _adapter(command=None, harness="codex"):
