@@ -170,6 +170,10 @@ def _act(argv, prompt, env, cwd, in_process, out, err):
     n = int(counter.read_text()) if counter.exists() else 0
     counter.write_text(str(n + 1))
     action = steps[min(n, len(steps) - 1)]
+    ack = re.search(r"^STARTUP CHECK: .* to (\S+): ([0-9a-f]{16})$", prompt, re.M)
+    if ack and action.get("ack", True):
+        # A working reviewer acknowledges its brief's startup canary first (#1516): the nonce in its ack file.
+        Path(ack.group(1)).write_text(ack.group(2) + "\n")
     with scenario_file.with_suffix(".log").open("a") as fh:
         fh.write(json.dumps({"harness": harness, "role": role, "n": n, "argv": args[:6], "cwd": os.path.realpath(cwd),
                              "env_run": env.get("OFFICE_RUN_ID"), "env_dispatch": env.get("OFFICE_DISPATCH_ID")}) + "\n")

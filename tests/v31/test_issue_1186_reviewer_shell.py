@@ -96,7 +96,8 @@ def test_the_sandbox_denies_writes_everywhere_but_the_dispatch_dir(shell):
         assert str(path) in deny, path
     # #1239: another run is not denied, it is never writable. The sandbox writes only cwd, temp and the
     # --add-dir roots, and those are this run's state dir and the guidance dirs, not the whole state home.
-    added = [argv[i + 1] for i, a in enumerate(argv) if a == "--add-dir"]
+    assert "--add-dir" not in argv  # #1516: the dirs travel in permissions.additionalDirectories
+    added = json.loads(argv[argv.index("--settings") + 1])["permissions"]["additionalDirectories"]
     other = env.state / "runs" / "OTHER"
     assert not any(other == Path(a) or Path(a) in other.parents for a in added), added
     # Deny beats every allow in the sandbox, so nothing on the path to the dispatch dir may be denied.
@@ -119,7 +120,7 @@ def test_without_a_sandbox_the_reviewer_keeps_the_submit_only_shell(shell, monke
     out = _out(env)
     for pane in (False, True):
         argv = _argv(adapters, env, pane=pane, output=out)
-        assert "--settings" not in argv and "{sandbox_settings}" not in " ".join(argv)
+        assert "sandbox" not in json.loads(argv[argv.index("--settings") + 1]) and "{sandbox_settings}" not in " ".join(argv)
         assert "Bash" in _list(argv, "--tools")
         assert [r for r in _list(argv, "--allowedTools") if r.startswith("Bash")] == [
             f"Bash({review_submit.submit_command(out)})"]

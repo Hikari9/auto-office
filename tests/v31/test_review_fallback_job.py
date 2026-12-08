@@ -62,7 +62,7 @@ def test_a_failed_attempt_queues_one_fallback_job_and_the_failure_is_recorded_on
     gate = _lane(env)
     first, second = _attempts(env, gate["id"])
     assert first["triple"] != second["triple"], "the next route runs, not the same one"
-    assert first["failure"]["class"] == "silent" and "no reply after re-prompts" in first["failure"]["reason"]
+    assert first["failure"]["class"] == "silent" and "not re-prompted" in first["failure"]["reason"]
     assert second["failure"] is None
     (job,) = _jobs(env)
     assert job["status"] == "done" and job["payload"]["gate_id"] == gate["id"]
@@ -83,8 +83,8 @@ def test_exclusions_come_from_the_recorded_failed_dispatches_not_from_memory(env
     gate = _lane(env)
     attempts = _attempts(env, gate["id"])
     first = attempts[0]
-    # a silent harness is walled for every model on it: its route and the whole harness are excluded
-    assert gates.route_exclusions(attempts) == {first["triple"], f"harness:{first['harness']}"}
+    # one silent session drops its own route only; a wall or a second silence on the harness excludes it (#1516 F6)
+    assert gates.route_exclusions(attempts) == {first["triple"]}
     # the exclusion is exactly what the dispatch row recorded: take the record away and nothing is excluded
     con = env.con()
     row = con.execute("SELECT route_json FROM dispatches WHERE id=?", (first["id"],)).fetchone()

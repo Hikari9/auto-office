@@ -52,7 +52,7 @@ def test_a_fallback_review_route_is_announced_in_status_and_inspect_route(env):
     assert first != second
     (change,) = _lane_route_changes(env)
     assert change["before"] == first and change["after"] == second and change["kind"] == "reviewer-fallback"
-    assert change["stage"] == "code_reviewer" and "no reply after re-prompts" in change["reason"]
+    assert change["stage"] == "code_reviewer" and "not re-prompted" in change["reason"]
     code, status = env.office("status")
     assert f"{first} -> {second}" in status and "review route change" in status, status
     code, route = env.office("inspect", "route")

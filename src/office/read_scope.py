@@ -250,21 +250,32 @@ def sandbox_write_denials(cwd: Path, output: Path | None, include_dirs: list[Pat
     return list(dict.fromkeys(s for p in denied for s in _spellings(p)))
 
 
-def claude_sandbox_settings(cwd: Path, output: Path | None, include_dirs: list[Path] | None = None) -> str:
+def claude_sandbox_settings(cwd: Path, output: Path | None, include_dirs: list[Path] | None = None,
+                            sandbox: bool = True) -> str:
     """The `--settings` JSON for a Claude reviewer's shell (#1186): every Bash call runs in the OS sandbox with
     no network and the write fence above, a sandbox failure never falls back to unsandboxed, and only the exact
     `office review submit` command (which writes runs.db) runs outside it. `--settings` still applies under
     `--restricted`, and a `false` there makes the sandbox admin-required, so repository settings cannot loosen it."""
     from office import review_submit
-    sandbox: dict = {
+    out_dir = dispatch_dir(output)
+    # #1516: the dispatch dir and the read roots come in as permissions.additionalDirectories, not `--add-dir`:
+    # Claude Code 2.1.337 opens an "Adding a new directory" dialog for the flag that swallows a pane's typed text.
+    dirs = [d for d in [out_dir, *(include_dirs or [])] if d]
+    settings: dict = {"permissions": {"additionalDirectories": list(dict.fromkeys(str(d) for d in dirs))}}
+    if not sandbox:
+        return json.dumps(settings, separators=(",", ":"))
+    fence: dict = {
         "enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
         "autoAllowBashIfSandboxed": False,
         "network": {"allowedDomains": []},
         "filesystem": {"denyWrite": sandbox_write_denials(cwd, output, include_dirs)},
     }
+    if out_dir:
+        # The one writable directory, named outright now that no `--add-dir` makes it a sandbox write root.
+        fence["filesystem"]["allowWrite"] = _spellings(out_dir)
     if output:
-        sandbox["excludedCommands"] = [review_submit.submit_command(output)]
-    return json.dumps({"sandbox": sandbox}, separators=(",", ":"))
+        fence["excludedCommands"] = [review_submit.submit_command(output)]
+    return json.dumps({**settings, "sandbox": fence}, separators=(",", ":"))
 
 
 def allow_rules() -> list[str]:

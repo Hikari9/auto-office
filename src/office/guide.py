@@ -312,6 +312,10 @@ def _plan_next_convergence(con, run: dict, rs: dict) -> str | None:
     if st == "attention":
         return ("the plan reviewer left no readable reply (INVALID_RESULT, no round spent): re-prompt it in its pane "
                 "or office resume")
+    if rs["pending"] and (ended := _plan_review_ended(con, run)):
+        gid, did = ended
+        return (f"plan review {gid}: its reviewer {did} ended with no verdict; Office runs the next reviewer route on its "
+                "own, or re-pin it now (no round spent): office review plan --as <route>")
     if rs["pending"] or rs["first_verdict"] is None:
         return "no action; plan review is running"
     if st == "intake_gap":
@@ -653,13 +657,22 @@ def _route_text(observed: dict, rec: dict) -> str:
     return text
 
 
+def _plan_review_ended(con, run: dict) -> tuple[str, str] | None:
+    """(gate, dispatch) when the open plan-review round's reviewer already ended with no verdict (#1516)."""
+    live = [g for g in plans.plan_gates(con, run["id"]) if g["status"] in ("queued", "running")]
+    did = plans.reviewer_ended_without_verdict(con, live[-1]) if live else None
+    return (live[-1]["id"], did) if did else None
+
+
 def _plan_review_live(con, run: dict) -> str:
     """A pending plan-review round, named by the reviewer actually working it."""
     g = [g for g in plans.plan_gates(con, run["id"]) if g["status"] in ("queued", "running")][-1]
     d = con.execute("SELECT id, pane_id FROM dispatches WHERE gate_id=? AND ended_at IS NULL ORDER BY started_at DESC "
                     "LIMIT 1", (g["id"],)).fetchone()
     if d is None:
-        return f"queued (p{g['plan_version']} {g['id']}; no reviewer running yet)"
+        did = plans.reviewer_ended_without_verdict(con, g)
+        return (f"queued (p{g['plan_version']} {g['id']}; reviewer {did} ended with no verdict, next route pending)"
+                if did else f"queued (p{g['plan_version']} {g['id']}; no reviewer running yet)")
     return f"running (p{g['plan_version']} reviewer {d['id']}" + (f" pane {d['pane_id']})" if d["pane_id"] else ")")
 
 

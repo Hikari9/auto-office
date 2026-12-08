@@ -35,6 +35,7 @@ v3.1 contract — fork after the first plan-review verdict
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import uuid
@@ -1111,19 +1112,75 @@ def request_review(con, run: dict, quote: str | None, rounds: int | None = None,
                   next="no action; the verdict returns here (office status)")
 
 
+def reviewer_ended_without_verdict(con, gate: dict) -> str | None:
+    """The last reviewer dispatch of an open plan-review gate when every reviewer it launched has ended, the gate holds
+    no verdict, and no ended reviewer left a reply its settle has yet to record (#1516), else None. Such a gate waits
+    only on Office's own fallback, so a re-pin may replace it."""
+    if gate.get("verdict") or gate.get("review_status") == contract.COMPLETED:
+        return None
+    rows = con.execute("SELECT * FROM dispatches WHERE gate_id=? AND "
+                       "kind='reviewer' ORDER BY started_at, rowid", (gate["id"],)).fetchall()
+    if not rows or any(not r["ended_at"] and r["status"] not in ("exited", "failed", "cancelled") for r in rows):
+        return None
+    run = state.get_run(con, rows[-1]["run_id"]) or {}
+    if any(_unsettled_reply(r, gate, run) for r in rows):
+        return None  # a reviewer left a verdict its settle has not recorded yet: it is kept, never superseded
+    return rows[-1]["id"]
+
+
+def _unsettled_reply(row, gate: dict, run: dict) -> bool:
+    """Whether an ended reviewer dispatch left a reply that may carry a verdict and that no settle has judged yet: one
+    with no recorded attempt failure whose reply was submitted (`office review submit`), or whose reply file, last
+    message or output log parses as a valid plan review. Its review_supervise job records it; a re-pin would discard it.
+    With the reviewer canary on, only a reply its reviewer acknowledged (the canary nonce) counts: settle rejects any
+    other as a failed launch, so it cannot be kept (#1516)."""
+    from office import gates as gate_engine, paths, review_submit
+    try:
+        meta = (json.loads(row["route_json"] or "{}") or {}).get("review_attempt") or {}
+    except ValueError:
+        meta = {}
+    if meta.get("failure"):
+        return False  # its settle already ran and recorded why it gave no verdict
+    ddir = paths.run_dir(row["run_id"]) / "dispatches" / row["id"]
+    reply = ddir / "reply.txt"
+    if gate_engine.unacked_at_end(run, dict(row), ddir):
+        return False  # settle will record it as a failed launch; no verdict of it is ever kept
+    if review_submit.submitted(reply):
+        return True
+    for path in (reply, ddir / "last-message.txt", ddir / "output.log"):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+        except OSError:
+            continue
+        if text.strip() and review_parse.parse(gate_engine._last_block(text), plan_review=True,
+                                               contract=gate.get("contract") or contract.CONVERGENCE).valid:
+            return True
+    return False
+
+
 def _repin_open_review(con, run: dict, pin: dict) -> Result:
     """`office review plan --as <route>` while plan review is open: pin the plan reviewer to `pin` and queue one
     fresh plan-review attempt. Only a completed review spends a round, so an attempt that returned no verdict
-    (unavailable, unreadable reply) costs none. A running attempt is left to finish."""
+    (unavailable, unreadable reply) costs none. A running attempt is left to finish; an open attempt whose reviewer
+    already ended with no verdict is closed as superseded, with no round spent (#1516)."""
     with db.transaction(con):
         run = state.get_run(con, run["id"])
         pr = _pr(run)
         gates = plan_gates(con, run["id"])
         live = [g for g in gates if g["status"] in ("queued", "running")]
-        if live:
-            raise Refused("plan-review-running", f"plan review round {live[-1]['id']} is still running"
-                          + (f" on {live[-1]['route']}" if live[-1].get("route") else ""), scope="plan",
+        ended = {g["id"]: d for g in live if (d := reviewer_ended_without_verdict(con, g))}
+        running = [g for g in live if g["id"] not in ended]
+        if running:
+            raise Refused("plan-review-running", f"plan review round {running[-1]['id']} is still running"
+                          + (f" on {running[-1]['route']}" if running[-1].get("route") else ""), scope="plan",
                           next_step="wait for its result (office status); re-pin once it returns no verdict")
+        for gid, did in ended.items():
+            con.execute("UPDATE gates SET status='stale', stale_reason=?, finished_at=? WHERE id=?",
+                        (f"superseded by a re-pin: reviewer {did} ended with no verdict", now_iso(), gid))
+            state.emit(con, run, "plan.review_superseded", f"plan review {gid}: reviewer {did} ended with no verdict; "
+                       f"superseded by the re-pin to {pin['as']}, no round spent", audience="runtime",
+                       payload={"gate": gid, "dispatch_id": did, "route": pin["as"]})
+        gates = plan_gates(con, run["id"])
         before = (pr.get("review_override") or {}).get("as") or (gates[-1].get("route") if gates else None)
         pr["review_override"] = pin
         state.update_run(con, run["id"], plan_review=pr)
