@@ -41,14 +41,17 @@ def test_existing_linked_worktree_roots_of_run_repos_are_marked_and_missing_ones
     dot, claude, sibling = repo / ".worktrees", repo / ".claude" / "worktrees", tmp_path / "git" / "app-worktrees"
     for root in (dot, claude, sibling):
         root.mkdir(parents=True)
+    gone_sibling = tmp_path / "git" / "gone-worktrees"
+    gone_sibling.mkdir()
     bare = tmp_path / "git" / "bare"
     bare.mkdir()
-    _record_runs(repo, repo, bare, tmp_path / "gone", None)
+    _record_runs(repo, repo, bare, tmp_path / "git" / "gone", None)
     assert spotlight.repo_roots() == [dot, claude, sibling]
     written = spotlight.ensure()
     assert set(written) >= {dot, claude, sibling}
     assert all((root / spotlight.MARKER).is_file() for root in (dot, claude, sibling))
-    assert not (bare / ".worktrees").exists() and not (tmp_path / "gone").exists()
+    assert not (bare / ".worktrees").exists() and not (tmp_path / "git" / "gone").exists()
+    assert not (gone_sibling / spotlight.MARKER).exists()  # a deleted repo's leftover sibling is skipped
     assert spotlight.missing() == []
 
 

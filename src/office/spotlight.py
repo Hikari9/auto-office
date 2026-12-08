@@ -50,6 +50,11 @@ def repo_roots() -> list[Path]:
     """Linked-worktree roots of the repositories Office runs in that exist on disk. Office never creates these."""
     found: list[Path] = []
     for repo in _run_repos():
+        try:
+            if not repo.is_dir():
+                continue  # a deleted repository: its leftover sibling folder is not Office's to mark
+        except OSError:
+            continue
         for root in (repo / ".worktrees", repo / ".claude" / "worktrees", repo.parent / f"{repo.name}-worktrees"):
             try:
                 if root.is_dir() and root not in found:
