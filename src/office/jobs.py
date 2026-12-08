@@ -81,6 +81,7 @@ def _handlers():
         "rotate_executor": executor_context.job_rotate,
         "trial_recovery": dispatch.job_trial_recovery,
         "route_fallback": dispatch.job_route_fallback,
+        "route_wait": dispatch.job_route_wait,
         "notify_worker": dispatch.job_notify_worker,
         "run_checks": gates.job_run_checks,
         "review": gates.job_review,
@@ -370,6 +371,11 @@ def on_permanent_failure(con, run: dict, job: dict, err: str) -> None:
         state.update_task(con, run["id"], task_id, status="blocked", pause_reason=f"route fallback failed: {err[:200]}")
         state.emit(con, run, "task.blocked", f"{task_id} route fallback could not run: {err[:120]}; "
                    f"office dispatch {task_id} --reroute", task_id=task_id)
+        return
+    if job["kind"] == "route_wait" and task_id:
+        # The wait ended in a refusal: the task is ready again, and the orchestrator dispatches it as usual.
+        state.emit(con, run, "route.wait_ended", f"{task_id} waited for a route but its dispatch was refused: "
+                   f"{err[:160]}; office dispatch {task_id} when ready", task_id=task_id)
         return
     if job["kind"] == "rotate_executor":
         did = job["payload"].get("dispatch_id")

@@ -5,9 +5,10 @@ import pytest
 from office import adapters, executor_slates, model_lineages, route_policy, routing, shipped_catalog
 
 EXPECTED = {
-    # Rico 2026-12-02 (#1414): conditional Hydrogen is a rung 1 peer at XS-M, Neon high is the L and XL rung 2.
+    # Rico 2026-12-02 (#1414): conditional Hydrogen is a rung 1 peer at XS and M, Neon high is the L and XL rung 2.
+    # Rico 2026-12-04 13:46: S leads with Haiku xhigh, Terra medium rung 2, conditional Hydrogen medium rung 3.
     "XS": [("claude-haiku-5-5", "high", "claude"), ("gemini-4-hydrogen", "low", "agy"), ("gpt-6.1-terra", "low", "codex")],
-    "S": [("claude-sonnet-5-5", "medium", "claude"), ("gemini-4-hydrogen", "medium", "agy"), ("gpt-6.1-terra", "medium", "codex")],
+    "S": [("claude-haiku-5-5", "xhigh", "claude"), ("gpt-6.1-terra", "medium", "codex"), ("gemini-4-hydrogen", "medium", "agy")],
     "M": [("claude-sonnet-5-5", "high", "claude"), ("gemini-4-hydrogen", "high", "agy"), ("gpt-6.1-terra", "high", "codex")],
     "L": [("claude-sonnet-5-5", "high", "claude"), ("gemini-4-neon", "high", "agy"), ("claude-sonnet-5-5", "high", "hermes"),
           ("claude-sonnet-5-5", "high", "agy"), ("gpt-6.1-terra", "high", "codex")],

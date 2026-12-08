@@ -126,18 +126,20 @@ def test_auto_still_refuses_a_task_that_routes_automatically_with_no_stale_rerou
     assert code != 0 and "already routes automatically" in out, out
 
 
-def test_status_and_the_refused_rerun_name_the_same_planned_route_when_nothing_routes(env):
+def test_status_and_the_rerun_name_the_same_route_when_every_planned_route_is_denied(env):
+    """#1454: with every planned route denied, status shows the next allowed rung and the rerun launches that route."""
+    import re
     rerouted = _orchestrator_reroute(env)
-    # T2's ranked slate fills the slot FB2 leaves with codex/gpt-6.2-sol@medium or agy/gemini-4-neon@medium (they tie);
-    # deny both so nothing routes.
+    # T2's ranked slate fills the slot FB2 leaves with codex/gpt-6.2-sol@medium or agy/gemini-4-neon@medium (they tie).
     for route in (_route(rerouted), PRIMARY, FB1, FB2, "codex/gpt-6.2-sol@medium", "agy/gemini-4-neon@medium"):
         routecmd.change("deny", role="executor", route=route)
     code, out = env.office("status")
-    assert f"routes: T1 {CLAUDE} (planned; will not run:" in out, out
+    shown = re.search(r"routes: T1 (\S+) \(planned", out).group(1)
+    assert shown not in (rerouted, CLAUDE) and "will not run" not in out, out
     code, out = env.office("rerun", "T1", "--fresh", env=EXTERNAL)
-    assert code != 0 and "every planned route is unavailable" in out, out
-    assert f"{rerouted} is denied" in out and f"{CLAUDE}:" in out, out
-    assert len(env.con().execute("SELECT id FROM dispatches WHERE task_id='T1'").fetchall()) == 2
+    assert code == 0 and _triple(env) == shown, out
+    assert "fell through to the next allowed rung" in out and "--reroute" not in out, out
+    assert len(env.con().execute("SELECT id FROM dispatches WHERE task_id='T1'").fetchall()) == 3
 
 
 def test_an_amendment_relaunch_after_auto_takes_the_plan_slate_not_the_stale_reroute(env):
@@ -226,13 +228,18 @@ def test_a_receipt_that_lifts_the_deny_keeps_the_reused_route_in_status_and_the_
     assert code == 0 and _triple(env) == rerouted and _denials(env) == [], out
 
 
-def test_a_reused_route_refused_for_quota_is_not_dropped_by_a_rerun(env):
-    """Only a user deny drops a reused route. Quota exhaustion keeps the refusal, with no re-pick."""
+def test_a_reused_route_refused_for_quota_falls_through_on_a_fresh_rerun_and_not_a_resume(env):
+    """A user deny re-picks from the plan (#1106). Quota exhaustion falls through to the next allowed rung on a fresh
+    session (#1454), but a resume cannot leave its session's route, so it keeps the refusal, with no re-pick."""
     rerouted = _orchestrator_reroute(env)
-    code, out = env.office("rerun", "T1", "--fresh", env=_quota(env, **{rerouted.split("@")[0]: 0}))
-    assert code != 0 and "route-unavailable" in out and rerouted in out, out
-    assert _denials(env) == [], out
+    quota = _quota(env, **{rerouted.split("@")[0]: 0})
+    code, out = env.office("rerun", "T1", "--resume", env=quota)
+    assert code != 0 and "route-unavailable" in out and rerouted in out and "--reroute" not in out, out
     assert len(env.con().execute("SELECT id FROM dispatches WHERE task_id='T1'").fetchall()) == 2
+    code, out = env.office("rerun", "T1", "--fresh", env=quota)
+    assert code == 0 and _triple(env) != rerouted and "fell through to the next allowed rung" in out, out
+    assert _denials(env) == [], out
+    assert len(env.con().execute("SELECT id FROM dispatches WHERE task_id='T1'").fetchall()) == 3
 
 
 def test_a_contract_amendment_relaunch_drops_a_reroute_a_user_deny_now_rejects(env):

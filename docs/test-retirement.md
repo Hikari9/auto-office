@@ -614,6 +614,8 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_752_recheck_next_requalifies.py` | keep |  |
 | `tests/v31/test_issue_814_amend_records_on_route_refusal.py` | keep |  |
 | `tests/v31/test_issue_858_quoted_amend_route.py` | keep |  |
+| `tests/test_s_slate_haiku_xhigh_1454.py` | keep |  |
+| `tests/v31/test_route_fall_through_1454.py` | keep |  |
 | `tests/v31/test_plan_requires_task_size.py` | keep |  |
 | `tests/test_account_dialog.py` | keep |  |
 | `tests/test_doctor_lock.py` | keep |  |
@@ -627,7 +629,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1460_supervisor.py` | keep |  |
 | `tests/v31/test_visual_coverage_1501.py` | keep |  |
 
-Totals: {'keep': 402, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 404, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

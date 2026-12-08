@@ -9,13 +9,14 @@ from office import candidates, executor_slates as slates, routing
 # Literal independent expected owner-approved executor slates (AA v5 table),
 # not derived from policy YAML. Planner rows remain unchanged from main.
 MAIN_ROUTE_MATRIX = {
-    # Rico 2026-12-02 (#1414): conditional Hydrogen is a rung 1 peer at XS-M; Neon is the L and XL rung 2.
+    # Rico 2026-12-02 (#1414): conditional Hydrogen is a rung 1 peer at XS and M; Neon is the L and XL rung 2.
+    # Rico 2026-12-04 13:46: S leads with Haiku xhigh; Hydrogen is rung 3 at S.
     ("executor", "XS"): [("claude", "claude-haiku-5-5", "high"),
                          ("agy", "gemini-4-hydrogen", "low"),
                          ("codex", "gpt-6.1-terra", "low")],
-    ("executor", "S"): [("claude", "claude-sonnet-5-5", "medium"),
-                        ("agy", "gemini-4-hydrogen", "medium"),
-                        ("codex", "gpt-6.1-terra", "medium")],
+    ("executor", "S"): [("claude", "claude-haiku-5-5", "xhigh"),
+                        ("codex", "gpt-6.1-terra", "medium"),
+                        ("agy", "gemini-4-hydrogen", "medium")],
     ("executor", "M"): [("claude", "claude-sonnet-5-5", "high"),
                         ("agy", "gemini-4-hydrogen", "high"),
                         ("codex", "gpt-6.1-terra", "high")],
@@ -145,8 +146,11 @@ def test_haiku_high_and_medium_are_executors_at_xs_only_under_the_shipped_role_p
                 "invocation_model_id": "claude-haiku-5-5", "harness_version": "2.1.329"}
         states = {size: route_policy.effective_role_state(cand, "executor", [], size)["state"] for size in route_policy.SIZES}
         assert states == {"XS": "allow", "S": "neutral", "M": "deny", "L": "deny", "XL": "neutral"}, (effort, states)
-    for effort in ("xhigh", "max"):
-        cand = {"harness": "claude", "model_id": "claude-haiku-5-5", "effort": effort,
-                "invocation_model_id": "claude-haiku-5-5", "harness_version": "2.1.329"}
-        assert {route_policy.effective_role_state(cand, "executor", [], size)["state"]
-                for size in route_policy.SIZES} == {"deny"}
+    # Rico 2026-12-04 13:46: Haiku xhigh is allowed at S only (the S slate's rung 1).
+    cand = {"harness": "claude", "model_id": "claude-haiku-5-5", "effort": "xhigh",
+            "invocation_model_id": "claude-haiku-5-5", "harness_version": "2.1.329"}
+    assert {size: route_policy.effective_role_state(cand, "executor", [], size)["state"]
+            for size in route_policy.SIZES} == {"XS": "deny", "S": "allow", "M": "deny", "L": "deny", "XL": "deny"}
+    cand = {**cand, "effort": "max"}
+    assert {route_policy.effective_role_state(cand, "executor", [], size)["state"]
+            for size in route_policy.SIZES} == {"deny"}
