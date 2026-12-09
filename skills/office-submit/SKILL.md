@@ -6,7 +6,7 @@ description: "Finish an Auto Office executor task: behavior-preserving simplify 
 # Office Submit
 
 The executor's tail sequence, in order. The brief's `SIMPLIFY`, `SELF-REVIEW`, `WHEN DONE`, and `FINAL REPORT` lines
-are the contract; this skill is how to run them in Claude Code. Every step runs from the task worktree.
+are the contract; this skill is how to run them in Claude Code. Every step runs from the task worktree. Evidence you capture for acceptance (screenshots per role, width or before/after; logs) goes untracked in `OFFICE_ARTIFACTS/` at the worktree root: `office submit` records it for the lane's code and visual reviewers (#1544), never commits it, and consumes the directory, so capture it fresh for each submission.
 
 ## 1. Simplify
 

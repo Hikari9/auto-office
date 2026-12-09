@@ -397,7 +397,8 @@ def capture_tree(worktree: Path, scratch: Path, leave_out: list[str] | None = No
         paths.git(worktree, "read-tree", "HEAD", env=env)
         paths.git(worktree, "add", "-A", env=env)
         if leave_out:
-            paths.git(worktree, "rm", "-q", "--cached", "--", *leave_out, env=env)
+            # A tracked path deleted in the worktree is already gone from this index after `add -A`.
+            paths.git(worktree, "rm", "-q", "--cached", "--ignore-unmatch", "--", *leave_out, env=env)
         if restore:
             paths.git(worktree, "reset", "-q", "HEAD", "--", *restore, env=env)
         tree = paths.git(worktree, "write-tree", env=env)
@@ -535,6 +536,8 @@ def submit_revision(con, run: dict, d: dict, cwd: Path, *, exempt: str | None = 
                       scope=task["id"], next_step=f"cd {shlex.quote(str(wt))} && office submit")
     seen_block = block_id(con, d["id"]) if self_blocked(task) else None  # the block this submit may resolve
     left_out = untracked_outside(wt, task["scope"])
+    # Executor artifacts are evidence, never revision content, whatever the scope covers (#1544).
+    left_out += [f for f in _artifact_leave_out(wt) if f not in left_out]
     ledger = _executor_ledger(wt)
     if ledger and briefs.LEDGER_FILE not in left_out and paths.git(
             wt, "ls-files", "--others", "--cached", "--exclude-standard", "--", briefs.LEDGER_FILE).strip():
@@ -645,6 +648,7 @@ def submit_revision(con, run: dict, d: dict, cwd: Path, *, exempt: str | None = 
             state.emit(con, run, "submit.refused", f"{task['id']} {briefs.EVIDENCE_FILE} repeats evidence already submitted",
                        audience="runtime", task_id=task["id"], dispatch_id=d["id"], payload={"code": "stale-evidence"})
         raise _stale_evidence(task)
+    artifacts, skipped_artifacts = _read_artifacts(wt)
     res = Result()
     with _evidence_commit(ledger) as staged, db.transaction(con):
         again = con.execute("SELECT * FROM revisions WHERE operation_id=?", (op_id,)).fetchone()
@@ -686,6 +690,8 @@ def submit_revision(con, run: dict, d: dict, cwd: Path, *, exempt: str | None = 
             # The digest is the duplicate guard for every later submit of this task.
             state.record_evidence(con, run["id"], EVIDENCE_KIND, dest, task_id=task["id"], revision_id=rev_id,
                                   digest=evidence[2])
+        if artifacts:
+            _stage_artifacts(con, run, task["id"], rev_id, artifacts, staged)
         ledger_copy = _stage_self_review(run, d, rev_id, wt, receipt, staged)
         if ledger_copy:
             state.record_evidence(con, run["id"], "self_review_ledger", ledger_copy, task_id=task["id"],
@@ -713,6 +719,8 @@ def submit_revision(con, run: dict, d: dict, cwd: Path, *, exempt: str | None = 
         planned = gates.plan_for_revision(con, run, state.get_task(con, run["id"], task["id"]), rev_id, changed, d)
         state.emit(con, run, "submit", f"{task['id']} submitted {rev_id}", audience="runtime", task_id=task["id"],
                    payload={"self_review": receipt} if receipt else None)
+    if artifacts:
+        _prune_empty_dirs(wt / briefs.ARTIFACTS_DIR)
     jobs.kick(con, run["id"])
     parts = [f"rev {rev_id} captured"] + ([f"supersedes {prev}"] if prev else []) + planned["summary"]
     res.add(" | ".join(parts))
@@ -720,7 +728,12 @@ def submit_revision(con, run: dict, d: dict, cwd: Path, *, exempt: str | None = 
         res.add(describe_receipt(receipt))
     if no_change:
         res.add("no change acknowledged: independent review decides acceptance, and dependents wait for it")
-    left_out = [f for f in left_out if f not in (briefs.EVIDENCE_FILE, briefs.LEDGER_FILE)]
+    if artifacts:
+        res.add(f"{len(artifacts)} executor artifact(s) recorded for the lane reviewers (office inspect evidence {rev_id})")
+    if skipped_artifacts:
+        shown = ", ".join(skipped_artifacts[:4]) + (f" (+{len(skipped_artifacts) - 4} more)" if len(skipped_artifacts) > 4 else "")
+        res.add(f"warning: {briefs.ARTIFACTS_DIR} files not recorded: {shown}")
+    left_out = [f for f in left_out if f not in (briefs.EVIDENCE_FILE, briefs.LEDGER_FILE) and not _is_artifact_path(f)]
     for label, names in (("untracked files outside", left_out), ("harness config edits outside", restored)):
         if names:
             shown = ", ".join(names[:4]) + (f" (+{len(names) - 4} more)" if len(names) > 4 else "")
@@ -869,6 +882,101 @@ def _evidence_commit(ledger: Path | None = None):
 
 
 EVIDENCE_KIND = "executor_evidence"
+ARTIFACT_KIND = "executor_artifact"
+
+
+def _prune_empty_dirs(root: Path) -> None:
+    """Remove the consumed artifacts directory's now-empty folders; anything left in it stays."""
+    if root.is_symlink() or not root.is_dir():
+        return
+    for sub in sorted((p for p in root.rglob("*") if p.is_dir() and not p.is_symlink()), key=lambda p: len(p.parts), reverse=True):
+        try:
+            sub.rmdir()
+        except OSError:
+            pass
+    try:
+        root.rmdir()
+    except OSError:
+        pass
+
+
+def _is_artifact_path(rel: str) -> bool:
+    return rel == briefs.ARTIFACTS_DIR or rel.startswith(briefs.ARTIFACTS_DIR + "/")
+
+
+def _artifact_leave_out(wt: Path) -> list[str]:
+    """Every path under the artifacts directory (or the directory itself when it is a link) that the captured
+    index could hold: untracked non-ignored files, which `git add -A` picks up when the scope covers the worktree
+    root, and files the executor staged or committed there. None of them is ever part of a revision."""
+    listed = paths.git(wt, "ls-files", "--others", "--cached", "--exclude-standard", "-z", "--",
+                       briefs.ARTIFACTS_DIR).split("\0")
+    return sorted({f for f in listed if f and _is_artifact_path(f)})
+
+
+def _read_artifacts(wt: Path) -> tuple[list[tuple[Path, str, bytes, str]], list[str]]:
+    """(kept, skipped) executor artifacts. kept holds (source, relative path, bytes, sha256) of each untracked
+    regular, singly linked file under the artifacts directory, ignored ones included, within the count and size
+    caps. A link (the directory itself, a file, or a hard link) could expose a credential file: skipped, as is a
+    tracked file, which is repo content."""
+    root = wt / briefs.ARTIFACTS_DIR
+    if root.is_symlink():
+        return [], [f"{briefs.ARTIFACTS_DIR} (a link, not a directory)"]
+    if not root.is_dir():
+        return [], []
+    names = sorted(f for f in paths.git(wt, "ls-files", "--others", "-z", "--", briefs.ARTIFACTS_DIR).split("\0")
+                   if f.startswith(briefs.ARTIFACTS_DIR + "/"))
+    kept, skipped = [], []
+    cap_mb = briefs.ARTIFACTS_MAX_BYTES // (1024 * 1024)
+    for rel in names:
+        if len(kept) >= briefs.ARTIFACTS_MAX_FILES:
+            skipped.append(f"{rel} (over {briefs.ARTIFACTS_MAX_FILES} files)")
+            continue
+        try:
+            fd = os.open(wt / rel, os.O_RDONLY | portable.O_NOFOLLOW | portable.O_NONBLOCK | portable.O_BINARY)
+            with os.fdopen(fd, "rb") as fh:
+                st = os.fstat(fh.fileno())
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
+                    skipped.append(f"{rel} (not a regular, singly linked file)")
+                    continue
+                data = fh.read(briefs.ARTIFACTS_MAX_BYTES + 1)
+        except (OSError, ValueError):
+            skipped.append(f"{rel} (a link or unreadable)")
+            continue
+        if len(data) > briefs.ARTIFACTS_MAX_BYTES:
+            skipped.append(f"{rel} (over {cap_mb} MB)")
+            continue
+        kept.append((wt / rel, rel, data, sha256_bytes(data)))
+    return kept, skipped
+
+
+def _stage_artifacts(con, run: dict, task_id: str, rev_id: str, artifacts: list, staged: list) -> list[Path]:
+    """Copy each artifact where the lane reviewers read it and record it on the revision. A flat, task-prefixed
+    name keeps it apart from Office's own capture names in a visual reviewer's image list."""
+    dest_dir = briefs.artifacts_path(run, task_id, rev_id)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    out = []
+    for src, rel, data, digest in artifacts:
+        flat = rel[len(briefs.ARTIFACTS_DIR) + 1:].replace("/", "--")
+        dest = dest_dir / f"{task_id}-executor-{flat}"
+        n = 1
+        while dest.exists() or dest in out:
+            n += 1
+            dest = dest_dir / f"{task_id}-executor-{n}-{flat}"
+        staged.append((src, dest))  # before the write, so a failed write still discards a partial copy
+        dest.write_bytes(data)
+        state.record_evidence(con, run["id"], ARTIFACT_KIND, dest, task_id=task_id, revision_id=rev_id,
+                              digest=digest, meta={"source": rel})
+        out.append(dest)
+    return out
+
+
+def revision_artifacts(con, run_id: str, revision_id: str | None) -> list[Path]:
+    """The executor artifacts recorded on a revision that are still on disk, in recorded order."""
+    if not revision_id:
+        return []
+    rows = con.execute("SELECT path FROM evidence WHERE run_id=? AND revision_id=? AND kind=? ORDER BY created_at, path",
+                       (run_id, revision_id, ARTIFACT_KIND)).fetchall()
+    return [Path(r[0]) for r in rows if r[0] and Path(r[0]).is_file() and not Path(r[0]).is_symlink()]
 
 
 def _read_untracked_text(wt: Path, name: str, limit: int) -> str | None:
