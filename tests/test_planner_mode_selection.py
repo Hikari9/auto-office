@@ -1,4 +1,7 @@
-"""#1459: with no --planner, Office picks inline or dedicated from the intake size and the goal's requirements.
+"""#1459/#1546: with no --planner, Office picks inline or dedicated from the intake size and the goal text.
+
+XL is always dedicated. An L run is dedicated only when its goal signals 5+ tasks: 5+ distinct issue references,
+or 5+ stated requirements across 2+ distinct issue references (#1546).
 
 The pick is one pure function (planner_eligibility.choose_planner) with named thresholds. It applies only when
 --planner is absent and the orchestrator is listed or undeclared; --planner overrides it. The pick and its reason
@@ -54,6 +57,13 @@ def _start(env, goal, *args):
 
 THREE = "Improve the CLI:\n1. add --json output\n2. add a --quiet flag\n- document both in the README\n"
 TWO = "Improve the CLI:\n- add --json output\n- add a --quiet flag\n"
+FIVE_REQS = "".join(f"{i}. requirement number {i}\n" for i in range(1, 6))
+SEVEN_REQS = "".join(f"{i}. requirement number {i}\n" for i in range(1, 8))
+# The #1546 trigger: one locked feature spec, 7 requirements, one issue, 2 tasks in practice.
+ONE_ISSUE_SEVEN = "Implement owner/app#181: leave timeline V2, build exactly as specified.\n" + SEVEN_REQS
+TWO_ISSUES_FIVE = "Build #124 and #125.\n" + FIVE_REQS
+FIVE_ISSUES = "Fix #11, #12, #13, #14 and owner/app#15 in one run."
+FOUR_ISSUES = "Fix #11, #12, #13 and #14 (see #12 again)."
 
 
 # ------------------------------------------------------------------ the pure rule
@@ -62,13 +72,15 @@ def test_thresholds_are_named_constants():
     from office import planner_eligibility as pe
     assert pe.DEDICATED_SIZES == ("XL",)
     assert pe.REQUIREMENTS_SIZES == ("L",)
-    assert pe.MIN_DEDICATED_REQUIREMENTS == 3
+    assert pe.MIN_DEDICATED_ISSUES == 5
+    assert pe.MIN_DEDICATED_REQUIREMENTS == 5
+    assert pe.MIN_REQUIREMENTS_ISSUES == 2
 
 
 @pytest.mark.parametrize("size", [None, "XS", "S", "M"])
 def test_default_is_inline(size):
     from office import planner_eligibility as pe
-    mode, reason = pe.choose_planner(size, THREE)
+    mode, reason = pe.choose_planner(size, FIVE_ISSUES)
     assert mode == "inline" and "inline" in reason
 
 
@@ -78,29 +90,89 @@ def test_xl_is_dedicated_whatever_the_goal():
     assert mode == "dedicated" and "XL" in reason
 
 
-def test_l_with_three_requirements_is_dedicated():
+def test_l_with_seven_requirements_on_one_issue_is_inline():
+    from office import planner_eligibility as pe
+    assert (pe.stated_requirements(ONE_ISSUE_SEVEN), pe.issue_refs(ONE_ISSUE_SEVEN)) == (7, 1)
+    mode, reason = pe.choose_planner("L", ONE_ISSUE_SEVEN)
+    assert mode == "inline", reason
+    assert "1 issue reference(s) and 7 stated requirement(s)" in reason
+
+
+def test_l_with_five_requirements_across_two_issues_is_dedicated():
+    from office import planner_eligibility as pe
+    mode, reason = pe.choose_planner("L", TWO_ISSUES_FIVE)
+    assert mode == "dedicated", reason
+    assert "2 issue reference(s) and 5 stated requirement(s)" in reason and ">= 5 requirements across >= 2 issues" in reason
+
+
+def test_l_with_four_requirements_across_two_issues_is_inline():
+    from office import planner_eligibility as pe
+    goal = "Build #124 and #125.\n" + "".join(f"{i}. requirement number {i}\n" for i in range(1, 5))
+    assert pe.choose_planner("L", goal)[0] == "inline"
+
+
+def test_l_with_five_issues_is_dedicated():
+    from office import planner_eligibility as pe
+    assert pe.issue_refs(FIVE_ISSUES) == 5
+    mode, reason = pe.choose_planner("L", FIVE_ISSUES)
+    assert mode == "dedicated" and "5 issue reference(s)" in reason and ">= 5 issues" in reason
+
+
+def test_l_with_four_issues_is_inline():
+    from office import planner_eligibility as pe
+    assert pe.issue_refs(FOUR_ISSUES) == 4
+    assert pe.choose_planner("L", FOUR_ISSUES)[0] == "inline"
+
+
+def test_l_with_three_requirements_is_inline_now():
     from office import planner_eligibility as pe
     assert pe.stated_requirements(THREE) == 3
-    mode, reason = pe.choose_planner("L", THREE)
-    assert mode == "dedicated" and "3 stated requirements" in reason
+    assert pe.choose_planner("L", THREE)[0] == "inline"
 
 
-def test_l_with_two_requirements_is_inline():
+def test_issue_refs_count_distinct_tokens_only():
     from office import planner_eligibility as pe
-    assert pe.stated_requirements(TWO) == 2
-    assert pe.choose_planner("L", TWO)[0] == "inline"
+    assert pe.issue_refs("") == pe.issue_refs(None) == 0
+    assert pe.issue_refs("#7 #7 #07 Owner/App#7 owner/app#7") == 2
+    assert pe.issue_refs("see https://example.com/docs#12 and C# and &#123; and a#1") == 0
+    assert pe.issue_refs("(#1459), [#12]: #13.") == 3
+    long_ids = " ".join(f"#{n}" for n in range(1000000, 1000005))  # no digit cap (#1546 review F1)
+    assert pe.issue_refs(long_ids) == 5
+    assert pe.issue_refs("https://github.com/o/r/issues/12345678") == 1
+    assert pe.choose_planner("L", long_ids)[0] == "dedicated"
+
+
+def test_issue_refs_count_joined_lists_and_github_urls():
+    from office import planner_eligibility as pe
+    assert pe.issue_refs("Fix #11/#12/#13/#14/#15") == 5
+    assert pe.issue_refs("Fix #11-#12-#13") == 3
+    urls = " ".join(f"https://github.com/O/R/issues/{n}" for n in range(101, 105))
+    assert pe.issue_refs(urls + " github.com/o/r/pull/105#discussion_r1") == 5
+    assert pe.issue_refs("https://github.com/o/r/issues/12#issuecomment-1 and o/r#12") == 1
+    assert pe.choose_planner("L", "Fix #11/#12/#13/#14/#15")[0] == "dedicated"
+
+
+def test_issue_refs_accepted_heuristic_limits():
+    from office import planner_eligibility as pe
+    # A digit-only hex colour reads as an issue reference; a lettered one does not (accepted, #1546).
+    assert pe.issue_refs("colours #333 and #1a2b3c") == 1
 
 
 def test_repeated_requirement_lines_count_once():
     from office import planner_eligibility as pe
     assert pe.stated_requirements("- add json\n- Add  JSON\n- add quiet\n") == 2
-    assert pe.choose_planner("L", "- add json\n- add json\n- add json\n")[0] == "inline"
+    four_distinct = "Fix #1 and #2\n" + "".join(f"- item {i}\n" for i in range(4)) + "- item 0\n- ITEM  0\n"
+    assert pe.stated_requirements(four_distinct) == 4
+    assert pe.choose_planner("L", four_distinct)[0] == "inline"
+    five_distinct = four_distinct + "- item 4\n"
+    mode, reason = pe.choose_planner("L", five_distinct)
+    assert mode == "dedicated" and "5 stated requirement(s)" in reason
 
 
 def test_inline_numbered_markers_in_a_one_line_goal_count():
     from office import planner_eligibility as pe
-    goal = "Fix routing: (1) add json output (2) add quiet flag (3) drop the legacy alias (1) see above"
-    assert pe.stated_requirements(goal) == 3
+    goal = "Fix #21 and #22: (1) add json (2) add quiet (3) drop alias (4) docs (5) tests (1) see above"
+    assert pe.stated_requirements(goal) == 5
     assert pe.choose_planner("L", goal)[0] == "dedicated"
     assert pe.stated_requirements("Fix routing (see #12) and f(1) call") == 0
 
@@ -160,15 +232,24 @@ def test_start_size_class_xl_overrides_a_smaller_gear(cenv):
     assert _gates(cenv)["planner"] == "dedicated"
 
 
-def test_start_l_with_three_requirements_is_dedicated(cenv):
-    _start(cenv, THREE, "--gear", "L")
+def test_start_l_with_five_issues_is_dedicated(cenv):
+    _start(cenv, FIVE_ISSUES, "--gear", "L")
     rec = _gates(cenv)
-    assert rec["planner"] == "dedicated" and "3 stated requirements" in rec["planner_choice_reason"]
+    assert rec["planner"] == "dedicated" and "5 issue reference(s)" in rec["planner_choice_reason"]
 
 
-def test_start_l_with_two_requirements_is_inline(cenv):
-    _start(cenv, TWO, "--gear", "L")
-    assert _gates(cenv)["planner"] == "inline"
+def test_start_l_with_five_requirements_across_two_issues_is_dedicated(cenv):
+    _start(cenv, TWO_ISSUES_FIVE, "--gear", "L")
+    rec = _gates(cenv)
+    assert rec["planner"] == "dedicated"
+    assert ">= 5 requirements across >= 2 issues" in rec["planner_choice_reason"]
+
+
+def test_start_l_with_seven_requirements_on_one_issue_is_inline(cenv):
+    out = _start(cenv, ONE_ISSUE_SEVEN, "--gear", "L")
+    rec = _gates(cenv)
+    assert rec["planner"] == "inline" and "7 stated requirement(s)" in rec["planner_choice_reason"]
+    assert "planner P1 queued" not in out
 
 
 def test_planner_inline_overrides_an_xl_pick(cenv):

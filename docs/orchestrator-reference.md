@@ -179,8 +179,9 @@ planner`, exact effort). A planner-role deny matching the orchestrator's model+e
 - A gear preset's `dedicated_planner: true` is ignored with a notice.
 
 Office's pick (#1459, `planner_eligibility.choose_planner`): with no `--planner` and a listed or undeclared orchestrator, Office
-picks `dedicated` when the intake size (`--size-class`, else a sized `--gear`) is XL, or L with 3 or more distinct numbered or
-bulleted requirement lines in the goal (`MIN_DEDICATED_REQUIREMENTS`); otherwise `inline`. An Office-picked dedicated is not
+picks `dedicated` when the intake size (`--size-class`, else a sized `--gear`) is XL, or L whose goal signals 5+ tasks
+(#1546): 5+ distinct issue references (`#12`, `owner/repo#12`; `MIN_DEDICATED_ISSUES`), or 5+ distinct numbered or bulleted
+requirement lines (`MIN_DEDICATED_REQUIREMENTS`) across 2+ issue references (`MIN_REQUIREMENTS_ISSUES`); otherwise `inline`. An Office-picked dedicated is not
 refused as `planner-listed`, and with no qualifying planner route it falls back to inline as before. An unlisted orchestrator still
 gets `planner-consent`. `--planner` overrides the pick under the rules above. Gates record `planner_choice_by` (`office` or
 `user`) and `planner_choice_reason`; `office start` and `office inspect run` print them.
