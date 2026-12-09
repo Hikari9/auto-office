@@ -327,7 +327,9 @@ MIN_DEDICATED_REQUIREMENTS = 5          # distinct numbered or bulleted requirem
 MIN_REQUIREMENTS_ISSUES = 2             # ... spread over at least this many distinct issue references
 _REQUIREMENT_LINE = re.compile(r"^\s*(?:[-*+\N{BULLET}]|\(?\d{1,3}[.):])\s+(?P<text>\S.*)$")
 _INLINE_MARKER = re.compile(r"(?<![\w(])\((\d{1,3})\)\s+\S")  # "(1) do x (2) do y" in a one-line goal
-_ISSUE_REF = re.compile(r"(?<![\w&#/.-])(?P<repo>[\w.-]+/[\w.-]+)?#(?P<n>\d{1,6})\b")  # #12, owner/repo#12
+_ISSUE_REF = re.compile(r"(?<![\w&])(?P<repo>[\w.-]+/[\w.-]+)?#(?P<n>\d{1,6})\b")  # #12, owner/repo#12, #11/#12
+_ISSUE_URL = re.compile(r"github\.com/(?P<repo>[\w.-]+/[\w.-]+)/(?:issues|pull)/(?P<n>\d{1,6})\b")
+_URL = re.compile(r"\S+://\S+|\bwww\.\S+")
 
 
 def stated_requirements(goal: str | None) -> int:
@@ -343,8 +345,12 @@ def stated_requirements(goal: str | None) -> int:
 
 
 def issue_refs(goal: str | None) -> int:
-    """Distinct issue or PR references in the goal: `#12` and `owner/repo#12` (each distinct token counts once)."""
-    return len({((m["repo"] or "").lower(), int(m["n"])) for m in _ISSUE_REF.finditer(goal or "")})
+    """Distinct issue or PR references in the goal: `#12`, `owner/repo#12` and GitHub issue or pull URLs (each
+    distinct token counts once). Other URLs are dropped first so their `#fragment` never counts."""
+    text = goal or ""
+    refs = {(m["repo"].lower(), int(m["n"])) for m in _ISSUE_URL.finditer(text)}
+    refs |= {((m["repo"] or "").lower(), int(m["n"])) for m in _ISSUE_REF.finditer(_URL.sub(" ", text))}
+    return len(refs)
 
 
 def choose_planner(size: str | None, goal: str | None) -> tuple[str, str]:

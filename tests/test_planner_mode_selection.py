@@ -134,15 +134,35 @@ def test_issue_refs_count_distinct_tokens_only():
     from office import planner_eligibility as pe
     assert pe.issue_refs("") == pe.issue_refs(None) == 0
     assert pe.issue_refs("#7 #7 #07 Owner/App#7 owner/app#7") == 2
-    assert pe.issue_refs("see https://github.com/o/r/issues/12#issuecomment-1 and C# and &#123; and a#1") == 0
+    assert pe.issue_refs("see https://example.com/docs#12 and C# and &#123; and a#1") == 0
     assert pe.issue_refs("(#1459), [#12]: #13.") == 3
+
+
+def test_issue_refs_count_joined_lists_and_github_urls():
+    from office import planner_eligibility as pe
+    assert pe.issue_refs("Fix #11/#12/#13/#14/#15") == 5
+    assert pe.issue_refs("Fix #11-#12-#13") == 3
+    urls = " ".join(f"https://github.com/O/R/issues/{n}" for n in range(101, 105))
+    assert pe.issue_refs(urls + " github.com/o/r/pull/105#discussion_r1") == 5
+    assert pe.issue_refs("https://github.com/o/r/issues/12#issuecomment-1 and o/r#12") == 1
+    assert pe.choose_planner("L", "Fix #11/#12/#13/#14/#15")[0] == "dedicated"
+
+
+def test_issue_refs_accepted_heuristic_limits():
+    from office import planner_eligibility as pe
+    # A digit-only hex colour reads as an issue reference; a lettered one does not (accepted, #1546).
+    assert pe.issue_refs("colours #333 and #1a2b3c") == 1
 
 
 def test_repeated_requirement_lines_count_once():
     from office import planner_eligibility as pe
     assert pe.stated_requirements("- add json\n- Add  JSON\n- add quiet\n") == 2
-    repeated = "Fix #1 and #2\n" + "- add json\n" * 6
-    assert pe.choose_planner("L", repeated)[0] == "inline"
+    four_distinct = "Fix #1 and #2\n" + "".join(f"- item {i}\n" for i in range(4)) + "- item 0\n- ITEM  0\n"
+    assert pe.stated_requirements(four_distinct) == 4
+    assert pe.choose_planner("L", four_distinct)[0] == "inline"
+    five_distinct = four_distinct + "- item 4\n"
+    mode, reason = pe.choose_planner("L", five_distinct)
+    assert mode == "dedicated" and "5 stated requirement(s)" in reason
 
 
 def test_inline_numbered_markers_in_a_one_line_goal_count():
@@ -212,6 +232,13 @@ def test_start_l_with_five_issues_is_dedicated(cenv):
     _start(cenv, FIVE_ISSUES, "--gear", "L")
     rec = _gates(cenv)
     assert rec["planner"] == "dedicated" and "5 issue reference(s)" in rec["planner_choice_reason"]
+
+
+def test_start_l_with_five_requirements_across_two_issues_is_dedicated(cenv):
+    _start(cenv, TWO_ISSUES_FIVE, "--gear", "L")
+    rec = _gates(cenv)
+    assert rec["planner"] == "dedicated"
+    assert ">= 5 requirements across >= 2 issues" in rec["planner_choice_reason"]
 
 
 def test_start_l_with_seven_requirements_on_one_issue_is_inline(cenv):
