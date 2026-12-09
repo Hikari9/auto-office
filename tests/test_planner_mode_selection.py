@@ -136,6 +136,10 @@ def test_issue_refs_count_distinct_tokens_only():
     assert pe.issue_refs("#7 #7 #07 Owner/App#7 owner/app#7") == 2
     assert pe.issue_refs("see https://example.com/docs#12 and C# and &#123; and a#1") == 0
     assert pe.issue_refs("(#1459), [#12]: #13.") == 3
+    long_ids = " ".join(f"#{n}" for n in range(1000000, 1000005))  # no digit cap (#1546 review F1)
+    assert pe.issue_refs(long_ids) == 5
+    assert pe.issue_refs("https://github.com/o/r/issues/12345678") == 1
+    assert pe.choose_planner("L", long_ids)[0] == "dedicated"
 
 
 def test_issue_refs_count_joined_lists_and_github_urls():

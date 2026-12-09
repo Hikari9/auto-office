@@ -327,8 +327,8 @@ MIN_DEDICATED_REQUIREMENTS = 5          # distinct numbered or bulleted requirem
 MIN_REQUIREMENTS_ISSUES = 2             # ... spread over at least this many distinct issue references
 _REQUIREMENT_LINE = re.compile(r"^\s*(?:[-*+\N{BULLET}]|\(?\d{1,3}[.):])\s+(?P<text>\S.*)$")
 _INLINE_MARKER = re.compile(r"(?<![\w(])\((\d{1,3})\)\s+\S")  # "(1) do x (2) do y" in a one-line goal
-_ISSUE_REF = re.compile(r"(?<![\w&])(?P<repo>[\w.-]+/[\w.-]+)?#(?P<n>\d{1,6})\b")  # #12, owner/repo#12, #11/#12
-_ISSUE_URL = re.compile(r"github\.com/(?P<repo>[\w.-]+/[\w.-]+)/(?:issues|pull)/(?P<n>\d{1,6})\b")
+_ISSUE_REF = re.compile(r"(?<![\w&])(?P<repo>[\w.-]+/[\w.-]+)?#(?P<n>\d+)\b")  # #12, owner/repo#12, #11/#12
+_ISSUE_URL = re.compile(r"github\.com/(?P<repo>[\w.-]+/[\w.-]+)/(?:issues|pull)/(?P<n>\d+)\b")
 _URL = re.compile(r"\S+://\S+|\bwww\.\S+")
 
 
