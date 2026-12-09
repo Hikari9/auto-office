@@ -70,6 +70,12 @@ def test_a_linked_artifacts_directory_is_not_followed(env):
     assert submit._artifact_leave_out(wt) == [briefs.ARTIFACTS_DIR]
 
 
+def test_the_executor_skill_documents_the_artifacts_directory():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parents[2] / "skills" / "office-submit" / "SKILL.md").read_text(encoding="utf-8")
+    assert f"`{briefs.ARTIFACTS_DIR}/`" in text and "code and visual reviewers" in text and "never commits it" in text
+
+
 def test_executor_artifacts_reach_inspect_and_both_lane_reviewers(env, monkeypatch, tmp_path):
     _fake_capture(monkeypatch, tmp_path)
     exec_name = "T1-executor-admin--before.png"
