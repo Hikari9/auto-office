@@ -317,11 +317,17 @@ PRESET_IGNORED_NOTICE = ("the gear preset's dedicated_planner is ignored: the or
 
 
 # #1459: with no --planner, Office picks the planner mode from the intake size and the goal text.
+# #1546 (Rico, 2026-12-09): an L run is dedicated only when its goal signals 5+ tasks. Measured on closed L/XL
+# runs, a dedicated planner saved about 35% on runs that reached 5+ tasks but its ~1.5M-token fixed cost was never
+# recovered on smaller ones; stated requirements alone over-picked (7 locked requirements of one feature, 2 tasks).
 DEDICATED_SIZES = ("XL",)               # always a dedicated planner
-REQUIREMENTS_SIZES = ("L",)             # dedicated when the goal states enough requirements
-MIN_DEDICATED_REQUIREMENTS = 3          # distinct numbered or bulleted requirements in the goal
+REQUIREMENTS_SIZES = ("L",)             # dedicated when the goal signals 5+ tasks
+MIN_DEDICATED_ISSUES = 5                # distinct issue references alone: a batch of issues
+MIN_DEDICATED_REQUIREMENTS = 5          # distinct numbered or bulleted requirements in the goal ...
+MIN_REQUIREMENTS_ISSUES = 2             # ... spread over at least this many distinct issue references
 _REQUIREMENT_LINE = re.compile(r"^\s*(?:[-*+\N{BULLET}]|\(?\d{1,3}[.):])\s+(?P<text>\S.*)$")
 _INLINE_MARKER = re.compile(r"(?<![\w(])\((\d{1,3})\)\s+\S")  # "(1) do x (2) do y" in a one-line goal
+_ISSUE_REF = re.compile(r"(?<![\w&#/.-])(?P<repo>[\w.-]+/[\w.-]+)?#(?P<n>\d{1,6})\b")  # #12, owner/repo#12
 
 
 def stated_requirements(goal: str | None) -> int:
@@ -336,17 +342,25 @@ def stated_requirements(goal: str | None) -> int:
     return max(len(seen), len(inline))
 
 
+def issue_refs(goal: str | None) -> int:
+    """Distinct issue or PR references in the goal: `#12` and `owner/repo#12` (each distinct token counts once)."""
+    return len({((m["repo"] or "").lower(), int(m["n"])) for m in _ISSUE_REF.finditer(goal or "")})
+
+
 def choose_planner(size: str | None, goal: str | None) -> tuple[str, str]:
     """(mode, reason): Office's pick of inline or dedicated planning. Pure; size is --size-class, else the gear."""
     if size in DEDICATED_SIZES:
         return "dedicated", f"size {size} plans with a dedicated planner"
     if size in REQUIREMENTS_SIZES:
-        count = stated_requirements(goal)
-        if count >= MIN_DEDICATED_REQUIREMENTS:
-            return "dedicated", (f"size {size} with {count} stated requirements "
-                                 f"(>= {MIN_DEDICATED_REQUIREMENTS}) plans with a dedicated planner")
-        return "inline", (f"size {size} with {count} stated requirement(s) "
-                          f"(< {MIN_DEDICATED_REQUIREMENTS}) plans inline")
+        issues, reqs = issue_refs(goal), stated_requirements(goal)
+        counts = f"size {size} with {issues} issue reference(s) and {reqs} stated requirement(s)"
+        if issues >= MIN_DEDICATED_ISSUES:
+            return "dedicated", f"{counts} (>= {MIN_DEDICATED_ISSUES} issues) plans with a dedicated planner"
+        if reqs >= MIN_DEDICATED_REQUIREMENTS and issues >= MIN_REQUIREMENTS_ISSUES:
+            return "dedicated", (f"{counts} (>= {MIN_DEDICATED_REQUIREMENTS} requirements across "
+                                 f">= {MIN_REQUIREMENTS_ISSUES} issues) plans with a dedicated planner")
+        return "inline", (f"{counts} (below {MIN_DEDICATED_ISSUES} issues, or {MIN_DEDICATED_REQUIREMENTS} "
+                          f"requirements across {MIN_REQUIREMENTS_ISSUES} issues) plans inline")
     return "inline", f"size {size or 'unknown'} plans inline"
 
 

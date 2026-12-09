@@ -315,7 +315,7 @@ The orchestrator starts from the human's outcome, creates or reuses one tracking
 
 ### 2. Planning happens before mutation
 
-The orchestrator plans by default. Office queues a dedicated planner only when the orchestrator's own model and effort (`office start --orchestrator <harness>/<model>@<effort>`, harness ignored) is not an accepted planner and the user consents (`--planner dedicated --quote "<words>"`). The planner performs repository reconnaissance, resolves interfaces and dependencies, and writes `.office/plans/<run>/PLAN.md`.
+The orchestrator plans by default. With no `--planner`, Office picks a dedicated planner for an XL run, or an L run whose goal signals 5+ tasks: 5+ distinct issue references, or 5+ stated requirements across 2+ issue references (#1546); `office start` prints the pick and its reason. Office also queues a dedicated planner when the orchestrator's own model and effort (`office start --orchestrator <harness>/<model>@<effort>`, harness ignored) is not an accepted planner and the user consents (`--planner dedicated --quote "<words>"`). The planner performs repository reconnaissance, resolves interfaces and dependencies, and writes `.office/plans/<run>/PLAN.md`.
 
 `office submit` turns that plan into a diagram containing:
 
