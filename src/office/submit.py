@@ -397,7 +397,8 @@ def capture_tree(worktree: Path, scratch: Path, leave_out: list[str] | None = No
         paths.git(worktree, "read-tree", "HEAD", env=env)
         paths.git(worktree, "add", "-A", env=env)
         if leave_out:
-            paths.git(worktree, "rm", "-q", "--cached", "--", *leave_out, env=env)
+            # A tracked path deleted in the worktree is already gone from this index after `add -A`.
+            paths.git(worktree, "rm", "-q", "--cached", "--ignore-unmatch", "--", *leave_out, env=env)
         if restore:
             paths.git(worktree, "reset", "-q", "HEAD", "--", *restore, env=env)
         tree = paths.git(worktree, "write-tree", env=env)
@@ -904,10 +905,12 @@ def _is_artifact_path(rel: str) -> bool:
 
 
 def _artifact_leave_out(wt: Path) -> list[str]:
-    """Untracked, non-ignored paths under the artifacts directory (or the directory itself when it is a link):
-    `git add -A` would otherwise put them in the revision when the task's scope covers the worktree root."""
-    others = paths.git(wt, "ls-files", "--others", "--exclude-standard", "-z", "--", briefs.ARTIFACTS_DIR).split("\0")
-    return sorted(f for f in others if f and _is_artifact_path(f))
+    """Every path under the artifacts directory (or the directory itself when it is a link) that the captured
+    index could hold: untracked non-ignored files, which `git add -A` picks up when the scope covers the worktree
+    root, and files the executor staged or committed there. None of them is ever part of a revision."""
+    listed = paths.git(wt, "ls-files", "--others", "--cached", "--exclude-standard", "-z", "--",
+                       briefs.ARTIFACTS_DIR).split("\0")
+    return sorted({f for f in listed if f and _is_artifact_path(f)})
 
 
 def _read_artifacts(wt: Path) -> tuple[list[tuple[Path, str, bytes, str]], list[str]]:

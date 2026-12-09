@@ -70,6 +70,30 @@ def test_a_linked_artifacts_directory_is_not_followed(env):
     assert submit._artifact_leave_out(wt) == [briefs.ARTIFACTS_DIR]
 
 
+def test_staged_committed_and_untracked_artifacts_never_enter_the_captured_tree(env):
+    """Review F2: a file the executor staged or committed under the directory stays out of the revision too,
+    including a committed one it has since deleted from the worktree."""
+    wt = _repo(env)
+    git = ["git", "-C", str(wt), "-c", "user.email=t@e.test", "-c", "user.name=t"]
+    art = wt / briefs.ARTIFACTS_DIR
+    (wt / "app.py").write_text("x = 1\n")
+    (art / "committed.png").write_bytes(b"c")
+    (art / "gone.png").write_bytes(b"g")
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "base"], check=True)
+    (art / "gone.png").unlink()
+    (art / "staged.png").write_bytes(b"s")
+    subprocess.run([*git, "add", "--", f"{briefs.ARTIFACTS_DIR}/staged.png"], check=True)
+    (art / "untracked.png").write_bytes(b"u")
+    (wt / "app.py").write_text("x = 2\n")
+    leave_out = submit._artifact_leave_out(wt)
+    assert {f"{briefs.ARTIFACTS_DIR}/{n}" for n in ("committed.png", "gone.png", "staged.png", "untracked.png")} <= set(leave_out)
+    tree, _ = submit.capture_tree(wt, env.tmp / f"scratch{next(_n)}", leave_out)
+    names = subprocess.run(["git", "-C", str(wt), "ls-tree", "-r", "--name-only", tree], capture_output=True, text=True,
+                           check=True).stdout.split()
+    assert names == ["app.py"], names
+
+
 def test_the_executor_skill_documents_the_artifacts_directory():
     from pathlib import Path
     text = (Path(__file__).resolve().parents[2] / "skills" / "office-submit" / "SKILL.md").read_text(encoding="utf-8")
