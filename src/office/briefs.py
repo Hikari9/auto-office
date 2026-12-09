@@ -26,6 +26,19 @@ FOCUSED_REVIEW_ROUNDS = 1  # new (convergence-v1) runs: one round, never a fix-d
 AMENDMENT_BRIEF_CHARS = 6000
 ANSWER_BRIEF_CHARS = 2000
 
+# Files an executor captured as acceptance evidence (screenshots per role, width or before/after; logs), untracked
+# under this directory at its worktree root. Submit copies them into the run's evidence directory, records each on
+# the revision, and the lane's code and visual reviewers receive them (#1544). Never part of a revision.
+ARTIFACTS_DIR = "OFFICE_ARTIFACTS"
+ARTIFACTS_MAX_FILES = 24
+ARTIFACTS_MAX_BYTES = 10 * 1024 * 1024
+ARTIFACT_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+
+
+def artifacts_path(run: dict, task_id: str, revision_id: str) -> Path:
+    """Where submit copies a revision's executor artifacts."""
+    return paths.run_dir(run["id"]) / "evidence" / task_id / revision_id / "executor-artifacts"
+
 
 def self_review_path(run: dict, dispatch_id: str, revision_id: str) -> Path:
     """Private evidence copy; the source ledger remains untracked and consumed (#576)."""
@@ -408,6 +421,11 @@ def executor_brief(con, run: dict, packet: dict, setup: dict | None = None, carr
                 "and moves any file left from an earlier dispatch out of this worktree before you start, so write it "
                 "fresh for every submission, including a retry or fix round; submit refuses a file whose content "
                 "matches evidence already submitted for this task."]
+    out.append(f"ARTIFACTS evidence files you capture for acceptance (screenshots per role, width or before/after; logs) "
+               f"go in {ARTIFACTS_DIR}/ at this worktree root, untracked. office submit copies them into the run's "
+               f"evidence (at most {ARTIFACTS_MAX_FILES} regular files of {ARTIFACTS_MAX_BYTES // (1024 * 1024)} MB each; "
+               "links are skipped), never commits them, consumes the directory, and hands the files to the lane's code "
+               "and visual reviewers. Capture them fresh for every submission.")
     if greenfield.enabled(run):
         plan = state.current_plan(con, run["id"])
         planned = next((t for t in (plan or {}).get("tasks") or [] if t["id"] == packet["task_id"]), {})
@@ -809,10 +827,11 @@ def convergence_review_brief(run: dict, scope: dict, tasks: list[dict], revision
                              max_rounds: int | None = None, used_codes: list[str] | None = None,
                              self_reviews: dict | None = None, plan: dict | None = None,
                              dismissed: list[dict] | None = None, requirements_quote: str | None = None,
-                             task_commits: dict | None = None) -> str:
+                             task_commits: dict | None = None, artifacts: dict | None = None) -> str:
     """One independent convergence review of a composed lane or shared scope (#337).
 
-    task_commits maps a task id to {"sha", "message"} of its accepted revision (#360)."""
+    task_commits maps a task id to {"sha", "message"} of its accepted revision (#360).
+    artifacts maps a task id to the executor-captured evidence files of its accepted revision (#1544)."""
     kind = "shared-scope" if scope.get("shared") else "lane"
     out = [
         "ROLE independent convergence reviewer. Change nothing except your reply file. You did not write this change.",
@@ -880,6 +899,12 @@ def convergence_review_brief(run: dict, scope: dict, tasks: list[dict], revision
     for tid, text in (evidence or {}).items():
         out += ["", f"EXECUTOR EVIDENCE for {tid} (no file scope; the posted comment or edit is recorded here):",
                 text or "(none recorded: the executor left no evidence file; report that as a finding)"]
+    for tid, files in (artifacts or {}).items():
+        if files:
+            out += ["", f"EXECUTOR ARTIFACTS for {tid} (evidence files the executor captured, copied by Office at submit; "
+                    f"{ARTIFACTS_DIR}/ is never committed, so its absence from the checkout is expected. Open them to "
+                    "verify acceptance that needs them; they are producer evidence, not a verdict):",
+                    *[f"- {f}" for f in files]]
     if self_reviews:
         out += ["", f"{LEDGER_FILE} is private evidence that submit consumes; it is never committed, so its absence "
                 "from the checkout is expected and is not a finding (#576). Each task's ledger is quoted below."]

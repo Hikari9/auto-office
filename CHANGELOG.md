@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.37.8
+
+- Lane reviewers now see the evidence an executor captured itself (#1544). An executor leaves screenshots or logs untracked in `OFFICE_ARTIFACTS/` at its worktree root; `office submit` copies them (regular, singly linked files only, at most 24 of 10 MB each) into the run's evidence, records each on the revision as `executor_artifact` (shown by `office inspect evidence`), never commits them, and consumes the directory. The lane's convergence reviewer is given each file's path and read access, and the lane's visual reviewer receives the images beside Office's own capture, so a required screenshot set the executor took no longer comes back as missing. The executor brief names the directory.
+
 ## 3.37.7
 
 - Claude reviewers get their dispatch directory through `--settings` `permissions.additionalDirectories`, so Claude Code no longer stops them on an add-directory dialog before they can read the brief or write the reply (#1516, #1499).
