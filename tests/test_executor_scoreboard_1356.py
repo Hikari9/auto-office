@@ -65,9 +65,13 @@ def test_sonnet_restriction_passes_claude_agy_and_hermes_and_rejects_other_harne
     assert (executor_slates.model_restriction(candidate, size) is None) is passes
 
 
-@pytest.mark.parametrize("size, passes", [("XS", False), ("S", False), ("M", False), ("L", True), ("XL", True)])
-def test_opus_model_restriction_admits_l_and_xl(size, passes):
-    candidate = {"harness": "claude", "model_id": "claude-opus-5-5", "effort": "high"}
+@pytest.mark.parametrize("size, effort, passes", [
+    ("XS", "medium", False), ("S", "medium", False), ("M", "medium", False),
+    # #1555: L admits only the Opus medium lane; XL admits every effort (Opus low stays XL-only).
+    ("L", "medium", True), ("L", "high", False), ("L", "low", False),
+    ("XL", "high", True), ("XL", "medium", True), ("XL", "low", True)])
+def test_opus_model_restriction_admits_l_and_xl(size, effort, passes):
+    candidate = {"harness": "claude", "model_id": "claude-opus-5-5", "effort": effort}
     assert (executor_slates.model_restriction(candidate, size) is None) is passes
 
 
