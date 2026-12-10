@@ -630,10 +630,36 @@ _REVIEW_KINDS = {"code_review": "code review", "convergence_review": "convergenc
 
 
 def _approving_review(con, run: dict, task_id: str) -> dict | None:
-    """The latest finished review gate that approved this task, its own or its lane's (convergence)."""
-    return con.execute("SELECT * FROM gates WHERE run_id=? AND kind IN ('code_review','convergence_review') "
-                       "AND status='done' AND verdict IN ('PASS','APPROVED') AND (task_id=? OR task_id IS NULL) "
-                       "ORDER BY COALESCE(finished_at, created_at) DESC LIMIT 1", (run["id"], task_id)).fetchone()
+    """The review gate that approved exactly what this task lands, else None.
+
+    Convergence-v1: an APPROVED lane scope that contains the task and whose key still matches its
+    tasks' accepted revisions; the gate is that scope's passing convergence review of the approved
+    composition. A waived, stale or unrelated scope never counts. Otherwise (v3.1 runs): a passing
+    code review of the task's accepted revision itself."""
+    from office import convergence
+    task = state.get_task(con, run["id"], task_id) or {}
+    rev = task.get("accepted_revision_id")
+    if not rev:
+        return None
+    fresh = state.get_run(con, run["id"]) or run
+    try:
+        scopes = [s for s in convergence.all_scopes(con, fresh) if task_id in (s.get("tasks") or [])]
+    except Exception:  # a run without convergence scopes (v3.1)
+        scopes = []
+    for scope in scopes:
+        st = convergence.scope_state(fresh, scope["id"])
+        if st.get("status") != "approved" or st.get("key") != convergence._key(con, fresh, scope):
+            continue
+        commits = [c for c in (st.get("commit"), (st.get("approved") or {}).get("commit")) if c]
+        for commit in dict.fromkeys(commits):
+            passed = [g for g in convergence.scope_gates(con, fresh, scope["id"], commit=commit)
+                      if g["kind"] == "convergence_review" and g["status"] == "done"
+                      and g["verdict"] in ("PASS", "APPROVED")]
+            if passed:
+                return passed[-1]
+    return con.execute("SELECT * FROM gates WHERE run_id=? AND task_id=? AND revision_id=? AND kind='code_review' "
+                       "AND status='done' AND verdict IN ('PASS','APPROVED') "
+                       "ORDER BY COALESCE(finished_at, created_at) DESC LIMIT 1", (run["id"], task_id, rev)).fetchone()
 
 
 def _pr_head(run: dict, number: int) -> str | None:
@@ -653,9 +679,11 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
 
     Office's own review is the PR's one independent review, so the landing PR needs no separate /review.
     The comment names the exact head the merge is pinned to (--match-head-commit). No approving review
-    gate (a waived review) means no comment: Office never claims a review it does not hold."""
+    gate for the task's accepted revision (a waived or stale review) means no comment: Office never claims
+    a review it does not hold. A head Office cannot read refuses: nothing merges unpinned."""
     if not head:
-        return
+        raise Refused("pr-head-unknown", f"could not read the head of #{pr['number']}; not merging unpinned",
+                      preserved="no merge by this step", next_step="office land again")
     gh = gh or (lambda *args: _gh(run, *args))
     gate = _approving_review(con, run, task["id"])
     if gate is None:
@@ -682,9 +710,11 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
 def _merge_pinned(con, run: dict, task: dict, pr: dict, base: str, method: str, res: Result):
     """Post the approval for the PR's current head, then merge pinned to that head."""
     head = _pr_head(run, pr["number"])
+    if not head:
+        raise Refused("pr-head-unknown", f"could not read the head of #{pr['number']} ({task['id']}); not merging unpinned",
+                      preserved="no merge by this step", next_step="office land again once gh pr view works")
     _post_approval(con, run, task, pr, head, base, res)
-    pin = ["--match-head-commit", head] if head else []
-    return _gh(run, "pr", "merge", str(pr["number"]), prs.MERGE_FLAGS[method], *pin)
+    return _gh(run, "pr", "merge", str(pr["number"]), prs.MERGE_FLAGS[method], "--match-head-commit", head)
 
 
 def _merge_all(con, run: dict, res: Result) -> str:

@@ -1,8 +1,29 @@
 """Office posts REVIEW: APPROVED head <sha> on each landing PR before merging it, pinned to that head."""
 import json
+import subprocess
 
+import pytest
+
+from office import convergence, land, state
+from office.result import Result
+from office.state import Refused
 from test_land import _plan, _run
 from test_task_prs import gh
+
+
+def _landing(con) -> dict:
+    return json.loads(con.execute("SELECT landing_json FROM runs").fetchone()[0] or "{}")
+
+
+def _set_scope(con, **fields) -> None:
+    landing = _landing(con)
+    landing["convergence"]["L-T1"].update(fields)
+    con.execute("UPDATE runs SET landing_json=?", (json.dumps(landing),))
+    con.commit()
+
+
+def _run_row(con) -> dict:
+    return state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
 
 
 def test_land_posts_approval_for_the_merged_head(env, monkeypatch):
@@ -16,17 +37,69 @@ def test_land_posts_approval_for_the_merged_head(env, monkeypatch):
         assert len(approvals) == 1, pr["comments"]
         head = approvals[0].splitlines()[0].removeprefix("REVIEW: APPROVED head ")
         assert len(head) == 40 and head == pr.get("merged_head"), (head, pr)
-        assert "no separate /review is needed" in approvals[0]
+        assert "convergence review" in approvals[0] and "no separate /review is needed" in approvals[0]
 
 
-def test_no_approval_comment_without_an_approving_review(env, monkeypatch):
+def test_waived_scope_posts_no_approval(env, monkeypatch):
     _run(env, monkeypatch, _plan("merge"))
-    con = env.con()
-    con.execute("UPDATE gates SET verdict='WAIVED' WHERE kind IN ('code_review','convergence_review')")
-    con.commit()
+    _set_scope(env.con(), status="waived")
     code, out = env.office("land", "--merge", "--quote", "merge accepted tasks")
     assert code == 0, out
     for pr in gh(env)["prs"]:
         assert not any(c.startswith("REVIEW: APPROVED") for c in pr["comments"]), pr["comments"]
-    kinds = [r[0] for r in env.con().execute("SELECT kind FROM events WHERE kind='pr.no_approval_comment'")]
-    assert len(kinds) == 2
+    assert len(env.con().execute("SELECT 1 FROM events WHERE kind='pr.no_approval_comment'").fetchall()) == 2
+
+
+def test_only_a_current_approval_of_the_tasks_own_scope_counts(env, monkeypatch):
+    _run(env, monkeypatch, _plan("merge"))
+    con = env.con()
+    run = _run_row(con)
+    assert land._approving_review(con, run, "T1")["scope"] == "L-T1"
+    # Stale: the scope approved an older composition of its tasks' revisions.
+    _set_scope(con, key="sha256:stale")
+    assert land._approving_review(con, _run_row(con), "T1") is None
+    # Unrelated: T1's own scope is approved and current, but the only passing review belongs to another
+    # approved scope that does not contain T1. That review never stands in for T1's.
+    landing = _landing(con)
+    t1 = landing["convergence"]["L-T1"]
+    t1["key"] = t1["approved"]["key"]
+    landing["convergence"]["L-X"] = {**t1, "approved": {**t1["approved"], "tasks": ["T9"]}}
+    con.execute("UPDATE runs SET landing_json=?", (json.dumps(landing),))
+    gate = con.execute("SELECT id, input_key FROM gates WHERE kind='convergence_review'").fetchone()
+    con.execute("UPDATE gates SET scope='L-X', input_key=? WHERE id=?", ("L-X:" + gate[1].split(":", 1)[1], gate[0]))
+    con.commit()
+    real = convergence.all_scopes
+    monkeypatch.setattr(convergence, "all_scopes",
+                        lambda c, r: real(c, r) + [{"id": "L-X", "tasks": ["T9"]}])
+    assert convergence.scope_state(_run_row(con), "L-T1")["status"] == "approved"
+    assert land._approving_review(con, _run_row(con), "T1") is None
+
+
+def test_v31_code_review_counts_only_for_the_accepted_revision(env, monkeypatch):
+    _run(env, monkeypatch, _plan("merge"))
+    con = env.con()
+    _set_scope(con, status="waived")
+    run_id = _run_row(con)["id"]
+    row = ("Gold", run_id, "task", "T1", "R0-older", "code_review", "code_review:R0-older", "done", "PASS",
+           "2026-01-01T00:00:00Z")
+    con.execute("INSERT INTO gates(id, run_id, subject, task_id, revision_id, kind, input_key, status, verdict, "
+                "created_at) VALUES (?,?,?,?,?,?,?,?,?,?)", row)
+    con.commit()
+    assert land._approving_review(con, _run_row(con), "T1") is None
+    rev = con.execute("SELECT accepted_revision_id FROM tasks WHERE id='T1'").fetchone()[0]
+    con.execute("UPDATE gates SET id='Gnew', revision_id=? WHERE id='Gold'", (rev,))
+    con.commit()
+    assert land._approving_review(con, _run_row(con), "T1")["id"] == "Gnew"
+
+
+def test_unreadable_head_refuses_without_merging(monkeypatch):
+    calls = []
+
+    def fake_gh(run, *args, timeout=120):
+        calls.append(args[:2])
+        return subprocess.CompletedProcess(args, 1, "", "HTTP 502")
+
+    monkeypatch.setattr(land, "_gh", fake_gh)
+    with pytest.raises(Refused, match="not merging unpinned"):
+        land._merge_pinned(None, {"id": "r", "repo_root": "."}, {"id": "T1"}, {"number": 7}, "main", "merge", Result())
+    assert ("pr", "merge") not in calls and ("pr", "comment") not in calls

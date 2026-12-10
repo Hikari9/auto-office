@@ -4,7 +4,7 @@ One line or short list per version, newest first. The version itself lives only 
 
 ## 3.38.0
 
-- `office land` and `office land --batch` run lanes post `REVIEW: APPROVED head <sha>` on each task PR right before merging it to the default branch, naming the approving code or convergence review gate, and merge pinned to that head with `--match-head-commit` (single-run land merged unpinned before, except on conflict recovery). Office's own review is the PR's one independent review, so a landing PR needs no separate `/review` and stacked task PRs never do. A task with no approving review gate (a waived review) gets no comment and a `pr.no_approval_comment` event; a failed comment post refuses before the merge.
+- `office land` and `office land --batch` run lanes post `REVIEW: APPROVED head <sha>` on each task PR right before merging it to the default branch, naming the approving code or convergence review gate, and merge pinned to that head with `--match-head-commit` (single-run land merged unpinned before, except on conflict recovery). Office's own review is the PR's one independent review, so a landing PR needs no separate `/review` and stacked task PRs never do. The approval counts only when it covers what lands: an APPROVED convergence-v1 lane scope that contains the task and whose key still matches its tasks' accepted revisions (its passing convergence review is the one named), else, on v3.1 runs, a passing code review of the task's accepted revision. A waived, stale or unrelated review gets no comment and a `pr.no_approval_comment` event. A PR head Office cannot read, or a failed comment post, refuses before the merge: nothing merges unpinned.
 
 ## 3.37.9
 
