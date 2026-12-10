@@ -78,9 +78,9 @@ def test_atomic_booking_requires_writer_transaction(database):
 
 
 def test_seed_peers_are_equal_weight_and_arrows_remain_distinct():
-    # Rico 2026-12-02 (#1414): the Claude route and conditional Hydrogen are rung 1 peers at XS and M. Rico 2026-12-04
-    # 13:46: S is Haiku xhigh at rung 1, then Terra, then Hydrogen at rung 3. L and XL are strict ladders.
-    expected = {"XS": [1, 1, 2], "M": [1, 1, 2], "S": [1, 2, 3]} | {"L": [1, 2, 3, 4, 5], "XL": [1, 2, 3]}
+    # #1555 (Rico 2026-12-10): XS, M and XL are three-way rung 1 peers (conditional Hydrogen at XS/M); S is
+    # Terra medium = Haiku xhigh, then Hydrogen at rung 2; L is Opus medium, then Neon medium = Sol medium.
+    expected = {"XS": [1, 1, 1], "S": [1, 1, 2], "M": [1, 1, 1], "L": [1, 2, 2], "XL": [1, 1, 1]}
     for size, rungs in expected.items():
         seed = executor_slates.ideal_seed(size)
         assert [entry["rung"] for entry in seed] == rungs
@@ -90,8 +90,7 @@ def test_seed_peers_are_equal_weight_and_arrows_remain_distinct():
             assert routing.preferred_rank(c, seed) == entry["rung"] - 1
             assert adaptive._preference_component(c, seed)[0] == 1 / entry["rung"]
     assert [(x["model_id"], x["harness"]) for x in executor_slates.ideal_seed("L")] == [
-        ("claude-sonnet-5-5", "claude"), ("gemini-4-neon", "agy"), ("claude-sonnet-5-5", "hermes"),
-        ("claude-sonnet-5-5", "agy"), ("gpt-6.1-terra", "codex")]
+        ("claude-opus-5-5", "claude"), ("gemini-4-neon", "agy"), ("gpt-6.2-sol", "codex")]
     assert not any("flash" in x["model_id"] for s in expected for x in executor_slates.ideal_seed(s))
     assert executor_slates.POLICY["benchmark_index"] == "Artificial Analysis Engineering Index (2026-11)"
 
