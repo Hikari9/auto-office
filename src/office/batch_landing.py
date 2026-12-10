@@ -416,8 +416,12 @@ def _mark_task_merged(con, run: dict, task_id: str, number: int, base: str, meth
         state.emit(con, run, "pr.merged", f"{task_id} #{number} merged into {base} ({method})", task_id=task_id)
 
 
-def _merge_pr(repo: Path, number: int, info: dict, method: str, base: str, expected: str) -> None:
-    """Merge one PR on its pinned head. `expected` is the default-branch head this batch last recorded."""
+def _merge_pr(repo: Path, number: int, info: dict, method: str, base: str, expected: str,
+              approve=None) -> None:
+    """Merge one PR on its pinned head. `expected` is the default-branch head this batch last recorded.
+
+    `approve(head)`, given for a run lane's task PR, posts Office's REVIEW: APPROVED comment for the pinned head
+    right before the merge."""
     if info["state"] == "MERGED":
         return
     land._wait_checks({"repo_root": str(repo)}, number)
@@ -436,6 +440,8 @@ def _merge_pr(repo: Path, number: int, info: dict, method: str, base: str, expec
         if proc.returncode:
             raise Refused("batch-retarget-failed",
                           f"#{number}: cannot retarget to {base}: {(proc.stderr or proc.stdout).strip()[:200]}")
+    if approve is not None:
+        approve(info["headRefOid"])
     proc = _github(repo, "pr", "merge", str(number), prs.MERGE_FLAGS[method],
                    "--match-head-commit", info["headRefOid"])
     if proc.returncode:
@@ -584,7 +590,13 @@ def _merge_lanes(con, repo: Path, record: dict, record_path: Path, manifest: dic
                               preserved=preserved())
 
         def merge(number: int) -> None:
-            _merge_pr(repo, number, infos[number], method, base, record.get("last_head") or record["start"])
+            approve = None
+            if entry["run"]:
+                run, task = entry["run"], {"id": entry["tasks"][number]}
+                approve = lambda head: land._post_approval(con, run, task, {"number": number}, head, base, result,
+                                                          gh=lambda *a: _github(repo, *a))
+            _merge_pr(repo, number, infos[number], method, base, record.get("last_head") or record["start"],
+                      approve=approve)
             # Record main after every PR, so a restart inside a multi-PR lane resumes instead of refusing.
             record["last_head"] = main_head()
             _save(record_path, record)

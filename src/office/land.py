@@ -624,6 +624,69 @@ def _require_run_coverage(run: dict, commit: str, *, con=None) -> None:
                                 "against the same composed commit, then office land")
 
 
+
+APPROVAL_PREFIX = "REVIEW: APPROVED head "
+_REVIEW_KINDS = {"code_review": "code review", "convergence_review": "convergence review"}
+
+
+def _approving_review(con, run: dict, task_id: str) -> dict | None:
+    """The latest finished review gate that approved this task, its own or its lane's (convergence)."""
+    return con.execute("SELECT * FROM gates WHERE run_id=? AND kind IN ('code_review','convergence_review') "
+                       "AND status='done' AND verdict IN ('PASS','APPROVED') AND (task_id=? OR task_id IS NULL) "
+                       "ORDER BY COALESCE(finished_at, created_at) DESC LIMIT 1", (run["id"], task_id)).fetchone()
+
+
+def _pr_head(run: dict, number: int) -> str | None:
+    proc = _gh(run, "pr", "view", str(number), "--json", "headRefOid")
+    if proc.returncode != 0:
+        return None
+    try:
+        sha = json.loads(proc.stdout or "{}").get("headRefOid") or ""
+    except (ValueError, AttributeError):
+        return None
+    return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else None
+
+
+def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base: str, res: Result,
+                   gh=None) -> None:
+    """Post "REVIEW: APPROVED head <sha>" on the PR that lands on the default branch, before it merges.
+
+    Office's own review is the PR's one independent review, so the landing PR needs no separate /review.
+    The comment names the exact head the merge is pinned to (--match-head-commit). No approving review
+    gate (a waived review) means no comment: Office never claims a review it does not hold."""
+    if not head:
+        return
+    gh = gh or (lambda *args: _gh(run, *args))
+    gate = _approving_review(con, run, task["id"])
+    if gate is None:
+        with db.transaction(con):
+            state.emit(con, run, "pr.no_approval_comment",
+                       f"{task['id']} #{pr['number']}: no approving Office review gate; "
+                       "no REVIEW: APPROVED comment posted", task_id=task["id"])
+        return
+    line = APPROVAL_PREFIX + head
+    view = gh("pr", "view", str(pr["number"]), "--json", "comments")
+    if view.returncode == 0 and line in (view.stdout or ""):
+        return
+    kind = _REVIEW_KINDS.get(gate["kind"], gate["kind"])
+    body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} {kind} {gate['verdict']} "
+            f"(gate {gate['id']}, round {gate['round']}) on revision {gate['revision_id'] or '-'}; "
+            f"landing on {base} through office land, merge pinned to this head. "
+            "This is the PR's independent review; no separate /review is needed.")
+    if gh("pr", "comment", str(pr["number"]), "--body", body).returncode != 0:
+        raise Refused("approval-comment-failed", f"could not post {line[:30]}... on #{pr['number']}",
+                      preserved="no merge by this step", next_step="office land again")
+    res.add(f"{task['id']} #{pr['number']} {line[:30]}")
+
+
+def _merge_pinned(con, run: dict, task: dict, pr: dict, base: str, method: str, res: Result):
+    """Post the approval for the PR's current head, then merge pinned to that head."""
+    head = _pr_head(run, pr["number"])
+    _post_approval(con, run, task, pr, head, base, res)
+    pin = ["--match-head-commit", head] if head else []
+    return _gh(run, "pr", "merge", str(pr["number"]), prs.MERGE_FLAGS[method], *pin)
+
+
 def _merge_all(con, run: dict, res: Result) -> str:
     """Merge every task PR bottom-up. Returns the default branch's commit
     before the first merge (the rollback target)."""
@@ -692,11 +755,11 @@ def _merge_all(con, run: dict, res: Result) -> str:
             with db.transaction(con):
                 state.update_task(con, run["id"], t["id"], pr=pr)
         _wait_checks(run, pr["number"])
-        proc = _gh(run, "pr", "merge", str(pr["number"]), prs.MERGE_FLAGS[method])
+        proc = _merge_pinned(con, run, t, pr, base, method, res)
         if proc.returncode != 0 and re.search(r"not up to date|behind|out of date", proc.stderr + proc.stdout, re.I):
             _gh(run, "pr", "update-branch", str(pr["number"]))
             _wait_checks(run, pr["number"])
-            proc = _gh(run, "pr", "merge", str(pr["number"]), prs.MERGE_FLAGS[method])
+            proc = _merge_pinned(con, run, t, pr, base, method, res)
         if (proc.returncode != 0 and method != "rebase" and NOT_MERGEABLE.search(proc.stderr + proc.stdout)
                 and _github_conflicting(run, pr["number"])):
             # GitHub's rebase merge replays the branch's own commits, so a merge commit pushed to it would change nothing.
@@ -706,6 +769,7 @@ def _merge_all(con, run: dict, res: Result) -> str:
             _await_head(run, pr["number"], new_head)
             _wait_checks(run, pr["number"])
             # Pinned: a push to the branch after the proof must not be merged on its strength.
+            _post_approval(con, run, t, pr, new_head, base, res)
             proc = _gh(run, "pr", "merge", str(pr["number"]), prs.MERGE_FLAGS[method], "--match-head-commit", new_head)
         if proc.returncode != 0:
             raise Refused("merge-failed", f"#{pr['number']} ({t['id']}) did not merge: "

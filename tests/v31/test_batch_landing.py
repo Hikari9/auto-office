@@ -71,6 +71,14 @@ def owner_files():
             "CHANGELOG.md": "# Changelog\n\n## 3.15.0\n\n- batch\n\n## 3.14.0\n\n- initial\n"}
 
 
+@pytest.fixture(autouse=True)
+def _approving_gate(monkeypatch):
+    """Run lanes post Office's REVIEW: APPROVED comment; the fake connection has no gates table."""
+    monkeypatch.setattr(batch.land, "_approving_review", lambda con, run, task_id: {
+        "id": f"g-{task_id}", "kind": "convergence_review", "verdict": "APPROVED", "round": 1,
+        "revision_id": f"rev-{task_id}"})
+
+
 class Hub:
     """Fake GitHub. `extra` adds an unreviewed commit to main after each merge."""
 
@@ -90,6 +98,11 @@ class Hub:
             return subprocess.CompletedProcess(argv, 0, json.dumps(info), "")
         if argv[1] == "edit":
             pr["base"] = argv[argv.index("--base") + 1]
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[1] == "comment":
+            body = argv[argv.index("--body") + 1]
+            pr.setdefault("comments", []).append(body)
+            self.events.append(f"comment:{number}:{body.splitlines()[0]}")
             return subprocess.CompletedProcess(argv, 0, "", "")
         assert argv[1] == "merge"
         self.merge_argv.append(list(argv))
@@ -860,7 +873,7 @@ def test_suite_that_pushes_is_refused_before_it_runs(tmp_path, monkeypatch):
 def test_timed_out_merge_blocks_the_lane(tmp_path, monkeypatch):
     repo, prs, events, m = setup_two(tmp_path, monkeypatch)
 
-    def slow(repo_, number, info, method, base, expected):
+    def slow(repo_, number, info, method, base, expected, approve=None):
         raise subprocess.TimeoutExpired("gh", 5)
 
     monkeypatch.setattr(batch, "_merge_pr", slow)
@@ -970,6 +983,10 @@ def test_run_lane_merge_marks_each_task_pr_and_records_the_landing(tmp_path, mon
     assert [tid for tid, _ in updates] == ["t1", "t2"]
     assert all(fields["merged"] and fields["base"] == "main" for _, fields in updates)
     assert len(recorded) == 1 and recorded[0]["merged"]["rollback"] == start
+    # Office posts its approval for the pinned head right before each run-lane merge: no separate /review.
+    for n in (1, 2):
+        posted = events.index(f"comment:{n}:REVIEW: APPROVED head {prs[n]['head']}")
+        assert events[posted + 1] == f"merge:{n}", events
 
 
 def test_main_moved_during_a_pr_checks_wait_stops_its_merge(tmp_path, monkeypatch):

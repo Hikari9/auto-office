@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.38.0
+
+- `office land` and `office land --batch` run lanes post `REVIEW: APPROVED head <sha>` on each task PR right before merging it to the default branch, naming the approving code or convergence review gate, and merge pinned to that head with `--match-head-commit` (single-run land merged unpinned before, except on conflict recovery). Office's own review is the PR's one independent review, so a landing PR needs no separate `/review` and stacked task PRs never do. A task with no approving review gate (a waived review) gets no comment and a `pr.no_approval_comment` event; a failed comment post refuses before the merge.
+
 ## 3.37.9
 
 - Office's start-time planner pick (#1546) sends an L run to a dedicated planner only when its goal signals 5+ tasks: 5+ distinct issue references, or 5+ distinct numbered or bulleted requirements across 2+ issue references. Other L runs plan inline. Before, 3 stated requirements were enough, so a single-feature goal with 7 locked requirements got a dedicated planner for a 2-task plan. On measured L/XL runs a dedicated planner cost about 35% less on runs that reached 5+ tasks, and never recovered its fixed cost on smaller ones. XL stays dedicated; `--planner`, planner consent and resume on amendment are unchanged; the recorded reason names both counts. Re-measured after 8+ dedicated runs close (#1547).
