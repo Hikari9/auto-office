@@ -1,25 +1,46 @@
 # #871: Mutable executor/planner policy data. Runtime catalog route facts remain in TSV files.
 schema_version: 1
-policy_version: owner-s-haiku-xhigh-2026-12-04-1454
+policy_version: owner-xs-xl-peers-2026-12-10-1555
 benchmark_index: Artificial Analysis Engineering Index (2026-11)
 floors: {XS: 31, S: 37, M: 40, L: 45, XL: 52}
 # Owner-approved XS-XL advisory preference intent (not automatic model activation).
 # A `rung` is an advisory preference priority (1 first); equal rungs are
 # adaptive peers. Arrow fallbacks are soft, never eligibility guarantees.
-# Rico's AA v5 table (2026-11-19), reordered 2026-12-02 (#1414): Hydrogen is the small and medium executor
-# (XS@low and M@high, rung 1 peers of the Claude route; S@medium at rung 3 behind Haiku xhigh, 2026-12-04) and Neon is for larger tasks
-# (rung 2 at L, rung 2 at XL). "Neon isn't for Small or medium tasks. Hydrogen is for that." Hydrogen rungs stay
-# conditional: they dispatch only through the Hydrogen gate (hydrogen_trials.py), never through ordinary scoring.
-# A frontend-heavy task moves its size's agy gemini-* rung to rung 1 for that task only
-# (executor_slates.frontend_bias); no route is added.
-# Argon stays executor-eligible (role-policy.yaml, argon-medium-l floor exception) but is in no slate.
+# Rico 2026-12-10 (#1555): final executor-only XS-XL preferences. This supersedes
+# the #1356/#1414/#1454 ordering and #1442's Opus-medium-first XL preference.
+# Hydrogen stays conditional on its existing exact qualification/trial gate.
+# Frontend bias moves the existing Gemini row for this task only; it adds no route.
+# These entries do not grant conformance, trust, quota, or a size-floor exemption.
+# Haiku xhigh S retains its explicit missing-score exception below; the #1360
+# canary loss remains relevant local evidence, not a fabricated benchmark score.
+# Argon remains eligible under its existing role policy/floor exception, outside the slate.
 executor_preferred:
+  XS:
+    - {rung: 1, model_id: gpt-6.1-terra, effort: low, harness: codex}
+    - {rung: 1, model_id: claude-haiku-5-5, effort: high, harness: claude}
+    - {rung: 1, model_id: gemini-4-hydrogen, effort: low, harness: agy, conditional: true}
+  S:
+    - {rung: 1, model_id: gpt-6.1-terra, effort: medium, harness: codex}
+    - {rung: 1, model_id: claude-haiku-5-5, effort: xhigh, harness: claude}
+    - {rung: 2, model_id: gemini-4-hydrogen, effort: medium, harness: agy, conditional: true}
+  M:
+    - {rung: 1, model_id: gpt-6.1-terra, effort: high, harness: codex}
+    - {rung: 1, model_id: claude-sonnet-5-5, effort: high, harness: claude}
+    - {rung: 1, model_id: gemini-4-hydrogen, effort: high, harness: agy, conditional: true}
+  L:
+    - {rung: 1, model_id: claude-opus-5-5, effort: medium, harness: claude}
+    - {rung: 2, model_id: gemini-4-neon, effort: medium, harness: agy}
+    - {rung: 2, model_id: gpt-6.2-sol, effort: medium, harness: codex}
+  XL:
+    - {rung: 1, model_id: gpt-6.2-sol, effort: high, harness: codex}
+    - {rung: 1, model_id: claude-opus-5-5, effort: high, harness: claude}
+    - {rung: 1, model_id: gemini-4-neon, effort: high, harness: agy}
+# #1555 changes executors only. Workers retain their previous size preferences.
+worker_preferred:
   XS:
     - {rung: 1, model_id: claude-haiku-5-5, effort: high, harness: claude}
     - {rung: 1, model_id: gemini-4-hydrogen, effort: low, harness: agy, conditional: true}
     - {rung: 2, model_id: gpt-6.1-terra, effort: low, harness: codex}
-  # Rico 2026-12-04 13:46 (supersedes 13:31): S leads with Haiku xhigh, then Terra medium, then Hydrogen medium.
-  # Sonnet medium leaves the S slate. Hydrogen keeps conditional: its route is shown and gated as a Hydrogen route.
   S:
     - {rung: 1, model_id: claude-haiku-5-5, effort: xhigh, harness: claude}
     - {rung: 2, model_id: gpt-6.1-terra, effort: medium, harness: codex}
@@ -28,16 +49,12 @@ executor_preferred:
     - {rung: 1, model_id: claude-sonnet-5-5, effort: high, harness: claude}
     - {rung: 1, model_id: gemini-4-hydrogen, effort: high, harness: agy, conditional: true}
     - {rung: 2, model_id: gpt-6.1-terra, effort: high, harness: codex}
-  # Rico 2026-11-26 (executor scoreboard, #1356): "Just sonnet high first, then fallback to hermes sonnet if it's
-  # available, then agy/codex". Sonnet 5.5 high: M 47% (23/49), L 34% (19/56) first-try accept. No Opus rung at L.
-  # Rico 2026-12-02: Neon high is the L rung 2 (Engineering Index 64.9 >= L 45).
   L:
     - {rung: 1, model_id: claude-sonnet-5-5, effort: high, harness: claude}
     - {rung: 2, model_id: gemini-4-neon, effort: high, harness: agy}
     - {rung: 3, model_id: claude-sonnet-5-5, effort: high, harness: hermes}
     - {rung: 4, model_id: claude-sonnet-5-5, effort: high, harness: agy}
     - {rung: 5, model_id: gpt-6.1-terra, effort: high, harness: codex}
-  # Rico 2026-12-03 (#1442): "XL executors: first choice Opus medium"; Opus high never runs as an executor.
   XL:
     - {rung: 1, model_id: claude-opus-5-5, effort: medium, harness: claude}
     - {rung: 2, model_id: gemini-4-neon, effort: high, harness: agy}
@@ -56,6 +73,10 @@ planner_preferred:
     - {model_id: gpt-6-astra, effort: high, harness: codex}
     - {model_id: gemini-4-argon, effort: high}
 model_restrictions:
+  - {model_id: claude-opus-5-5, allowed_sizes: [L, XL], reason: "Opus 5.5 is reserved for L/XL subtasks (got {size})"}
+  - {model_id: claude-sonnet-5-5, allowed_harnesses: [claude, agy, hermes], reason: "Sonnet 5.5 harness must be Claude Code, agy or Hermes"}
+# Worker model restrictions remain at the pre-1555 policy.
+worker_model_restrictions:
   - {model_id: claude-opus-5-5, allowed_sizes: [XL], reason: "Opus 5.5 is reserved for XL subtasks (got {size})"}
   - {model_id: claude-sonnet-5-5, allowed_harnesses: [claude, agy, hermes], reason: "Sonnet 5.5 harness must be Claude Code, agy or Hermes"}
 floor_exceptions:

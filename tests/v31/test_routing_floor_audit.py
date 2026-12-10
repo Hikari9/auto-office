@@ -41,6 +41,7 @@ def _reasons(res: dict, cid: str) -> list[dict]:
 # ------------------------------------------------------------------ stages 1-9 of routing.route (S1-S7)
 
 def test_s1_opus_is_held_to_its_xl_reservation_even_under_an_unscoped_allow():
+    # Historical test name retained for docs references; #1555 admits L medium as well, but M remains excluded.
     opus = _cand("claude-opus-5-5", "high", 57.8)
     pol = _policy({"role": "executor", "route": "claude/claude-opus-5-5@high", "state": "allow"})
     at_m = routing.route(_request("M", [opus], user_policies=[pol]))

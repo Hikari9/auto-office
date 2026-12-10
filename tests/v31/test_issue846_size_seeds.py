@@ -27,7 +27,7 @@ def priced(model, effort, score, harness):
 def decide(size, models):
     """An offline executor decision for a task of `size` on a sized run, with the dispatch profile classify() gives it."""
     return routing.route({
-        "role": "worker",
+        "role": "executor",
         "playbook": "Change",
         "policy": {"required_capabilities": ["builder"],
                    "floor": {"min_effort": "none", "allowed_sources": ["local-evidence:"],
@@ -148,7 +148,7 @@ def test_no_reroute_without_a_seed_or_a_selected_fresh_decision():
 def test_exploration_never_lifts_a_route_outside_the_slate_over_it(size):
     outsider = priced("gpt-6.1-terra", "xhigh", 45, "codex")
     pool = _slate_pool(size)[:1] + [outsider]
-    request = {"role": "worker", "playbook": "Change", "preferred_seed": executor_slates.ideal_seed(size),
+    request = {"role": "executor", "playbook": "Change", "preferred_seed": executor_slates.ideal_seed(size),
                "slate_anchor": True, "routing_seed": "issue-846-explore",
                "policy": {"required_capabilities": ["builder"], "quota_reserve_percent": 5,
                           "floor": {"min_effort": "none", "allowed_sources": ["local-evidence:"]}},

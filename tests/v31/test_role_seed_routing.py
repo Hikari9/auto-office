@@ -20,7 +20,7 @@ def test_user_rules_outrank_shipped_and_the_scope_precedence_holds():
     cand = ("claude", "claude-opus-5-5", "medium")
     pol = user({"role": "executor", "route": "claude@2/claude-opus-5-5@medium", "state": "allow"},
                {"role": "executor", "route": "claude@2/claude-opus-5-5@medium", "state": "deny", "sizes": ["XL"]})
-    assert state("executor", *cand, "L", [pol]) == "allow"  # a user's pin beats the shipped L deny
+    assert state("executor", *cand, "L", [pol]) == "allow"  # the user's explicit allow remains authoritative
     assert state("executor", *cand, "XL", [pol]) == "deny"  # a size-scoped user rule beats the unsized one
     neutral = user({"role": "executor", "route": "claude@2/claude-opus-5-5@medium", "state": "neutral", "sizes": ["L"]})
     assert state("executor", *cand, "L", [neutral]) == "neutral"  # clears one size
@@ -84,11 +84,11 @@ def test_route_policy_inspection_by_size(tmp_path, monkeypatch):
     monkeypatch.setattr(adapters, "harness_version",
                         lambda a: MAJOR["claude"] if isinstance(a, dict) and a.get("id") == "claude" else real_version(a))
     rows = {(r["route"], r["state"]) for r in routecmd.policy(role="executor", effective=True, size="XL").data["effective"]}
-    assert ("claude/claude-opus-5-5@medium", "allow") in rows
-    assert ("claude/claude-opus-5-5@high", "deny") in rows  # #1442: Opus high is never an executor
-    # Scoreboard (#1356): no Opus at L. Opus medium is the XL executor only.
-    rows = {(r["route"], r["state"]) for r in routecmd.policy(role="executor", effective=True, size="L").data["effective"]}
     assert ("claude/claude-opus-5-5@medium", "deny") in rows
+    assert ("claude/claude-opus-5-5@high", "allow") in rows
+    # #1555: L medium and XL high are separate effort-specific executor lanes.
+    rows = {(r["route"], r["state"]) for r in routecmd.policy(role="executor", effective=True, size="L").data["effective"]}
+    assert ("claude/claude-opus-5-5@medium", "allow") in rows
     assert ("claude/claude-opus-5-5@high", "deny") in rows
     assert ("claude/claude-sonnet-5-5@high", "allow") in rows
     with pytest.raises(Exception):

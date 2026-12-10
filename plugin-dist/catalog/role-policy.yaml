@@ -14,7 +14,7 @@ version: 1
 executor:
   # Rico 2026-11-19 (AA v5 table): Haiku 5.5 high is the XS executor only. It has no allowance above XS.
   # Scoreboard 2026-11-26 (#1356): Haiku high M 28% first-try accept. Denied at M and L.
-  # Rico 2026-12-04 13:46: Haiku xhigh is rung 1 of the S slate. Its xhigh allow is S only; the unsized deny stays.
+  # Rico 2026-12-10 (#1555): Haiku xhigh and Terra medium are equal S peers. Its xhigh allow is S only; the unsized deny stays.
   claude@2/claude-haiku-5-5:
     allow: {medium: [XS], high: [XS], xhigh: [S]}
     deny: {medium: [M, L], high: [M, L], xhigh: all, max: all}
@@ -42,21 +42,22 @@ executor:
   # Scoreboard 2026-11-26 (#1356): Luna high executor M 0/4. It is the code reviewer, not an M/L executor.
   codex@0/gpt-6-luna:
     deny: {"*": [M, L]}
-  # Claude Code only. An Opus executor on agy is never automatic, so its XL medium is denied too.
-  # Rico 2026-11-26 (#1356): no Opus at L ("remove Opus from the fallback").
-  # Rico 2026-12-03 (#1442): XL runs Opus medium; Opus high is never an executor.
+  # Rico 2026-12-10 (#1555): Claude Code Opus medium only at L; high only at XL.
+  # Scoped allows override the all-size denials only for their exact known size.
+  # AGY Opus remains denied; no unqualified harness substitute is activated here.
   claude@2/claude-opus-5-5:
-    allow: {medium: [XL]}
-    deny: {medium: [XS, S, M, L], high: all, xhigh: all, max: all}
+    allow: {medium: [L], high: [XL]}
+    deny: {low: all, medium: all, high: all, xhigh: all, max: all}
   agy@1/claude-opus-5-5:
-    deny: {medium: all, high: all, xhigh: all, max: all}
+    deny: {"*": all}
   codex@0/gpt-6.1-sol:
     allow: {medium: [XL]}
     deny: {high: all, xhigh: all, max: all}
   codex@0/gpt-6.2-sol:
     allow: {medium: [L], high: [XL]}
-    deny: {low: all, xhigh: all, max: all}
-  # Rico 2026-12-02 (#1414): Neon is for larger tasks only, the L and XL rung 2 at high. Hydrogen covers XS-M.
+    deny: {low: all, medium: [XS, S, M, XL], xhigh: all, max: all}
+  # #1555 prefers Neon medium at L and high at XL; other qualifying L routes stay eligible.
+  # Hydrogen covers XS-M. Preference removal is not a new denial.
   agy@1/gemini-4-neon:
     allow: {medium: [L], high: [L, XL]}
     deny: {low: all, medium: [XS, S, M], high: [XS, S, M], xhigh: all, max: all}

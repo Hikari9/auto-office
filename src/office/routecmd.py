@@ -196,7 +196,8 @@ def policy(*, role: str | None = None, effective: bool = False, size: str | None
     roles = (role,) if role else tuple(sorted(route_policy.POLICY_ROLES))
     show_rows = role is not None or effective
     output = []
-    lines = ["effective role routing policy (#845): an allowed route dispatches with no proof or qualification gate, except Hydrogen, which also needs a fresh exact probe; "
+    lines = ["effective role routing policy: allow/deny controls admission; automatic executor picks still pass "
+             "role and size floors (#1555), and Hydrogen keeps its exact qualification gate; "
              "a runtime failure is logged and falls back to the next eligible route:"]
     lines.append(f"  for task size {size}" if size else
                  "  task size unknown: size-scoped rules do not apply (use --size XS|S|M|L|XL)")

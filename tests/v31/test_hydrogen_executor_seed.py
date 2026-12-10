@@ -5,14 +5,12 @@ import pytest
 from office import adapters, executor_slates, model_lineages, route_policy, routing, shipped_catalog
 
 EXPECTED = {
-    # Rico 2026-12-02 (#1414): conditional Hydrogen is a rung 1 peer at XS and M, Neon high is the L and XL rung 2.
-    # Rico 2026-12-04 13:46: S leads with Haiku xhigh, Terra medium rung 2, conditional Hydrogen medium rung 3.
-    "XS": [("claude-haiku-5-5", "high", "claude"), ("gemini-4-hydrogen", "low", "agy"), ("gpt-6.1-terra", "low", "codex")],
-    "S": [("claude-haiku-5-5", "xhigh", "claude"), ("gpt-6.1-terra", "medium", "codex"), ("gemini-4-hydrogen", "medium", "agy")],
-    "M": [("claude-sonnet-5-5", "high", "claude"), ("gemini-4-hydrogen", "high", "agy"), ("gpt-6.1-terra", "high", "codex")],
-    "L": [("claude-sonnet-5-5", "high", "claude"), ("gemini-4-neon", "high", "agy"), ("claude-sonnet-5-5", "high", "hermes"),
-          ("claude-sonnet-5-5", "high", "agy"), ("gpt-6.1-terra", "high", "codex")],
-    "XL": [("claude-opus-5-5", "medium", "claude"), ("gemini-4-neon", "high", "agy"), ("gpt-6.2-sol", "high", "codex")],
+    # #1555 keeps Hydrogen conditional while making Terra an equal XS/S/M peer.
+    "XS": [("gpt-6.1-terra", "low", "codex"), ("claude-haiku-5-5", "high", "claude"), ("gemini-4-hydrogen", "low", "agy")],
+    "S": [("gpt-6.1-terra", "medium", "codex"), ("claude-haiku-5-5", "xhigh", "claude"), ("gemini-4-hydrogen", "medium", "agy")],
+    "M": [("gpt-6.1-terra", "high", "codex"), ("claude-sonnet-5-5", "high", "claude"), ("gemini-4-hydrogen", "high", "agy")],
+    "L": [("claude-opus-5-5", "medium", "claude"), ("gemini-4-neon", "medium", "agy"), ("gpt-6.2-sol", "medium", "codex")],
+    "XL": [("gpt-6.2-sol", "high", "codex"), ("claude-opus-5-5", "high", "claude"), ("gemini-4-neon", "high", "agy")],
 }
 ENGINEERING_INDEX = "Artificial Analysis Engineering Index (2026-11)"
 # Hydrogen's published Engineering Index score per effort (research/aa-v5.0.1) and the sizes whose floor it clears.
@@ -36,7 +34,7 @@ def test_owner_preference_intent_and_non_dispatchable_hydrogen():
         actual = [(r["model_id"], r["effort"], r.get("harness")) for r in policy["executor_preferred"][size]]
         assert actual == expected
         assert not any(item["model_id"] == "gemini-3.8-flash" for item in policy["executor_preferred"][size])
-    assert policy["model_restrictions"][0]["allowed_sizes"] == ["XL"]
+    assert policy["model_restrictions"][0]["allowed_sizes"] == ["L", "XL"]
     # Rico 2026-11-19: Flash is retired by a shipped deny in every role; its catalog rows stay as history.
     assert routes["agy/gemini-3.8-flash@medium"]["dispatchable"] is True
 

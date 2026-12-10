@@ -49,7 +49,7 @@ def _route(model, effort, harness, score, *, status="available"):
     }
 
 
-def _decide(pool, size, *, seed=None, role="worker"):
+def _decide(pool, size, *, seed=None, role="executor", user_policies=None):
     request = {
         "role": role, "playbook": "Change", "allow_free_models": True, "cost_policy": "balanced",
         "routing_seed": "policy-data-contract", "adaptive_config": {"exploration": {"rate": 0.0}},
@@ -57,6 +57,7 @@ def _decide(pool, size, *, seed=None, role="worker"):
                    "floor": {"min_effort": "none", "allowed_sources": ["local-evidence:"]}},
         "context": {"gear": size, "size_class": size} if size else {},
         "candidates": pool,
+        **({"user_policies": user_policies} if user_policies is not None else {}),
     }
     if seed is not None:
         request.update(preferred_seed=seed, slate_anchor=True)
@@ -112,7 +113,12 @@ def test_the_router_follows_the_preferred_slate_order_and_falls_through_it(size)
                        else "available") for model, effort, harness in reversed(every)]
         chosen = _decide(pool, size, seed=seed)
         assert chosen["status"] == "selected", (size, tried, chosen)
-        assert _identity(chosen["candidate"]) == rows[tried], (size, tried)
+        # Within an equal rung, adaptive fit may choose any surviving peer.
+        ranks = {_identity(row): row.get("rung", i + 1)
+                 for i, row in enumerate(POLICY["executor_preferred"][size])}
+        remaining = rows[tried:]
+        first_rung = min(ranks[row] for row in remaining)
+        assert _identity(chosen["candidate"]) in {row for row in remaining if ranks[row] == first_rung}, (size, tried)
         # A conditional (Hydrogen canary) row is never an ordinary pick, even when available.
         assert not gated or "hydrogen-safety" in _categories(chosen), (size, tried, chosen["rejected"])
     exhausted = _decide([_route(m, e, h, CLEAR, status="available" if (m, e, h) in gated else "untried")
@@ -165,7 +171,11 @@ def test_model_restrictions_bind_exactly_the_sizes_and_harnesses_in_data(restric
             assert (slates.model_restriction(route, size) is None) is allowed, (size, harness)
             alias = {**route, "model_id": "synthetic-alias", "alias_resolved_to": model}
             assert (slates.model_restriction(alias, size) is None) is allowed, (size, harness)
-            decision = _decide([route], size)
+            # Isolate the model restriction: a preceding shipped role deny (e.g. AGY Opus)
+            # otherwise masks its reason without changing the fact that the route is rejected.
+            neutral = {"role_rules": [{"role": "executor", "route": f"{harness}/{model}@medium", "state": "neutral"}],
+                       "denied": [], "overkill": [], "ceilings": {}, "sources": {"role_rules": "user"}}
+            decision = _decide([route], size, user_policies=[neutral])
             assert ("size-model-restriction" in _categories(decision)) is (not allowed), (size, harness, decision)
             probe = {**route, "route_status": "untried"}
             gate = routing._pool_gate(probe, {"builder"}, None, "Change", set(), policy_size=size)
@@ -429,10 +439,10 @@ def test_a_user_deny_beats_the_preferred_route_and_emits_no_waiver_for_it(size):
     seed = slates.ideal_seed(size)
     pool = [_route(model, effort, harness, CLEAR) for model, effort, harness in reversed(every)]
     model, effort, harness = rows[0]
-    deny = {"role_rules": [{"role": "worker", "route": f"{harness}/{model}@{effort}", "state": "deny",
+    deny = {"role_rules": [{"role": "executor", "route": f"{harness}/{model}@{effort}", "state": "deny",
                             "sizes": [size]}], "denied": [], "overkill": [], "ceilings": {},
             "sources": {"role_rules": "user"}}
-    request = {"role": "worker", "playbook": "Change", "allow_free_models": True, "cost_policy": "balanced",
+    request = {"role": "executor", "playbook": "Change", "allow_free_models": True, "cost_policy": "balanced",
                "routing_seed": "policy-data-contract", "adaptive_config": {"exploration": {"rate": 0.0}},
                "policy": {"required_capabilities": ["builder"],
                           "floor": {"min_effort": "none", "allowed_sources": ["local-evidence:"]}},
@@ -445,7 +455,10 @@ def test_a_user_deny_beats_the_preferred_route_and_emits_no_waiver_for_it(size):
         assert decision["status"] == "no_qualifying_candidate", decision
         return
     assert decision["status"] == "selected", decision
-    assert _identity(decision["candidate"]) == rows[1], (size, decision["selected"])
+    ranks = {_identity(row): row.get("rung", i + 1)
+             for i, row in enumerate(POLICY["executor_preferred"][size])}
+    next_rung = min(ranks[row] for row in rows[1:])
+    assert _identity(decision["candidate"]) in {row for row in rows[1:] if ranks[row] == next_rung}, (size, decision["selected"])
     assert not [e for e in decision["routing"].get("floor_exceptions", ())
                 if e["candidate"].endswith(f"/{model}@{effort}")]
 

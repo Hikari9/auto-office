@@ -9,25 +9,22 @@ from office import candidates, executor_slates as slates, routing
 # Literal independent expected owner-approved executor slates (AA v5 table),
 # not derived from policy YAML. Planner rows remain unchanged from main.
 MAIN_ROUTE_MATRIX = {
-    # Rico 2026-12-02 (#1414): conditional Hydrogen is a rung 1 peer at XS and M; Neon is the L and XL rung 2.
-    # Rico 2026-12-04 13:46: S leads with Haiku xhigh; Hydrogen is rung 3 at S.
-    ("executor", "XS"): [("claude", "claude-haiku-5-5", "high"),
-                         ("agy", "gemini-4-hydrogen", "low"),
-                         ("codex", "gpt-6.1-terra", "low")],
-    ("executor", "S"): [("claude", "claude-haiku-5-5", "xhigh"),
-                        ("codex", "gpt-6.1-terra", "medium"),
+    # #1555: literal final executor table; planner rows below retain their existing policy.
+    ("executor", "XS"): [("codex", "gpt-6.1-terra", "low"),
+                         ("claude", "claude-haiku-5-5", "high"),
+                         ("agy", "gemini-4-hydrogen", "low")],
+    ("executor", "S"): [("codex", "gpt-6.1-terra", "medium"),
+                        ("claude", "claude-haiku-5-5", "xhigh"),
                         ("agy", "gemini-4-hydrogen", "medium")],
-    ("executor", "M"): [("claude", "claude-sonnet-5-5", "high"),
-                        ("agy", "gemini-4-hydrogen", "high"),
-                        ("codex", "gpt-6.1-terra", "high")],
-    ("executor", "L"): [("claude", "claude-sonnet-5-5", "high"),
-                        ("agy", "gemini-4-neon", "high"),
-                        ("hermes", "claude-sonnet-5-5", "high"),
-                        ("agy", "claude-sonnet-5-5", "high"),
-                        ("codex", "gpt-6.1-terra", "high")],
-    ("executor", "XL"): [("claude", "claude-opus-5-5", "medium"),
-                         ("agy", "gemini-4-neon", "high"),
-                         ("codex", "gpt-6.2-sol", "high")],
+    ("executor", "M"): [("codex", "gpt-6.1-terra", "high"),
+                        ("claude", "claude-sonnet-5-5", "high"),
+                        ("agy", "gemini-4-hydrogen", "high")],
+    ("executor", "L"): [("claude", "claude-opus-5-5", "medium"),
+                        ("agy", "gemini-4-neon", "medium"),
+                        ("codex", "gpt-6.2-sol", "medium")],
+    ("executor", "XL"): [("codex", "gpt-6.2-sol", "high"),
+                         ("claude", "claude-opus-5-5", "high"),
+                         ("agy", "gemini-4-neon", "high")],
     ("planner", "XS"): [(None, "opus", "medium"), (None, "astra", "low")],
     ("planner", "S"): [(None, "opus", "medium"), (None, "astra", "low")],
     ("planner", "M"): [
@@ -96,10 +93,11 @@ def test_effective_shipped_routes_match_owner_executor_and_main_planner(key, exp
         "candidates": pool,
     })
     assert decision["status"] == "selected", decision
-    expected_harness, expected_model, expected_effort = expected[0]
-    assert routing.candidate_id(decision["candidate"]) == (
-        f"{expected_harness or 'claude'}@1/{expected_model}@{expected_effort}"
-    ), decision
+    # Equal-rung executor routes are adaptive peers, so their listing order is not a forced winner.
+    first_rung_count = {"XS": 2, "S": 2, "M": 2, "L": 1, "XL": 3}[size] if role == "executor" else 1
+    expected_top = {f"{harness or 'claude'}@1/{model}@{effort}"
+                    for harness, model, effort in expected[:first_rung_count]}
+    assert routing.candidate_id(decision["candidate"]) in expected_top, decision
 
 
 def _haiku_high(score):
@@ -123,17 +121,19 @@ def test_haiku_high_has_no_m_floor_exception_but_clears_xs():
 def test_conditional_hydrogen_m_and_planner_routes_remain_unqualified():
     executor = slates.ideal_seed("M", slates.POLICY)
     planner = slates.planner_seed("M", slates.POLICY)
-    assert executor[1] == {"model_id": "gemini-4-hydrogen", "effort": "high", "harness": "agy", "rung": 1}
+    hydrogen_seed = next(row for row in executor if row["model_id"] == "gemini-4-hydrogen")
+    assert hydrogen_seed == {"model_id": "gemini-4-hydrogen", "effort": "high", "harness": "agy", "rung": 1}
     assert planner[-1] == {"model_id": "gemini-4-argon", "effort": "low"}
-    assert slates.POLICY["executor_preferred"]["M"][1]["_resolved_routes"]
-    assert slates.POLICY["executor_preferred"]["M"][1]["_dispatchable_routes"] == []
+    hydrogen = next(row for row in slates.POLICY["executor_preferred"]["M"] if row["model_id"] == "gemini-4-hydrogen")
+    assert hydrogen["_resolved_routes"]
+    assert hydrogen["_dispatchable_routes"] == []
     # #690: the Argon low row is registered but not dispatchable until its exact conformance qualifies it.
     assert slates.POLICY["planner_preferred"]["M"][-1]["_resolved_routes"] == ["agy/gemini-4-argon@low"]
     assert slates.POLICY["planner_preferred"]["M"][-1]["_dispatchable_routes"] == []
     executor_audit = slates.route_summary(executor, [], [], [])
     planner_audit = slates.route_summary(planner, [], [], [])
     # No runtime candidates were passed, distinct from static catalog resolution.
-    assert executor_audit[1]["status"] == "not-in-catalog"
+    assert all(row["status"] == "not-in-catalog" for row in executor_audit)
     assert planner_audit[-1]["status"] == "not-in-catalog"
 
 

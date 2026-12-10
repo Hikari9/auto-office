@@ -238,11 +238,11 @@ def _executor_candidate(model, effort, harness):
             "benchmark_indexes": {executor_slates.POLICY["benchmark_index"]: 60}}
 
 
-XL_CANDIDATES = [_executor_candidate("claude-opus-5-5", "medium", "claude"),
+XL_CANDIDATES = [_executor_candidate("claude-opus-5-5", "high", "claude"),
                  _executor_candidate("gpt-6.2-sol", "high", "codex"),
                  _executor_candidate("gemini-4-neon", "high", "gemini")]
 GREENFIELD_RUN = {"gear": "greenfield", "gates": {"gear_model_version": "run-gear-1"}, "risk": {}}
-OPUS_DENY = {"role_rules": [{"role": "executor", "route": "claude/claude-opus-5-5@medium", "state": "deny"}],
+OPUS_DENY = {"role_rules": [{"role": "executor", "route": "claude/claude-opus-5-5@high", "state": "deny"}],
              "denied": [], "overkill": [], "ceilings": {}, "sources": {"role_rules": "user"}}
 
 
@@ -252,7 +252,7 @@ def test_xl_slate_entry_denied_or_disabled_falls_back_to_next_eligible_route_and
     sized = task_sizing.classify(planfile.parse(PLAN).tasks[0], run_gear="greenfield")
     seed = executor_slates.ideal_seed(sized["task_size"])
     if slate == "only-entry":
-        seed = seed[:1]
+        seed = [row for row in seed if row["model_id"] == "claude-opus-5-5"]
     denied = unavailable == "denied"
     pool = XL_CANDIDATES if denied else XL_CANDIDATES[1:]
     result = routing.route({"role": "executor", "candidates": pool, "preferred_seed": seed,
@@ -263,7 +263,7 @@ def test_xl_slate_entry_denied_or_disabled_falls_back_to_next_eligible_route_and
     assert result["status"] == "selected", result
     assert result["selected"] == "codex@1/gpt-6.2-sol@high", result["selected"]
     skipped = executor_slates.skip_lines(executor_slates.route_summary(seed, pool, result["rejected"], result["slate"]))
-    first = [line for line in skipped if line.startswith("#1 claude/claude-opus-5-5@medium")]
+    first = [line for line in skipped if line.startswith("#1 claude/claude-opus-5-5@high")]
     assert len(first) == 1, skipped
     assert ("deny" if denied else "not-in-catalog") in first[0], first[0]
 

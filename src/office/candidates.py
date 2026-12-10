@@ -874,7 +874,7 @@ def infer_route(size: str | None, role: str, harness: str | None = None, model: 
     if size not in policy["floors"]:
         raise state.Refused("effort-not-inferable", f"{spec} names no effort, and the task has no size to infer it from",
                             next_step="name the effort (<harness>/<model>@<effort>) or give the task a task_size")
-    entries = policy["executor_preferred"][size]
+    entries = executor_slates.ideal_seed(size, policy, role=role)
     catalog = catalog_rows() if harness and model else []
     rows = [r for r in catalog if r.get("invocation_harness") == harness
             and model in (r.get("model_id"), r.get("invocation_model_id"))]
@@ -1200,7 +1200,7 @@ def _preferred_seed(policy_cfg: dict, run: dict, task_size: str | None = None,
     if size in by_size:
         return by_size[size]
     if _uses_size_slate(policy_cfg, run, size, role, executor_policy):
-        return executor_slates.ideal_seed(size, executor_policy)
+        return executor_slates.ideal_seed(size, executor_policy, role=role)
     if role == "planner" and run.get("gear") in executor_policy["planner_preferred"]:
         # By run gear, not task size: an explicitly requested planner (#850 §4).
         return executor_slates.planner_seed(run["gear"], executor_policy)
