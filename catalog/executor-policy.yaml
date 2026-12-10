@@ -73,7 +73,8 @@ planner_preferred:
     - {model_id: gpt-6-astra, effort: high, harness: codex}
     - {model_id: gemini-4-argon, effort: high}
 model_restrictions:
-  - {model_id: claude-opus-5-5, allowed_sizes: [L, XL], reason: "Opus 5.5 is reserved for L/XL subtasks (got {size})"}
+  # #1555: L admits only the Opus medium lane; XL keeps every effort, so Opus low stays XL-only as before.
+  - {model_id: claude-opus-5-5, allowed_sizes: [L, XL], size_efforts: {L: [medium]}, reason: "Opus 5.5 is reserved for L/XL subtasks (got {size})"}
   - {model_id: claude-sonnet-5-5, allowed_harnesses: [claude, agy, hermes], reason: "Sonnet 5.5 harness must be Claude Code, agy or Hermes"}
 # Worker model restrictions remain at the pre-1555 policy.
 worker_model_restrictions:

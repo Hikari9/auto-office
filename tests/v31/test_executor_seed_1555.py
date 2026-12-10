@@ -53,9 +53,11 @@ def test_claude_opus_exact_size_effort_allow_boundary(size, effort):
 
 @pytest.mark.parametrize("size", SIZES)
 def test_neutral_opus_low_keeps_the_automatic_size_restriction_and_floor(size):
+    # Pre-#1555 Opus low was automatic at XL only. The L lane admits only Opus medium (size_efforts),
+    # so a scored Opus low still cannot be picked automatically at L.
     row = candidate("claude", "claude-opus-5-5", "low")
     result = decision(size, [row])
-    if size not in {"L", "XL"}:
+    if size != "XL":
         assert result["status"] == "no_qualifying_candidate", result
         assert any(r.get("category") == "size-model-restriction" for r in result["rejected"])
     else:

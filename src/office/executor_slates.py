@@ -148,6 +148,13 @@ def load_policy(root: Path | None = None) -> dict:
                 raise ExecutorPolicyError(f"{source}: invalid allowed_sizes")
             if "allowed_harnesses" in r and (not isinstance(r["allowed_harnesses"], list) or any(not isinstance(x, str) or not x for x in r["allowed_harnesses"])):
                 raise ExecutorPolicyError(f"{source}: invalid allowed_harnesses")
+            # Optional per-size effort lanes inside allowed_sizes (#1555: Opus is medium-only at L).
+            if "size_efforts" in r and (
+                    not isinstance(r["size_efforts"], dict) or "allowed_sizes" not in r
+                    or any(s not in r["allowed_sizes"] for s in r["size_efforts"])
+                    or any(not isinstance(v, list) or not v or any(not isinstance(e, str) or not e for e in v)
+                           for v in r["size_efforts"].values())):
+                raise ExecutorPolicyError(f"{source}: invalid size_efforts")
     exceptions = data.get("floor_exceptions")
     if not isinstance(exceptions, list):
         raise ExecutorPolicyError(f"{source}: floor_exceptions must be a list")
@@ -287,6 +294,10 @@ def model_restriction(candidate: dict, size: str | None, policy: dict = POLICY,
             continue
         if "allowed_sizes" in restriction and size not in restriction["allowed_sizes"]:
             return restriction["reason"].format(size=size if known_size else "unclassified")
+        efforts = (restriction.get("size_efforts") or {}).get(size)
+        if efforts is not None and candidate.get("effort") not in efforts:
+            lanes = ", ".join(f"@{e}" for e in efforts)
+            return f"{model} runs only at {lanes} for {size} subtasks (got @{candidate.get('effort')})"
         if known_size and "allowed_harnesses" in restriction and candidate.get("harness") not in restriction["allowed_harnesses"]:
             return restriction["reason"].format(size=size)
     return None

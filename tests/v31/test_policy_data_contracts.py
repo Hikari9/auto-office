@@ -163,17 +163,18 @@ def test_model_restrictions_bind_exactly_the_sizes_and_harnesses_in_data(restric
     model = restriction["model_id"]
     if "allowed_harnesses" in restriction:
         assert set(HARNESSES) - set(restriction["allowed_harnesses"]), "a harness restriction needs a harness it denies"
-    for size in SIZES:
+    for size, effort in ((s, e) for s in SIZES for e in ("low", "medium", "high")):
         for harness in HARNESSES:
             allowed = (size in restriction.get("allowed_sizes", SIZES)
-                       and harness in restriction.get("allowed_harnesses", HARNESSES))
-            route = _route(model, "medium", harness, CLEAR)
+                       and harness in restriction.get("allowed_harnesses", HARNESSES)
+                       and effort in (restriction.get("size_efforts") or {}).get(size, [effort]))
+            route = _route(model, effort, harness, CLEAR)
             assert (slates.model_restriction(route, size) is None) is allowed, (size, harness)
             alias = {**route, "model_id": "synthetic-alias", "alias_resolved_to": model}
             assert (slates.model_restriction(alias, size) is None) is allowed, (size, harness)
             # Isolate the model restriction: a preceding shipped role deny (e.g. AGY Opus)
             # otherwise masks its reason without changing the fact that the route is rejected.
-            neutral = {"role_rules": [{"role": "executor", "route": f"{harness}/{model}@medium", "state": "neutral"}],
+            neutral = {"role_rules": [{"role": "executor", "route": f"{harness}/{model}@{effort}", "state": "neutral"}],
                        "denied": [], "overkill": [], "ceilings": {}, "sources": {"role_rules": "user"}}
             decision = _decide([route], size, user_policies=[neutral])
             assert ("size-model-restriction" in _categories(decision)) is (not allowed), (size, harness, decision)
