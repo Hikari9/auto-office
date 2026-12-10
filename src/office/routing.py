@@ -907,11 +907,11 @@ def _pool_gate(c: dict, required: set, floor, playbook, quarantined: set,
     # New-gear discovery may trial an unknown (not normally dispatchable)
     # benchmark, but it must never trial a candidate with a *known* score below
     # the independently sized subtask floor or the role-specific model restrictions.
+    executor_policy = executor_policy or executor_slates.POLICY
+    model_reason = executor_slates.model_restriction(c, policy_size, executor_policy, role=role)
+    if model_reason:
+        return 1, model_reason, "floor"
     if policy_size:
-        executor_policy = executor_policy or executor_slates.POLICY
-        model_reason = executor_slates.model_restriction(c, policy_size, executor_policy, role=role)
-        if model_reason:
-            return 1, model_reason, "floor"
         known = (c.get("benchmark_indexes") or {}).get(executor_policy["benchmark_index"])
         if known is not None:
             # #861: a discovery probe may use the same exact M owner waiver,

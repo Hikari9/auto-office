@@ -274,7 +274,10 @@ def frontend_bias(seed: list[dict], descriptor: dict | None, scope: list | None)
 def model_restriction(candidate: dict, size: str | None, policy: dict = POLICY,
                       *, role: str | None = "executor") -> str | None:
     """Automatic-only model restrictions; explicit user routes have own gates."""
-    if size not in policy["floors"]:
+    known_size = size in policy["floors"]
+    # An executor's size-limited model must not fall through a legacy unsized
+    # request. Worker and harness-only restrictions retain their old behavior.
+    if not known_size and role != "executor":
         return None
     model = candidate.get("alias_resolved_to") or candidate.get("model_id") or ""
     restrictions = (policy.get("worker_model_restrictions", policy["model_restrictions"])
@@ -283,8 +286,8 @@ def model_restriction(candidate: dict, size: str | None, policy: dict = POLICY,
         if restriction["model_id"] != model:
             continue
         if "allowed_sizes" in restriction and size not in restriction["allowed_sizes"]:
-            return restriction["reason"].format(size=size)
-        if "allowed_harnesses" in restriction and candidate.get("harness") not in restriction["allowed_harnesses"]:
+            return restriction["reason"].format(size=size if known_size else "unclassified")
+        if known_size and "allowed_harnesses" in restriction and candidate.get("harness") not in restriction["allowed_harnesses"]:
             return restriction["reason"].format(size=size)
     return None
 

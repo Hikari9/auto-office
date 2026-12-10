@@ -43,11 +43,12 @@ executor:
   codex@0/gpt-6-luna:
     deny: {"*": [M, L]}
   # Rico 2026-12-10 (#1555): Claude Code Opus medium only at L; high only at XL.
-  # Scoped allows override the all-size denials only for their exact known size.
+  # Exact outside-size denials keep conformance probing possible without a task size.
+  # Automatic Opus routing separately requires a classified policy size.
   # AGY Opus remains denied; no unqualified harness substitute is activated here.
   claude@2/claude-opus-5-5:
     allow: {medium: [L], high: [XL]}
-    deny: {low: all, medium: all, high: all, xhigh: all, max: all}
+    deny: {medium: [XS, S, M, XL], high: [XS, S, M, L], xhigh: all, max: all}
   agy@1/claude-opus-5-5:
     deny: {"*": all}
   codex@0/gpt-6.1-sol:

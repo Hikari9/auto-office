@@ -6,6 +6,8 @@ This record accompanies the executor preference update in [#1555](https://github
 
 - Exact XS–XL rung memberships and conditional Hydrogen entries.
 - Claude Opus medium only at L; high only at XL; AGY Opus denied. Sol medium denied outside L.
+- Non-preferred Claude Opus low retains its prior neutral role policy and all normal routing gates.
+- Task-free Opus conformance probing retains its normal qualification gates. Automatic Opus executor routing requires a classified policy size, including legacy/raw requests; worker legacy behavior stays unchanged.
 - Existing Engineering Index floors and explicit Haiku xhigh S missing-score exception; no score is synthesized.
 - Automatic executor user allows cannot skip the floor. Worker behavior, planner/reviewer routes, adaptive scoring, exploration caps, quota reserve, and frontend bias are preserved.
 - Workers retain their prior preference and model-restriction tables, including Opus medium at XL and the XL-only model restriction. This is necessary because the former table was shared by executor and worker.

@@ -180,7 +180,10 @@ def test_model_restrictions_bind_exactly_the_sizes_and_harnesses_in_data(restric
             probe = {**route, "route_status": "untried"}
             gate = routing._pool_gate(probe, {"builder"}, None, "Change", set(), policy_size=size)
             assert (gate is None) is allowed, (size, harness, gate)
-    assert slates.model_restriction(_route(model, "medium", "claude", CLEAR), None) is None
+    unsized = _route(model, "medium", "claude", CLEAR)
+    # Automatic executor size restrictions need a classified size; workers keep legacy behavior.
+    assert (slates.model_restriction(unsized, None) is None) is ("allowed_sizes" not in restriction)
+    assert slates.model_restriction(unsized, None, role="worker") is None
 
 
 def test_a_probe_is_gated_by_the_size_floor_like_a_dispatch():

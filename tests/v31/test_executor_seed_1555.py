@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from office import executor_slates, route_policy, routing, shipped_catalog
+from office import candidates, executor_slates, route_policy, route_probe, routing, shipped_catalog
 from test_issue_1428_intelligence_floor import _cand, _policy, _request
 
 VERSIONS = {"claude": "2.1.337", "codex": "0.170.0", "agy": "1.5.23"}
@@ -41,8 +41,157 @@ def decision(size, rows, **kwargs):
 def test_claude_opus_exact_size_effort_allow_boundary(size, effort):
     row = candidate("claude", "claude-opus-5-5", effort)
     effective = route_policy.effective_role_state(row, "executor", [], size)
-    expected = "allow" if (size, effort) in {("L", "medium"), ("XL", "high")} else "deny"
-    assert (effective["state"], effective["source"]) == (expected, "shipped")
+    if effort == "low":
+        expected = ("neutral", "default")  # Preserve the pre-1555 low-effort role policy.
+    elif size is None and effort in {"medium", "high"}:
+        expected = ("neutral", "default")  # An unsized conformance probe is not an executor allow.
+    else:
+        state = "allow" if (size, effort) in {("L", "medium"), ("XL", "high")} else "deny"
+        expected = (state, "shipped")
+    assert (effective["state"], effective["source"]) == expected
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_neutral_opus_low_keeps_the_automatic_size_restriction_and_floor(size):
+    row = candidate("claude", "claude-opus-5-5", "low")
+    result = decision(size, [row])
+    if size not in {"L", "XL"}:
+        assert result["status"] == "no_qualifying_candidate", result
+        assert any(r.get("category") == "size-model-restriction" for r in result["rejected"])
+    else:
+        assert result["selected"] == routing.candidate_id(row), result
+        below = candidate("claude", "claude-opus-5-5", "low", executor_slates.POLICY["floors"][size] - 0.25)
+        blocked = decision(size, [below])
+        assert blocked["status"] == "no_qualifying_candidate", blocked
+        assert any(r["candidate"] == routing.candidate_id(below) and r["stage"] == 4 for r in blocked["rejected"])
+
+
+@pytest.mark.parametrize("effort", ["medium", "high"])
+@pytest.mark.parametrize("bound", [False, True], ids=["unbound-manual", "bound-run"])
+def test_unsized_opus_conformance_probe_is_not_role_denied(effort, bound, monkeypatch):
+    # Probing must be possible before a fresh exact conformance result can exist.
+    monkeypatch.setattr(candidates, "live_user_policies", lambda repo_root: [])
+    run = {"repo_root": "/probe-repo"} if bound else None
+    row = candidate("claude", "claude-opus-5-5", effort)
+    assert route_probe._denial(row, run, {}) is None
+
+
+@pytest.mark.parametrize("effort", ["medium", "high"])
+@pytest.mark.parametrize("source", ["user", "repo"])
+@pytest.mark.parametrize("deny_kind", ["role", "legacy"])
+def test_unsized_opus_probe_still_honors_the_live_exact_user_deny(effort, source, deny_kind, monkeypatch):
+    spec = f"claude/claude-opus-5-5@{effort}"
+    if deny_kind == "role":
+        policy = _policy({"role": "executor", "route": spec, "state": "deny"})
+        policy["sources"]["role_rules"] = source
+    else:
+        policy = _policy()
+        policy.update(denied=[spec], sources={"denied_models": source})
+    monkeypatch.setattr(candidates, "live_user_policies", lambda repo_root: [policy])
+    run = {"repo_root": "/probe-repo"} if source == "repo" else None
+    denial = route_probe._denial(candidate("claude", "claude-opus-5-5", effort), run, {})
+    assert denial is not None and denial[0] == "route-denied"
+    assert source in denial[1]
+
+
+@pytest.mark.parametrize("effort", ["medium", "high"])
+@pytest.mark.parametrize("context", [{}, {"gear": "retired-preset"}], ids=["no-gear", "legacy-gear"])
+@pytest.mark.parametrize("classification_required", [None, False], ids=["flag-absent", "flag-false"])
+def test_unsized_opus_is_never_automatically_selected(effort, context, classification_required):
+    row = candidate("claude", "claude-opus-5-5", effort)
+    request = _request(None, [row])
+    request["context"] = dict(context)
+    if classification_required is not None:
+        request["require_classified_executor_size"] = classification_required
+    result = routing.route(request)
+    assert result["status"] == "no_qualifying_candidate", result
+    assert result["selected"] is None
+    assert any(r["candidate"] == routing.candidate_id(row) and r["stage"] == 1
+               and r.get("category") in {"role-deny", "size-model-restriction"} for r in result["rejected"])
+
+
+@pytest.mark.parametrize("size,effort", [
+    ("XS", "medium"), ("XS", "high"), ("S", "medium"), ("S", "high"),
+    ("M", "medium"), ("M", "high"), ("L", "high"), ("XL", "medium"),
+])
+@pytest.mark.parametrize("context", [{}, {"gear": "retired-preset"}], ids=["no-gear", "legacy-gear"])
+@pytest.mark.parametrize("size_location", ["request", "context"])
+def test_opus_outside_size_boundary_cannot_use_legacy_or_missing_gear(size, effort, context, size_location):
+    row = candidate("claude", "claude-opus-5-5", effort)
+    request = _request(None, [row])
+    request["context"] = dict(context)
+    request["require_classified_executor_size"] = False
+    (request if size_location == "request" else request["context"])["size_class"] = size
+    result = routing.route(request)
+    assert result["status"] == "no_qualifying_candidate", result
+    assert result["selected"] is None
+    assert any(r["candidate"] == routing.candidate_id(row) and r["stage"] == 1
+               and r.get("category") in {"role-deny", "size-model-restriction"} for r in result["rejected"])
+
+
+@pytest.mark.parametrize("effort", ["medium", "high"])
+def test_unsized_model_restriction_changes_only_the_executor_opus_boundary(effort):
+    opus = candidate("claude", "claude-opus-5-5", effort)
+    assert executor_slates.model_restriction(opus, None, role="executor") is not None
+    assert executor_slates.model_restriction(opus, None, role="worker") is None
+    sonnet = candidate("codex", "claude-sonnet-5-5", "high")
+    assert executor_slates.model_restriction(sonnet, None, role="executor") is None
+
+
+@pytest.mark.parametrize("effort,size", [("medium", "L"), ("high", "XL")])
+def test_discovery_pool_keeps_the_opus_size_guard_without_changing_worker_or_other_models(effort, size):
+    opus = candidate("claude", "claude-opus-5-5", effort)
+    gate = routing._pool_gate(opus, {"builder"}, None, "Change", set(), policy_size=None, role="executor")
+    assert gate is not None and gate[0] == 1
+    assert routing._pool_gate(opus, {"builder"}, None, "Change", set(), policy_size=size, role="executor") is None
+    assert routing._pool_gate(opus, {"builder"}, None, "Change", set(), policy_size=None, role="worker") is None
+    sonnet = candidate("codex", "claude-sonnet-5-5", "high")
+    assert routing._pool_gate(sonnet, {"builder"}, None, "Change", set(), policy_size=None, role="executor") is None
+
+
+@pytest.mark.parametrize("effort", ["medium", "high"])
+def test_manual_opus_probe_returns_its_fresh_cache_until_the_user_denies_it(effort, tmp_path, monkeypatch):
+    # Reuse fake installed-harness metadata, not the shipped-denial-removing fixture.
+    from test_route_probe import World, _write_policy, kinds
+    world = World(tmp_path, monkeypatch)
+    world.script(version=f"{VERSIONS['claude']} (Claude Code)")
+    probe_calls = []
+
+    def synthetic_probe(reservation, row, adapter):
+        probe_calls.append(reservation["attempt_id"])
+        return "pass", None, "synthetic result for the cache-policy regression"
+
+    monkeypatch.setattr(route_probe, "_run_probe", synthetic_probe)
+    con = world.con()
+    spec = f"claude/claude-opus-5-5@{effort}"
+    row = route_probe.candidate_from_spec(spec)
+    assert row["harness_version"] == VERSIONS["claude"]
+    context = {"origin": "manual", "config": world.config(enabled=False)}
+    first = route_probe.ensure(con, None, row, attempt_id="opus-first", context=context)
+    assert isinstance(first, dict) and first["result"] == "pass", first
+    cached = route_probe.ensure(con, None, row, attempt_id="opus-cached", context=context)
+    assert isinstance(cached, dict) and cached["result"] == "pass", cached
+    assert cached["cached"] and cached["freshness"] == "cached-fresh"
+    assert cached["source_attempt_id"] == "opus-first"
+    assert kinds(con, "opus-cached") == ["probe-cache-hit"]
+    assert probe_calls == ["opus-first"] and world.launches() == []
+    _write_policy(world.tmp / "user-config.yaml", [spec])
+    refused = route_probe.ensure(con, None, row, attempt_id="opus-denied", context=context)
+    assert refused == route_probe.Refused("route-denied")
+    assert route_probe.status(con, row)["result"] == "pass"  # The cache still exists; policy vetoes its use.
+    assert kinds(con, "opus-denied") == ["probe-refused"]
+    assert probe_calls == ["opus-first"] and world.launches() == []
+
+
+@pytest.mark.parametrize("effort", ["medium", "high"])
+def test_unsized_opus_model_restriction_preserves_explicit_manual_route(effort):
+    row = candidate("claude", "claude-opus-5-5", effort)
+    policy = _policy({"role": "executor", "route": f"claude/claude-opus-5-5@{effort}", "state": "allow"})
+    request = _request(None, [row], user_policies=[policy])
+    request.update(context={}, manual_route=True, declared_route=routing.candidate_id(row))
+    result = routing.route(request)
+    assert result["status"] == "selected", result
+    assert result["selected"] == routing.candidate_id(row)
 
 
 @pytest.mark.parametrize("size", [*SIZES, None])
