@@ -30,8 +30,19 @@ def _approve(env, plan=PLANNED, gear=None):
     return out
 
 
+L_FALLBACK = "codex/gpt-6.2-sol@medium"
+L_PLANNED = PLANNED.replace(FB1, L_FALLBACK, 1).replace(FB2, "claude/claude-sonnet-5-5@high", 1).replace(
+    "task_size: M", "task_size: L", 1).replace("fixture task sized M", "fixture task sized L", 1)
+
+
+def _approve_current_l(env):
+    """A classified L route-mechanics fixture with eligible, scored primary and fallbacks."""
+    env.script(plan_reviewer=[{"reply": "VERDICT: APPROVED\nNEXT proceed"}])
+    return _approve(env, plan=L_PLANNED, gear="L")
+
+
 def test_plan_shows_the_planner_slate_and_dispatch_follows_its_primary(env):
-    out = _approve(env)
+    out = _approve_current_l(env)
     assert "ROUTING  (planner choice" in out and PRIMARY in out, out  # T2 appends ", departs from ranking; ..." to the header
     code, out = env.office("dispatch", "T1", env=_quota(env))
     assert code == 0 and "executor/claude@1/claude-opus-5-5@medium" in out, out
@@ -43,27 +54,25 @@ def test_plan_shows_the_planner_slate_and_dispatch_follows_its_primary(env):
 
 
 def test_fresh_quota_forces_the_recorded_fallback_and_says_why(env):
-    _approve(env)
+    _approve_current_l(env)
     code, out = env.office("dispatch", "T1", env=_quota(env, claude=1))
-    assert code == 0 and "executor/codex@" in out and "gpt-6-astra@low" in out, out
+    assert code == 0 and "executor/codex@" in out and "gpt-6.2-sol@medium" in out, out
     assert "planned fallback 1" in out and "quota" in out, out
     code, out = env.office("inspect", "route", "T1")
     assert "after fallback: claude@1/claude-opus-5-5@medium" in out, out
 
 
 def test_an_exhausted_slate_falls_through_to_the_next_allowed_rung_without_a_route_question(env):
-    _approve(env)
-    # agy joins the exhausted harnesses: T2's ranked slate carries gemini-4-neon as a planned fallback.
+    _approve_current_l(env)
+    # The planned routes use Claude/Codex; the qualified off-slate AGY route is exhausted too.
     code, out = env.office("dispatch", "T1", env=_quota(env, claude=1, codex=1, agy=1))
-    # The only route left outside claude and codex is agy Flash, retired by a shipped deny (2026-11-19): nothing
-    # qualifies, so the refusal is informational (the rejections and the policy to read), never a route menu.
+    # Nothing qualifies, so the refusal names the rejections and policy, never a route menu.
     assert code != 0 and "every planned route and every other allowed rung is unavailable" in out, out
     assert "--reroute" not in out and "office inspect route T1" in out, out
-    # The user lifts the deny: the same plain dispatch (no --reroute) walks on to the next allowed rung and says so.
-    env.office("route", "neutral", "agy/gemini-3.8-flash", "--wildcard", "--role", "executor")
-    code, out = env.office("dispatch", "T1", env=_quota(env, claude=1, codex=1))
-    assert code == 0 and "fell through to the next allowed rung" in out, out
-    assert "claude@" not in out.split("executor/")[1].split()[0] and "codex@" not in out.split("executor/")[1].split()[0]
+    # AGY quota recovers: the same plain dispatch walks beyond the exhausted planned slate.
+    code, out = env.office("dispatch", "T1", env=_quota(env, claude=1, codex=1, agy=80))
+    assert code == 0 and "fell through to the next allowed rung" in out and "--reroute" not in out, out
+    assert "executor/agy@1/gemini-4-neon@medium" in out, out
     kinds = [r[0] for r in env.con().execute("SELECT kind FROM events WHERE kind='route.fallback'")]
     assert kinds == ["route.fallback"]
 
