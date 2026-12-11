@@ -213,8 +213,10 @@ prints them. `--quote` without `--planner` is a usage error.
 
 ## Planning inline
 
-Start from the fetched remote default branch. Office pins that commit even when the caller's local main or detached checkout
-lags it; an explicitly selected stale base refuses with the current `origin/<default>` remedy. Fetch first when newer upstream work is expected.
+Start from the fetched remote default branch. For a PR-bound run, Office checks which branch origin advertises as its default,
+then pins that branch for task PRs and its fetched commit for the run, even when local `origin/HEAD` or the checkout is stale.
+It does not fetch or change refs: fetch first when newer upstream work is expected, or if start reports the branch has not been
+fetched. An explicitly selected stale base still refuses. When origin cannot be reached, Office warns and uses local refs.
 
 Run the four self-review lenses (`skills/office-submit`) over the plan and write what they surface into tasks' `accept:`
 criteria. Plan the seams, not the internals: `scope:` is an ownership envelope (module or domain dirs plus their tests); name
