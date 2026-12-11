@@ -51,6 +51,23 @@ def test_depends_become_stacked_waves(env):
     assert code == 0 and "stacked on T1" in out, out
 
 
+def test_inspect_plan_refuses_run_id_and_preserves_version_lookup(env):
+    env.trust()
+    start_inline(env, plan=PLAN_TWO)
+    with env.con() as con:
+        run_id = con.execute("SELECT id FROM runs").fetchone()[0]
+
+    code, out = env.office("inspect", "plan", run_id)
+    assert code == 2, out
+    assert "invalid-plan-version" in out and "p3" in out, out
+    assert "office inspect plan --run <id>" in out, out
+    assert "Traceback" not in out, out
+
+    for version in ("p1", "P1", "1"):
+        code, out = env.office("inspect", "plan", version, "--run", run_id)
+        assert code == 0 and "plan p1 diagram" in out, out
+
+
 def test_contract_amendment_shows_only_the_delta(env):
     env.trust()
     start_inline(env, plan=PLAN_TWO)
