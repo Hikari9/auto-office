@@ -1872,8 +1872,10 @@ def _revoke_standing(con, run_id: str, task: dict) -> tuple[str | None, str | No
     if not _demoted_by_amendment(con, run_id, task, pending):
         return "paused", None, [], []
     def owes_work(row):
-        if row["class"] != "ordinary":
+        if row["class"] == "contract":
             return _own_contract_changed(con, run_id, task["id"], row["target_version"])
+        if row["class"] != "ordinary":
+            return True  # requirements and any other class do not bump the plan: the executor still owes the work
         edit = (loads(row["structured_json"], {}).get("changed") or {}).get(task["id"]) or {}
         before, after = edit.get("before") or {}, edit.get("after") or {}
         # Checks-only amendments are independently re-gated; new acceptance or

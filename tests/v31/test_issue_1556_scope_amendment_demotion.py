@@ -76,3 +76,20 @@ def test_revoke_does_not_restore_the_task_whose_own_scope_changed(amended):
     assert code == 0, out
     row = task_row(amended, "T1")
     assert row["status"] == "changes_required" and "A1" in row["pause_reason"], row
+
+
+def test_revoke_keeps_a_requirements_delta_owed_after_a_ripple_reopen(amended):
+    """A requirements amendment does not bump the plan, so the own-entry check cannot clear it: the dependant the
+    contract amendment reopened and the user then handed a requirements change still owes the executor work."""
+    code, out = amended.office("amend", "requirements", "--quote", "also handle zero", "--", "non-goal: no float support",
+                               env=EXTERNAL)
+    assert code == 0, out
+    classes = [r[0] for r in amended.con().execute("SELECT a.class FROM deliveries d JOIN amendments a "
+                                                    "ON a.id=substr(d.run_id, 1, 8) || ':' || d.amendment_id "
+                                                    "WHERE d.task_id='T3' ORDER BY d.target_version")]
+    assert "requirements" in classes, (classes, out)
+    code, out = amended.office("revoke", "T3", env=EXTERNAL)
+    assert code == 0, out
+    row = task_row(amended, "T3")
+    assert row["status"] == "changes_required" and "A2" in row["pause_reason"], (row, out)
+    assert "stays accepted" not in out and "office rerun T3 --resume to apply" in out, out
