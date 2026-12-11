@@ -613,7 +613,7 @@ def effective_routes(con, run: dict, tasks: list[dict]) -> dict[str, str]:
     """Each unfinished task's executor route (#426, #1106 F6), as its next launch takes it. The selection
     is `rerun.observed_route`, the one dispatch and rerun run, read-only: no quota probe, no write.
     A selection that fails names the planned route that will not run, with its rejection reason."""
-    from office import rerun
+    from office import rerun, routing
     out = {}
     for t in tasks:
         if t["status"] in ("accepted", "cancelled"):
@@ -622,10 +622,19 @@ def effective_routes(con, run: dict, tasks: list[dict]) -> dict[str, str]:
         if trial:
             out[t["id"]] = f"{trial['route']} (trial, fallback {trial['fallback'] or 'none'})"
             continue
+        rec = state.recorded_route(t)
+        if rec and _dispatch_live(con, t.get("current_dispatch_id")):  # #1560: the route it runs on, not a re-evaluation
+            out[t["id"]] = f"{routing.candidate_id(rec['candidate'])} (effective)"
+            continue
         observed = rerun.observed_route(con, run, t)
         if observed:
             out[t["id"]] = _route_text(observed, state.recorded_route(t))
     return out
+
+
+def _dispatch_live(con, dispatch_id: str | None) -> bool:
+    row = dispatch_id and con.execute("SELECT 1 FROM dispatches WHERE id=? AND ended_at IS NULL", (dispatch_id,)).fetchone()
+    return bool(row)
 
 
 def _route_text(observed: dict, rec: dict) -> str:
