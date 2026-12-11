@@ -324,6 +324,9 @@ def rebase_code_review(con, run: dict, task_ids) -> None:
         st = scope_state(run, scope["id"])
         if not mine or not st:
             continue
+        if st.get("reviewed_visual") is None and st.get("commit") \
+                and _latest(con, run, scope["id"], st["commit"]).get("visual"):
+            continue  # a visual review that recorded no spec digest cannot be told apart from a stale one
         current = _contract_versions(con, run, scope)
 
         def follow(versions):
@@ -395,7 +398,9 @@ def _consider(con, run: dict, scope: dict) -> None:
         return
     approved = st.get("approved") or {}
     if (st.get("status") == "approved" and approved and approved.get("tasks") == scope["tasks"]
-            and approved.get("versions") == _contract_versions(con, run, scope)):
+            and approved.get("versions") == _contract_versions(con, run, scope)
+            and not _visual_redone(con, run, scope, st, _latest(con, run, scope["id"], st.get("commit")),
+                                   st.get("commit"), st.get("tree"))):
         # APPROVED cleanup: the repair kept every contract and acceptance seam, so
         # it is recomposed at integration but never re-reviewed (#337). A waived
         # scope gets no such pass: its waiver bound the earlier composition only.
@@ -1458,7 +1463,7 @@ def _file_location(location: str, *, visual: bool = False) -> bool:
     page shows ('volunteer view + labels @ desktop/after check-in'), which names none (#1409)."""
     path = location.split(":")[0].strip().strip("`").removeprefix("./")
     if visual and re.search(r"\s", path):
-        return False
+        return bool(re.search(r"\.[\w-]+$", path.split()[0]))  # 'Header.tsx @ desktop', not 'labels @ desktop/after'
     return bool(path and ("/" in path or re.search(r"\.[\w-]+$", path) or re.search(r":\d+(?:\D|$)", location)))
 
 
@@ -1475,6 +1480,8 @@ def _owners(con, run: dict, scope: dict, f: dict, *, visual: bool = False) -> li
     # scope gap. Reviewer-declared owners cannot grant write authority (#720).
     # A visual finding that names no file has no scope to leave: the visual spec's tasks own it (#1409).
     file_path = _file_location(location, visual=visual)
+    if visual and not file_path:
+        path = ""
     hit = [tid for tid in scope["tasks"]
            if planfile.path_in_scope(path, (state.get_task(con, run["id"], tid) or {}).get("scope") or [])] if path else []
     other_owner = any(t["status"] != "cancelled" and t["id"] not in scope["tasks"]
