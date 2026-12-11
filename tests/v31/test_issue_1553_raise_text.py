@@ -36,3 +36,21 @@ def test_a_short_raise_is_not_marked_shortened(env):
     code, out = env.office("wait", "--timeout", "3", "--poll", "0.2", env=EXTERNAL)
     line = next(ln for ln in out.splitlines() if ln.startswith("question:"))
     assert "Tabs or spaces?" in line and "shortened" not in line, line
+
+
+def test_answered_raise_brief_line_marks_a_shortened_raise_and_names_the_command():
+    from office import briefs
+    a = {"kind": "question", "seq": 7, "text": LONG, "answer": "A"}
+    text = "\n".join(briefs.answer_lines(a, "T1"))
+    assert "[shortened; full text: office inspect task T1 --json]" in text, text
+    short = "\n".join(briefs.answer_lines({**a, "text": "Tabs or spaces?"}, "T1"))
+    assert "Tabs or spaces?" in short and "shortened" not in short, short
+
+
+@pytest.mark.approved
+def test_inspect_task_packet_text_carries_a_long_raise_byte_for_byte(env):
+    wenv, wt = _live(env)
+    env.office("raise", "--", LONG, cwd=wt, env=wenv, check=0)
+    code, out = env.office("inspect", "task", "T1", env=EXTERNAL)
+    assert code == 0, out
+    assert LONG in out, out[-3000:]

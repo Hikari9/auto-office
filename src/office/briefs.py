@@ -321,7 +321,7 @@ def planner_resume_brief(con, run: dict, packet: dict) -> str:
                 f"Revise {planpath.rel(run)} so the contract reflects this, keeping unaffected tasks unchanged."]
     from office import raising
     for a in raising.answered_for_brief(con, run["id"], packet["task_id"], packet["dispatch_id"]):
-        out += answer_lines(a)
+        out += answer_lines(a, packet["task_id"])
     findings = _open_plan_findings(con, run)
     if findings:
         out += ["", "OPEN PLAN-REVIEW FINDINGS:"]
@@ -367,7 +367,7 @@ def harness_subagents(con, packet: dict) -> bool:
     return adapter.get("subagents") is not False
 
 
-def answer_lines(a: dict) -> list[str]:
+def answer_lines(a: dict, task_id: str) -> list[str]:
     """The brief lines for one recorded answer: up to ANSWER_BRIEF_CHARS in full, then a notice that names
     where the rest is stored."""
     from office import raising
@@ -376,7 +376,9 @@ def answer_lines(a: dict) -> list[str]:
         ans = "(no answer text recorded)"
     cut = len(ans) > ANSWER_BRIEF_CHARS
     body = ans[:ANSWER_BRIEF_CHARS] if cut else ans
-    lines = ["", f"ANSWER to your raised {a['kind']} ({raising._shown(a['text'], 160)}): "
+    cut_text = (f" [shortened; full text: {raising.inspect_command(task_id)}]"
+                if raising._is_shortened(a["text"], 160) else "")
+    lines = ["", f"ANSWER to your raised {a['kind']} ({raising._shown(a['text'], 160)}){cut_text}: "
              + "\n    ".join(body.splitlines())]
     if cut:
         lines.append(f"    [cut at {ANSWER_BRIEF_CHARS} characters: the full answer is stored as {a['kind']} seq {a['seq']}; "
@@ -493,7 +495,7 @@ def executor_brief(con, run: dict, packet: dict, setup: dict | None = None, carr
     from office import raising
     for a in raising.answered_for_brief(con, run["id"], packet["task_id"], packet["dispatch_id"]) \
             if con is not None and packet.get("dispatch_id") else []:
-        out += answer_lines(a)
+        out += answer_lines(a, packet["task_id"])
     pr = packet.get("pr")
     if pr:
         out += ["", f"GIT commit and push your work to this branch as you go: {pr['push']}",
