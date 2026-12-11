@@ -299,6 +299,28 @@ def test_dead_launcher_abandons_the_prompt_and_answers_are_refused(env, monkeypa
         con.close()
 
 
+def test_status_does_not_list_a_prompt_whose_launcher_died(env, monkeypatch):
+    hal._fake(env, monkeypatch)
+    run, d = hal._live_dispatch(env, monkeypatch)
+    con = env.con()
+    try:
+        with db.transaction(con):
+            con.execute("INSERT INTO startup_prompts(id, run_id, dispatch_id, pane_id, agent, harness, screen, fingerprint, "
+                        "options_json, snapshot_path, state, launcher_pid, launcher_identity, created_at, updated_at, "
+                        "expires_at) VALUES('SP-dead2', ?, ?, 'w1:p9', 'a', 'codex', 's', 'f', '[]', NULL, 'waiting', "
+                        "999999, 'host:999999@Thu Jan  1 00:00:00 1970', '2026-10-10T00:00:00+00:00', "
+                        "'2026-10-10T00:00:00+00:00', '2099-01-01T00:00:00+00:00')", (run["id"], d["id"]))
+        from office import questions
+        run = state.get_run(con, run["id"])
+        assert not [ln for ln in questions.recorded(con, run) if "[startup" in ln]
+        assert con.execute("SELECT state FROM startup_prompts WHERE id='SP-dead2'").fetchone()[0] == "abandoned"
+        with pytest.raises(OfficeError) as exc:
+            questions.answer(con, run, d["id"], "", keys="esc")
+        assert exc.value.category == "no-startup-prompt"
+    finally:
+        con.close()
+
+
 def test_fingerprint_ignores_the_selection_cursor_and_options_parse():
     moved = UPDATE.replace("› 1.", "  1.").replace("  2. Skip", "› 2. Skip")
     assert startup.fingerprint(UPDATE) == startup.fingerprint(moved)
