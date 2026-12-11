@@ -103,6 +103,13 @@ amendment changes a lane task's scope, open blocking gap findings are re-attribu
 envelopes resolve and the lane settles again, reopening them (#1135). `office disposition ... fix` on a
 blocking finding is refused and points at `office rerun <owner>`.
 
+A visual finding whose location describes the page ("volunteer view + labels @ desktop") and names no file has no
+envelope to leave, so it is not a scope gap: it belongs to the lane task(s) whose `visual:` block the visual gate
+captured (#1409). After an amendment, findings of that kind recorded before this rule are attributed the same way. Once
+that task's amended `visual:` block is re-accepted, the visual review runs again, the same reviewer rechecks the
+finding, and `office disposition <lane>:<code> fixed` is accepted on the owner's later accepted revision like any
+owned finding. A finding that names a code file keeps the rules above (#720).
+
 Severity (`high | medium | low`) says how serious a finding is. Blocking (`blocking | non-blocking`)
 says whether progression must wait for another independent review. They are decided separately: a
 high finding can be non-blocking and a low one blocking.
@@ -379,7 +386,9 @@ Reviewer dispatch (what runs between a gate opening and its verdict):
   tasks of a lane, prints a notice naming the uncovered tasks.
 - Lane review recovery. `office review <lane>` re-runs a lane gate that returned no verdict, one left `EVIDENCE_BLOCKED`
   by a reviewer or self-review subagent failure, and a visual gate left `EVIDENCE_BLOCKED` unless its evidence is a plan
-  `SPEC_DEFECT`. `office review <lane> --report` still covers only gates that returned no verdict.
+  `SPEC_DEFECT`. `office review <lane> --report` still covers only gates that returned no verdict. After the
+  `visual:` block was amended since the capture that reported a `SPEC_DEFECT`, `next:` no longer says to amend it
+  again: only `office resume` (a new capture) can clear the blocker, or a waiver with landing authority.
 - Stalled lanes (#1554, #1183). A lane whose members are all accepted, that waits on no operator decision, and that
   nothing composes or reviews (no queued or claimed `converge`, `convergence_review` or `lane_visual` job, and no
   open gate a job or reviewer owns) is stalled. Examples: re-laning accepted tasks with `office amend plan --contract`
@@ -468,6 +477,13 @@ byte-identical resubmit is the usual cause: the compose merge commit is new, its
 verdicts, waivers and finding dispositions stay in force for the new commit (`convergence.carried`). Waivers record
 the composed tree and match on it; a waiver recorded before trees were stored still binds its commit only, so it
 does not carry. A scope in `RECHECK` is reviewed again after its repairs, and `decide` always starts a new cycle.
+
+The visual spec is part of what the visual review judged (#1183). Each lane task's whole `visual:` block is digested when
+the visual gate is queued. An amendment that changes only a `visual:` block, and so leaves the composed tree equal,
+therefore does not carry a visual gate that is `UNAVAILABLE`, `EVIDENCE_BLOCKED`, in `RECHECK` or running: its capture
+runs again on the current composition (`convergence.carried` names it). The convergence code review judged nothing that
+changed, so its gates, verdict, waivers and finding dispositions carry to the new commit and no code review round is
+spent. A waiver of the visual gate on that tree still binds.
 
 A lane `INTAKE_GAP` uses the same command: ask the user, record the answer (`office amend
 requirements|plan ...`), then `office decide <lane> continue --quote "<user's words>"`.

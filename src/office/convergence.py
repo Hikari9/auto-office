@@ -56,6 +56,8 @@ from office.state import Refused, Usage
 from office.util import dumps, now_iso, sha256_obj, short
 
 CONVERGED = ("approved", "waived", "not_required")
+# A scope in one of these never carries a whole review; only its code review carries when just the visual spec moved.
+CARRY_BLOCKED = ("unavailable", "evidence_blocked", "recheck")
 REVIEW_KINDS = ("convergence_review", "visual")
 DECISIONS = (*contract.ESCALATION_CHOICES, "review")
 KIND_ALIASES = {"convergence": "convergence_review", "code": "convergence_review", "code_review": "convergence_review",
@@ -298,6 +300,47 @@ def _contract_versions(con, run: dict, scope: dict) -> dict:
     return out
 
 
+def _visual_digest(con, run: dict, scope: dict) -> str:
+    """The visual specs of a scope's tasks as they stand now: part of what a visual review judged (#1183)."""
+    from office import visual
+    return sha256_obj({tid: visual.spec_digest(state.get_task(con, run["id"], tid) or {})
+                       for tid in sorted(scope["tasks"], key=_tid_key)})
+
+
+def _visual_moved(con, run: dict, scope: dict, st: dict) -> bool:
+    """A visual spec changed since the scope's visual gate was last queued. A scope that recorded no digest
+    (it predates this) never reads as moved."""
+    judged = st.get("reviewed_visual")
+    return judged is not None and judged != _visual_digest(con, run, scope)
+
+
+def rebase_code_review(con, run: dict, task_ids) -> None:
+    """A visual-spec-only amendment changed nothing the convergence code review judged, so its judged contract
+    versions follow the tasks' new versions; the visual review is told apart by its spec digest (#1183).
+    Caller holds tx."""
+    run = state.get_run(con, run["id"])
+    for scope in all_scopes(con, run):
+        mine = set(scope["tasks"]) & set(task_ids)
+        st = scope_state(run, scope["id"])
+        if not mine or not st:
+            continue
+        if st.get("reviewed_visual") is None and st.get("commit") \
+                and _latest(con, run, scope["id"], st["commit"]).get("visual"):
+            continue  # a visual review that recorded no spec digest cannot be told apart from a stale one
+        current = _contract_versions(con, run, scope)
+
+        def follow(versions):
+            return {tid: (current[tid] if tid in mine else v) for tid, v in versions.items()}
+
+        fields = {}
+        if st.get("reviewed_versions") is not None:
+            fields["reviewed_versions"] = follow(st["reviewed_versions"])
+        if (st.get("approved") or {}).get("versions") is not None:
+            fields["approved"] = {**st["approved"], "versions": follow(st["approved"]["versions"])}
+        if fields:
+            _set_scope(con, run, scope["id"], **fields)
+
+
 def converged(con, run: dict, scope: dict) -> bool:
     st = scope_state(state.get_run(con, run["id"]), scope["id"])
     return st.get("status") in CONVERGED and st.get("key") == _key(con, run, scope)
@@ -355,7 +398,9 @@ def _consider(con, run: dict, scope: dict) -> None:
         return
     approved = st.get("approved") or {}
     if (st.get("status") == "approved" and approved and approved.get("tasks") == scope["tasks"]
-            and approved.get("versions") == _contract_versions(con, run, scope)):
+            and approved.get("versions") == _contract_versions(con, run, scope)
+            and not _visual_redone(con, run, scope, st, _latest(con, run, scope["id"], st.get("commit")),
+                                   st.get("commit"), st.get("tree"))):
         # APPROVED cleanup: the repair kept every contract and acceptance seam, so
         # it is recomposed at integration but never re-reviewed (#337). A waived
         # scope gets no such pass: its waiver bound the earlier composition only.
@@ -369,7 +414,7 @@ def _consider(con, run: dict, scope: dict) -> None:
         # composition, starts until office decide (#337).
         return
     # A settled or in-flight review may carry over to an identical composed tree (see _carry_over).
-    carry = st.get("status") if st.get("status") in (*CONVERGED, "reviewing") else (
+    carry = st.get("status") if st.get("status") in (*CONVERGED, "reviewing", *CARRY_BLOCKED) else (
         st.get("carry_from") if st.get("status") == "pending" else None)
     _set_scope(con, run, scope["id"], status="pending", key=key, detail="composition queued", carry_from=carry,
                fallback_available=False, fallback_kind=None)
@@ -770,7 +815,9 @@ def _carry_over(con, run: dict, scope: dict, st: dict, composed: dict) -> bool:
     finding dispositions stay in force for the new commit. Only a scope that was
     settled or reviewing carries: an operator `decide` restarts the review on purpose,
     and a waiver recorded before trees were stored (legacy) still binds its commit only.
-    Caller holds tx."""
+    A changed visual spec is part of the key (#1183): the visual gate does not carry, so the visual review
+    runs again on the recomposition while the code review's verdict stays (`_carry_code_review`); a scope that
+    was blocked or in RECHECK carries only that way. Caller holds tx."""
     prior, old = st.get("carry_from"), st.get("commit")
     if not prior or not old or st.get("tree") != composed["tree"]:
         return False
@@ -780,10 +827,17 @@ def _carry_over(con, run: dict, scope: dict, st: dict, composed: dict) -> bool:
         # The same bytes do not prove an expanded task contract. A new lane
         # member needs a fresh packet/review even when it changes no file (#687).
         return False
-    if prior in CONVERGED and not all(_satisfied(con, run, scope["id"], g, new, tree=composed["tree"])
-                                      for g in latest.values()):
-        return False
-    if prior == "reviewing" and (not latest or any(g["status"] == "stale" for g in latest.values())):
+    redo_visual = _visual_redone(con, run, scope, st, latest, old, composed["tree"])
+    kept = {k: g for k, g in latest.items() if not (redo_visual and k == "visual")}
+    if redo_visual and not kept:
+        return False  # no code review to carry: an ordinary review round
+    settled = all(_satisfied(con, run, scope["id"], g, new, tree=composed["tree"]) for g in kept.values())
+    if prior in CONVERGED or (prior in CARRY_BLOCKED and redo_visual):
+        if not settled:
+            return False
+    elif prior != "reviewing":
+        return False  # a blocked scope is reviewed again after its repairs
+    elif not kept or any(g["status"] == "stale" for g in kept.values()):
         # #1228: a gate closed stale while the lane was mid-recompose recorded no result, so there is
         # nothing to carry. Carrying it would leave the scope "reviewing" with no review running.
         return False
@@ -793,6 +847,9 @@ def _carry_over(con, run: dict, scope: dict, st: dict, composed: dict) -> bool:
         # #768, #1036: the same bytes do not satisfy a changed contract or acceptance criteria. The
         # earlier (or still running) review judged the old ones, so the recomposition is reviewed again.
         return False
+    if redo_visual:
+        _carry_code_review(con, run, scope, st, composed, old)
+        return True
     if old != new:
         con.execute("UPDATE gates SET input_key=? WHERE run_id=? AND subject='lane' AND scope=? AND input_key=? "
                     "AND status IN ('queued','running','done')",
@@ -809,6 +866,52 @@ def _carry_over(con, run: dict, scope: dict, st: dict, composed: dict) -> bool:
     return True
 
 
+def _visual_redone(con, run: dict, scope: dict, st: dict, latest: dict, old: str, tree: str) -> bool:
+    """Whether the earlier visual review cannot stand for a recomposition of the same tree (#1183): a visual
+    spec changed since it was queued, or the lane needs one it never had. A waiver of the visual gate on this
+    tree still binds."""
+    if latest.get("visual") is None:
+        return bool(latest) and bool(visual_tasks(con, run, scope))
+    return _visual_moved(con, run, scope, st) and not waiver_for(con, run, scope["id"], "visual", old, tree=tree)
+
+
+def _carry_code_review(con, run: dict, scope: dict, st: dict, composed: dict, old: str) -> None:
+    """Carry the code review's gates to the recomposed commit and queue the visual review on it, as the same
+    round and cycle: the earlier visual gate judged a spec that has since changed, and its running job is
+    closed (#1183). The verdicts, waivers and finding dispositions of the carried gates stay in force. Caller holds tx."""
+    sid, new = scope["id"], composed["commit"]
+    cycle, round_no = int(st.get("cycle") or 1), int(st.get("round") or 1)
+    con.execute("UPDATE gates SET status='stale', stale_reason='visual spec changed', finished_at=? WHERE run_id=? "
+                "AND subject='lane' AND scope=? AND kind='visual' AND input_key=? AND status IN ('queued','running')",
+                (now_iso(), run["id"], sid, f"{sid}:{old}"))
+    if old != new:
+        con.execute("UPDATE gates SET input_key=? WHERE run_id=? AND subject='lane' AND scope=? AND kind!='visual' "
+                    "AND input_key=? AND status IN ('queued','running','done')",
+                    (f"{sid}:{new}", run["id"], sid, f"{sid}:{old}"))
+    needed = bool(visual_tasks(con, run, scope))
+    if not needed:
+        con.execute("UPDATE gates SET status='cancelled' WHERE run_id=? AND subject='lane' AND scope=? AND kind='visual' "
+                    "AND input_key=?", (run["id"], sid, f"{sid}:{new}"))
+    carried = list(st.get("carried_commits") or []) + ([old] if old != new else [])
+    _set_scope(con, run, sid, commit=new, branch=composed["branch"], carried_commits=carried, carry_from=None,
+               status="reviewing", cycle=cycle, round=round_no, hold_key=None, fallback_available=False,
+               fallback_kind=None, reviewed_versions=_contract_versions(con, run, scope),
+               reviewed_visual=_visual_digest(con, run, scope),
+               detail=f"composition {new[:10]} has the same tree as {old[:10]}: code review stands"
+                      + (f"; round {round_no} visual review queued" if needed else ""))
+    queued = []
+    if needed:
+        gid, _ = _new_gate(con, run, scope, _rev(sid, new), "visual", round_no, cycle)
+        state.enqueue(con, run, "lane_visual", {"gate_id": gid, "scope": sid}, dedup_key=f"visual:{gid}", max_attempts=2)
+        queued.append(gid)
+    state.emit(con, run, "convergence.carried", f"{sid} recomposed to {new[:10]} with the same tree {composed['tree'][:10]} "
+               f"as {old[:10]} after a visual spec change: the code review's gates, verdicts, waivers and finding "
+               "dispositions stay in force; " + (f"the visual review runs again (gate {queued[0]})" if queued
+                                                 else "no visual review is needed now"), audience="runtime")
+    if not queued:
+        settle(con, state.get_run(con, run["id"]), scope)
+
+
 def _new_gate(con, run: dict, scope: dict, rev: dict, kind: str, round_no: int, cycle: int) -> tuple[str, str]:
     gid = "G" + uuid.uuid4().hex[:8]
     con.execute("INSERT INTO gates(id, run_id, subject, revision_id, plan_version, kind, input_key, status, round, created_at, "
@@ -816,6 +919,8 @@ def _new_gate(con, run: dict, scope: dict, rev: dict, kind: str, round_no: int, 
                 (gid, run["id"], "lane", rev["id"], run["plan_version"], kind, f"{scope['id']}:{rev['commit_sha']}",
                  "queued", round_no, now_iso(), contract.CONVERGENCE, scope["id"], cycle,
                  dumps(sorted(scope["tasks"], key=_tid_key))))
+    if kind == "visual":
+        _set_scope(con, run, scope["id"], reviewed_visual=_visual_digest(con, run, scope))
     return gid, kind
 
 
@@ -1353,13 +1458,30 @@ def _visual_blocked(con, run: dict, gate: dict, evidence_status: str, cause: str
 
 # ------------------------------------------------------------------ ingest
 
-def _owners(con, run: dict, scope: dict, f: dict) -> list[str]:
+def _file_location(location: str, *, visual: bool = False) -> bool:
+    """Whether a finding's location names a file. A visual finding's location is often a description of what the
+    page shows ('volunteer view + labels @ desktop/after check-in'), which names none (#1409)."""
+    path = location.split(":")[0].strip().strip("`").removeprefix("./")
+    if visual and re.search(r"\s", path):
+        return bool(re.search(r"\.[\w-]+$", path.split()[0]))  # 'Header.tsx @ desktop', not 'labels @ desktop/after'
+    return bool(path and ("/" in path or re.search(r"\.[\w-]+$", path) or re.search(r":\d+(?:\D|$)", location)))
+
+
+def _visual_owners(con, run: dict, scope: dict) -> list[str]:
+    """The lane tasks whose `visual:` block the visual gate captures: they own a visual finding no file locates (#1409)."""
+    specced = [t["id"] for t, _ in visual_tasks(con, run, scope) if t.get("visual") and not t["visual"].get("none")]
+    return sorted(specced or [t["id"] for t, _ in visual_tasks(con, run, scope)] or scope["tasks"], key=_tid_key)
+
+
+def _owners(con, run: dict, scope: dict, f: dict, *, visual: bool = False) -> list[str]:
     location = (f.get("location") or "").strip()
     path = location.split(":")[0].strip().strip("`").removeprefix("./")
     # A concrete file outside every lane member's envelope is an orchestrator
     # scope gap. Reviewer-declared owners cannot grant write authority (#720).
-    # Area-only visual findings retain the existing coordinated repair path.
-    file_path = bool(path and ("/" in path or re.search(r"\.[\w-]+$", path) or re.search(r":\d+(?:\D|$)", location)))
+    # A visual finding that names no file has no scope to leave: the visual spec's tasks own it (#1409).
+    file_path = _file_location(location, visual=visual)
+    if visual and not file_path:
+        path = ""
     hit = [tid for tid in scope["tasks"]
            if planfile.path_in_scope(path, (state.get_task(con, run["id"], tid) or {}).get("scope") or [])] if path else []
     other_owner = any(t["status"] != "cancelled" and t["id"] not in scope["tasks"]
@@ -1375,6 +1497,8 @@ def _owners(con, run: dict, scope: dict, f: dict) -> list[str]:
         return sorted(set(named), key=_tid_key)
     if hit:
         return hit
+    if visual and not file_path:
+        return _visual_owners(con, run, scope)
     return list(scope["tasks"])  # nobody can tell: every producer in the scope repairs it
 
 
@@ -1392,7 +1516,8 @@ def reattribute_gaps(con, run: dict, task_ids) -> list[str]:
         moved = False
         for f in gaps:
             owners = _owners(con, run, scope, {"location": f.get("location"), "summary": f.get("summary"),
-                                               "owners": json.loads(f.get("owners") or "[]")})
+                                               "owners": json.loads(f.get("owners") or "[]")},
+                             visual=f.get("gate_kind") == "visual")
             if not owners:
                 continue
             moved = True
@@ -1442,7 +1567,7 @@ def _attribution(con, run: dict, members: list[str] | None, f: dict, owned: dict
 
 
 def _record_finding(con, run: dict, scope: dict, gate: dict, f: dict, reviewer: str | None, owned: dict) -> None:
-    owners = _owners(con, run, scope, f)
+    owners = _owners(con, run, scope, f, visual=gate["kind"] == "visual")
     basis, attributed = _attribution(con, run, gate_members(gate), f, owned)
     state_ = "open" if f.get("blocking") else "nonblocking"
     con.execute("UPDATE findings SET state='superseded', updated_at=? WHERE run_id=? AND scope=? AND gate_kind=? AND code=? "
@@ -1846,6 +1971,12 @@ def next_action(con, run: dict, *, dispositions: bool = False) -> str | None:
                 held_rechecks.append(f"{sid} RECHECK: {'; '.join(held)}")
 
         spec_gate = spec_defect_gate(con, run, sid)
+        if spec_gate and _visual_moved(con, run, find_scope(con, run, sid), scope_state(run, sid)):
+            # #1183: the visual: block was amended after the capture that found the defect. Amending it again
+            # changes nothing; only a new capture can clear the blocker.
+            return (f"{sid}: the visual: block was amended since the capture that reported this spec defect "
+                    f"({(spec_gate.get('summary') or '')[:300]}); office resume re-runs the capture on the amended "
+                    "block (amending it again changes nothing); or waive with landing authority")
         if spec_gate:
             return (f"{sid}: amend the plan visual: block (office amend <task> -- \"<fix the visual: block>\"), then office "
                     f"resume re-runs the capture; the capture reported: {(spec_gate.get('summary') or '')[:300]}; or waive "
@@ -2681,7 +2812,10 @@ def _coowner_accepted_fix(con, run: dict, rows: list[dict]) -> list[tuple[str, s
     for code in codes:
         clones = [r for r in rows if r["code"] == code]
         owners = set(json.loads(clones[0].get("owners") or "[]"))
-        if len(owners) < 2 or any(set(json.loads(r.get("owners") or "[]")) != owners for r in clones):
+        # A visual finding that names no file is owned by the visual spec's task, often the only one (#1409).
+        sole = len(owners) == 1 and all(r["gate_kind"] == "visual" and not _file_location(r.get("location") or "", visual=True)
+                                        for r in clones)
+        if (len(owners) < 2 and not sole) or any(set(json.loads(r.get("owners") or "[]")) != owners for r in clones):
             return []
         recorded_at = max(r["created_at"] for r in clones)
         candidate = None
