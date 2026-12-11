@@ -67,7 +67,7 @@ END_STATES = ("ask", "preview", "merge", "e2e")
 SHARED = "+"
 LIST_KEYS = {"accept", "done", "non_goals", "non-goals", "actions", "checks", "notes", "interfaces", "phases", "questions"}
 VISUAL_KEYS = {"url", "start", "reference", "viewports", "states", "selectors", "strict", "affects", "ready", "auth",
-               "deviations"}
+               "deviations", "ready_timeout"}
 
 
 # office writes the plan diagram into PLAN.md between these markers; the block

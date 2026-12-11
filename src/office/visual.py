@@ -23,6 +23,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -190,6 +191,21 @@ def input_key(con, run: dict, task: dict, rev_id: str, app: dict) -> str:
 
 # ------------------------------------------------------------------ preflight
 
+START_READY_SECONDS = 90
+SUPPLIED_READY_SECONDS = 10
+MAX_READY_SECONDS = 600
+
+
+def _ready_timeout(spec: dict) -> int:
+    raw = spec.get("ready_timeout")
+    if raw is None:
+        return START_READY_SECONDS if spec.get("start") else SUPPLIED_READY_SECONDS
+    text = str(raw).strip()
+    if not re.fullmatch(r"[0-9]{1,3}", text) or not 1 <= int(text) <= MAX_READY_SECONDS:
+        raise ValueError(f"visual ready_timeout must be whole seconds from 1 to {MAX_READY_SECONDS}")
+    return int(text)
+
+
 LOCAL_ORIGIN = re.compile(r"^https?://(localhost|127\.0\.0\.1|\[::1\]|[a-z0-9-]+\.(test|local|localhost))(:\d+)?(/|$)", re.I)
 
 
@@ -240,6 +256,10 @@ def preflight(tasks: list[dict]) -> tuple[list[str], list[str]]:
         url = spec.get("url")
         if spec.get("none") or not url:
             continue
+        try:
+            _ready_timeout(spec)
+        except ValueError as exc:
+            errors.append(f"{t['id']}: {exc}")
         allow_remote = bool(spec.get("allow_remote_preview"))
         if not LOCAL_ORIGIN.match(url) and not allow_remote:
             errors.append(f"{t['id']}: visual url {url} is not a local/test origin; capture only runs against local "
@@ -592,27 +612,33 @@ def _failed_step_shot(page, evdir: Path, name: str) -> dict:
     return {"screenshot": str(shot), "failed_step": True}
 
 
-def _wait_url(url: str, timeout: float, *, require_success: bool = False) -> str | None:
+def _wait_url(url: str, timeout: float, *, require_success: bool = False,
+              process: subprocess.Popen | None = None) -> str | None:
     # Wait for healthy HTTP responses, not just a listening preview port (#669).
     # A self-started preview needs HTTP <400. A supplied server may serve a
     # genuine 4xx route, which the browser will report as a product defect.
     deadline = time.monotonic() + timeout
     last = "not reachable: no response"
-    while time.monotonic() < deadline:
-        remaining = max(0.1, deadline - time.monotonic())
+    while (remaining := deadline - time.monotonic()) > 0:
+        code = None
         try:
             with urllib.request.urlopen(url, timeout=min(5.0, remaining)) as resp:
                 code = resp.status
         except urllib.error.HTTPError as exc:
             code = exc.code
         except (urllib.error.URLError, OSError) as exc:
-            last = f"not reachable: {exc}"
-            time.sleep(min(0.2, max(0, deadline - time.monotonic())))
-            continue
-        if code < 400 or (not require_success and code < 500):
-            return None
-        last = f"HTTP {code} (server not ready)"
+            # Owned startup diagnostics should not echo URLs, headers, or logs.
+            reason = getattr(exc, "reason", exc)
+            last = f"not reachable: {type(reason).__name__}" if process is not None else f"not reachable: {exc}"
+        if code is not None:
+            if code < 400 or (not require_success and code < 500):
+                return None
+            last = f"HTTP {code} (server not ready)"
+        if process is not None and (code := process.poll()) is not None:
+            return f"preview start exited with code {code} before readiness"
         time.sleep(min(0.2, max(0, deadline - time.monotonic())))
+    if process is not None and (code := process.poll()) is not None:
+        return f"preview start exited with code {code} before readiness"
     return last
 
 
@@ -803,6 +829,10 @@ def capture_all(con, run: dict, task: dict, rev: dict, gate: dict, worktree: Pat
         return {"evidence_status": "CAPTURE_BLOCKED",
                 "cause": f"{url} is not a local/test origin; capture is limited to authorized local and preview environments",
                 "product_failures": []}
+    try:
+        ready_timeout = _ready_timeout(spec)
+    except ValueError as exc:
+        return {"evidence_status": "CAPTURE_BLOCKED", "cause": str(exc), "product_failures": []}
     storage, session, storage_problem = resolve_storage_state(run)
     if storage_problem:
         return {"evidence_status": "CAPTURE_BLOCKED", "cause": storage_problem, "reason": "storage_state",
@@ -822,6 +852,7 @@ def capture_all(con, run: dict, task: dict, rev: dict, gate: dict, worktree: Pat
             return {"evidence_status": "CAPTURE_BLOCKED", "cause": conflict, "product_failures": []}
     server = None
     server_log = None
+    server_log_path = None
     server_started = False
     restored_paths = []
     restore_error = None
@@ -832,15 +863,28 @@ def capture_all(con, run: dict, task: dict, rev: dict, gate: dict, worktree: Pat
     ref_row = None
     try:
         if spec.get("start"):
-            server_log = open(evdir / "server.log", "ab")
-            server = subprocess.Popen(**portable.shell_run_args(spec["start"], gates._check_env(run)), cwd=str(worktree),
-                                      stdout=server_log, stderr=server_log, **portable.session_kwargs())
-            server_started = True
-        problem = _wait_url(url, 90 if spec.get("start") else 10,
-                            require_success=bool(spec.get("start")))
-        if problem:
-            capture_block = f"{url} not ready for visual capture: {problem}"
-        else:
+            log_dir = paths.run_dir(run["id"]) / "jobs" / "visual-start"
+            log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd, log_name = tempfile.mkstemp(prefix=f"{task['id']}-{gate['id']}-", suffix=".log", dir=log_dir)
+            server_log_path = Path(log_name)
+            server_log = os.fdopen(fd, "wb")
+            try:
+                server = subprocess.Popen(**portable.shell_run_args(spec["start"], gates._check_env(run)), cwd=str(worktree),
+                                          stdout=server_log, stderr=server_log, **portable.session_kwargs())
+                server_started = True
+            except OSError as exc:
+                capture_block = f"could not launch preview start ({type(exc).__name__}, errno {exc.errno})"
+        if capture_block is None:
+            problem = _wait_url(url, ready_timeout, require_success=server_started, process=server)
+            if problem:
+                if server_started:
+                    capture_block = (problem if problem.startswith("preview start exited") else
+                                     f"preview not ready for visual capture within {ready_timeout}s: {problem}")
+                else:
+                    capture_block = f"{url} not ready for visual capture within {ready_timeout}s: {problem}"
+        if capture_block and server_log_path is not None:
+            capture_block += f"; startup log: {server_log_path}"
+        if not capture_block:
             missing = capture_backend_missing()
             if missing:
                 capture_block = missing
@@ -882,6 +926,13 @@ def capture_all(con, run: dict, task: dict, rev: dict, gate: dict, worktree: Pat
                     worktree, rev["commit_sha"], paths.run_dir(run["id"]) / "tmp")
             except Exception as exc:
                 restore_error = exc
+        if server_log_path is not None:
+            # Raw subprocess output remains private on disk; inspect lists the
+            # path, never its contents or the start command.
+            with db.transaction(con):
+                state.record_evidence(con, run["id"], "visual_start_log", server_log_path, task_id=task["id"],
+                                      revision_id=rev["id"], gate_id=gate["id"],
+                                      meta={"ready_timeout": ready_timeout})
 
     if restore_error is not None:
         return {"evidence_status": "INVALID_COMPARISON",
