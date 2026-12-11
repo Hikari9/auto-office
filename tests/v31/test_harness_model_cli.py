@@ -288,6 +288,30 @@ def test_smoke_fails_a_clean_exit_that_never_answers_the_prompt(env):
     assert code == 1 and "no_answer" in out
 
 
+@pytest.mark.parametrize(("reply", "answered"), [
+    (json.dumps({"type": "step_finish", "status": "READY"}), False),
+    (json.dumps({"metadata": {"markers": ["READY"]}}, indent=2), False),
+    ("banner\n" + json.dumps({"metadata": ["READY"]}, indent=2) + "\ngoodbye", False),
+    ("banner\n" + json.dumps({"type": "text", "part": {"text": "READY"}}, indent=2) + "\ngoodbye", True),
+    (json.dumps({"type": "user", "text": "READY"}), False),
+    (json.dumps({"type": "tool", "part": {"text": "READY"}}), False),
+    (json.dumps({"type": "text", "role": "tool", "text": "READY"}), False),
+    (json.dumps([{"type": "step_finish", "status": "READY"}, {"type": "text", "part": {"text": "**Ready.**"}}]), True),
+    (json.dumps({"type": "text", "text": "READY"}), True),
+    (json.dumps({"role": "assistant", "content": [{"type": "text", "text": "Ready."}]}), True),
+    (json.dumps("READY"), True),
+    (json.dumps("Acknowledged.\nREADY"), True),
+    ("banner\n" + json.dumps({"type": "step_finish", "status": "READY"}) + "\ngoodbye", False),
+])
+def test_smoke_json_only_counts_reply_text(env, reply, answered):
+    _fakecli(env)
+    _write_adapter(GOOD)
+    code, out = env.office("harness", "smoke", "fakecli", "--model", "acme/fast-1", env={"FAKECLI_REPLY": reply})
+    assert code == (0 if answered else 1), out
+    rec = json.loads(harnesscmd.smoke_log().read_text().splitlines()[-1])
+    assert rec["result"] == ("launched" if answered else "no_answer"), rec
+
+
 def test_smoke_refuses_an_invalid_adapter_and_reports_a_failed_launch(env):
     _fakecli(env)
     _write_adapter(_with(office_profiles__worker__argv=["--yolo", "--model", "{model}"]))
