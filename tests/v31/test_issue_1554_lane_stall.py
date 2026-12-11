@@ -52,7 +52,10 @@ def test_1183_reaccepted_visual_owner_gets_a_new_round_with_a_job(env, monkeypat
     """Convergence APPROVED + visual RECHECK whose blocking finding no task owns; a contract amendment fixes the
     visual-owning task's capture spec and it is re-accepted. The round it queues raced a member change that queued
     no recomposition: the convergence review job closed its gate stale (scope recomposed) and nothing re-queued it,
-    so the lane sat "[reviewing] round 1 review queued" with no outbox job. The reclaim path now recomposes it."""
+    so the lane sat "[reviewing] round 1 review queued" with no outbox job. The reclaim path now recomposes it.
+
+    The amendment, re-acceptance and composition are the real commands. The race itself is simulated: the fake
+    harness cannot move a member mid-round, so the test moves the lane's stored key right after the composition."""
     from office import convergence
     _fake_capture(monkeypatch, tmp_path)
     vis = ("EVIDENCE_STATUS: COMPARABLE\nOBSERVATION desktop-default.png | renders\n"
@@ -88,6 +91,9 @@ def test_1183_reaccepted_visual_owner_gets_a_new_round_with_a_job(env, monkeypat
                if g["id"] in raced[1]]
     conv = [g for g in dropped if g["kind"] == "convergence_review"]
     assert conv and conv[0]["status"] == "stale" and conv[0]["stale_reason"] == "scope recomposed", dropped
+    visual = [g for g in dropped if g["kind"] == "visual"]
+    assert visual and visual[0]["status"] == "stale" and visual[0]["verdict"] is None, \
+        "the visual job applies the same moved-composition test: no verdict on a composition that moved"
     # Before: the lane stayed reviewing with this stale gate and no job. Now the next reclaim recomposed it and the
     # new round has its review jobs.
     assert _events(env, "convergence.stall"), "the stall is detected and recorded"
@@ -124,6 +130,8 @@ def test_1554_relaning_accepted_tasks_queues_the_new_lane_at_once(env):
     assert queued, "the amendment itself queues the new lane's composition, with no further command"
     assert _scope(env, "L-core")["status"] == "pending"
     assert "lane convergence is running" in _next(env), "a compose job is queued: it is running"
+    from office import convergence
+    assert convergence.idle_lanes(env.con(), _run_row(env)) == [], "the old one-task lanes are gone, not stuck"
     env.office("resume", check=0)  # inline jobs: the composition runs and its review returns
     assert _scope(env, "L-core")["status"] == "approved"
     assert _gates(env, "convergence_review")[-1]["input_key"].startswith("L-core:")
@@ -146,31 +154,54 @@ def _stuck(env, state_):
             st_mod.update_run(con, run["id"], landing=landing)
         elif state_ == "pending-no-job":  # composition queued, its job lost or deduplicated
             convergence._set_scope(con, run, "L-T1", status="pending", detail="composition queued")
-        elif state_ == "unlaunched":  # "round 1 review queued", the gate's job never created
+        elif state_ in ("unlaunched", "unlaunched-visual"):  # "round 1 review queued", the gate's job never created
             convergence._set_scope(con, run, "L-T1", status="reviewing", detail="round 1 review queued")
-            convergence._new_gate(con, run, scope, convergence._rev("L-T1", st["commit"]), "convergence_review", 1, 1)
+            kind = "visual" if state_ == "unlaunched-visual" else "convergence_review"
+            return convergence._new_gate(con, run, scope, convergence._rev("L-T1", st["commit"]), kind, 1, 1)[0]
+        elif state_ == "reviewing-no-gate":  # reviewing a composition that has no gate
+            convergence._set_scope(con, run, "L-T1", status="reviewing", commit="0" * 40)
+        elif state_ == "stale-outside-cycle":  # its gate closed stale, recorded under another cycle
+            gid, _ = convergence._new_gate(con, run, scope, convergence._rev("L-T1", st["commit"]),
+                                           "convergence_review", 1, 2)
+            con.execute("UPDATE gates SET status='stale', stale_reason='scope recomposed' WHERE id=?", (gid,))
+            convergence._set_scope(con, run, "L-T1", status="reviewing", detail="round 1 review queued")
         elif state_ == "moved-stale":  # #1183: gate closed stale on a moved composition, nothing re-queued
             gid, _ = convergence._new_gate(con, run, scope, convergence._rev("L-T1", st["commit"]),
                                            "convergence_review", 1, 1)
             con.execute("UPDATE gates SET status='stale', stale_reason='scope recomposed' WHERE id=?", (gid,))
             convergence._set_scope(con, run, "L-T1", status="reviewing", detail="round 1 review queued",
                                    key="sha256:moved")
-    _with(env, make)
+    return _with(env, make)
 
 
-STUCK = ["never-composed", "pending-no-job", "unlaunched", "moved-stale"]
+STUCK = ["never-composed", "pending-no-job", "unlaunched", "unlaunched-visual", "reviewing-no-gate",
+         "stale-outside-cycle", "moved-stale"]
+RELAUNCH = {"unlaunched": "convergence_review", "unlaunched-visual": "lane_visual"}
+
+
+COMMANDS = {"status": ["status"], "resume": ["resume"], "wait": ["wait", "--timeout", "0.2", "--poll", "0.05"]}
 
 
 @pytest.mark.parametrize("state_", STUCK)
-def test_a_stalled_lane_is_requeued_by_the_next_status(env, monkeypatch, state_):
-    """The reclaim path that status, resume and wait run re-queues what the lane is missing."""
+@pytest.mark.parametrize("command", sorted(COMMANDS))
+def test_a_stalled_lane_is_requeued_by_the_next_status_resume_or_wait(env, monkeypatch, state_, command):
+    """The reclaim path that status, resume and wait run re-queues what the lane is missing: the gate's own job when
+    it was never launched, else a composition of the current accepted set."""
+    from office import convergence
     _approved_lane(env)
     monkeypatch.setenv("OFFICE_JOBS", "manual")
-    _stuck(env, state_)
+    gate = _stuck(env, state_)
     assert not _lane_jobs(env, "L-T1", status="queued")
-    env.office("status", check=0)
+    env.office(*COMMANDS[command])
     queued = _lane_jobs(env, "L-T1", status="queued")
-    assert queued, f"{state_}: status re-queued nothing"
+    assert queued, f"{state_}: {command} re-queued nothing"
+    if state_ in RELAUNCH:
+        assert [(j["kind"], json.loads(j["payload_json"])["gate_id"]) for j in queued] == [(RELAUNCH[state_], gate)]
+    else:
+        key = convergence._key(env.con(), _run_row(env), {"id": "L-T1", "tasks": ["T1"]})
+        assert [(j["kind"], json.loads(j["payload_json"])["key"]) for j in queued] == [("converge", key)], queued
+        if state_ == "moved-stale":
+            assert ":again:" in queued[0]["dedup_key"], "the composition already ran in this cycle: not deduplicated"
     assert len(_events(env, "convergence.stall")) == 1
     env.office("status", check=0)
     assert len(_lane_jobs(env, "L-T1", status="queued")) == len(queued), "a queued job is not queued again"
@@ -193,6 +224,9 @@ def test_a_composition_that_keeps_failing_is_blocked_not_looped(env, monkeypatch
     assert st["status"] == "blocked" and "worktree add failed" in st["detail"], st
     assert not _lane_jobs(env, "L-T1", status="queued")
     assert "office resume" in _next(env)
+    env.office("status", check=0)
+    assert _scope(env, "L-T1")["status"] == "blocked" and not _lane_jobs(env, "L-T1", status="queued")
+    assert len(_events(env, "convergence.blocked")) == 1 and not _events(env, "convergence.stall"), "no loop"
 
 
 @pytest.mark.parametrize("state_", STUCK)
@@ -244,3 +278,66 @@ def test_decide_review_still_refuses_a_lane_that_is_live_or_settled(env, monkeyp
     code, out = env.office("review", "L-T1")
     assert code == 4 and "nothing-to-review" in out, out
 
+
+
+def test_a_live_review_is_never_treated_as_stalled(env, monkeypatch):
+    """A running lane gate whose reviewer's supervise job is queued, or a claimed compose job, is live: nothing is
+    re-queued, next: says convergence is running, and both recovery commands refuse."""
+    from office import convergence, state
+    _approved_lane(env)
+    monkeypatch.setenv("OFFICE_JOBS", "manual")
+
+    def live(con, run):
+        st = convergence.scope_state(run, "L-T1")
+        scope = convergence.find_scope(con, run, "L-T1")
+        gid, _ = convergence._new_gate(con, run, scope, convergence._rev("L-T1", st["commit"]), "convergence_review", 1, 1)
+        con.execute("UPDATE gates SET status='running' WHERE id=?", (gid,))
+        state.enqueue(con, run, "review_supervise", {"gate_id": gid, "dispatch_id": "Dfake"}, dedup_key=f"sup:{gid}")
+        convergence._set_scope(con, run, "L-T1", status="reviewing", detail="round 1 review queued")
+    _with(env, live)
+    env.office("status", check=0)
+    assert not _events(env, "convergence.stall") and not _lane_jobs(env, "L-T1", status="queued")
+    assert "lane convergence is running" in _next(env)
+    code, out = env.office("decide", "L-T1", "review", "--quote", "again")
+    assert code == 4 and "no-decision-pending" in out, out
+    code, out = env.office("review", "L-T1")
+    assert code == 4 and "nothing-to-review" in out, out
+
+
+def test_a_claimed_compose_is_live(env, monkeypatch):
+    from office import convergence
+    _approved_lane(env)
+    monkeypatch.setenv("OFFICE_JOBS", "manual")
+    _stuck(env, "pending-no-job")
+    _with(env, lambda con, run: convergence.state.enqueue(
+        con, run, "converge", {"scope": "L-T1", "key": convergence._key(con, run, convergence.find_scope(con, run, "L-T1"))},
+        dedup_key="converge:claimed"))
+    con = env.con()
+    con.execute("UPDATE outbox SET status='claimed' WHERE dedup_key='converge:claimed'")
+    con.commit()
+    assert not convergence.lane_idle(con, _run_row(env), {"id": "L-T1", "tasks": ["T1"]})
+    assert not convergence.stall(con, _run_row(env), {"id": "L-T1", "tasks": ["T1"]})
+
+
+def test_recomposing_closes_a_running_gate_nothing_owns(env, monkeypatch):
+    """A running lane gate whose job ended without settling it (#1022) would later be settled UNAVAILABLE on top of
+    the recomposition queued by office decide <lane> review: the recomposition closes it first."""
+    from office import convergence, state
+    _approved_lane(env)
+    monkeypatch.setenv("OFFICE_JOBS", "manual")
+
+    def orphan(con, run):
+        st = convergence.scope_state(run, "L-T1")
+        scope = convergence.find_scope(con, run, "L-T1")
+        gid, _ = convergence._new_gate(con, run, scope, convergence._rev("L-T1", st["commit"]), "convergence_review", 1, 1)
+        con.execute("UPDATE gates SET status='running' WHERE id=?", (gid,))
+        jid = state.enqueue(con, run, "convergence_review", {"gate_id": gid, "scope": "L-T1"}, dedup_key=f"x:{gid}")
+        con.execute("UPDATE outbox SET status='done' WHERE id=?", (jid,))
+        convergence._set_scope(con, run, "L-T1", status="reviewing", detail="round 1 review queued")
+        return gid
+    gid = _with(env, orphan)
+    code, out = env.office("decide", "L-T1", "review", "--quote", "review it again")
+    assert code == 0, out
+    assert _q(env, "SELECT status FROM gates WHERE id=?", (gid,))[0]["status"] == "stale"
+    env.office("status", check=0)
+    assert _scope(env, "L-T1")["status"] == "pending", "not settled UNAVAILABLE on top of the queued recomposition"

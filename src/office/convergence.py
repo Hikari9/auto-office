@@ -376,9 +376,11 @@ def _consider(con, run: dict, scope: dict) -> None:
     # The cycle is part of the key: an operator decision may review the same composition again.
     dedup = f"converge:{run['id']}:{scope['id']}:{key}:c{int(st.get('cycle') or 1)}"
     if state.enqueue(con, run, "converge", {"scope": scope["id"], "key": key}, dedup_key=dedup, max_attempts=2) is None \
-            and not _lane_jobs(con, run, scope["id"], kinds=("converge",)):
+            and (con.execute("SELECT status FROM outbox WHERE dedup_key=?", (dedup,)).fetchone() or {"status": None})[
+                "status"] == "done" and not _lane_jobs(con, run, scope["id"], kinds=("converge",)):
         # #1554: this composition already ran in this cycle (a member returned to an earlier accepted set). The
-        # scope is now pending, so a dedup hit would leave it with no compose job at all.
+        # scope is now pending, so a dedup hit would leave it with no compose job at all. A failed compose is not
+        # retried here: a lane is marked blocked with its error (recover_stalls).
         state.enqueue(con, run, "converge", {"scope": scope["id"], "key": key},
                       dedup_key=f"{dedup}:again:{uuid.uuid4().hex[:6]}", max_attempts=2)
 
@@ -519,7 +521,13 @@ def lane_idle(con, run: dict, scope: dict) -> bool:
     if scope.get("shared") or _key(con, run, scope) is None:
         return False
     st = scope_state(state.get_run(con, run["id"]), scope["id"])
-    return st.get("status") in IDLE_STATUSES and not _busy(con, run, scope["id"])
+    return (st.get("status") in IDLE_STATUSES and not _busy(con, run, scope["id"])
+            and not _restack_pending(con, run, scope))
+
+
+def _restack_pending(con, run: dict, scope: dict) -> bool:
+    """A member is stale against a dependency: the composition is about to be restacked (as on_task_accepted)."""
+    return any(gates.stale_dependency(con, run, state.get_task(con, run["id"], tid)) for tid in scope["tasks"])
 
 
 def idle_lanes(con, run: dict) -> list[tuple[str, str]]:
@@ -566,11 +574,12 @@ def stall(con, run: dict, scope: dict) -> dict | None:
 
 def _requeue(con, run: dict, scope: dict, reason: str) -> str | None:
     """Queue a fresh composition of the lane's current accepted set. Cycle and round stay: no verdict was recorded,
-    so no round is spent and no accepted task is reopened. A queued gate nothing owns is closed stale first so it
-    neither blocks close nor reads as running. Caller holds tx."""
+    so no round is spent and no accepted task is reopened. An open gate nothing owns is closed stale first: it would
+    otherwise block close, read as running, or be settled UNAVAILABLE later (orphaned_gates) on top of the new
+    composition. Caller holds tx."""
     key = _key(con, run, scope)
     for g in scope_gates(con, run, scope["id"]):
-        if g["status"] == "queued" and gates.owner_state(con, run, g)[0] == "none":
+        if g["status"] in ("queued", "running") and gates.owner_state(con, run, g)[0] == "none":
             con.execute("UPDATE gates SET status='stale', stale_reason=?, finished_at=? WHERE id=?",
                         (f"superseded: the lane is recomposed ({reason})"[:200], now_iso(), g["id"]))
     st = scope_state(state.get_run(con, run["id"]), scope["id"])
@@ -593,8 +602,7 @@ def recover_stalls(con, run: dict) -> list[str]:
     out = []
     for lane in lanes(con, run):
         found = stall(con, run, lane)
-        if found is None or any(gates.stale_dependency(con, run, state.get_task(con, run["id"], tid))
-                                for tid in lane["tasks"]):
+        if found is None or _restack_pending(con, run, lane):
             continue
         sid = lane["id"]
         if found["kind"] == "unlaunched":
@@ -633,8 +641,7 @@ def reconsider_lanes(con, run: dict) -> list[str]:
     out = []
     for lane in lanes(con, run):
         key = _key(con, run, lane)
-        if key is None or scope_state(run, lane["id"]).get("key") == key or any(
-                gates.stale_dependency(con, run, state.get_task(con, run["id"], tid)) for tid in lane["tasks"]):
+        if key is None or scope_state(run, lane["id"]).get("key") == key or _restack_pending(con, run, lane):
             continue
         _consider(con, run, lane)
         out.append(lane["id"])
