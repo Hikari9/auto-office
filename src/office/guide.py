@@ -278,7 +278,10 @@ def next_action(con, run: dict) -> str:
         return "no action; integration verification is running"
     if ((run.get("landing") or {}).get("prs") or {}).get("enabled"):
         from office import land
-        return f"office land (end state: {land.end_state(con, run)['mode']})"
+        mode = land.end_state(con, run)["mode"]
+        if mode == "preview" and land.preview_delivered(run, integ.get("commit")):
+            return land.PREVIEW_CLOSE_NEXT
+        return f"office land (end state: {mode})"
     branch = integ.get("branch")
     from office import closeout
     return (f"land it: push {branch} and open a PR (merge to main stays with the user), "
