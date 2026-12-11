@@ -608,6 +608,9 @@ def _hold_busy(con, run_id: str, seqs: list[int], token: str) -> str:
         con.executemany("UPDATE root_wake_intents SET state='settled', token=NULL, lease_until=NULL, last_error=? "
                         "WHERE run_id=? AND event_seq=? AND token=?",
                         [(f"coalesced into newest intent {newest} after the busy hold", run_id, s, token) for s in older])
+        # The survivor inherits the hold's start, so the next poll keeps measuring from it and the stall persists.
+        con.execute("UPDATE root_wake_intents SET created_at=? WHERE run_id=? AND event_seq=? AND token=?",
+                    (oldest, run_id, newest, token))
     _finish(con, run_id, [newest], token, "defer", f"{BUSY_STALL_REASON} {int(age)}s (hold {int(bound)}s)")
     return "busy"
 

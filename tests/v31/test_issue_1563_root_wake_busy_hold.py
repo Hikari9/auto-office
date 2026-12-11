@@ -58,6 +58,26 @@ def test_busy_hold_past_the_bound_records_a_stall_status_reports_and_collapses_t
     assert any("stalled: root busy; stalled" in line for line in root_wake.lines(con, run))
 
 
+def test_a_stall_persists_when_the_newest_intent_is_fresh_at_collapse(env, monkeypatch):
+    con, run, _, sent = _setup(env, monkeypatch, "working")
+    block(con, run, "one")
+    block(con, run, "two")
+    assert root_wake.poll(con, run) == "busy"
+    oldest = min(r["event_seq"] for r in events(con, run))
+    old = (parse_iso(now_iso()) - timedelta(seconds=root_wake.BUSY_HOLD_SECONDS + 60)).isoformat()
+    with db.transaction(con):  # only the oldest intent is past the bound; the newest is fresh
+        con.execute("UPDATE root_wake_intents SET created_at=?, not_before=NULL WHERE run_id=? AND event_seq=?",
+                    (old, run["id"], oldest))
+    _release(con, run)
+    assert root_wake.poll(con, run) == "busy"
+    for _ in range(2):  # later polls must not clear the stall while the root stays busy
+        _release(con, run)
+        assert root_wake.poll(con, run) == "busy" and not sent
+        live = [r for r in events(con, run) if r["state"] == "retry"]
+        assert len(live) == 1 and live[0]["last_error"].startswith(root_wake.BUSY_STALL_REASON)
+        assert any("stalled: root busy; stalled" in line for line in root_wake.lines(con, run))
+
+
 def test_after_a_stall_one_wake_with_the_newest_event_goes_out_when_the_root_goes_idle(env, monkeypatch):
     con, run, pane, sent = _setup(env, monkeypatch, "working")
     block(con, run, "one")
