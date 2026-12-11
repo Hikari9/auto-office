@@ -80,9 +80,10 @@ def cooldown_key(harness: str | None, invocation_model_id: str | None) -> str:
 def _explicit_allow(rule: dict, *, role: str | None = None, policy_size: str | None = None) -> bool:
     """Whether a user's own role rule allows skipping floors/vision proof (#845, #1428).
 
-    The shipped seed and neutral default do not count. For adaptive roles (executor, worker),
-    an allow skips the role/size floors or stands in for vision only when its rule's `sizes`
-    explicitly include the request's policy size (#1428); non-adaptive roles keep #845.
+    The shipped seed and neutral default do not count. For adaptive roles, an allow
+    stands in for vision only when its rule's `sizes` explicitly include the request's
+    policy size (#1428). Workers retain that floor waiver; executor stage 4 always
+    checks floors (#1555). Non-adaptive roles keep #845.
     """
     if rule.get("state") != "allow" or rule.get("source") in ("shipped", "default"):
         return False
@@ -596,7 +597,7 @@ def route(request: dict, discovery_input: dict | None = None, *,
             elif overkill:
                 rejected.append({"candidate": cid, "stage": 1, "reason": overkill, "category": "overkill"})
             elif (role in ADAPTIVE_ROLES and
-                  (restriction := executor_slates.model_restriction(c, new_policy_size, executor_policy)) and
+                  (restriction := executor_slates.model_restriction(c, new_policy_size, executor_policy, role=role)) and
                   not (request.get("manual_route") and cid in
                        (request.get("declared_route"), request.get("exact_route")))):
                 rejected.append({"candidate": cid, "stage": 1, "reason": restriction,
@@ -668,8 +669,10 @@ def route(request: dict, discovery_input: dict | None = None, *,
             waiver = (executor_slates.floor_exception(c, new_policy_size, role, executor_policy)
                       if role in ADAPTIVE_ROLES else None)
             passed, reason = scoring.evaluate_capability_floor(c, floor, unbenchmarked_ok=bool(waiver))
-            if _explicit_allow(role_states[cid], role=role, policy_size=new_policy_size):
-                nxt.append(c)  # #845 / #1428: non-adaptive allow, or executor allow scoped to this policy size
+            if role != "executor" and _explicit_allow(role_states[cid], role=role, policy_size=new_policy_size):
+                # #1555: an executor allow admits the route, never a floor waiver.
+                # Worker and non-executor #845/#1428 behavior is unchanged.
+                nxt.append(c)
                 continue
             if not passed and not override_applies(cid, 4):
                 rejected.append({"candidate": cid, "stage": 4, "reason": reason})
@@ -903,12 +906,12 @@ def _pool_gate(c: dict, required: set, floor, playbook, quarantined: set,
         return 4, reason, "floor"
     # New-gear discovery may trial an unknown (not normally dispatchable)
     # benchmark, but it must never trial a candidate with a *known* score below
-    # the independently sized subtask floor, nor violate XL-only Opus.
+    # the independently sized subtask floor or the role-specific model restrictions.
+    executor_policy = executor_policy or executor_slates.POLICY
+    model_reason = executor_slates.model_restriction(c, policy_size, executor_policy, role=role)
+    if model_reason:
+        return 1, model_reason, "floor"
     if policy_size:
-        executor_policy = executor_policy or executor_slates.POLICY
-        model_reason = executor_slates.model_restriction(c, policy_size, executor_policy)
-        if model_reason:
-            return 1, model_reason, "floor"
         known = (c.get("benchmark_indexes") or {}).get(executor_policy["benchmark_index"])
         if known is not None:
             # #861: a discovery probe may use the same exact M owner waiver,
@@ -1209,7 +1212,7 @@ def _adaptive(request, role, playbook, policy, stage, rejected, eligibility, lea
             and chosen.get("effort") == "medium"
             # Only the #861 policy led M with Haiku High; under #1143 Sonnet Medium
             # is the M lead itself, so the "temporary fallback" text would be false.
-            and (executor_slates.ideal_seed("M", executor_policy)[:1] or [{}])[0].get("model_id")
+            and (executor_slates.ideal_seed("M", executor_policy, role=role)[:1] or [{}])[0].get("model_id")
             == "claude-haiku-5-5"):
         disclosure["operational_fallback"] = (
             "Temporary Sonnet Medium M fallback (#861); Haiku High is preferred only "

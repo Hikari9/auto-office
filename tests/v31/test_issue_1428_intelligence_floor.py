@@ -1,4 +1,4 @@
-"""#1428: unscoped executor allows stay held to the role and size intelligence floors."""
+"""#1428 / #1555: executor allows stay held to the role and size intelligence floors."""
 from __future__ import annotations
 
 import copy
@@ -223,13 +223,14 @@ def test_unscoped_executor_allow_still_checks_role_floor_and_honors_floor_except
     assert waived["routing"]["floor_exceptions"][0]["exception"] == "argon-medium-l-intelligence-floor"
 
 
-def test_haiku_allow_scoped_to_m_accepted_at_m_and_rejected_at_l():
+def test_haiku_allow_scoped_to_m_rejected_at_m_and_l():
     haiku = _cand("claude-haiku-5-5", "high", 36.50)
     pol = _policy({"role": "executor", "route": "claude/claude-haiku-5-5@high", "state": "allow", "sizes": ["M"]})
 
-    accepted_m = routing.route(_request("M", [haiku], user_policies=[pol]))
-    assert accepted_m["status"] == "selected", accepted_m
-    assert accepted_m["selected"] == routing.candidate_id(haiku)
+    rejected_m = routing.route(_request("M", [haiku], user_policies=[pol]))
+    assert rejected_m["status"] == "no_qualifying_candidate", rejected_m
+    assert any(r["stage"] == 4 and r.get("category") == "subtask-intelligence-floor"
+               for r in rejected_m["rejected"]), rejected_m["rejected"]
 
     # At L, the M-scoped allow does not match, so shipped deny applies...
     rejected_l = routing.route(_request("L", [haiku], user_policies=[pol]))
@@ -239,7 +240,7 @@ def test_haiku_allow_scoped_to_m_accepted_at_m_and_rejected_at_l():
     # ...and for a route with no shipped deny at L (haiku@low is neutral), stage 4 rejects with subtask-intelligence-floor.
     haiku_low = _cand("claude-haiku-5-5", "low", 35.0)
     pol_low = _policy({"role": "executor", "route": "claude/claude-haiku-5-5@low", "state": "allow", "sizes": ["M"]})
-    assert routing.route(_request("M", [haiku_low], user_policies=[pol_low]))["status"] == "selected"
+    assert routing.route(_request("M", [haiku_low], user_policies=[pol_low]))["status"] == "no_qualifying_candidate"
     rejected_low_l = routing.route(_request("L", [haiku_low], user_policies=[pol_low]))
     assert rejected_low_l["status"] == "no_qualifying_candidate"
     assert any(r["stage"] == 4 and r.get("category") == "subtask-intelligence-floor"
@@ -249,9 +250,11 @@ def test_haiku_allow_scoped_to_m_accepted_at_m_and_rejected_at_l():
 # ------------------------------------------------------------------ demotion fallback
 
 @pytest.mark.parametrize("with_terra", [False, True])
-def test_demotion_of_primary_m_route_never_falls_back_to_subfloor_allowed_route(tmp_path, monkeypatch, with_terra):
+@pytest.mark.parametrize("scope", [None, ["M"]])
+def test_demotion_of_primary_m_route_never_falls_back_to_subfloor_allowed_route(tmp_path, monkeypatch, with_terra, scope):
     env = LiveEnv(tmp_path, monkeypatch, install_codex=with_terra)
-    env.write_rules({"role": "executor", "route": "claude/claude-haiku-5-5@high", "state": "allow"})
+    env.write_rules({"role": "executor", "route": "claude/claude-haiku-5-5@high", "state": "allow",
+                     **({"sizes": scope} if scope else {})})
 
     dispatch.dispatch(env.con, env.run, ["T1"])
     (d1,) = env.dispatches()
@@ -337,8 +340,13 @@ def test_sol_like_route_denied_for_xs_to_l_allowed_at_xl_is_pickable_at_xl_and_n
     assert any(r.get("category") == "role-deny" for r in at_l["rejected"]), at_l["rejected"]
 
     at_xl = routing.route(_request("XL", [sol], user_policies=[pol]))
-    assert at_xl["status"] == "selected", at_xl
-    assert at_xl["selected"] == routing.candidate_id(sol)
+    if score >= executor_slates.POLICY["floors"]["XL"]:
+        assert at_xl["status"] == "selected", at_xl
+        assert at_xl["selected"] == routing.candidate_id(sol)
+    else:
+        assert at_xl["status"] == "no_qualifying_candidate", at_xl
+        assert any(r["stage"] == 4 and r.get("category") == "subtask-intelligence-floor"
+                   for r in at_xl["rejected"]), at_xl["rejected"]
 
 
 # ------------------------------------------------------------------ quoted --as pin unchanged

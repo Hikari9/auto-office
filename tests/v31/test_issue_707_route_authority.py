@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from test_adaptive_dispatch import FB1, _approve, _quota
+from test_adaptive_dispatch import FB1, L_FALLBACK, _approve, _approve_current_l, _quota
 
 
 def _latest(env):
@@ -26,11 +26,13 @@ def _events(env):
 
 @pytest.mark.parametrize("command", ["dispatch", "rerun"])
 def test_unquoted_as_records_orchestrator_authority_and_can_be_rerouted(env, command):
-    _approve(env)
+    # #1555: a classified L task, so the planned Opus primary is valid and the named route differs from it.
+    # An unquoted --as is held to the L floor, so it names the planned Sol medium fallback.
+    _approve_current_l(env)
     if command == "rerun":
         env.office("dispatch", "T1", env=_quota(env), check=0)
         _ended(env)
-    args = [command, "T1", *(["--fresh"] if command == "rerun" else []), "--as", FB1]
+    args = [command, "T1", *(["--fresh"] if command == "rerun" else []), "--as", L_FALLBACK]
     code, out = env.office(*args, env=_quota(env))
     assert code == 0 and "user override" not in out, out
     d = _latest(env)
@@ -57,7 +59,7 @@ def test_unquoted_named_route_cannot_spend_protected_quota(env, flag):
 
 @pytest.mark.parametrize("command", ["dispatch", "rerun"])
 def test_quoted_route_keeps_verbatim_authority_through_rerun(env, command):
-    _approve(env)
+    _approve_current_l(env)
     if command == "rerun":
         env.office("dispatch", "T1", env=_quota(env), check=0)
         _ended(env)

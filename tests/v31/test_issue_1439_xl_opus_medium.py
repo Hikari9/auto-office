@@ -1,4 +1,4 @@
-"""#1439: XL executor rung 1 is Opus 5.5 medium; L and below never get Opus."""
+"""#1439 / #1555: Opus medium moves to L; XL uses high while preserving explicit user pins."""
 from __future__ import annotations
 
 import subprocess
@@ -50,27 +50,31 @@ def _opus(effort: str, score: float) -> dict:
     return _cand("claude-opus-5-5", effort, score)
 
 
-def test_xl_rung_one_is_opus_medium_and_other_rungs_unchanged():
+def test_xl_rung_one_is_sol_opus_neon_high_with_no_opus_medium():
     xl = executor_slates.POLICY["executor_preferred"]["XL"]
-    assert [(r["model_id"], r["effort"], r["harness"]) for r in xl] == [
-        ("claude-opus-5-5", "medium", "claude"),
-        ("gemini-4-neon", "high", "agy"),
-        ("gpt-6.2-sol", "high", "codex"),
+    assert [(r["model_id"], r["effort"], r["harness"], r["rung"]) for r in xl] == [
+        ("gpt-6.2-sol", "high", "codex", 1),
+        ("claude-opus-5-5", "high", "claude", 1),
+        ("gemini-4-neon", "high", "agy", 1),
     ]
 
 
-def test_opus_medium_clears_the_xl_floor_with_its_engineering_index_score():
-    floor = executor_slates.POLICY["floors"]["XL"]
-    assert OPUS_MEDIUM_XL_SCORE >= floor  # below 52 would be a blocker, not a waiver
-    assert executor_slates.benchmark_gate(_opus("medium", OPUS_MEDIUM_XL_SCORE), "XL") is None
+def test_a_score_above_the_xl_floor_does_not_make_opus_medium_eligible_at_xl():
+    assert OPUS_MEDIUM_XL_SCORE >= executor_slates.POLICY["floors"]["XL"]
+    opus = _opus("medium", OPUS_MEDIUM_XL_SCORE)
+    assert executor_slates.benchmark_gate(opus, "XL") is None
+    result = routing.route(_request("XL", [opus]))
+    assert result["status"] == "no_qualifying_candidate"
+    assert any(row.get("category") == "role-deny" for row in result["rejected"])
 
 
-def test_automatic_xl_pick_is_claude_opus_medium():
+@pytest.mark.parametrize("size, selected_effort", [("L", "medium"), ("XL", "high")])
+def test_automatic_opus_pick_enforces_the_size_effort_lane(size, selected_effort):
     pool = [_opus("medium", OPUS_MEDIUM_XL_SCORE), _opus("high", OPUS_HIGH_XL_SCORE)]
-    res = routing.route(_request("XL", pool))
-    assert res["status"] == "selected", res
-    assert res["selected"] == routing.candidate_id(pool[0])
-    assert res["selected"].startswith("claude@") and res["selected"].endswith("claude-opus-5-5@medium")
+    result = routing.route(_request(size, pool))
+    assert result["status"] == "selected", result
+    assert result["candidate"]["effort"] == selected_effort
+    assert all(row.endswith("@" + selected_effort) for row in result["qualifying"])
 
 
 # Verified source of run 9f2d47e3 T3's "(declared)" route (#1439), from runs.db as read by the orchestrator:
@@ -121,14 +125,14 @@ def test_user_quoted_as_override_on_xl_task_shows_declared_and_keeps_the_pinned_
     assert recorded["route_authority"]["actor"] == "user"
     assert recorded["route_authority"]["flag"] == "--as"
     # the same XL task routed automatically gets the new rung 1: the pin is the user's, not the policy's
-    pool = [_opus("medium", OPUS_MEDIUM_XL_SCORE), sonnet]
+    pool = [_opus("high", OPUS_HIGH_XL_SCORE), sonnet]
     res = routing.route(_request("XL", pool))
-    assert res["selected"].endswith("claude-opus-5-5@medium"), res
+    assert res["selected"].endswith("claude-opus-5-5@high"), res
 
 
-@pytest.mark.parametrize("size", ["XS", "S", "M", "L"])
+@pytest.mark.parametrize("size", ["XS", "S", "M"])
 @pytest.mark.parametrize("effort", ["medium", "high"])
-def test_opus_is_never_picked_at_l_or_below(size, effort):
+def test_opus_is_never_picked_below_l(size, effort):
     score = OPUS_MEDIUM_XL_SCORE if effort == "medium" else OPUS_HIGH_XL_SCORE
     opus = _opus(effort, score)
     res = routing.route(_request(size, [opus]))

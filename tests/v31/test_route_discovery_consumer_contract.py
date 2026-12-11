@@ -760,9 +760,14 @@ def test_cli_manual_routes_refuse_a_denied_route_and_change_nothing(env):
     assert code == 0, out
 
 
-def cli_overkill(env):
+# #1555 made Terra high an M rung 1 executor, so the M fixture already plans CLI_DENIED. The overkill
+# tests use an allowed M route the plan does not choose, so naming it is a real route change.
+CLI_OVERKILL = "claude/claude-sonnet-5-5@high"
+
+
+def cli_overkill(env, spec=CLI_OVERKILL):
     env.tmp.joinpath("user-config.yaml").write_text(
-        f"routing:\n  user_policy:\n    overkill_rules:\n      - {{route: {CLI_DENIED}}}\n")
+        f"routing:\n  user_policy:\n    overkill_rules:\n      - {{route: {spec}}}\n")
 
 
 def test_cli_an_overkill_route_stays_selectable_by_as_and_amend_route(env):
@@ -770,14 +775,14 @@ def test_cli_an_overkill_route_stays_selectable_by_as_and_amend_route(env):
     approved_run(env)
     before = cli_authority(env)
     cli_overkill(env)
-    code, out = env.office("amend", "route", "T1", "--as", CLI_DENIED, "--quote", "use astra here")
+    code, out = env.office("amend", "route", "T1", "--as", CLI_OVERKILL, "--quote", "use sonnet here")
     assert code == 0 and "declared" in out, out
     (event,) = [json.loads(r[0]) for r in env.con().execute("SELECT payload_json FROM events WHERE kind='route.changed'")]
-    assert event["after"] == CLI_DENIED.replace("codex/", "codex@1/") and event["actor"] == "user"
-    code, out = env.office("dispatch", "T1", "--as", CLI_DENIED, "--quote", "use astra here", env=EXTERNAL)
+    assert event["after"] == CLI_OVERKILL.replace("claude/", "claude@1/") and event["actor"] == "user"
+    code, out = env.office("dispatch", "T1", "--as", CLI_OVERKILL, "--quote", "use sonnet here", env=EXTERNAL)
     assert code == 0 and "(user override)" in out, out
     assert env.con().execute("SELECT triple FROM dispatches WHERE task_id='T1' ORDER BY started_at DESC").fetchone()[0] \
-        == CLI_DENIED.replace("codex/", "codex@1/")
+        == CLI_OVERKILL.replace("claude/", "claude@1/")
     assert cli_authority(env) == before
 
 
@@ -787,12 +792,12 @@ def test_cli_a_declared_overkill_route_is_still_followed_by_the_next_plain_dispa
     from conftest import approved_run
     approved_run(env)
     cli_overkill(env)
-    code, out = env.office("amend", "route", "T1", "--as", CLI_DENIED, "--quote", "use astra here")
+    code, out = env.office("amend", "route", "T1", "--as", CLI_OVERKILL, "--quote", "use sonnet here")
     assert code == 0, out
     code, out = env.office("dispatch", "T1", env=EXTERNAL)
     assert code == 0 and "overkill by user" not in out, out
     assert env.con().execute("SELECT triple FROM dispatches WHERE task_id='T1' ORDER BY started_at DESC").fetchone()[0] \
-        == CLI_DENIED.replace("codex/", "codex@1/")
+        == CLI_OVERKILL.replace("claude/", "claude@1/")
 
 
 def test_cli_a_plan_route_naming_a_denied_route_is_ignored_and_says_why(env):

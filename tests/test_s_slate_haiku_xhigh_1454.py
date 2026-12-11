@@ -1,5 +1,5 @@
-"""S executor slate (Rico 2026-12-04 13:46): Haiku 5.5 xhigh is rung 1, Terra medium rung 2, conditional Hydrogen
-medium rung 3. Sonnet medium is off the slate. Literal expectations, not derived from the YAML.
+"""S executor slate (#1555): Terra medium and Haiku 5.5 xhigh are rung 1 peers, conditional Hydrogen
+medium is rung 2. Sonnet medium is off the slate. Literal expectations, not derived from the YAML.
 
 These tests use the shipped policy alone (no user policy) unless a test says otherwise. claude/claude-haiku-5-5@xhigh is
 `dispatchable: true` in catalog/routes.tsv on its exact probe of 2026-11-27, so the S decision needs no user allow."""
@@ -12,7 +12,7 @@ from office import adapters, candidates, executor_slates as slates, route_policy
 
 ROOT = Path(__file__).resolve().parents[1]
 CLAUDE_VERSION = "2.1.337"
-S_SLATE = [("claude", "claude-haiku-5-5", "xhigh"), ("codex", "gpt-6.1-terra", "medium"),
+S_SLATE = [("codex", "gpt-6.1-terra", "medium"), ("claude", "claude-haiku-5-5", "xhigh"),
            ("agy", "gemini-4-hydrogen", "medium")]
 
 
@@ -25,10 +25,10 @@ def _haiku_xhigh(scores=None):
     return {**_cand("claude", "claude-haiku-5-5", "xhigh"), "benchmark_indexes": scores or {}}
 
 
-def test_s_slate_is_haiku_xhigh_then_terra_medium_then_conditional_hydrogen():
+def test_s_slate_has_terra_medium_and_haiku_xhigh_peers_then_conditional_hydrogen():
     rows = slates.POLICY["executor_preferred"]["S"]
     assert [(r["harness"], r["model_id"], r["effort"]) for r in rows] == S_SLATE
-    assert [r["rung"] for r in rows] == [1, 2, 3]
+    assert [r["rung"] for r in rows] == [1, 1, 2]
     assert [r.get("conditional", False) for r in rows] == [False, False, True]
     assert "claude-sonnet-5-5" not in {r["model_id"] for r in rows}
     assert [(r["harness"], r["model_id"], r["effort"]) for r in slates.ideal_seed("S")] == [

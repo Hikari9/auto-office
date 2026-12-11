@@ -169,6 +169,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_economics_efficiency.py` | keep |
 | `tests/v31/test_executor_binding_config_drift.py` | keep |
 | `tests/v31/test_executor_context.py` | keep |
+| `tests/v31/test_executor_seed_1555.py` | keep |
 | `tests/v31/test_external_visual.py` | keep |
 | `tests/v31/test_fable_5_2_registration.py` | keep |
 | `tests/v31/test_fable_5_2_role_boundary.py` | keep |
@@ -316,6 +317,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_job_ownership.py` | keep |
 | `tests/v31/test_kilo_registration.py` | keep |
 | `tests/v31/test_land.py` | keep |
+| `tests/v31/test_land_posts_approval.py` | keep |
 | `tests/v31/test_land_recovery.py` | keep |
 | `tests/v31/test_landing_gaps.py` | keep |
 | `tests/v31/test_landing_recovery.py` | keep |
@@ -496,4 +498,5 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_issue_1516_claude_reviewer_dirs.py` | keep |
 | `tests/v31/test_issue_1516_empty_reply_fallback.py` | keep |
 | `tests/v31/test_issue_1516_reviewer_canary.py` | keep |
+| `tests/v31/test_issue_1544_executor_artifacts.py` | keep |
 | `tests/v31/test_visual_coverage_1501.py` | keep |

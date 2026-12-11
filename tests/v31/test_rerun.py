@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from conftest import GOOD_ADD, approved_run
-from test_adaptive_dispatch import FB1, PLANNED, _approve, _quota
+from test_adaptive_dispatch import FB1, PLANNED, _approve, _approve_current_l, _quota
 from host_tools import write_launcher  # noqa: E402
 
 EXTERNAL = {"OFFICE_WORKER_LAUNCHER": "external"}
@@ -358,9 +358,11 @@ def test_request_launch_refuses_a_second_executor_session(env, monkeypatch):
 CODEX = "codex@1/gpt-6-astra@low"
 
 
-def _planned_executor_ended(env, *, as_route=None):
+def _planned_executor_ended(env, *, as_route=None, classified_l=False):
     env.office("route", "allow", FB1, "--role", "executor", check=0)
-    _approve(env)
+    # #1555: an unclassified run drops its planned Opus primary. Tests that need a planned Claude Opus
+    # primary use the classified L fixture instead.
+    (_approve_current_l if classified_l else _approve)(env)
     args = ["dispatch", "T1", *(["--as", as_route, "--quote", "Use this executor route"] if as_route else [])]
     code, out = env.office(*args, env=_quota(env))
     assert code == 0, out
@@ -393,7 +395,7 @@ def test_as_cannot_be_combined_with_reroute(env):
 
 
 def test_resume_cannot_move_to_another_harness(env):
-    _planned_executor_ended(env)
+    _planned_executor_ended(env, classified_l=True)
     code, out = env.office("rerun", "T1", "--resume", "--as", FB1, env=_quota(env))
     assert code == 4 and "cannot resume T1 on codex" in out and "--fresh --as codex/gpt-6-astra@low" in out, out
     assert env.con().execute("SELECT COUNT(*) FROM dispatches WHERE task_id='T1'").fetchone()[0] == 1
@@ -448,7 +450,7 @@ def test_review_cli_needs_review_as(env):
 
 
 def test_resume_as_the_same_model_resumes_and_a_model_switch_is_refused(env):
-    _planned_executor_ended(env)
+    _planned_executor_ended(env, classified_l=True)
     con = env.con()
     con.execute("UPDATE dispatches SET session_id='S1' WHERE task_id='T1'")
     con.commit()
@@ -466,7 +468,7 @@ def test_resume_as_the_same_model_resumes_and_a_model_switch_is_refused(env):
 
 
 def test_rerun_follows_a_route_declared_between_rounds_and_resume_refuses_it(env):
-    _planned_executor_ended(env)
+    _planned_executor_ended(env, classified_l=True)
     code, out = env.office("amend", "route", "T1", "--as", FB1, "--quote", "astra next round", env=_quota(env))
     assert code == 0, out
     code, out = env.office("rerun", "T1", "--resume", env=_quota(env))
@@ -590,7 +592,7 @@ def test_a_launch_whose_lease_was_revoked_during_setup_ends_itself(env, monkeypa
 
 
 def test_resume_as_the_same_route_with_a_quote_reapplies_the_users_override_and_resumes(env):
-    _planned_executor_ended(env)
+    _planned_executor_ended(env, classified_l=True)
     con = env.con()
     con.execute("UPDATE dispatches SET session_id='S1' WHERE task_id='T1'")
     con.commit()

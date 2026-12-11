@@ -18,6 +18,28 @@ Filter in this exact order: hard exclusions → adapter validity/trust → requi
 
 **Policy-derived trials and user overrides are separate paths.** With discovery enabled in the pinned policy, a valid-unverified builder may qualify with source `trial` under the bounded rules below; it never receives a forged override or trust act. An explicit override of an overridable derived gate requires a `RecordedOverride` carrying user attribution (`authorized_by: "user"`), scope and an unexpired `expires_at`, disclosed in `selection_disclosure`. Assertions of `allow_unverified_override`/`allow_override` without that record stop with `override_not_authorized`. Factual permission, capability, unsupported invocation, invalid adapter, quarantine and protected quota gates still block execution. A valid user-declared route remains explicit authority but skips discovery and is never silently replaced. The normative trust artifact remains `tests/test_trust_conformance.py`; see `docs/v3-runtime-contracts.md` §7.
 
+## Executor owner preferences (#1555)
+
+The 2026-12-10 executor decision is represented exactly in `catalog/executor-policy.yaml`:
+
+| Task size | First advisory rung | Second advisory rung |
+| --- | --- | --- |
+| XS | Terra low = Haiku high = Hydrogen low* | — |
+| S | Terra medium = Haiku xhigh | Hydrogen medium* |
+| M | Terra high = Sonnet high = Hydrogen high* | — |
+| L | Claude Opus medium | Neon medium = Sol medium |
+| XL | Sol high = Claude Opus high = Neon high | — |
+
+These are the registered GPT-6.1 Terra, Claude 5.5, Gemini 4 and GPT-6.2 Sol routes. `=` means equal advisory preference, not equal measured quality or fixed dispatch order. The next rung is a soft preference, never a forced fallback. Additional qualifying routes remain eligible. Hydrogen (`*`) still goes through its existing exact qualification/trial gate. Frontend bias only promotes the existing Gemini entry; it neither adds a route nor lifts a gate.
+
+Only the executor role changes. Workers retain the prior XS–XL preferences and model restrictions in the explicit `worker_preferred` and `worker_model_restrictions` compatibility tables. Policy snapshots without those optional tables retain the historical shared behavior. Worker effort inference, worker floor exceptions, planner preferences, and every reviewer/verifier policy remain unchanged.
+
+Claude Opus medium is allowed only at L, and high only at XL. Claude Opus xhigh/max and all AGY Opus executor routes remain denied; Claude low retains its prior neutral policy and must clear the normal routing gates. Exact outside-size denials let Opus conformance probes pass through their normal qualification gates without a task size. Automatic executor routing still rejects size-limited Opus when the policy size is unclassified, including legacy/raw requests; a neutral unsized probe policy is not an automatic dispatch grant. Sol medium is explicitly denied at XS/S/M/XL and allowed at L. The owner-authorized Haiku xhigh S missing-score exception is preserved exactly. Its prior canary loss (#1360) remains relevant evidence; the preference is not a fabricated Engineering Index score or a claim that the canary succeeded.
+
+Automatic executor picks keep the existing size and role floors even when a user allow names the exact task size. This supersedes the executor portion of #1428's size-scoped allowance; it does not change worker or non-adaptive role allowance behavior, stage-3 vision semantics, explicit named score exceptions, or the Hydrogen specialist gate. A genuinely user-quoted manual pin and the legacy explicit `RecordedOverride` API remain separate authority paths; this change does not relabel them as automatic picks. See [the path-by-path floor audit](../docs/routing-floor-audit.md).
+
+**Qualification is a release requirement.** Current #837/#845 runtime admission treats historic trust as audit evidence, not a universal automatic veto. Merely adding an ideal preference grants neither a conformance receipt nor trust. Before activating these preferences, collect the exact Claude Opus-medium probe, verify current role/trust/quota state and bounded-task evidence for the selected Opus/Sol/Neon routes, and reconcile the historical AGY receipts. Do not infer those facts from unit tests or from benchmark scores. [The qualification record](../docs/executor-seed-qualification-1555.md) lists the pending evidence and release checks.
+
 ## Executor and worker recommendation (#300)
 
 Executor and worker routes are recommended by `src/office/adaptive.py` over the qualifying set. For these roles only, this **supersedes** the deterministic stages that used to follow quota: the balanced 20% cheapest-money band, the preferred-seed winner chain, and the local-reward tie-break.

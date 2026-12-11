@@ -30,7 +30,9 @@ def test_reused_or_missing_quote_cannot_raise_effort(env, quote):
     assert code != 0 and "effort-above-user-quote" in out, out
     assert "ask the user for new words" in out and "stay at or below @low" in out, out
     assert env.con().execute("SELECT COUNT(*) FROM dispatches WHERE task_id='T1'").fetchone()[0] == before
-    assert "high" not in [e["after"] for e in _events(env)][-1:][0]
+    # No route change ever reached high. (#1555: in this unclassified fixture the dropped Opus primary leaves
+    # Astra low as the plan, so the @low pin itself may record no change.)
+    assert not any("high" in e["after"] for e in _events(env))
 
 
 def test_new_quote_may_raise_effort_and_is_attributed_to_the_user(env):

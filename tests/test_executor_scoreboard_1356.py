@@ -18,42 +18,43 @@ def slate(size):
             for r in executor_slates.load_policy()["executor_preferred"][size]]
 
 
-def test_xs_slate_is_haiku_and_conditional_hydrogen_peers_then_terra():
-    assert slate("XS") == [(1, "claude", "claude-haiku-5-5", "high", False), (1, "agy", "gemini-4-hydrogen", "low", True),
-                           (2, "codex", "gpt-6.1-terra", "low", False)]
+def test_xs_slate_has_terra_haiku_and_conditional_hydrogen_peers():
+    assert slate("XS") == [(1, "codex", "gpt-6.1-terra", "low", False),
+                           (1, "claude", "claude-haiku-5-5", "high", False),
+                           (1, "agy", "gemini-4-hydrogen", "low", True)]
 
 
-def test_s_slate_is_haiku_xhigh_then_terra_then_conditional_hydrogen():
-    assert slate("S") == [(1, "claude", "claude-haiku-5-5", "xhigh", False), (2, "codex", "gpt-6.1-terra", "medium", False),
-                          (3, "agy", "gemini-4-hydrogen", "medium", True)]
+def test_s_slate_has_terra_and_haiku_peers_then_conditional_hydrogen():
+    assert slate("S") == [(1, "codex", "gpt-6.1-terra", "medium", False),
+                          (1, "claude", "claude-haiku-5-5", "xhigh", False),
+                          (2, "agy", "gemini-4-hydrogen", "medium", True)]
 
 
-def test_m_slate_is_sonnet_and_conditional_hydrogen_peers_then_terra():
-    assert slate("M") == [(1, "claude", "claude-sonnet-5-5", "high", False), (1, "agy", "gemini-4-hydrogen", "high", True),
-                          (2, "codex", "gpt-6.1-terra", "high", False)]
+def test_m_slate_has_terra_sonnet_and_conditional_hydrogen_peers():
+    assert slate("M") == [(1, "codex", "gpt-6.1-terra", "high", False),
+                          (1, "claude", "claude-sonnet-5-5", "high", False),
+                          (1, "agy", "gemini-4-hydrogen", "high", True)]
 
 
 def test_neon_is_on_no_slate_below_l():
-    """Rico 2026-12-02: Neon is for larger tasks; Hydrogen is for small and medium ones."""
     for size in ("XS", "S", "M"):
         assert not any("neon" in model for _, _, model, _, _ in slate(size)), size
 
 
-def test_l_slate_is_sonnet_high_then_neon_high_then_hermes_agy_sonnet_then_terra_with_no_opus():
-    rows = slate("L")
-    assert rows == [(1, "claude", "claude-sonnet-5-5", "high", False), (2, "agy", "gemini-4-neon", "high", False),
-                    (3, "hermes", "claude-sonnet-5-5", "high", False), (4, "agy", "claude-sonnet-5-5", "high", False),
-                    (5, "codex", "gpt-6.1-terra", "high", False)]
-    assert not any("opus" in model or "sol" in model for _, _, model, _, _ in rows)
+def test_l_slate_is_opus_medium_then_neon_and_sol_medium_peers():
+    assert slate("L") == [(1, "claude", "claude-opus-5-5", "medium", False),
+                          (2, "agy", "gemini-4-neon", "medium", False),
+                          (2, "codex", "gpt-6.2-sol", "medium", False)]
 
 
-def test_xl_slate_is_opus_medium_then_neon_then_sol():
-    assert slate("XL") == [(1, "claude", "claude-opus-5-5", "medium", False), (2, "agy", "gemini-4-neon", "high", False),
-                           (3, "codex", "gpt-6.2-sol", "high", False)]
+def test_xl_slate_has_sol_opus_and_neon_high_peers():
+    assert slate("XL") == [(1, "codex", "gpt-6.2-sol", "high", False),
+                           (1, "claude", "claude-opus-5-5", "high", False),
+                           (1, "agy", "gemini-4-neon", "high", False)]
     assert executor_slates.ideal_seed("XL") == [
-        {"model_id": "claude-opus-5-5", "effort": "medium", "harness": "claude", "rung": 1},
-        {"model_id": "gemini-4-neon", "effort": "high", "harness": "agy", "rung": 2},
-        {"model_id": "gpt-6.2-sol", "effort": "high", "harness": "codex", "rung": 3}]
+        {"model_id": "gpt-6.2-sol", "effort": "high", "harness": "codex", "rung": 1},
+        {"model_id": "claude-opus-5-5", "effort": "high", "harness": "claude", "rung": 1},
+        {"model_id": "gemini-4-neon", "effort": "high", "harness": "agy", "rung": 1}]
 
 
 @pytest.mark.parametrize("size", ["XS", "S", "M", "L", "XL"])
@@ -64,9 +65,15 @@ def test_sonnet_restriction_passes_claude_agy_and_hermes_and_rejects_other_harne
     assert (executor_slates.model_restriction(candidate, size) is None) is passes
 
 
-@pytest.mark.parametrize("size, passes", [("XS", False), ("S", False), ("M", False), ("L", False), ("XL", True)])
-def test_opus_restriction_is_xl_only(size, passes):
-    candidate = {"harness": "claude", "model_id": "claude-opus-5-5", "effort": "high"}
+@pytest.mark.parametrize("size, effort, passes", [
+    ("XS", "medium", False), ("S", "medium", False), ("M", "medium", False),
+    # #1555: L admits only the Opus medium lane; XL admits every effort (Opus low stays XL-only).
+    ("L", "medium", True), ("L", "high", False), ("L", "low", False),
+    ("L", "xhigh", False), ("L", "max", False),
+    ("XL", "high", True), ("XL", "medium", True), ("XL", "low", True),
+    ("XL", "xhigh", True), ("XL", "max", True)])
+def test_opus_model_restriction_admits_l_and_xl(size, effort, passes):
+    candidate = {"harness": "claude", "model_id": "claude-opus-5-5", "effort": effort}
     assert (executor_slates.model_restriction(candidate, size) is None) is passes
 
 
@@ -90,10 +97,10 @@ def test_opus_restriction_is_xl_only(size, passes):
     ("claude", "claude-haiku-5-5", "high", "M", "deny"),
     ("claude", "claude-haiku-5-5", "high", "L", "deny"),
     ("claude", "claude-haiku-5-5", "medium", "M", "deny"),
-    ("claude", "claude-opus-5-5", "medium", "L", "deny"),
+    ("claude", "claude-opus-5-5", "medium", "L", "allow"),
     ("claude", "claude-opus-5-5", "high", "L", "deny"),
-    ("claude", "claude-opus-5-5", "high", "XL", "deny"),  # #1442: Opus high is never an executor
-    ("claude", "claude-opus-5-5", "medium", "XL", "allow"),
+    ("claude", "claude-opus-5-5", "high", "XL", "allow"),  # #1555: XL high only
+    ("claude", "claude-opus-5-5", "medium", "XL", "deny"),
     ("claude", "claude-opus-5-5", "high", "M", "deny"),
     ("codex", "gpt-6-luna", "high", "XS", "neutral"),
     ("codex", "gpt-6-luna", "high", "S", "neutral"),

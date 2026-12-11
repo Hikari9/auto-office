@@ -7,15 +7,13 @@ import pytest
 from office import adapters, route_policy, routecmd
 
 GATE = "(conditional, not dispatching without the Hydrogen gate (hydrogen_trials))"
-# Rico 2026-12-02 (#1414): conditional Hydrogen is a rung 1 peer at XS and M, Neon high the L and XL rung 2.
-# Rico 2026-12-04 13:46: S leads with Haiku xhigh, then Terra medium, then Hydrogen medium at rung 3.
+# #1555: equal advisory rungs are rendered explicitly; Hydrogen retains its conditional gate.
 EXECUTOR_SLATES = {
-    "XS": f"1 claude/claude-haiku-5-5@high > 1 agy/gemini-4-hydrogen@low {GATE} > 2 codex/gpt-6.1-terra@low",
-    "S": f"1 claude/claude-haiku-5-5@xhigh > 2 codex/gpt-6.1-terra@medium > 3 agy/gemini-4-hydrogen@medium {GATE}",
-    "M": f"1 claude/claude-sonnet-5-5@high > 1 agy/gemini-4-hydrogen@high {GATE} > 2 codex/gpt-6.1-terra@high",
-    "L": ("1 claude/claude-sonnet-5-5@high > 2 agy/gemini-4-neon@high > 3 hermes/claude-sonnet-5-5@high"
-          " > 4 agy/claude-sonnet-5-5@high > 5 codex/gpt-6.1-terra@high"),
-    "XL": "1 claude/claude-opus-5-5@medium > 2 agy/gemini-4-neon@high > 3 codex/gpt-6.2-sol@high",
+    "XS": f"1 codex/gpt-6.1-terra@low > 1 claude/claude-haiku-5-5@high > 1 agy/gemini-4-hydrogen@low {GATE}",
+    "S": f"1 codex/gpt-6.1-terra@medium > 1 claude/claude-haiku-5-5@xhigh > 2 agy/gemini-4-hydrogen@medium {GATE}",
+    "M": f"1 codex/gpt-6.1-terra@high > 1 claude/claude-sonnet-5-5@high > 1 agy/gemini-4-hydrogen@high {GATE}",
+    "L": "1 claude/claude-opus-5-5@medium > 2 agy/gemini-4-neon@medium > 2 codex/gpt-6.2-sol@medium",
+    "XL": "1 codex/gpt-6.2-sol@high > 1 claude/claude-opus-5-5@high > 1 agy/gemini-4-neon@high",
 }
 HYDROGEN_VISUAL = ("agy/gemini-4-hydrogen@low (conditional, not dispatching without the user's exact allow: "
                    "office route allow agy/gemini-4-hydrogen@low --role visual_reviewer)")
@@ -45,8 +43,8 @@ def test_every_executor_size_slate_renders_in_rung_order(fresh_install):
         [line] = lines_with(result, f"executor slate {size}: ")
         assert line.startswith(f"  executor slate {size}: {slate}; ")
         assert "frontend-heavy task moves its agy gemini-* rung to rung 1" in line
-    assert [row["rung"] for row in result.data["executor_slates"]["L"]] == [1, 2, 3, 4, 5]
-    assert [row["rung"] for row in result.data["executor_slates"]["XL"]] == [1, 2, 3]
+    assert [row["rung"] for row in result.data["executor_slates"]["L"]] == [1, 2, 2]
+    assert [row["rung"] for row in result.data["executor_slates"]["XL"]] == [1, 1, 1]
 
 
 def test_size_option_renders_only_that_slate(fresh_install):
@@ -101,8 +99,8 @@ def test_the_slate_view_is_absent_without_the_executor_role_or_the_effective_fla
 def test_the_xs_slate_data_names_each_route_and_marks_only_the_hydrogen_rung_conditional(fresh_install):
     rows = routecmd.policy(role="executor", effective=True, size="XS").data["executor_slates"]["XS"]
     assert [(r["rung"], r["route"], r["conditional"]) for r in rows] == [
-        (1, "claude/claude-haiku-5-5@high", False), (1, "agy/gemini-4-hydrogen@low", True),
-        (2, "codex/gpt-6.1-terra@low", False)]
+        (1, "codex/gpt-6.1-terra@low", False), (1, "claude/claude-haiku-5-5@high", False),
+        (1, "agy/gemini-4-hydrogen@low", True)]
 
 
 
@@ -149,7 +147,12 @@ def test_the_new_reviewer_denies_leave_executor_sol_and_codex_luna_unchanged(fre
     assert _shipped("executor", "codex", "gpt-6-luna", "high", "XS", "0.130.0")["state"] == "neutral"
 
 
-def test_size_s_view_labels_the_shipped_haiku_xhigh_allow_and_a_user_rule_that_overrides_it(fresh_install, tmp_path):
+def test_size_s_view_labels_the_shipped_haiku_xhigh_allow_and_a_user_rule_that_overrides_it(fresh_install, tmp_path, monkeypatch):
+    # A version-scoped allow needs a known installed major; the host must not decide this policy contract.
+    real_installed, real_version = adapters.installed, adapters.harness_version
+    monkeypatch.setattr(adapters, "installed", lambda a: a.get("id") == "claude" or real_installed(a))
+    monkeypatch.setattr(adapters, "harness_version",
+                        lambda a: "2.1.337" if isinstance(a, dict) and a.get("id") == "claude" else real_version(a))
     shipped = routecmd.policy(role="executor", effective=True, size="S")
     [row] = [r for r in shipped.data["effective"] if r["route"] == "claude/claude-haiku-5-5@xhigh"]
     assert (row["state"], row["source"]) == ("allow", "shipped")

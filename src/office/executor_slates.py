@@ -78,14 +78,17 @@ def load_policy(root: Path | None = None) -> dict:
     if not isinstance(floors, dict) or set(floors) != set(SIZES) or any(
             type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in floors.values()):
         raise ExecutorPolicyError(f"{source}: floors must specify finite nonnegative values for XS-XL")
-    for field, sizes in (("executor_preferred", SIZES), ("planner_preferred", ("M", "L", "XL"))):
+    preference_fields = [("executor_preferred", SIZES), ("planner_preferred", ("M", "L", "XL"))]
+    if "worker_preferred" in data:
+        preference_fields.append(("worker_preferred", SIZES))
+    for field, sizes in preference_fields:
         slates = data.get(field)
         if not isinstance(slates, dict) or set(slates) != set(sizes):
             raise ExecutorPolicyError(f"{source}: {field} must provide exactly {', '.join(sizes)}")
         for size, entries in slates.items():
             if not isinstance(entries, list) or not entries:
                 raise ExecutorPolicyError(f"{source}: {field}.{size} must be nonempty")
-            if field == "executor_preferred" and any(isinstance(row, dict) and "rung" in row for row in entries) \
+            if field in ("executor_preferred", "worker_preferred") and any(isinstance(row, dict) and "rung" in row for row in entries) \
                     and not all(isinstance(row, dict) and "rung" in row for row in entries):
                 raise ExecutorPolicyError(f"{source}: {field}.{size} mixes rungs and flat entries")
             seen = set()
@@ -101,12 +104,12 @@ def load_policy(root: Path | None = None) -> dict:
                     raise ExecutorPolicyError(f"{source}: invalid {field}.{size} route")
                 if "rung" in item:
                     rung = item["rung"]
-                    if field != "executor_preferred" or type(rung) is not int or rung < 1 or (
+                    if field not in ("executor_preferred", "worker_preferred") or type(rung) is not int or rung < 1 or (
                             (last_rung and rung not in (last_rung, last_rung + 1)) or
                             (not last_rung and rung != 1)):
                         raise ExecutorPolicyError(f"{source}: invalid {field}.{size} preference rung")
                     last_rung = rung
-                elif field == "executor_preferred" and last_rung:
+                elif field in ("executor_preferred", "worker_preferred") and last_rung:
                     raise ExecutorPolicyError(f"{source}: {field}.{size} mixes rungs and flat entries")
                 key = (item["model_id"], item["effort"], item.get("harness"))
                 if key in seen:
@@ -119,28 +122,39 @@ def load_policy(root: Path | None = None) -> dict:
                     if item.get("conditional") is not True:
                         raise
                     item["_resolved_routes"], item["_dispatchable_routes"] = [], []
-    restrictions = data.get("model_restrictions")
-    if not isinstance(restrictions, list):
-        raise ExecutorPolicyError(f"{source}: model_restrictions must be a list")
-    catalog_models = {row.get("model_id") for row in catalog.get("models", [])}
-    for r in restrictions:
-        if (not isinstance(r, dict) or not isinstance(r.get("model_id"), str) or
-                not isinstance(r.get("reason"), str) or
-                (("allowed_sizes" in r) == ("allowed_harnesses" in r))):
-            raise ExecutorPolicyError(f"{source}: invalid model restriction")
-        if r["model_id"] not in catalog_models:
-            raise ExecutorPolicyError(f"{source}: model restriction references unknown catalog model {r['model_id']!r}")
-        try:
-            fields = {field for _, field, _, _ in Formatter().parse(r["reason"]) if field is not None}
-            if not fields <= {"size"}:
-                raise ValueError("unsupported format field")
-            r["reason"].format(size="XS")
-        except (IndexError, KeyError, ValueError) as exc:
-            raise ExecutorPolicyError(f"{source}: invalid model restriction reason template") from exc
-        if "allowed_sizes" in r and (not isinstance(r["allowed_sizes"], list) or any(x not in SIZES for x in r["allowed_sizes"])):
-            raise ExecutorPolicyError(f"{source}: invalid allowed_sizes")
-        if "allowed_harnesses" in r and (not isinstance(r["allowed_harnesses"], list) or any(not isinstance(x, str) or not x for x in r["allowed_harnesses"])):
-            raise ExecutorPolicyError(f"{source}: invalid allowed_harnesses")
+    restriction_fields = ["model_restrictions"]
+    if "worker_model_restrictions" in data:
+        restriction_fields.append("worker_model_restrictions")
+    for field in restriction_fields:
+        restrictions = data.get(field)
+        if not isinstance(restrictions, list):
+            raise ExecutorPolicyError(f"{source}: {field} must be a list")
+        catalog_models = {row.get("model_id") for row in catalog.get("models", [])}
+        for r in restrictions:
+            if (not isinstance(r, dict) or not isinstance(r.get("model_id"), str) or
+                    not isinstance(r.get("reason"), str) or
+                    (("allowed_sizes" in r) == ("allowed_harnesses" in r))):
+                raise ExecutorPolicyError(f"{source}: invalid model restriction")
+            if r["model_id"] not in catalog_models:
+                raise ExecutorPolicyError(f"{source}: model restriction references unknown catalog model {r['model_id']!r}")
+            try:
+                fields = {field for _, field, _, _ in Formatter().parse(r["reason"]) if field is not None}
+                if not fields <= {"size"}:
+                    raise ValueError("unsupported format field")
+                r["reason"].format(size="XS")
+            except (IndexError, KeyError, ValueError) as exc:
+                raise ExecutorPolicyError(f"{source}: invalid model restriction reason template") from exc
+            if "allowed_sizes" in r and (not isinstance(r["allowed_sizes"], list) or any(x not in SIZES for x in r["allowed_sizes"])):
+                raise ExecutorPolicyError(f"{source}: invalid allowed_sizes")
+            if "allowed_harnesses" in r and (not isinstance(r["allowed_harnesses"], list) or any(not isinstance(x, str) or not x for x in r["allowed_harnesses"])):
+                raise ExecutorPolicyError(f"{source}: invalid allowed_harnesses")
+            # Optional per-size effort lanes inside allowed_sizes (#1555: Opus is medium-only at L).
+            if "size_efforts" in r and (
+                    not isinstance(r["size_efforts"], dict) or "allowed_sizes" not in r
+                    or any(s not in r["allowed_sizes"] for s in r["size_efforts"])
+                    or any(not isinstance(v, list) or not v or any(not isinstance(e, str) or not e for e in v)
+                           for v in r["size_efforts"].values())):
+                raise ExecutorPolicyError(f"{source}: invalid size_efforts")
     exceptions = data.get("floor_exceptions")
     if not isinstance(exceptions, list):
         raise ExecutorPolicyError(f"{source}: floor_exceptions must be a list")
@@ -214,8 +228,12 @@ def new_gear_size(request: dict, policy: dict = POLICY) -> str | None:
     return size if size in policy["floors"] else None
 
 
-def ideal_seed(task_size: str | None, policy: dict = POLICY) -> list[dict]:
-    return [_seed_entry(row) for row in policy["executor_preferred"].get(task_size, ())]
+def ideal_seed(task_size: str | None, policy: dict = POLICY, *, role: str = "executor") -> list[dict]:
+    # Optional compatibility data keeps pre-#1555 workers unchanged; older snapshots
+    # without a role-specific table retain their historical shared policy.
+    preferences = (policy.get("worker_preferred", policy["executor_preferred"])
+                   if role == "worker" else policy["executor_preferred"])
+    return [_seed_entry(row) for row in preferences.get(task_size, ())]
 
 
 # AA v5 frontend bias: a frontend-heavy task moves its size's agy gemini-* rung to rung 1 for that task only.
@@ -260,17 +278,27 @@ def frontend_bias(seed: list[dict], descriptor: dict | None, scope: list | None)
         for row in seed if row is not moved]
 
 
-def model_restriction(candidate: dict, size: str | None, policy: dict = POLICY) -> str | None:
+def model_restriction(candidate: dict, size: str | None, policy: dict = POLICY,
+                      *, role: str | None = "executor") -> str | None:
     """Automatic-only model restrictions; explicit user routes have own gates."""
-    if size not in policy["floors"]:
+    known_size = size in policy["floors"]
+    # An executor's size-limited model must not fall through a legacy unsized
+    # request. Worker and harness-only restrictions retain their old behavior.
+    if not known_size and role != "executor":
         return None
     model = candidate.get("alias_resolved_to") or candidate.get("model_id") or ""
-    for restriction in policy["model_restrictions"]:
+    restrictions = (policy.get("worker_model_restrictions", policy["model_restrictions"])
+                    if role == "worker" else policy["model_restrictions"])
+    for restriction in restrictions:
         if restriction["model_id"] != model:
             continue
         if "allowed_sizes" in restriction and size not in restriction["allowed_sizes"]:
-            return restriction["reason"].format(size=size)
-        if "allowed_harnesses" in restriction and candidate.get("harness") not in restriction["allowed_harnesses"]:
+            return restriction["reason"].format(size=size if known_size else "unclassified")
+        efforts = (restriction.get("size_efforts") or {}).get(size)
+        if efforts is not None and candidate.get("effort") not in efforts:
+            lanes = ", ".join(f"@{e}" for e in efforts)
+            return f"{model} runs only at {lanes} for {size} subtasks (got @{candidate.get('effort')})"
+        if known_size and "allowed_harnesses" in restriction and candidate.get("harness") not in restriction["allowed_harnesses"]:
             return restriction["reason"].format(size=size)
     return None
 

@@ -11,10 +11,10 @@ import pytest
 
 from conftest import GOOD_ADD, SRC, approved_run, task_row
 
-from test_adaptive_dispatch import EXTERNAL, PLANNED, _approve, _quota
+from test_adaptive_dispatch import EXTERNAL, PLANNED, _approve, _approve_current_l, _quota
 
 CLAUDE = "claude@1/claude-opus-5-5@medium"
-CODEX = "codex@1/gpt-6-astra@low"
+CODEX = "codex@1/gpt-6.2-sol@medium"
 V12_COLUMNS = {"predecessor_dispatch_id", "first_executor_dispatch_id", "accepted_producer_dispatch_id"}
 
 
@@ -138,28 +138,30 @@ def test_the_first_dispatch_has_no_predecessor_and_is_the_first_executor(env):
 
 
 def test_a_same_route_retry_links_its_predecessor_and_keeps_the_first_executor(env):
-    _approve(env)
+    _approve_current_l(env)
     env.office("dispatch", "T1", env=_quota(env), check=0)
     _revoke_and_redispatch(env)
     _revoke_and_redispatch(env)
     d1, d2, d3 = _dispatches(env)
+    assert [d["size_class"] for d in (d1, d2, d3)] == ["L", "L", "L"]
     assert {d["triple"] for d in (d1, d2, d3)} == {CLAUDE}
     assert [d["predecessor_dispatch_id"] for d in (d1, d2, d3)] == [None, d1["id"], d2["id"]]
     assert task_row(env)["first_executor_dispatch_id"] == d1["id"]
 
 
 def test_a_cross_route_swap_and_swap_back_chain_every_dispatch(env):
-    env.office("route", "allow", "codex/gpt-6-astra@low", "--role", "executor", check=0)
+    env.office("route", "allow", "codex/gpt-6.2-sol@medium", "--role", "executor", check=0)
     env.office("route", "allow", "claude/claude-opus-5-5@medium", "--role", "executor", check=0)
-    _approve(env)
+    _approve_current_l(env)
     env.office("dispatch", "T1", env=_quota(env), check=0)
     env.office("revoke", "T1", env=EXTERNAL, check=0)
-    code, out = env.office("dispatch", "T1", "--as", "codex/gpt-6-astra@low", env=EXTERNAL)
+    code, out = env.office("dispatch", "T1", "--as", "codex/gpt-6.2-sol@medium", env=EXTERNAL)
     assert code == 0, out
     env.office("revoke", "T1", env=EXTERNAL, check=0)
     code, out = env.office("dispatch", "T1", "--as", "claude/claude-opus-5-5@medium", env=EXTERNAL)
     assert code == 0, out
     d1, d2, d3 = _dispatches(env)
+    assert [d["size_class"] for d in (d1, d2, d3)] == ["L", "L", "L"]
     assert [d["triple"] for d in (d1, d2, d3)] == [CLAUDE, CODEX, CLAUDE]
     assert [d["predecessor_dispatch_id"] for d in (d1, d2, d3)] == [None, d1["id"], d2["id"]]
     assert task_row(env)["first_executor_dispatch_id"] == d1["id"], "a swap never rewrites the first executor"

@@ -52,38 +52,33 @@ def test_shared_marker_blank_and_duplicate_paths_do_not_skew_the_ratio():
     assert slates.frontend_reason({}, None) is None
 
 
-@pytest.mark.parametrize("size, first, order", [
-    ("L", ("agy", "gemini-4-neon", "high"),
-     [("agy", "gemini-4-neon", "high"), ("claude", "claude-sonnet-5-5", "high"), ("hermes", "claude-sonnet-5-5", "high"),
-      ("agy", "claude-sonnet-5-5", "high"), ("codex", "gpt-6.1-terra", "high")]),
-    ("XL", ("agy", "gemini-4-neon", "high"),
-     [("agy", "gemini-4-neon", "high"), ("claude", "claude-opus-5-5", "medium"), ("codex", "gpt-6.2-sol", "high")]),
-])
-def test_bias_moves_the_gemini_rung_to_rung_one_and_adds_no_route(size, first, order):
-    seed = slates.ideal_seed(size)
+def test_bias_lifts_only_neon_medium_at_l_and_adds_no_route():
+    seed = slates.ideal_seed("L")
     biased = slates.frontend_bias(seed, {"domain": "ui"}, [])
-    assert [(r["harness"], r["model_id"], r["effort"]) for r in biased] == order
-    assert (biased[0]["harness"], biased[0]["model_id"], biased[0]["effort"]) == first
-    assert [r["rung"] for r in biased] == list(range(1, len(order) + 1))
+    assert [(r["harness"], r["model_id"], r["effort"], r["rung"]) for r in biased] == [
+        ("agy", "gemini-4-neon", "medium", 1), ("claude", "claude-opus-5-5", "medium", 2),
+        ("codex", "gpt-6.2-sol", "medium", 2)]
     assert biased[0]["frontend_bias"] == "descriptor domain is ui"
-    assert sorted(map(str, ((r["harness"], r["model_id"], r["effort"]) for r in biased))) == sorted(
-        map(str, ((r["harness"], r["model_id"], r["effort"]) for r in seed))), "no route added or removed"
+    assert {(r["harness"], r["model_id"], r["effort"]) for r in biased} == {
+        (r["harness"], r["model_id"], r["effort"]) for r in seed}, "no route added or removed"
     assert all("frontend_bias" not in r for r in biased[1:])
 
 
-@pytest.mark.parametrize("size", ["XS", "M"])
-def test_bias_has_nothing_to_move_where_conditional_hydrogen_is_already_rung_one(size):
-    """Rico 2026-12-02: Hydrogen is a rung 1 peer at XS and M, so a frontend-heavy task has no lower gemini rung to lift."""
-    assert [r["model_id"] for r in slates.ideal_seed(size) if r["harness"] == "agy"] == ["gemini-4-hydrogen"]
+@pytest.mark.parametrize("size, model", [("XS", "gemini-4-hydrogen"), ("M", "gemini-4-hydrogen"),
+                                        ("XL", "gemini-4-neon")])
+def test_bias_has_nothing_to_move_where_gemini_is_already_rung_one(size, model):
+    assert [r["model_id"] for r in slates.ideal_seed(size) if r["harness"] == "agy"] == [model]
     assert slates.frontend_bias(slates.ideal_seed(size), {"domain": "ui"}, []) is None
 
 
-def test_bias_lifts_hydrogen_from_rung_three_at_s():
-    """Rico 2026-12-04 13:46: S leads with Haiku xhigh, so Hydrogen medium is rung 3 and a frontend-heavy S task lifts it."""
+def test_bias_lifts_hydrogen_from_rung_two_at_s_and_keeps_terra_haiku_peers():
     biased = slates.frontend_bias(slates.ideal_seed("S"), {"domain": "ui"}, [])
     assert [(r["harness"], r["model_id"], r["effort"]) for r in biased] == [
-        ("agy", "gemini-4-hydrogen", "medium"), ("claude", "claude-haiku-5-5", "xhigh"), ("codex", "gpt-6.1-terra", "medium")]
-    assert [r["rung"] for r in biased] == [1, 2, 3]
+        ("agy", "gemini-4-hydrogen", "medium"), ("codex", "gpt-6.1-terra", "medium"),
+        ("claude", "claude-haiku-5-5", "xhigh")]
+    assert [r["rung"] for r in biased] == [1, 2, 2]
+    assert next(row for row in slates.POLICY["executor_preferred"]["S"]
+                if row["model_id"] == "gemini-4-hydrogen")["conditional"] is True
     assert biased[0]["frontend_bias"] == "descriptor domain is ui"
 
 
@@ -104,13 +99,13 @@ def test_bias_without_a_gemini_rung_does_nothing():
 
 
 def test_the_disclosure_says_why_and_that_no_gate_moved():
-    biased = slates.frontend_bias(slates.ideal_seed("XL"), {}, _paths(6, 10))
-    chosen = {"model_id": "gemini-4-neon", "harness": "agy", "effort": "high", "quota": {"status": "ok"}}
+    biased = slates.frontend_bias(slates.ideal_seed("L"), {}, _paths(6, 10))
+    chosen = {"model_id": "gemini-4-neon", "harness": "agy", "effort": "medium", "quota": {"status": "ok"}}
     reason = routing.selection_disclosure("executor", chosen, biased, "balanced")["reason"]
     assert "frontend-heavy task (6 of 10 declared file paths are frontend files)" in reason
-    assert "agy/gemini-4-neon@high moved to rung 1 for this task only" in reason
+    assert "agy/gemini-4-neon@medium moved to rung 1 for this task only" in reason
     assert "no route added, no gate lifted" in reason
-    plain = routing.selection_disclosure("executor", chosen, slates.ideal_seed("XL"), "balanced")["reason"]
+    plain = routing.selection_disclosure("executor", chosen, slates.ideal_seed("L"), "balanced")["reason"]
     assert "frontend-heavy" not in plain
 
 
@@ -150,20 +145,20 @@ def _first(request):
 
 
 def test_route_role_biases_a_frontend_heavy_task_and_leaves_a_backend_task_on_the_plain_slate(monkeypatch, tmp_path):
-    # L keeps Neon high at rung 2 (Rico 2026-12-02), so the bias lifts it to rung 1 there.
+    # #1555 keeps Neon medium at rung 2 for L, so the existing bias lifts it to rung 1.
     heavy = _route_request(monkeypatch, tmp_path, ["web/a.tsx", "web/b.css", "src/office/m.py"], size="L")
     assert _first(heavy) == ("agy", "gemini-4-neon", "2 of 3 declared file paths are frontend files")
     plain = _route_request(monkeypatch, tmp_path, ["web/a.tsx", "src/office/m.py", "src/office/n.py"], size="L")
-    assert _first(plain) == ("claude", "claude-sonnet-5-5", None)
+    assert _first(plain) == ("claude", "claude-opus-5-5", None)
     assert [r["model_id"] for r in plain["preferred_seed"]] == [
-        "claude-sonnet-5-5", "gemini-4-neon", "claude-sonnet-5-5", "claude-sonnet-5-5", "gpt-6.1-terra"], (
+        "claude-opus-5-5", "gemini-4-neon", "gpt-6.2-sol"], (
         "the plain slate keeps the table order")
 
 
 def test_route_role_has_no_frontend_bias_at_m_because_hydrogen_is_already_rung_one(monkeypatch, tmp_path):
-    # Rico 2026-12-02: M is Sonnet high and conditional Hydrogen high as rung 1 peers, then Terra. No lower gemini rung.
+    # #1555: M keeps all three routes at rung 1, so there is no lower Gemini rung to lift.
     heavy = _route_request(monkeypatch, tmp_path, ["web/a.tsx", "web/b.css", "src/office/m.py"], size="M")
-    assert _first(heavy) == ("claude", "claude-sonnet-5-5", None)
+    assert _first(heavy) == ("codex", "gpt-6.1-terra", None)
     assert all("frontend_bias" not in row for row in heavy["preferred_seed"])
 
 

@@ -47,6 +47,9 @@ def decide(size, models, *, gear="XL", preference=None, user_policies=None, disc
 def _issue861_policy():
     """The #861 executor policy (Haiku High leads M), as a run pinned before #1143 keeps it."""
     policy = copy.deepcopy(executor_slates.POLICY)
+    # A pre-#1555 snapshot has one shared executor/worker table: no worker compatibility tables.
+    policy.pop("worker_preferred", None)
+    policy.pop("worker_model_restrictions", None)
     policy["executor_preferred"]["M"] = [
         {"model_id": "claude-haiku-5-5", "effort": "high", "harness": "claude"},
         {"model_id": "glm-5.3-flash", "effort": "max", "harness": "opencode", "conditional": True},
@@ -250,10 +253,11 @@ def test_issue861_authenticated_user_override_receipt_beats_role_deny_and_persis
 
 def test_issue1143_m_sonnet_lead_is_not_disclosed_as_the_861_temporary_fallback():
     sonnet = candidate("claude-sonnet-5-5", "medium", 41, harness="claude")
-    # AA v5: Sonnet high leads the M slate, on its Engineering Index score (46.2) against Terra high (46.4).
+    # #1555: Terra high and Sonnet high are M rung 1 peers; whichever wins, the current M pick is not the
+    # #861 temporary fallback.
     current = decide("M", [candidate("claude-sonnet-5-5", "high", 46.2, harness="claude"),
                            candidate("gpt-6.1-terra", "high", 46.4)], gear="M")
-    assert current["candidate"]["model_id"] == "claude-sonnet-5-5", current
+    assert current["candidate"]["model_id"] in ("claude-sonnet-5-5", "gpt-6.1-terra"), current
     assert "operational_fallback" not in current["selection_disclosure"], current["selection_disclosure"]
     pinned = decide_861([dict(candidate("claude-haiku-5-5", "high", 38, harness="claude"),
                               route_status="untried"), sonnet])

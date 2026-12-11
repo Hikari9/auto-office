@@ -7,10 +7,19 @@ from datetime import datetime, timezone
 
 from office import amend, candidates, dispatch, route_override, routecmd, routing, state
 from conftest import start_inline
-from test_adaptive_dispatch import EXTERNAL, FB1, FB2, PRIMARY, PLANNED, _approve, _quota
+from test_adaptive_dispatch import (
+    EXTERNAL, FB1, PRIMARY as SHARED_PRIMARY, PLANNED as SHARED_PLANNED, _approve as _approve_shared, _quota,
+)
 
-CLAUDE = "claude@1/claude-opus-5-5@medium"
+# Preserve legacy reroute mechanics with a primary that has no model-size restriction.
+PRIMARY = "claude/claude-sonnet-5-5@high"
+PLANNED = SHARED_PLANNED.replace(SHARED_PRIMARY, PRIMARY, 1)
+CLAUDE = "claude@1/claude-sonnet-5-5@high"
 FALLBACK = "codex@1/gpt-6-astra@low"  # FB1 in the planned slate, after the claude primary
+
+
+def _approve(env, plan=PLANNED, gear=None):
+    return _approve_shared(env, plan=plan, gear=gear)
 
 
 def _denials(env):
@@ -130,12 +139,17 @@ def test_status_and_the_rerun_name_the_same_route_when_every_planned_route_is_de
     """#1454: with every planned route denied, status shows the next allowed rung and the rerun launches that route."""
     import re
     rerouted = _orchestrator_reroute(env)
-    # T2's ranked slate fills the slot FB2 leaves with codex/gpt-6.2-sol@medium or agy/gemini-4-neon@medium (they tie).
-    for route in (_route(rerouted), PRIMARY, FB1, FB2, "codex/gpt-6.2-sol@medium", "agy/gemini-4-neon@medium"):
+    # The router may fill an ineligible declared fallback; deny the persisted approved slate.
+    con = env.con()
+    run = state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
+    planned = dispatch._planned_slate(con, run, "T1")
+    assert planned and planned["primary"] == CLAUDE and planned["fallbacks"], planned
+    approved_routes = {planned["primary"], *planned["fallbacks"]}
+    for route in sorted({PRIMARY, _route(rerouted), *(_route(r) for r in approved_routes)}):
         routecmd.change("deny", role="executor", route=route)
     code, out = env.office("status")
     shown = re.search(r"routes: T1 (\S+) \(planned", out).group(1)
-    assert shown not in (rerouted, CLAUDE) and "will not run" not in out, out
+    assert shown not in approved_routes | {rerouted} and "will not run" not in out, out
     code, out = env.office("rerun", "T1", "--fresh", env=EXTERNAL)
     assert code == 0 and _triple(env) == shown, out
     assert "fell through to the next allowed rung" in out and "--reroute" not in out, out

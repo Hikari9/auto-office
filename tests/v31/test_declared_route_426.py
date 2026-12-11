@@ -5,9 +5,18 @@ import json
 
 from conftest import PLAN_ONE
 
-from test_adaptive_dispatch import EXTERNAL, FB1, PLANNED, _approve, _quota
+from test_adaptive_dispatch import (
+    EXTERNAL, FB1, PLANNED as SHARED_PLANNED, PRIMARY as SHARED_PRIMARY, _approve as _approve_shared, _quota,
+)
 
+# These legacy route mechanics need an eligible automatic Claude primary.
+PRIMARY = "claude/claude-sonnet-5-5@high"
+PLANNED = SHARED_PLANNED.replace(SHARED_PRIMARY, PRIMARY, 1)
 CODEX = "codex@1/gpt-6-astra@low"
+
+
+def _approve(env, plan=PLANNED, gear=None):
+    return _approve_shared(env, plan=plan, gear=gear)
 
 
 def _events(env):
@@ -25,16 +34,16 @@ def _triple(env):
 def test_an_unchanged_route_is_recorded_before_execution_with_no_change_event(env):
     _approve(env)
     code, out = env.office("status")
-    assert "routes: T1 claude@1/claude-opus-5-5@medium (planned)" in out, out
+    assert "routes: T1 claude@1/claude-sonnet-5-5@high (planned)" in out, out
     code, out = env.office("dispatch", "T1", env=_quota(env))
     assert code == 0, out
     route = _task_route(env)
-    assert route["candidate"]["model_id"] == "claude-opus-5-5" and route["candidate"]["effort"] == "medium"
+    assert route["candidate"]["model_id"] == "claude-sonnet-5-5" and route["candidate"]["effort"] == "high"
     assert _events(env) == []
     code, out = env.office("status")
-    assert "routes: T1 claude@1/claude-opus-5-5@medium" in out and "(planned)" not in out, out
+    assert "routes: T1 claude@1/claude-sonnet-5-5@high" in out and "(planned)" not in out, out
     code, out = env.office("inspect", "route", "T1")
-    assert "T1 effective route claude@1/claude-opus-5-5@medium" in out and "route change" not in out, out
+    assert "T1 effective route claude@1/claude-sonnet-5-5@high" in out and "route change" not in out, out
 
 
 def test_a_deliberate_reroute_of_a_pending_task_is_recorded_and_dispatch_follows_it(env):
@@ -42,7 +51,7 @@ def test_a_deliberate_reroute_of_a_pending_task_is_recorded_and_dispatch_follows
     code, out = env.office("amend", "route", "T1", "--as", "codex/gpt-6-astra@low", "--quote", "use astra here")
     assert code == 0 and "declared" in out, out
     (event,) = _events(env)
-    assert (event["before"], event["after"]) == ("claude@1/claude-opus-5-5@medium", CODEX)
+    assert (event["before"], event["after"]) == ("claude@1/claude-sonnet-5-5@high", CODEX)
     assert event["actor"] == "user" and event["task_id"] == "T1" and event["stage"] == "executor"
     assert event["kind"] == "reroute" and "use astra here" in event["reason"] and event["at"]
     code, out = env.office("status")
@@ -73,7 +82,7 @@ def test_a_quota_driven_fallback_records_the_swap_and_its_reason(env):
     assert code == 0 and CODEX in out, out
     (event,) = _events(env)
     assert (event["before"], event["after"], event["kind"], event["actor"]) == (
-        "claude@1/claude-opus-5-5@medium", CODEX, "quota", "office")
+        "claude@1/claude-sonnet-5-5@high", CODEX, "quota", "office")
     assert "quota" in event["reason"] and event["task_id"] == "T1" and event["dispatch_id"] is None
     assert _task_route(env)["candidate"]["model_id"] == "gpt-6-astra"
     code, out = env.office("inspect", "route", "T1")
@@ -129,7 +138,7 @@ def test_a_first_dispatch_with_as_records_the_deviation_and_stays_declared(env):
     assert code == 0, out
     (event,) = _events(env)
     assert (event["before"], event["after"], event["kind"], event["actor"]) == (
-        "claude@1/claude-opus-5-5@medium", CODEX, "override", "user")
+        "claude@1/claude-sonnet-5-5@high", CODEX, "override", "user")
     assert event["reason"] and event["at"] and event["task_id"] == "T1"
     assert _task_route(env)["declared"] is True
     env.office("revoke", "T1", env=EXTERNAL, check=0)
@@ -199,7 +208,7 @@ def test_a_task_between_rounds_can_be_rerouted_and_rerun_follows_it(env):
     code, out = env.office("amend", "route", "T1", "--as", "codex/gpt-6-astra@low", "--quote", "next round on astra")
     assert code == 0, out
     (event,) = _events(env)
-    assert event["before"] == "claude@1/claude-opus-5-5@medium" and event["after"] == CODEX and event["actor"] == "user"
+    assert event["before"] == "claude@1/claude-sonnet-5-5@high" and event["after"] == CODEX and event["actor"] == "user"
     code, out = env.office("rerun", "T1", "--fresh", env=EXTERNAL)
     assert code == 0, out
     assert _triple(env) == CODEX and len(_events(env)) == 1
@@ -228,9 +237,8 @@ def test_the_same_overkill_route_stays_skipped_for_an_undeclared_task(env):
     _approve(env)
     _overkill_codex(env)
     code, out = env.office("dispatch", "T1", env=_quota(env, claude=1))
-    # Every planned route is dispatchable (#1313 restored claude-opus-5-5@high), so with both Opus rungs over the
-    # quota reserve the planned slate is exhausted: dispatch falls through to the next allowed rung instead of
-    # running the overkill route (#1454), and names the overkill rule as the reason that route was skipped.
+    # With the Claude primary below the quota reserve, another eligible route must run.
+    # The automatic pick still skips the Codex overkill target and names that policy as the reason.
     assert code == 0 and f"{CODEX}: overkill by user routing.user_policy.overkill_rules" in out, out
     assert _triple(env) != CODEX
 
@@ -252,15 +260,15 @@ def test_auto_clears_a_declared_route_and_dispatch_routes_automatically_again(en
     _approve(env)
     env.office("amend", "route", "T1", "--as", "codex/gpt-6-astra@low", "--quote", "use astra here", check=0)
     code, out = env.office("amend", "route", "T1", "--auto", "--quote", "back to automatic")
-    assert code == 0 and f"T1 route {CODEX} -> automatic (claude@1/claude-opus-5-5@medium planned)" in out, out
+    assert code == 0 and f"T1 route {CODEX} -> automatic (claude@1/claude-sonnet-5-5@high planned)" in out, out
     assert "returned_to_automatic" in env.con().execute("SELECT route_json FROM tasks WHERE id='T1'").fetchone()[0]
     first, second = _events(env)
-    assert (second["before"], second["after"]) == (CODEX, "claude@1/claude-opus-5-5@medium")
+    assert (second["before"], second["after"]) == (CODEX, "claude@1/claude-sonnet-5-5@high")
     assert second["actor"] == "user" and "back to automatic" in second["reason"] and second["auto"] is True
     code, out = env.office("status")
-    assert "routes: T1 claude@1/claude-opus-5-5@medium (planned)" in out, out
+    assert "routes: T1 claude@1/claude-sonnet-5-5@high (planned)" in out, out
     code, out = env.office("dispatch", "T1", env=_quota(env))
-    assert code == 0 and _triple(env) == "claude@1/claude-opus-5-5@medium", out
+    assert code == 0 and _triple(env) == "claude@1/claude-sonnet-5-5@high", out
 
 
 def test_auto_refuses_without_a_declared_route_a_quote_or_on_a_live_dispatch(env):
