@@ -60,34 +60,97 @@ SMOKE_PROMPT = ("This is an Auto Office launch smoke test in a throwaway reposit
 SMOKE_TIMEOUT_S = 300
 
 
-def _strings(value) -> list[str]:
-    """Every string leaf of a parsed JSON value."""
+def _assistant_content_text(content) -> list[str]:
+    if isinstance(content, str):
+        return [content]
+    if not isinstance(content, list):
+        return []
+    return [block["text"] for block in content if isinstance(block, dict)
+            and block.get("type") in ("text", "output_text") and isinstance(block.get("text"), str)]
+
+
+def _json_reply_text(value) -> list[str]:
+    """Read text from known response events, never arbitrary JSON fields."""
     if isinstance(value, str):
-        return [value]
-    if isinstance(value, dict):
-        return [s for v in value.values() for s in _strings(v)]
-    if isinstance(value, list):
-        return [s for v in value for s in _strings(v)]
-    return []
+        return [value]  # An entire JSON string is itself a reply, not an event's metadata.
+    texts = []
+    for event in value if isinstance(value, list) else [value]:
+        if not isinstance(event, dict):
+            continue
+        kind, role = event.get("type"), event.get("role")
+        if kind == "result" and event.get("subtype") == "success" and event.get("is_error") is False:
+            # Claude Code JSON final result (not error results or structured metadata).
+            reply = event.get("result")
+            if isinstance(reply, str):
+                texts.append(reply)
+        elif kind == "item.completed":
+            # Codex exec JSONL distinguishes agent messages from command/tool output,
+            # and newer versions may label commentary separately from the final answer.
+            item = event.get("item")
+            if (isinstance(item, dict) and item.get("type") == "agent_message"
+                    and item.get("phase") in (None, "final_answer") and isinstance(item.get("text"), str)):
+                texts.append(item["text"])
+        elif kind == "message_end":
+            # Pi emits message_end for user, assistant and tool messages. Only
+            # a normally finished assistant message counts, never a delta/tool turn.
+            message = event.get("message")
+            if (isinstance(message, dict) and message.get("role") == "assistant"
+                    and message.get("stopReason") in (None, "stop")):
+                texts.extend(_assistant_content_text(message.get("content")))
+        elif kind == "text" and role in (None, "assistant"):
+            # Kilo/OpenCode text events put the answer in part.text. Some
+            # adapters emit the same event with text directly on the event.
+            part = event.get("part")
+            if part is None:
+                text = event.get("text")
+            elif (isinstance(part, dict) and part.get("type") in (None, "text")
+                  and part.get("role") in (None, "assistant")):
+                text = part.get("text")
+            else:
+                continue
+            if isinstance(text, str):
+                texts.append(text)
+        elif ((kind == "assistant" and role in (None, "assistant"))
+              or (kind in (None, "message") and role == "assistant")):
+            message = event.get("message", event)
+            if not isinstance(message, dict) or message.get("role") not in (None, "assistant"):
+                continue
+            texts.extend(_assistant_content_text(message.get("content")))
+    return texts
+
+
+_JSON_REPLY_START = re.compile(r'^[ \t]*[\[{"]', re.M)
+
+
+def _reply_texts(text: str):
+    """Separate structured replies from plain output, including mixed JSONL and banners."""
+    decoder = json.JSONDecoder()
+    cursor = 0
+    for match in _JSON_REPLY_START.finditer(text):
+        if match.start() < cursor:
+            continue
+        try:
+            value, end = decoder.raw_decode(text, match.end() - 1)
+        except ValueError:
+            continue
+        line_end = text.find("\n", end)
+        if line_end == -1:
+            line_end = len(text)
+        if text[end:line_end].strip():
+            continue  # a complete JSON document or event ends on its own line
+        yield text[cursor:match.start()]
+        yield from _json_reply_text(value)
+        cursor = line_end + 1
+    yield text[cursor:]
 
 
 def _answered(text: str) -> bool:
-    """True when a line of the reply is the smoke marker alone (case, markup and end punctuation aside).
+    """True when an answer line is the smoke marker alone (ignoring case, markup and end punctuation).
 
-    Exit 0 with output is not an answer: a harness that never read its prompt still prints a banner and a goodbye
-    and exits cleanly (#1321). The prompt's own line is never the marker alone, so echoing it does not pass either.
-    A harness that prints JSON (one document, or one event per line, like `kilo run --format json`) is searched by
-    the text inside its string values."""
-    texts = [text or ""]
-    try:
-        texts.extend(_strings(json.loads(text)))
-    except (TypeError, ValueError):
-        for line in (text or "").splitlines():
-            try:
-                texts.extend(_strings(json.loads(line)))
-            except ValueError:
-                continue
-    return any(ln.strip().strip("*_`'\".!:> ").upper() == SMOKE_MARKER for t in texts for ln in t.splitlines())
+    A banner, prompt echo, tool result or JSON status event does not show that the harness answered.
+    """
+    return any(ln.strip().strip("*_`'\".!:> ").upper() == SMOKE_MARKER
+               for t in _reply_texts(text or "") for ln in t.splitlines())
 
 
 def _usage(message: str, next_step: str | None = None) -> OfficeError:

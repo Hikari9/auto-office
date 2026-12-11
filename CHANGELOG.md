@@ -6,6 +6,34 @@ One line or short list per version, newest first. The version itself lives only 
 
 - Visual evidence can capture a viewport or a named element instead of stitching an entire tall page (#1508). A state can also require a specific 4xx response, such as a designed 404 page, without ignoring unexpected HTTP errors (#1206).
 
+## 3.39.7
+
+- Structured harness smoke output now requires a reply-text `READY` marker instead of counting metadata or non-assistant events as answers (#1323).
+
+## 3.39.6
+
+- Preserve indented soft wraps within task `accept:` and `interfaces:` bullets instead of silently truncating them (#1222).
+
+## 3.39.5
+
+- Plan diagrams and revision deltas mark reviewer routes as advisory lane previews on convergence plans; legacy per-task labels and structured route values stay unchanged (#1125).
+
+## 3.39.4
+
+- `office status` and `office context` now suggest finishing closeout after the current integration tree has been previewed, rather than repeating `office land` (#1337).
+
+## 3.39.3
+
+- `office start` checks the remote's advertised default branch before pinning a PR-bound run, so stale local `origin/HEAD` cannot silently split the run base from the PR target (#1353). It pins the already-fetched commit and branch without moving refs, refuses with a fetch hint if the new branch is not tracked, and warns when it pins a cached origin branch offline. Without a usable cached origin branch, it refuses a PR-bound start instead of later picking an unrelated PR target.
+
+## 3.39.2
+
+- `office inspect plan` reports a usage error for a run ID in the plan-version position and points to `--run` (#1332).
+
+## 3.39.1
+
+- A run- or task-level `office queue pause` no longer wakes the orchestrator for an intentionally held executor (#1205). Resuming the queue item restores executor stall reporting; unrelated watchdog signals stay enabled.
+
 ## 3.39.0
 
 - Finalize the owner-selected XS–XL executor preference rungs (#1555): Terra joins the small/medium first-rung peers, L prefers Claude Opus medium then Neon medium = Sol medium, and XL has equal Sol high = Claude Opus high = Neon high peers. Enforce Opus medium only at L and high only at XL, deny Sol medium outside L, and hold automatic executor user allows to the existing intelligence floors. Preserve Hydrogen qualification/frontend bias, the explicit Haiku xhigh S score exception, adaptive scoring, and all non-executor policy. Keep exact Opus conformance probes available while rejecting automatic Opus routes with an unclassified policy size. Exact route conformance and live qualification remain release requirements; no trust grants or benchmark scores are invented.
