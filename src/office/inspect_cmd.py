@@ -70,7 +70,11 @@ def inspect(con, run: dict, what: str | None, ident: str | None) -> Result:
 def _plan(con, run, ident) -> Result:
     """The plan diagram: current version, or `pN` for an earlier one."""
     from office import plan_view
-    version = int(str(ident).lstrip("pP")) if ident else run["plan_version"]
+    try:
+        version = int(str(ident).lstrip("pP")) if ident else run["plan_version"]
+    except ValueError:
+        raise Usage("invalid-plan-version", f"expected a plan version such as p3, not {ident!r}",
+                    next_step="office inspect plan --run <id>") from None
     pv = plan_view.load(con, run["id"], version) if version else None
     if not pv:
         raise Usage("no-diagram", f"no diagram recorded for plan p{version}", next_step="office submit")
