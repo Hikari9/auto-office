@@ -4,7 +4,10 @@ from __future__ import annotations
 import os
 import socket
 import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 
 import pytest
 
@@ -129,3 +132,43 @@ def test_launch_failure_omits_raw_exception_text(capture, monkeypatch):
     assert "could not launch preview start (FileNotFoundError, errno 2)" in outcome["cause"]
     assert str(path) in outcome["cause"]
     assert "synthetic secret marker" not in str(outcome) + "\n".join(inspect_lines)
+
+
+def test_http_success_returned_at_the_deadline_is_not_ready(monkeypatch):
+    now = [0.0]
+
+    class Response:
+        status = 200
+
+        def __enter__(self):
+            now[0] = 1.0
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+    monkeypatch.setattr(visual.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(visual.urllib.request, "urlopen", lambda *_, **__: Response())
+    assert visual._wait_url("http://127.0.0.1:8765/", 1, require_success=True) == (
+        "HTTP 200 response arrived after the readiness deadline")
+
+
+def test_dripped_response_cannot_pass_its_wall_clock_deadline():
+    class SlowHeaders(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.wfile.write(b"HTTP/1.1 200 OK\r\n")
+            time.sleep(0.55)
+            self.wfile.write(b"Content-Length: 0\r\n")
+            time.sleep(0.65)
+            self.wfile.write(b"Connection: close\r\n\r\n")
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), SlowHeaders)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        result = visual._wait_url(f"http://127.0.0.1:{server.server_port}/", 1, require_success=True)
+        assert result == "HTTP 200 response arrived after the readiness deadline"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

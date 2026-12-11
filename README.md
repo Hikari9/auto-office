@@ -686,7 +686,9 @@ failing subroutes still produce application findings.
 
 Set `ready_timeout: <seconds>` in the `visual:` block to override the readiness
 window (1–600 whole seconds; default 90 for an Office-started preview, 10
-for an already-running server). An Office-started preview that exits before
+for an already-running server). A response seen after this deadline does not
+count as ready, even if an in-flight HTTP probe returns later. An
+Office-started preview that exits before
 readiness is reported with its exit status. Its combined stdout/stderr is
 saved as a private log under the run's `jobs/` directory and listed by
 `office inspect evidence <gate>`. The gate reports the path, not the contents.

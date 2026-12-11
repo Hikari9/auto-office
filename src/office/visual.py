@@ -631,6 +631,11 @@ def _wait_url(url: str, timeout: float, *, require_success: bool = False,
             reason = getattr(exc, "reason", exc)
             last = f"not reachable: {type(reason).__name__}" if process is not None else f"not reachable: {exc}"
         if code is not None:
+            # urllib's timeout bounds individual socket operations, not the
+            # whole redirect/read sequence. Never accept a late response.
+            if time.monotonic() >= deadline:
+                last = f"HTTP {code} response arrived after the readiness deadline"
+                break
             if code < 400 or (not require_success and code < 500):
                 return None
             last = f"HTTP {code} (server not ready)"
