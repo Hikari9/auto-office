@@ -799,8 +799,8 @@ def _amendment_stalls(con, run: dict) -> list[str]:
 def _idle_executors(con, run: dict, acts: dict | None = None) -> list[str]:
     """Executors whose agent stopped without submitting. Nothing else ends that
     wait: the session is alive, so no exit is recorded and no job is pending.
-    Liveness unknown (herdr unreachable) is never a stall."""
-    from office import db, dispatch, rerun, watchdog
+    Liveness unknown (herdr unreachable) and operator queue pauses are never stalls."""
+    from office import db, dispatch, queuecmd, rerun, watchdog
     from office.util import now_iso, parse_iso
     threshold = idle_stall_s()
     out = []
@@ -810,6 +810,10 @@ def _idle_executors(con, run: dict, acts: dict | None = None) -> list[str]:
                            "AND d.launcher IN ('herdr','process','process-fallback','hc') "
                            "AND t.status IN ('launching','running','changes_required')", (run["id"],)).fetchall():
         d = dict(row)
+        # A queue pause leaves the current dispatch running. An intentionally
+        # idle executor must not create a watchdog episode until that hold ends.
+        if queuecmd.paused_block(con, run["id"], d["task_id"]):
+            continue
         act = acts[d["id"]] if acts is not None and d["id"] in acts else rerun.agent_activity(d)
         if act is None or act.get("question"):
             # An agent waiting on a question is reported as a `question:` line, not a stall.
