@@ -38,6 +38,8 @@ Auto Office {ver}
   office amend <task> --add-check "<cmd>" | --add-accept "<text>" | --set depends=T1  change the task's enforced contract
   office amend <scope> --no-review --reason "<why>" -- "<delta>"   ordinary amendment, no plan review
                                     (only matters while plan review is open; a closed review never reopens)
+  office amend requirements --quote "<words>" --deploy-preview|--deploy-prod|--deploy-verify "<cmd>"|none
+                                    change a run's structured deploy command, or clear it with none
   office amend route <task> --as <harness>/<model>[@effort] --quote "<words>" [--restart]
                                     declare a pending task's route, or re-record a live dispatch's model
                                     (same harness); --restart relaunches it
@@ -236,6 +238,7 @@ _ROUTE_AMEND_ONLY_FLAGS = {
     "add_non_goal": "--add-non-goal", "add_accept": "--add-accept", "drop_accept": "--drop-accept",
     "add_check": "--add-check", "drop_check": "--drop-check", "set_fields": "--set", "redirect": "--redirect",
     "root_cause": "--root-cause", "requirement": "--requirement", "reviewer": "--reviewer",
+    "deploy_preview": "--deploy-preview", "deploy_prod": "--deploy-prod", "deploy_verify": "--deploy-verify",
     "prs": "--prs", "no_prs": "--no-prs", "confirm": "--confirm", "orchestrator": "--orchestrator", "fresh": "--fresh",
 }
 
@@ -398,6 +401,9 @@ def _parser() -> argparse.ArgumentParser:
                    help="requirements: remove the frozen non-goal this names (needs --quote)")
     s.add_argument("--add-non-goal", action="append", default=[], metavar="TEXT",
                    help="requirements: add a non-goal (needs --quote)")
+    for step in ("preview", "prod", "verify"):
+        s.add_argument(f"--deploy-{step}", metavar="CMD",
+                       help=f"requirements: change the run's {step} command, or clear it with none (needs --quote)")
     s.add_argument("--add-accept", action="append", default=[], metavar="TEXT",
                    help="add an acceptance criterion to the named task's contract")
     s.add_argument("--drop-accept", action="append", default=[], metavar="TEXT", help="drop a task acceptance criterion")
@@ -940,10 +946,16 @@ def _run(args, unknown) -> int:
         from office import route_probe
         route_probe.sweep()
     if cmd == "start":
-        from office import lifecycle, runtime_default
+        from office import lifecycle, planfile, runtime_default
+        from office.state import Refused
         if not args.goal and not args.from_run:
             raise OfficeError("usage", "office start needs a goal", next_step='office start "<goal>"', exit_code=2)
         runtime_default.require_new_run_runtime()
+        deploy = {k: v for k in ("preview", "prod", "verify") if (v := getattr(args, f"deploy_{k}"))}
+        for label, command in deploy.items():
+            if problem := planfile.deploy_command_problem(label, command):
+                raise Refused("unsafe-deploy-command", problem, preserved="no run was started",
+                              next_step="start with a read-only or Office-owned deploy command")
         res = lifecycle.start(args.goal, cwd=cwd, gear=args.gear, playbook=args.playbook, blast_radius=args.blast_radius,
                               size_class=args.size_class, irreversible=args.irreversible, volume=args.volume,
                               interview=args.interview, adversarial=args.adversarial, sets=args.set,
@@ -953,8 +965,7 @@ def _run(args, unknown) -> int:
                               plan_review_rounds=args.plan_review_rounds, review_rounds=args.review_rounds,
                               card=args.card, no_card=args.no_card, fastlane=args.fastlane,
                               new_work=args.new_work, orchestrator=args.orchestrator, quote=args.quote,
-                              deploy={k: v for k in ("preview", "prod", "verify")
-                                      if (v := getattr(args, f"deploy_{k}"))})
+                              deploy=deploy)
         return emit(res, args)
     if cmd == "list":
         from office import lifecycle
@@ -1246,7 +1257,7 @@ def _dispatch_command(con, run, args, unknown, cwd, target) -> Result:
         unsupported = [*(args.delta or []), *[u for u in unknown if u != "--"]]
         if (args.contract or args.requirements or args.no_review or args.reason or args.route_as or args.restart
                 or args.drop_criterion or args.add_criterion or args.drop_non_goal or args.add_non_goal
-                or args.add_accept or args.drop_accept or args.add_check or args.drop_check or args.set_fields
+                or args.deploy_preview or args.deploy_prod or args.deploy_verify or args.add_accept or args.drop_accept or args.add_check or args.drop_check or args.set_fields
                 or args.redirect or args.root_cause or args.requirement or args.reviewer):
             unsupported.append("contract/requirements/route/task flag")
         mode = True if args.prs else False if args.no_prs else None
@@ -1275,6 +1286,13 @@ def _dispatch_command(con, run, args, unknown, cwd, target) -> Result:
     if cmd == "amend":
         from office import amend
         delta = " ".join([*(args.delta or []), *[u for u in unknown if u != "--"]]).strip()
+        if deploy_lines := [f"deploy_{k}: {v}" for k in ("preview", "prod", "verify")
+                            if (v := getattr(args, f"deploy_{k}"))]:
+            if not (args.requirements or args.scope == "requirements"):
+                from office.state import Usage
+                raise Usage("deploy-is-requirements", "a deploy command changes only with a requirements amendment",
+                            next_step='office amend requirements --quote "<user\'s words>" --deploy-verify <cmd>|none')
+            delta = "\n".join(filter(None, [delta, *deploy_lines]))
         edits = {"add_accept": args.add_accept, "drop_accept": args.drop_accept, "add_checks": args.add_check,
                  "drop_checks": args.drop_check,
                  "set_fields": dict(f.split("=", 1) if "=" in f else (f, "") for f in args.set_fields)}

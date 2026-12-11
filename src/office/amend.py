@@ -294,9 +294,11 @@ def _orchestrator_plan_path(con, run: dict, cwd: Path | None) -> Path | None:
 DEPLOY_LINE = re.compile(r"^\s*deploy_(preview|prod|verify)\s*:\s*(\S.*?)\s*$")
 
 
-def deploy_edits(delta: str) -> dict[str, str]:
-    """The deploy commands a requirements delta sets: one `deploy_<preview|prod|verify>: <command>` per line (#758)."""
-    found = [m.groups() for m in map(DEPLOY_LINE.match, delta.splitlines()) if m]
+def deploy_edits(delta: str) -> dict[str, str | None]:
+    """The deploy commands a requirements delta sets: one `deploy_<preview|prod|verify>: <command>` per line (#758).
+    The command `none` clears that label (#711), as `office amend requirements --deploy-verify none` does."""
+    found = [(label, None if command.lower() == "none" else command)
+             for label, command in (m.groups() for m in map(DEPLOY_LINE.match, delta.splitlines()) if m)]
     labels = [label for label, _ in found]
     repeated = sorted({f"deploy_{label}" for label in labels if labels.count(label) > 1})
     if repeated:
@@ -311,6 +313,11 @@ def _requirements_change(con, run: dict, delta: str, quote: str | None, drop: li
         raise Refused("user-quote-required", "only the user can change requirements; record their words",
                       next_step='office amend requirements --quote "<user\'s exact words>" -- "<change>"')
     deploy = deploy_edits(delta)
+    for label, command in deploy.items():
+        if command and (problem := planfile.deploy_command_problem(label, command)):
+            raise Refused("unsafe-deploy-command", problem, scope="requirements",
+                          preserved="the stored requirements are unchanged",
+                          next_step="state a read-only or Office-owned deploy command, then amend again")
     with db.transaction(con):
         version, targets = record_requirements(con, state.get_run(con, run["id"]), delta, quote, drop=drop, add=add,
                                                to=to, with_targets=True,
@@ -327,7 +334,7 @@ def _requirements_change(con, run: dict, delta: str, quote: str | None, drop: li
 def record_requirements(con, run: dict, delta: str, quote: str, *, drop: list[str] = (), add: list[str] = (),
                         to: list[str] = (), with_targets: bool = False,
                         drop_non_goals: list[str] = (), add_non_goals: list[str] = (),
-                        deploy: dict[str, str] | None = None):
+                        deploy: dict[str, str | None] | None = None):
     """Record requirements r(n+1) from the user's words and deliver it to live
     workers. Caller holds the tx. Returns the new version (with `with_targets`, also the tasks
     it was delivered to). `drop` names frozen done criteria the user removed (each must match
@@ -347,7 +354,8 @@ def record_requirements(con, run: dict, delta: str, quote: str, *, drop: list[st
     non_goals += [a.strip() for a in add_non_goals if a.strip() and a.strip() not in non_goals]
     frozen["non_goals"] = non_goals
     if deploy:
-        frozen["deploy"] = {**(frozen.get("deploy") or {}), **deploy}
+        # A `None` command clears the label; `user_deploy` keeps the label so a later plan cannot restore it (#711).
+        frozen["deploy"] = {k: v for k, v in {**(frozen.get("deploy") or {}), **deploy}.items() if v is not None}
         frozen["user_deploy"] = sorted({*(frozen.get("user_deploy") or []), *deploy})
     frozen.setdefault("user_changes", []).append(delta.strip())
     version = cur["version"] + 1
@@ -551,7 +559,10 @@ def _apply_contract_text(con, run, scope_ids, delta, text, author, redirect: dic
     proposed_deploy = parsed.requirements.get("deploy") or {}
     # A user-quoted deploy amendment (#758) lives in the stored requirements, not the older plan text: a plan whose
     # deploy lines match what is stored is no change.
-    stored_deploy = {**previous_deploy, **(state.current_requirements(con, run["id"])["frozen"].get("deploy") or {})}
+    # A label the user cleared (#711) is in `user_deploy` but no longer in `deploy`: the older plan text no longer sets it.
+    frozen = state.current_requirements(con, run["id"])["frozen"]
+    cleared = set(frozen.get("user_deploy") or []) - set(frozen.get("deploy") or {})
+    stored_deploy = {k: v for k, v in {**previous_deploy, **(frozen.get("deploy") or {})}.items() if k not in cleared}
     if proposed_deploy != stored_deploy:
         raise Refused("requirements-change", "deploy command changed in the Requirements section; a plan contract "
                       "amendment cannot apply it. No task or reviewer route was changed", scope="requirements",
