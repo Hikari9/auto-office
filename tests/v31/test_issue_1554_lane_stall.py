@@ -281,8 +281,8 @@ def test_decide_review_still_refuses_a_lane_that_is_live_or_settled(env, monkeyp
 
 
 def test_a_live_review_is_never_treated_as_stalled(env, monkeypatch):
-    """A running lane gate whose reviewer's supervise job is queued, or a claimed compose job, is live: nothing is
-    re-queued, next: says convergence is running, and both recovery commands refuse."""
+    """A running lane gate whose reviewer's supervise job is queued is live: nothing is re-queued, next: says
+    convergence is running, and both recovery commands refuse until that owner is gone."""
     from office import convergence, state
     _approved_lane(env)
     monkeypatch.setenv("OFFICE_JOBS", "manual")
@@ -302,6 +302,13 @@ def test_a_live_review_is_never_treated_as_stalled(env, monkeypatch):
     assert code == 4 and "no-decision-pending" in out, out
     code, out = env.office("review", "L-T1")
     assert code == 4 and "nothing-to-review" in out, out
+    # Once its owner is gone the same lane is stalled, and the recovery the next line names works.
+    con = env.con()
+    con.execute("UPDATE outbox SET status='done' WHERE kind='review_supervise'")
+    con.commit()
+    assert "lane convergence is running" not in _next(env)
+    code, out = env.office("decide", "L-T1", "review", "--quote", "again")
+    assert code == 0, out
 
 
 def test_a_claimed_compose_is_live(env, monkeypatch):
