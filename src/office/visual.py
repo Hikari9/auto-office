@@ -1023,15 +1023,22 @@ def _capture_frames(browser, url: str, spec: dict, evdir: Path, ref: Path | None
     env = {"browser": browser.version, "engine": "chromium"}
     for vname, w, h in viewports(spec):
         default_shot_hash = None
+        default_http_status = None
         for st in states(spec):
             frame = {"viewport": f"{vname} {w}x{h}", "state": st["name"], "failures": []}
             frame.update(_capture_one(browser, url, w, h, st, selectors, evdir, f"{vname}-{st['name']}", spec))
             shot_path = frame.get("screenshot")
             shot_hash = sha256_file(Path(shot_path)) if shot_path and Path(shot_path).is_file() else None
+            status = frame.get("http_status")
+            # A confirmed different response is evidence that the explicit HTTP
+            # state was reached, even when a shared element looks identical.
+            reached_distinct_status = (default_http_status is not None and status is not None
+                                       and status != default_http_status and status == frame.get("expected_http_status"))
             if st["name"] == "default":
                 default_shot_hash = shot_hash
-            elif default_shot_hash and shot_hash == default_shot_hash and not frame.get("invalid") \
-                    and not frame.get("failed_step") and not frame.get("failures"):  # a failure is itself evidence
+                default_http_status = status
+            elif default_shot_hash and shot_hash == default_shot_hash and not reached_distinct_status \
+                    and not frame.get("invalid") and not frame.get("failed_step") and not frame.get("failures"):
                 frame["cause"] = "capture"
                 frame["invalid"] = f"state '{st['name']}' screenshot identical to default"
             if ref is not None and not frame.get("invalid"):

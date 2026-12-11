@@ -54,7 +54,9 @@ class _VisualHandler(SimpleHTTPRequestHandler):
             self.send_response(404)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
-            self.wfile.write(b"<main><h1>Not found</h1><p>Return to the main page and try again.</p></main>")
+            self.wfile.write(b"""<!doctype html><header style="width:160px;height:36px;background:#dceaf5">
+Shared header</header><main id="missing"><h1>Not found</h1>
+                <p>Return to the main page and try again.</p></main>""")
         else:
             super().do_GET()
 
@@ -65,6 +67,7 @@ class _VisualHandler(SimpleHTTPRequestHandler):
 @pytest.fixture
 def visual_server(tmp_path):
     (tmp_path / "index.html").write_text("""<!doctype html><html><body>
+        <header style="width:160px;height:36px;background:#dceaf5">Shared header</header>
         <main><h1>Timeline</h1><p>Latest events</p></main>
         <section style="height:4300px;background:linear-gradient(to bottom,#edf3fa,#e9cced)"></section>
         <button id="show-older" style="width:150px;height:48px;background:#345b88;color:white">Show older</button>
@@ -136,3 +139,29 @@ def test_viewport_and_element_modes_bound_a_tall_page(chromium, visual_server, t
     # Fractional layout coordinates can add one pixel at the capture boundary.
     width, height = capture("element #show-older")
     assert 150 <= width <= 151 and 48 <= height <= 49
+
+
+@pytest.mark.integration
+def test_explicit_distinct_status_can_share_a_crop_with_default(chromium, visual_server, tmp_path):
+    def capture(states, dirname):
+        spec = {"viewports": "390x844", "capture": "element header", "states": states}
+        dest = tmp_path / dirname
+        dest.mkdir()
+        frames = visual._capture_frames(chromium, visual_server, spec, dest, None)["frames"]
+        # The shared shell has precisely the same captured pixels in both states.
+        assert len({Path(f["screenshot"]).read_bytes() for f in frames}) == 1
+        return frames
+
+    default, not_found, unchanged = capture(
+        "default; not-found = navigate /missing -> expect-status 404 ;; expect #missing; "
+        "unchanged = navigate / -> expect main h1", "distinct")
+    assert default["http_status"] == 200
+    assert not_found["http_status"] == not_found["expected_http_status"] == 404
+    assert not not_found.get("invalid") and not not_found["failures"]
+    assert "screenshot identical to default" in unchanged["invalid"]
+
+    default, unchanged = capture(
+        "default = navigate /missing -> expect-status 404 ;; expect #missing; "
+        "unchanged = navigate /missing -> expect-status 404 ;; expect #missing", "same")
+    assert default["http_status"] == unchanged["http_status"] == unchanged["expected_http_status"] == 404
+    assert "screenshot identical to default" in unchanged["invalid"]
