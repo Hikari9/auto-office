@@ -178,7 +178,11 @@ def _task(con, run, tid) -> Result:
     for dl in con.execute("SELECT amendment_id, status, target_version, delivered_count FROM deliveries WHERE run_id=? AND task_id=?",
                           (run["id"], tid)).fetchall():
         lines.append(f"amendment {dl['amendment_id']} -> p{dl['target_version']} {dl['status']} (delivered {dl['delivered_count']}x)")
-    return Result(lines=lines, data={"task": t})
+    from office import raising
+    raises = raising.for_task(con, run, tid)
+    for r in raises:
+        lines.append(f"raise #{r['seq']} {r['kind']} {r['state']}: {r['text']}")
+    return Result(lines=lines, data={"task": t, "raises": raises})
 
 
 def _gate(con, run, gid) -> Result:

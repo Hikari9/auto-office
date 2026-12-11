@@ -31,7 +31,6 @@ RAISED = "task.raised"
 ANSWERED = "task.raise_answered"
 CLOSED = "task.raise_closed"
 REPORTED = "raise-reported"  # cursor consumer: the newest raise `office wait` has already reported
-MAX_TEXT = 2000
 SHOWN = 300
 
 
@@ -46,6 +45,19 @@ def dedup_key(kind: str, text: str) -> str:
 def _shown(text: str, limit: int = SHOWN) -> str:
     s = " ".join("".join(c if c.isprintable() else " " for c in text).split())
     return s if len(s) <= limit else s[:limit - 1] + "…"
+
+
+def _is_shortened(text: str, limit: int = SHOWN) -> bool:
+    return len(_shown(text, limit)) < len(" ".join("".join(c if c.isprintable() else " " for c in text).split()))
+
+
+def inspect_command(task_id: str) -> str:
+    return f"office inspect task {task_id} --json"
+
+
+def for_task(con, run: dict, task_id: str) -> list[dict]:
+    """Every raise of the task with its full text, oldest first (what `office inspect task --json` returns)."""
+    return history(con, run["id"], task_id=task_id)
 
 
 def _amend_command(task_id: str, files: list[str], text: str) -> str:
@@ -131,7 +143,8 @@ def line(r: dict, *, covered: bool = False) -> str:
     if r["kind"] == "scope-request":
         contract = ("; its scope already covers these paths (amended): answer it to resume the worker" if covered
                     else f"; scope changes only with: {r['next']}" if r.get("next") else "")
-    return (f"{r['task_id']} {r['dispatch_id']} raised {r['kind']}: \"{_shown(r['text'])}\"{paths}; "
+    cut = (f" [shortened; full text: {inspect_command(r['task_id'])}]" if _is_shortened(r["text"]) else "")
+    return (f"{r['task_id']} {r['dispatch_id']} raised {r['kind']}: \"{_shown(r['text'])}\"{cut}{paths}; "
             f"answer: {answer_command(r)}{contract}; {questions.PROTOCOL}")
 
 
@@ -157,8 +170,8 @@ def raise_issue(con, run: dict, *, cwd: Path, kind: str, text: str, files: list[
     `submit --request-scope`: a revoked, superseded or paused dispatch cannot raise."""
     if kind not in KINDS:
         raise Usage("raise-kind", f"--kind is one of {', '.join(KINDS)}", next_step='office raise --kind question -- "<text>"')
-    text = (text or "").strip()[:MAX_TEXT]
-    if not text:
+    text = text or ""  # stored whole: an orchestrator reads it back byte for byte (#1553)
+    if not text.strip():
         raise Usage("raise-text", "say what you are raising and the decision you need",
                     next_step=f'office raise --kind {kind} -- "<context and the decision you need>"')
     d = submit.executor_dispatch(con, run, cwd, "office raise")
