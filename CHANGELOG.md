@@ -2,9 +2,13 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
-## 3.39.1
+## 3.39.2
 
 - `office inspect plan` reports a usage error for a run ID in the plan-version position and points to `--run` (#1332).
+
+## 3.39.1
+
+- A run- or task-level `office queue pause` no longer wakes the orchestrator for an intentionally held executor (#1205). Resuming the queue item restores executor stall reporting; unrelated watchdog signals stay enabled.
 
 ## 3.39.0
 
