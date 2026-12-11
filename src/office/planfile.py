@@ -71,7 +71,7 @@ TASK_FIELD_KEYS = LIST_KEYS | task_descriptors.PLAN_KEYS | {
     "scope", "shared", "depends", "visual", "route", "route_why", "lane", "converge", "accept_needs", "integration_risk",
 }
 VISUAL_KEYS = {"url", "start", "reference", "viewports", "states", "selectors", "strict", "affects", "ready", "auth",
-               "deviations", "capture"}
+               "deviations", "capture", "ready_timeout"}
 
 
 # office writes the plan diagram into PLAN.md between these markers; the block

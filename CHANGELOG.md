@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.41.0
+
+- Visual preview readiness supports a bounded per-plan timeout and private start-command diagnostics. Failures before a self-started preview is ready report its exit code or exhausted wait, with its log listed by evidence inspection (#1500).
+
 ## 3.40.0
 
 - Visual evidence can capture a viewport or a named element instead of stitching an entire tall page (#1508). A state can also require a specific 4xx response, such as a designed 404 page, without ignoring unexpected HTTP errors (#1206).
