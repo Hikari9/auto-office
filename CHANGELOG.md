@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.39.4
+
+- `office status` and `office context` now suggest finishing closeout after the current integration tree has been previewed, rather than repeating `office land` (#1337).
+
 ## 3.39.3
 
 - `office start` checks the remote's advertised default branch before pinning a PR-bound run, so stale local `origin/HEAD` cannot silently split the run base from the PR target (#1353). It pins the already-fetched commit and branch without moving refs, refuses with a fetch hint if the new branch is not tracked, and warns when it pins a cached origin branch offline. Without a usable cached origin branch, it refuses a PR-bound start instead of later picking an unrelated PR target.
