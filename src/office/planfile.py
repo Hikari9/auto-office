@@ -34,7 +34,9 @@ lines per task so a planner never writes JSON:
 from __future__ import annotations
 
 import re
+import shlex
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 
 from office import task_descriptors
 
@@ -309,7 +311,154 @@ def _unsafe_force_push_in_plan(task: dict) -> str | None:
     return None
 
 
+_SHELL_NAMES = frozenset({"sh", "bash", "dash", "zsh", "ksh"})
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_MAX_DEPLOY_NESTING = 4
+
+
+def _deploy_substitutions(command: str) -> tuple[str, list[str]] | None:
+    """`command` with each `$(...)` and backtick body replaced by `$SUBST`, and those bodies.
+    None when a `$(` never closes. Quoting is ignored, so a quoted body is scanned too."""
+    from office import shell_safety
+    out: list[str] = []
+    bodies: list[str] = []
+    i = 0
+    while i < len(command):
+        if command[i] == "\\":
+            out.append(command[i:i + 2])
+            i += 2
+        elif command.startswith("$(", i):
+            end = shell_safety._close_paren(command, i + 2)
+            if end is None:
+                return None
+            bodies.append(command[i + 2:end])
+            out.append("$SUBST")
+            i = end + 1
+        elif command[i] == "`" and (end := command.find("`", i + 1)) >= 0:
+            bodies.append(command[i + 1:end])
+            out.append("$SUBST")
+            i = end + 1
+        else:
+            out.append(command[i])
+            i += 1
+    return "".join(out), bodies
+
+
+def _deploy_simple_commands(text: str) -> list[list[str]]:
+    """The simple commands of `text` as word lists; redirects and their targets are dropped.
+    Raises ValueError on a quote that never closes."""
+    lexer = shlex.shlex(text.replace("\n", ";"), posix=True, punctuation_chars=";&|()<>")
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    commands: list[list[str]] = [[]]
+    redirect_target = False
+    for token in lexer:
+        if set(token) <= set(";&|()"):
+            commands.append([])
+            redirect_target = False
+        elif set(token) <= set("<>&") and set(token) & set("<>"):
+            redirect_target = True
+        elif redirect_target:
+            redirect_target = False
+        else:
+            commands[-1].append(token)
+    return [c for c in commands if c]
+
+
+def _git_subcommand_index(words: list[str], git: int) -> int | None:
+    """Index of the subcommand of the `git` word at `git`, past its global options."""
+    from office import shell_safety
+    j = git + 1
+    while j < len(words) and words[j].startswith("-"):
+        j += 2 if words[j] in shell_safety._GLOBAL_WITH_VALUE else 1
+    return j if j < len(words) else None
+
+
+def _deploy_words_problem(words: list[str], depth: int) -> tuple[bool, str] | None:
+    """(is_push, construct) when one simple command of a deploy line is not provably free of a git push."""
+    from office import shell_safety
+    while words and _ASSIGNMENT.match(words[0]):
+        words = words[1:]  # NAME=value only sets a variable; a value that runs code was scanned as a substitution
+    if not words or words[0] in ("[", "[["):
+        return None
+    head = PurePosixPath(words[0]).name
+    if head in ("alias", "function"):  # it changes what a later command means, so no piece can be judged alone
+        return False, f"`{head}`, which can rename a later command"
+    if head in _SHELL_NAMES:
+        return _deploy_shell_problem(words, depth)
+    git = [(i, j) for i, w in enumerate(words) if PurePosixPath(w).name == "git"
+           and (j := _git_subcommand_index(words, i)) is not None]
+    # `git ls-remote` only reads the remote, and a built-in subcommand cannot be aliased to a push.
+    subcommands = {j for _, j in git}
+    scanned = [("fetch" if k in subcommands and w == "ls-remote" else w) for k, w in enumerate(words)]
+    if not shell_safety.unsafe_manual_push(shlex.join(scanned)):
+        return None
+    if any(words[j] == "push" for j in subcommands):
+        return True, "git push"
+    if any(ch in head for ch in "$`*?[]{}~"):
+        return False, f"a command name computed at runtime ({words[0]!r})"
+    if head in ("eval", "source", "."):
+        return False, f"`{head}` of text the guard cannot read"
+    if git:
+        return False, f"a git subcommand ({words[git[0][1]]!r}) that could be an alias for push"
+    return False, f"a construct the guard cannot verify in {shlex.join(words)!r}"
+
+
+def _deploy_shell_problem(words: list[str], depth: int) -> tuple[bool, str] | None:
+    """`sh -c <script>` is scanned as the script. A script file or stdin is opaque."""
+    k = 1
+    while k < len(words):
+        word = words[k]
+        if word.startswith("--"):
+            k += 1
+        elif word[:1] in ("-", "+") and len(word) > 1:
+            if word[0] == "-" and "c" in word[1:]:
+                if k + 1 >= len(words):
+                    return False, f"{words[0]} -c with no script"
+                return _deploy_problem(words[k + 1], depth + 1)
+            k += 2 if ("o" in word or "O" in word) else 1
+        else:
+            break
+    return False, f"{words[0]} reading a script file or stdin the guard cannot read"
+
+
+def _deploy_problem(command: str, depth: int = 0) -> tuple[bool, str] | None:
+    if depth > _MAX_DEPLOY_NESTING:
+        return False, f"shell nesting deeper than {_MAX_DEPLOY_NESTING} levels"
+    split = _deploy_substitutions(command)
+    if split is None:
+        return False, "a `$(` that never closes"
+    text, bodies = split
+    for body in bodies:
+        if problem := _deploy_problem(body, depth + 1):
+            return problem
+    try:
+        commands = _deploy_simple_commands(text)
+    except ValueError:
+        return False, "a quote that never closes"
+    return next(filter(None, (_deploy_words_problem(words, depth) for words in commands)), None)
+
+
+def deploy_command_problem(label: str, command: str) -> str | None:
+    """Why a `deploy_<label>` command is refused, or None. A deploy command is shell the guard
+    scans like any other, but a read-only one (a `gh api` GET, `curl`, `git ls-remote`, wrapped in
+    `sh -c` and using command substitution) passes: each substitution body and `sh -c` script is
+    scanned in turn, and a push anywhere in them still refuses. A refusal names the construct."""
+    from office import shell_safety
+    if not shell_safety.unsafe_manual_push(command):
+        return None
+    problem = _deploy_problem(command)
+    if problem is None:
+        return None
+    is_push, construct = problem
+    if is_push:
+        return _push_refusal(f"deploy_{label}", command)
+    return (f"deploy_{label} {command!r} is refused: it uses {construct}, and the push guard cannot verify the "
+            "command is read-only; write it without that")
+
+
 def _unsafe_force_push_requirement(plan: ParsedPlan) -> str | None:
+    """The run-level Requirements refusal text, or None."""
     req = plan.requirements
     from office import shell_safety
     entries = [*(req.get("done_criteria") or [])]
@@ -318,10 +467,18 @@ def _unsafe_force_push_requirement(plan: ParsedPlan) -> str | None:
                 for entry in req.get("named_actions") or []]
     unsafe = next((e for e in entries if _unsafe_force_push_instruction(e)), None)
     if unsafe:
-        return unsafe
-    commands = [*plan.run_checks, *(v for v in (req.get("deploy") or {}).values()
-                                    if isinstance(v, str))]
-    return next((cmd for cmd in commands if shell_safety.unsafe_manual_push(cmd)), None)
+        return _push_refusal("line", unsafe)
+    unsafe = next((cmd for cmd in plan.run_checks if shell_safety.unsafe_manual_push(cmd)), None)
+    if unsafe:
+        return _push_refusal("line", unsafe)
+    deploy = req.get("deploy") or {}
+    return next((p for label, cmd in deploy.items() if isinstance(cmd, str)
+                 and (p := deploy_command_problem(label, cmd))), None)
+
+
+def _push_refusal(where: str, text: str) -> str:
+    return (f"unsafe manual git push with unverified remote ownership in {where} {text!r}: it runs git push "
+            "or a command the guard cannot verify; use the Office-owned task PR workflow")
 
 
 def _validate(plan: ParsedPlan) -> None:
@@ -334,9 +491,7 @@ def _validate(plan: ParsedPlan) -> None:
     known = set(ids)
     unsafe_requirement = _unsafe_force_push_requirement(plan)
     if unsafe_requirement:
-        plan.errors.append("run-level Requirements: unsafe manual git push with unverified remote ownership in line "
-                           f"{unsafe_requirement!r}: it runs git push or a command the guard cannot verify; "
-                           "use the Office-owned task PR workflow")
+        plan.errors.append(f"run-level Requirements: {unsafe_requirement}")
     for t in plan.tasks:
         if not t["scope"] and not t.get("scope_none"):
             plan.errors.append(f"{t['id']} (line {t['line']}): missing `scope:` (paths this task may write)")
