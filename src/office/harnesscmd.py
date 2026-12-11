@@ -60,6 +60,15 @@ SMOKE_PROMPT = ("This is an Auto Office launch smoke test in a throwaway reposit
 SMOKE_TIMEOUT_S = 300
 
 
+def _assistant_content_text(content) -> list[str]:
+    if isinstance(content, str):
+        return [content]
+    if not isinstance(content, list):
+        return []
+    return [block["text"] for block in content if isinstance(block, dict)
+            and block.get("type") in ("text", "output_text") and isinstance(block.get("text"), str)]
+
+
 def _json_reply_text(value) -> list[str]:
     """Read text from known response events, never arbitrary JSON fields."""
     if isinstance(value, str):
@@ -69,7 +78,26 @@ def _json_reply_text(value) -> list[str]:
         if not isinstance(event, dict):
             continue
         kind, role = event.get("type"), event.get("role")
-        if kind == "text" and role in (None, "assistant"):
+        if kind == "result" and event.get("subtype") == "success" and event.get("is_error") is False:
+            # Claude Code JSON final result (not error results or structured metadata).
+            reply = event.get("result")
+            if isinstance(reply, str):
+                texts.append(reply)
+        elif kind == "item.completed":
+            # Codex exec JSONL distinguishes agent messages from command/tool output,
+            # and newer versions may label commentary separately from the final answer.
+            item = event.get("item")
+            if (isinstance(item, dict) and item.get("type") == "agent_message"
+                    and item.get("phase") in (None, "final_answer") and isinstance(item.get("text"), str)):
+                texts.append(item["text"])
+        elif kind == "message_end":
+            # Pi emits message_end for user, assistant and tool messages. Only
+            # a normally finished assistant message counts, never a delta/tool turn.
+            message = event.get("message")
+            if (isinstance(message, dict) and message.get("role") == "assistant"
+                    and message.get("stopReason") in (None, "stop")):
+                texts.extend(_assistant_content_text(message.get("content")))
+        elif kind == "text" and role in (None, "assistant"):
             # Kilo/OpenCode text events put the answer in part.text. Some
             # adapters emit the same event with text directly on the event.
             part = event.get("part")
@@ -87,12 +115,7 @@ def _json_reply_text(value) -> list[str]:
             message = event.get("message", event)
             if not isinstance(message, dict) or message.get("role") not in (None, "assistant"):
                 continue
-            content = message.get("content")
-            if isinstance(content, str):
-                texts.append(content)
-            elif isinstance(content, list):
-                texts.extend(block["text"] for block in content if isinstance(block, dict)
-                             and block.get("type") in ("text", "output_text") and isinstance(block.get("text"), str))
+            texts.extend(_assistant_content_text(message.get("content")))
     return texts
 
 

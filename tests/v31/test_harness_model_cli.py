@@ -312,6 +312,37 @@ def test_smoke_json_only_counts_reply_text(env, reply, answered):
     assert rec["result"] == ("launched" if answered else "no_answer"), rec
 
 
+@pytest.mark.parametrize(("events", "answered"), [
+    ([{"type": "result", "subtype": "success", "is_error": False, "result": "READY"}], True),
+    ([{"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "READY"}], False),
+    ([{"type": "result", "subtype": "success", "is_error": True, "result": "READY"}], False),
+    ([{"type": "result", "subtype": "success", "is_error": False, "metadata": {"result": "READY"}}], False),
+    ([{"type": "thread.started", "thread_id": "fixture"},
+      {"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "READY"}},
+      {"type": "turn.completed", "usage": {}}], True),
+    ([{"type": "item.completed", "item": {"type": "agent_message", "phase": "final_answer", "text": "READY"}}], True),
+    ([{"type": "item.updated", "item": {"type": "agent_message", "text": "READY"}}], False),
+    ([{"type": "item.completed", "item": {"type": "agent_message", "phase": "commentary", "text": "READY"}}], False),
+    ([{"type": "item.completed", "item": {"type": "command_execution", "aggregated_output": "READY"}}], False),
+    ([{"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "READY"}]}}], True),
+    ([{"type": "message_end", "message": {"role": "assistant", "stopReason": "stop",
+                                         "content": [{"type": "text", "text": "READY"}]}}], True),
+    ([{"type": "message_end", "message": {"role": "assistant", "stopReason": "toolUse",
+                                         "content": [{"type": "text", "text": "READY"}]}}], False),
+    ([{"type": "message_end", "message": {"role": "toolResult", "content": [{"type": "text", "text": "READY"}]}}], False),
+    ([{"type": "message_end", "message": {"role": "user", "content": [{"type": "text", "text": "READY"}]}}], False),
+    ([{"type": "message_update", "message": {"role": "assistant", "content": [{"type": "text", "text": "READY"}]}}], False),
+])
+def test_smoke_recognizes_only_completed_structured_response_events(env, events, answered):
+    _fakecli(env)
+    _write_adapter(GOOD)
+    reply = "\n".join(json.dumps(event) for event in events)
+    code, out = env.office("harness", "smoke", "fakecli", "--model", "acme/fast-1", env={"FAKECLI_REPLY": reply})
+    assert code == (0 if answered else 1), out
+    rec = json.loads(harnesscmd.smoke_log().read_text().splitlines()[-1])
+    assert rec["result"] == ("launched" if answered else "no_answer"), rec
+
+
 def test_smoke_refuses_an_invalid_adapter_and_reports_a_failed_launch(env):
     _fakecli(env)
     _write_adapter(_with(office_profiles__worker__argv=["--yolo", "--model", "{model}"]))
