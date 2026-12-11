@@ -59,6 +59,11 @@ def applicability(con, run: dict, task: dict, changed: list[str]) -> dict:
     return {"status": "not_applicable", "reason": "no user-visible acceptance"}
 
 
+def spec_digest(task: dict) -> str:
+    """What a visual review judges of the plan: the task's whole `visual:` block (#1183)."""
+    return sha256_obj(task.get("visual"))
+
+
 def viewports(spec: dict) -> list[tuple[str, int, int]]:
     raw = spec.get("viewports") or "desktop, mobile"
     out = []

@@ -1,0 +1,184 @@
+"""#1183, #1409: the visual spec is part of what a lane's visual review judged, and a visual finding that names no
+file belongs to the task whose `visual:` block the visual gate captured.
+
+Reviewers and the page capture are scripted fakes; the amendments, re-acceptances and compositions are the real commands.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from conftest import GOOD_ADD, PLAN_ONE, task_row
+from test_convergence_contract import (APPROVED, _events, _fake_capture, _gates, _q, _run_row, _scope, _start, _status,
+                                       finding, recheck)
+
+PLAN_VISUAL = PLAN_ONE.replace("visual: none", "visual:\n  url: http://localhost:3999/\n  viewports: desktop")
+PLAN_STATES = PLAN_VISUAL.replace("viewports: desktop", "viewports: desktop\n  states: default, empty")
+VISUAL_OK = "EVIDENCE_STATUS: COMPARABLE\nOBSERVATION desktop-default.png | renders\n" + APPROVED
+AREA = "volunteer view + labels @ desktop/after check-in"  # where a visual reviewer points: no file named
+CLAUDE = ("--as", "claude/claude-opus-5-5@medium")  # the capture fakes only reach the in-process claude supervisor
+
+
+def _capture(monkeypatch, tmp_path, failures=()):
+    """Fake the page capture; the returned list records the viewports of each task spec it captured."""
+    from office import visual
+    _fake_capture(monkeypatch, tmp_path)
+    inner, seen = visual.capture_all, []
+
+    def capture_all(con, run, task, rev, gate, worktree):
+        seen.append((task["id"], (task.get("visual") or {}).get("states")))
+        return {**inner(con, run, task, rev, gate, worktree), "product_failures": list(failures)}
+
+    monkeypatch.setattr(visual, "capture_all", capture_all)
+    return seen
+
+
+def _roles(env):
+    return [c["role"] for c in env.calls()]
+
+
+def _amend_visual(env, plan=PLAN_STATES, *, rerun=True):
+    """Amend T1's `visual:` block (beyond its capture target, so the task reopens) and let it be re-accepted
+    with the tree unchanged: the executor resubmits the same files."""
+    env.write_plan(plan)
+    env.office("amend", "T1", "--contract", "--", "capture the empty state too", check=0)
+    if rerun:
+        env.office("rerun", "T1", "--fresh", check=0)
+
+
+def _blocked_lane(env, monkeypatch, tmp_path, *, cause="capture", visual_reviewer=()):
+    _capture(monkeypatch, tmp_path, [{"cause": cause, "location": "page @ desktop", "summary": "browser did not start"}])
+    _start(env, plan=PLAN_VISUAL, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}, {"submit": True}],
+           convergence_reviewer=[{"reply": APPROVED}] * 3, visual_reviewer=[{"reply": VISUAL_OK}] * 3,
+           probe=[{"reply": "auto"}])
+    env.office("dispatch", "T1", *CLAUDE, check=0)
+
+
+@pytest.mark.parametrize("cause,state_", [("capture", "evidence_blocked"), ("spec", "unavailable")])
+def test_a_visual_spec_amendment_reruns_the_capture_and_keeps_the_code_review(env, monkeypatch, tmp_path, cause, state_):
+    """#1183 Expected 1-2: the lane's visual gate is EVIDENCE_BLOCKED / UNAVAILABLE after the code review approved.
+    The `visual:` block is amended and T1 re-accepted with an identical tree. The blocked visual gate does not carry
+    (it judged nothing of the new spec): the capture runs again on the current composition. The code review's
+    verdict carries: it judged nothing that changed."""
+    _blocked_lane(env, monkeypatch, tmp_path, cause=cause)
+    st = _scope(env, "L-T1")
+    assert st["status"] == state_, st
+    code_gate = _gates(env, "convergence_review")[0]
+    assert code_gate["verdict"] == "APPROVED" and [g["review_status"] for g in _gates(env, "visual")] != ["COMPLETED"]
+    calls_before = _roles(env).count("convergence_reviewer")
+    captured = _capture(monkeypatch, tmp_path)
+    _amend_visual(env)
+    after = _scope(env, "L-T1")
+    assert task_row(env)["status"] == "accepted" and after["tree"] == st["tree"], "the tree is unchanged"
+    assert captured == [("T1", "default, empty")], "the capture re-ran, on the amended spec"
+    assert [g["id"] for g in _gates(env, "convergence_review")] == [code_gate["id"]], "no new code review"
+    assert _gates(env, "convergence_review")[0]["input_key"] == f"L-T1:{after['commit']}", "its verdict follows the commit"
+    assert _roles(env).count("convergence_reviewer") == calls_before
+    assert _events(env, "convergence.carried"), "the carry is recorded"
+    latest = _gates(env, "visual")[-1]
+    assert latest["verdict"] == "APPROVED" and latest["input_key"] == f"L-T1:{after['commit']}", latest
+    assert after["status"] == "approved", after
+
+
+def test_an_unchanged_visual_spec_does_not_carry_a_blocked_visual_gate(env, monkeypatch, tmp_path):
+    """The other side: an identical tree with the visual spec untouched keeps the existing rule (a blocked scope is
+    reviewed again after its repairs); nothing is carried past a gate that judged nothing."""
+    _blocked_lane(env, monkeypatch, tmp_path)
+    reviews = len(_gates(env, "convergence_review"))
+    con = env.con()
+    con.execute("UPDATE tasks SET status='changes_required' WHERE id='T1'")
+    con.commit()
+    env.office("rerun", "T1", "--fresh", check=0)
+    assert not _events(env, "convergence.carried")
+    assert len(_gates(env, "convergence_review")) == reviews + 1, "a new code review ran"
+
+
+def _owner_less_recheck(env, monkeypatch, tmp_path, **kw):
+    vis = "EVIDENCE_STATUS: COMPARABLE\nOBSERVATION desktop-default.png | renders\n" + recheck(
+        finding("U1", where=AREA, what="the labels are not visible", owner="none"))
+    _capture(monkeypatch, tmp_path)
+    _start(env, plan=PLAN_VISUAL, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}, {"submit": True}],
+           convergence_reviewer=[{"reply": APPROVED}] * 3, visual_reviewer=[{"reply": vis}, {"reply": VISUAL_OK}],
+           probe=[{"reply": "auto"}])
+    env.office("dispatch", "T1", *CLAUDE, check=0, **kw)
+
+
+def test_an_owner_less_visual_finding_belongs_to_the_visual_spec_task(env, monkeypatch, tmp_path):
+    """#1409 part 1: a blocking visual finding whose location describes the page and names no valid owner is
+    attributed to the task whose `visual:` block was captured, not left as a scope gap."""
+    _owner_less_recheck(env, monkeypatch, tmp_path)
+    row = _q(env, "SELECT * FROM findings WHERE gate_kind='visual' AND code='U1'")[0]
+    assert row["task_id"] == "T1" and json.loads(row["owners"]) == ["T1"], row
+    assert _scope(env, "L-T1")["status"] == "recheck" and "scope gap" not in _scope(env, "L-T1")["detail"]
+    assert task_row(env)["status"] == "changes_required", "the owner is routed the repair"
+
+
+def test_the_owner_less_finding_clears_through_the_same_visual_recheck(env, monkeypatch, tmp_path):
+    """#1409 part 1, #1183: the visual-block amendment is re-accepted with the tree unchanged: the same visual
+    reviewer rechecks on the recomposition and the finding clears, the code review carried."""
+    _owner_less_recheck(env, monkeypatch, tmp_path)
+    reviews = len(_gates(env, "convergence_review"))
+    _amend_visual(env)
+    assert len(_gates(env, "convergence_review")) == reviews, "the code review carried"
+    latest = _gates(env, "visual")[-1]
+    assert latest["verdict"] == "APPROVED" and latest["round"] == 2, latest
+    assert _q(env, "SELECT state FROM findings WHERE gate_kind='visual' AND code='U1' ORDER BY created_at DESC")[0][
+        "state"] != "open"
+    assert _scope(env, "L-T1")["status"] == "approved"
+
+
+def test_an_owner_less_visual_finding_can_be_dispositioned_fixed(env, monkeypatch, tmp_path):
+    """#1409: `office disposition <lane>:<code> fixed` is refused until the visual-spec task has an accepted revision
+    newer than the finding, then accepted: it is not refused for want of a second owner."""
+    _owner_less_recheck(env, monkeypatch, tmp_path)
+    code, out = env.office("disposition", "L-T1:U1", "fixed", "--", "visual block amended")
+    assert code == 4 and "fix-unverified" in out, out
+    # The re-run capture is blocked, so the finding is still open when the amended task is re-accepted.
+    _capture(monkeypatch, tmp_path, [{"cause": "capture", "location": "page @ desktop", "summary": "browser died"}])
+    _amend_visual(env)
+    assert task_row(env)["status"] == "accepted"
+    assert _q(env, "SELECT state FROM findings WHERE gate_kind='visual' AND code='U1'")[0]["state"] == "open"
+    code, out = env.office("disposition", "L-T1:U1", "fixed", "--", "visual block amended")
+    assert code == 0, out
+    assert _q(env, "SELECT disposition FROM findings WHERE gate_kind='visual' AND code='U1'")[0]["disposition"] == "fixed"
+
+
+def test_a_visual_amendment_reattributes_an_existing_visual_gap(env, monkeypatch, tmp_path):
+    """#1409: a finding recorded before the fix (task_id NULL, no owners) is owned by the visual-spec task once an
+    amendment touches the lane."""
+    _owner_less_recheck(env, monkeypatch, tmp_path)
+    con = env.con()
+    con.execute("UPDATE findings SET task_id=NULL, owners='[]', dispatch_id=NULL WHERE gate_kind='visual'")
+    con.commit()
+    env.write_plan(PLAN_STATES)
+    env.office("amend", "T1", "--contract", "--", "capture the empty state too", check=0)
+    row = _q(env, "SELECT task_id, owners FROM findings WHERE gate_kind='visual' AND code='U1' AND state='open'")
+    assert row and row[0]["task_id"] == "T1" and json.loads(row[0]["owners"]) == ["T1"], row
+
+
+def test_a_code_file_visual_finding_outside_the_lane_is_still_a_scope_gap(env, monkeypatch, tmp_path):
+    """#720 holds: a visual finding that names a file no lane task owns stays an orchestrator scope gap."""
+    vis = "EVIDENCE_STATUS: COMPARABLE\nOBSERVATION desktop-default.png | renders\n" + recheck(
+        finding("U1", where="screens/missing-state.png", what="state not captured", owner="none"))
+    _capture(monkeypatch, tmp_path)
+    _start(env, plan=PLAN_VISUAL, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}],
+           convergence_reviewer=[{"reply": APPROVED}], visual_reviewer=[{"reply": vis}], probe=[{"reply": "auto"}])
+    env.office("dispatch", "T1", *CLAUDE, check=0)
+    assert _q(env, "SELECT task_id FROM findings WHERE gate_kind='visual' AND code='U1'")[0]["task_id"] is None
+    assert "scope gap" in _scope(env, "L-T1")["detail"]
+
+
+def test_next_after_a_visual_block_amendment_does_not_repeat_the_amend_instruction(env, monkeypatch, tmp_path):
+    """#1183 Expected 3: a spec defect names amending the `visual:` block. Once that block was amended after the
+    capture that found the defect, amending again cannot clear it: only a new capture can."""
+    from office import convergence, state
+    _blocked_lane(env, monkeypatch, tmp_path, cause="spec")
+    con = env.con()
+    run = state.get_run(con, _run_row(env)["id"])
+    assert "amend the plan visual: block" in convergence.next_action(con, run)
+    _amend_visual(env, rerun=False)
+    con = env.con()
+    run = state.get_run(con, _run_row(env)["id"])
+    nxt = convergence.next_action(con, run)
+    assert "amend the plan visual: block" not in nxt and "amending it again changes nothing" in nxt, nxt
