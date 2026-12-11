@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.41.1
+
+- Record four retained regression modules in the test retirement inventory so the full-suite inventory check matches the test tree.
+
 ## 3.41.0
 
 - Visual preview readiness supports a bounded per-plan timeout and private start-command diagnostics. Failures before a self-started preview is ready report its exit code or exhausted wait, with its log listed by evidence inspection (#1500).
