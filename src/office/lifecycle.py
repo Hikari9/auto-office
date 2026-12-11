@@ -48,7 +48,7 @@ def _origin_default(repo: Path) -> tuple[str | None, str | None]:
             ref, _, name = line.partition("\t")
             if name == "HEAD" and ref.startswith("ref: refs/heads/"):
                 return ref.removeprefix("ref: refs/heads/"), None
-    return None, "warning: could not confirm the remote default branch; using local Git refs"
+    return None, "warning: could not confirm the remote default branch"
 
 
 def _safe_start_base(
@@ -83,8 +83,22 @@ def _safe_start_base(
                         "origin/HEAD is not set and both origin/main and origin/master exist, "
                         "so the default branch cannot be determined to check the run base",
                         next_step="run git remote set-head origin -a to configure origin/HEAD, then retry")
+    if notice:
+        # Git transport and the hosting API may be reachable independently.
+        # Preserve the exact cached branch we anchor on, not just its commit,
+        # so later PR discovery cannot silently select a different branch.
+        prefix = "refs/remotes/origin/"
+        if default.startswith(prefix):
+            remote_base = paths.git(repo, "rev-parse", "--verify", f"{default}^{{commit}}", check=False)
+        if not remote_base:
+            raise Usage("default-branch-unverified",
+                        "could not confirm the remote default branch, and no usable cached origin branch is available",
+                        next_step="restore access, run git fetch origin and git remote set-head origin -a, then retry; "
+                                  "or use office start --no-prs for a local run")
+        branch = default.removeprefix(prefix)
+        notice += f"; pinned cached origin/{branch} for the run and its task PRs"
     if not default:
-        return candidate, None, notice  # Local-only/offline worktrees retain existing behavior.
+        return candidate, None, None  # Repositories without origin retain existing local behavior.
     remote_base = remote_base or paths.git(repo, "rev-parse", f"{default}^{{commit}}")
     check = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", candidate, remote_base],
                            capture_output=True)

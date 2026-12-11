@@ -59,10 +59,10 @@ def test_explicit_stale_base_refuses_with_recovery_before_creating_run(env):
     assert not env.con().execute("SELECT id FROM runs").fetchone()
 
 
-def renamed_origin_default(env, monkeypatch):
+def renamed_origin_default(env, monkeypatch, *, gh_default="main"):
     from test_task_prs import github
 
-    remote = github(env, monkeypatch)
+    remote = github(env, monkeypatch, repo={"nameWithOwner": "o/r", "defaultBranchRef": {"name": gh_default}})
     old = env.git("rev-parse", "HEAD").strip()
     env.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
     writer = env.tmp / "release-writer"
@@ -117,3 +117,37 @@ def test_1353_offline_origin_warns_and_keeps_the_fetched_base(env):
     assert code == 0 and "could not confirm the remote default branch" in out, out
     assert env.con().execute("SELECT base_sha FROM runs").fetchone()[0] == new
     assert env.git("rev-parse", "HEAD").strip() == old
+
+
+def test_1353_split_availability_keeps_the_exact_fallback_tracking_branch(env, monkeypatch):
+    from office import prs, state
+
+    old, _ = renamed_origin_default(env, monkeypatch, gh_default="release")
+    env.git("remote", "set-url", "origin", str(env.tmp / "nonexistent.git"))
+    code, out = env.office("start", "fixture goal", "--planner", "inline")
+    assert code == 0, out
+    con = env.con()
+    run = state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
+    assert run["base_sha"] == old
+    # Git transport failed but the independent hosting API can still answer.
+    assert prs._detect(con, run)["base_branch"] == "release"
+    config = prs.settings(con, run)
+    assert config["enabled"]
+    assert config["base_branch"] == "main"
+    assert "cached origin/main" in out, out
+    assert prs.pr_base(con, state.get_run(con, run["id"]), {"id": "T1", "depends": []}) == "main"
+
+
+def test_1353_unreachable_origin_without_cached_branch_cannot_start_a_pr_run(env, monkeypatch):
+    renamed_origin_default(env, monkeypatch, gh_default="release")
+    env.git("symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+    env.git("update-ref", "-d", "refs/remotes/origin/main")
+    env.git("update-ref", "-d", "refs/remotes/origin/release")
+    env.git("remote", "set-url", "origin", str(env.tmp / "nonexistent.git"))
+
+    code, out = env.office("start", "fixture goal", "--planner", "inline")
+    assert code != 0 and "default-branch-unverified" in out, out
+    assert "git fetch origin" in out and "--no-prs" in out
+    assert not env.con().execute("SELECT id FROM runs").fetchone()
+
+    env.office("start", "fixture goal", "--planner", "inline", "--no-prs", check=0)
