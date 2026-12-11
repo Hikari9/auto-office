@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.39.7
+
+- Structured harness smoke output now requires a reply-text `READY` marker instead of counting metadata or non-assistant events as answers (#1323).
+
 ## 3.39.6
 
 - Preserve indented soft wraps within task `accept:` and `interfaces:` bullets instead of silently truncating them (#1222).
