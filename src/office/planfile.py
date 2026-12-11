@@ -66,6 +66,10 @@ END_STATES = ("ask", "preview", "merge", "e2e")
 # plan review do not serialize them, and the compose step merges the appends.
 SHARED = "+"
 LIST_KEYS = {"accept", "done", "non_goals", "non-goals", "actions", "checks", "notes", "interfaces", "phases", "questions"}
+WRAPPED_TASK_LIST_KEYS = {"accept", "interfaces"}
+TASK_FIELD_KEYS = LIST_KEYS | task_descriptors.PLAN_KEYS | {
+    "scope", "shared", "depends", "visual", "route", "route_why", "lane", "converge", "accept_needs", "integration_risk",
+}
 VISUAL_KEYS = {"url", "start", "reference", "viewports", "states", "selectors", "strict", "affects", "ready", "auth",
                "deviations"}
 
@@ -112,16 +116,20 @@ def parse(text: str) -> ParsedPlan:
     section = None
     task: dict | None = None
     list_key: str | None = None
+    task_item_indent: int | None = None
     in_visual = False
     req: dict = {}
     for lineno, raw in enumerate(text.splitlines(), start=1):
         line = raw.rstrip()
-        if not line.strip() or line.strip().startswith("<!--"):
+        if not line.strip():
+            task_item_indent = None  # a blank line ends a soft wrap
+            continue
+        if line.strip().startswith("<!--"):
             continue
         m = SECTION.match(line)
         if m and not line.startswith("###"):
             section = m.group(1).strip().lower()
-            task, list_key, in_visual = None, None, False
+            task, list_key, task_item_indent, in_visual = None, None, None, False
             continue
         m = TASK_HEADING.match(line)
         if m:
@@ -129,16 +137,18 @@ def parse(text: str) -> ParsedPlan:
                     "accept": [], "checks": None, "visual": None, "descriptor": {}, "notes": [], "line": lineno}
             plan.tasks.append(task)
             section = "tasks"
-            list_key, in_visual = None, False
+            list_key, task_item_indent, in_visual = None, None, False
             continue
         stripped = line.strip()
         indented = raw.startswith((" ", "\t"))
+        indent = len(raw[:len(raw) - len(raw.lstrip(" \t"))].expandtabs(4)) if indented else 0
         if stripped.startswith(("- ", "* ")):
             item = stripped[2:].strip()
             if section == "questions":
                 plan.questions.append(item)
             elif task is not None and list_key:
                 _append(task, list_key, item)
+                task_item_indent = indent if list_key in WRAPPED_TASK_LIST_KEYS else None
             elif task is None and section == "requirements" and list_key:
                 req.setdefault(list_key, []).append(item)
             continue
@@ -152,11 +162,18 @@ def parse(text: str) -> ParsedPlan:
             # Markdown soft-wrapped list item: preserve the full user requirement.
             req[list_key][-1] += " " + stripped
             continue
+        key = (requirement_key(m.group(1)) if in_req else m.group(1).strip().lower().replace(" ", "_")) if m else None
+        if (task is not None and list_key in WRAPPED_TASK_LIST_KEYS and task_item_indent is not None
+                and indent > task_item_indent and key not in TASK_FIELD_KEYS):
+            # Only this bullet owns its indented prose, including text containing a colon.
+            # A recognized task field still starts a new field at any indentation.
+            task[list_key][-1] += " " + stripped
+            continue
+        task_item_indent = None
         if not m:
             if task is not None:
                 task["notes"].append(stripped)
             continue
-        key = requirement_key(m.group(1)) if in_req else m.group(1).strip().lower().replace(" ", "_")
         value = m.group(2).strip()
         if task is not None and in_visual and indented and key in VISUAL_KEYS:
             task["visual"][key] = value
