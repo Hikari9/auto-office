@@ -2,9 +2,41 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
-## 3.40.0
+## 3.41.0
 
 - Visual preview readiness supports a bounded per-plan timeout and private start-command diagnostics. Failures before a self-started preview is ready report its exit code or exhausted wait, with its log listed by evidence inspection (#1500).
+
+## 3.40.0
+
+- Visual evidence can capture a viewport or a named element instead of stitching an entire tall page (#1508). A state can also require a specific 4xx response, such as a designed 404 page, without ignoring unexpected HTTP errors (#1206).
+
+## 3.39.7
+
+- Structured harness smoke output now requires a reply-text `READY` marker instead of counting metadata or non-assistant events as answers (#1323).
+
+## 3.39.6
+
+- Preserve indented soft wraps within task `accept:` and `interfaces:` bullets instead of silently truncating them (#1222).
+
+## 3.39.5
+
+- Plan diagrams and revision deltas mark reviewer routes as advisory lane previews on convergence plans; legacy per-task labels and structured route values stay unchanged (#1125).
+
+## 3.39.4
+
+- `office status` and `office context` now suggest finishing closeout after the current integration tree has been previewed, rather than repeating `office land` (#1337).
+
+## 3.39.3
+
+- `office start` checks the remote's advertised default branch before pinning a PR-bound run, so stale local `origin/HEAD` cannot silently split the run base from the PR target (#1353). It pins the already-fetched commit and branch without moving refs, refuses with a fetch hint if the new branch is not tracked, and warns when it pins a cached origin branch offline. Without a usable cached origin branch, it refuses a PR-bound start instead of later picking an unrelated PR target.
+
+## 3.39.2
+
+- `office inspect plan` reports a usage error for a run ID in the plan-version position and points to `--run` (#1332).
+
+## 3.39.1
+
+- A run- or task-level `office queue pause` no longer wakes the orchestrator for an intentionally held executor (#1205). Resuming the queue item restores executor stall reporting; unrelated watchdog signals stay enabled.
 
 ## 3.39.0
 
