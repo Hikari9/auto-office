@@ -497,7 +497,7 @@ def _repin_target(con, run_arg: str | None, quote: str | None, flag: str) -> tup
     """The running run a re-pin moves, with its repo, config files and live resolved config. Only the
     orchestrator re-pins, only on the user's words, and only a live run."""
     if os.environ.get("OFFICE_DISPATCH_ID") or os.environ.get("OFFICE_ROLE"):
-        what = "routing" if flag == "--apply-routing" else "verification limits"
+        what = {"--apply-routing": "routing", "--apply-quota": "quota"}.get(flag, "verification limits")
         raise Refused(f"worker-cannot-{flag[2:]}", f"a worker cannot re-pin a run's {what}; the orchestrator does, on the user's words")
     if not run_arg:
         raise _usage(f"{flag} needs --run <id>", next_step="office list shows run ids")
@@ -521,17 +521,23 @@ def _repin_target(con, run_arg: str | None, quote: str | None, flag: str) -> tup
     return run, root, files, live
 
 
+def _block_diff(before: Any, after: Any, block: str) -> list[str]:
+    """One `key: before -> after` line per leaf of `block` that a re-pin changes."""
+    old, new = dict(_leaves(before, block)), dict(_leaves(after, block))
+    return [f"{k}: {_show(k, old.get(k))} -> {_show(k, new.get(k))}" for k in [*old, *(k for k in new if k not in old)]
+            if old.get(k) != new.get(k)]
+
+
 def apply_run_routing(con, run_arg: str | None, quote: str | None) -> Result:
-    """Re-pin a run's `roles`, `routing` and `quota` from the current config files:
-    the one opt-in that moves a running run off the values it pinned at start.
+    """Re-pin a run's `roles` and `routing` from the current config files:
+    the opt-in that moves a running run off the routing it pinned at start.
     Later dispatches route from the re-pinned policy; the drift notice then has
-    nothing left to report for those blocks. `quota` is here because route choice
-    reads the run's pinned `quota` reserves (`reserve_percent` and `reserve_percent_by_role`):
-    without it a lowered reserve could never reach a live run. `quote` is the user's words authorizing it."""
+    nothing left to report for those blocks. The pinned `quota` is left alone:
+    it moves only through `apply_run_quota`. `quote` is the user's words authorizing it."""
     run, repo, files, live = _repin_target(con, run_arg, quote, "--apply-routing")
     cfg.require_supported_gear(run.get("gear"))
     policy = dict(run.get("policy") or {})
-    blocks = ("roles", "routing", "quota")
+    blocks = ("roles", "routing")
     changed = [b for b in blocks if policy.get(b) != live.get(b)]
     if policy.get(route_policy.PROVENANCE_KEY) != live[route_policy.PROVENANCE_KEY] and "routing" not in changed:
         changed.append("routing")
@@ -544,6 +550,7 @@ def apply_run_routing(con, run_arg: str | None, quote: str | None) -> Result:
         (now.get(t) or {}).get("roles") != (recorded.get(t) or {}).get("roles") for t in ("user", "repo"))
     if not changed and not rebaseline:
         return Result(lines=[f"run {short} already routes from the current config files; nothing changed"])
+    diff = [line for b in changed if b in blocks for line in _block_diff(policy.get(b), live.get(b), b)]
     if changed:
         policy.update({b: live.get(b) for b in blocks})
         policy[route_policy.PROVENANCE_KEY] = live[route_policy.PROVENANCE_KEY]
@@ -565,9 +572,32 @@ def apply_run_routing(con, run_arg: str | None, quote: str | None) -> Result:
         state.update_run(con, run["id"], policy=policy)
         state.emit(con, run, "run.routing_applied", msg,
                    payload={"quote": quote.strip(), "changed": changed})
-    return Result(lines=[line],
+    return Result(lines=[line, *(f"  {d}" for d in diff)],
                   next="later dispatches of this run route from the re-pinned policy" if changed else None,
-                  data={"run": run["id"], "changed": changed})
+                  data={"run": run["id"], "changed": changed, "diff": diff})
+
+
+def apply_run_quota(con, run_arg: str | None, quote: str | None) -> Result:
+    """Re-pin a run's `quota` (`reserve_percent`, `reserve_percent_by_role`, the daily dispatch budget)
+    from the current config files, on the user's words. Separate from `apply_run_routing` (#1562): routing
+    choices must not silently move the reserves a run pinned, and a lowered reserve still needs a way to
+    reach a live run."""
+    run, _repo, _files, live = _repin_target(con, run_arg, quote, "--apply-quota")
+    cfg.require_supported_gear(run.get("gear"))
+    policy = dict(run.get("policy") or {})
+    short = run["id"][:8]
+    if policy.get("quota") == live.get("quota"):
+        return Result(lines=[f"run {short} already uses the current quota; nothing changed"])
+    diff = _block_diff(policy.get("quota"), live.get("quota"), "quota")
+    policy["quota"] = live.get("quota")
+    policy[route_policy.DIGEST_KEY] = route_policy.policy_digest(policy)
+    with db.transaction(con):
+        state.update_run(con, run["id"], policy=policy)
+        state.emit(con, run, "run.quota_applied", f"run {short} re-pinned quota from the config files",
+                   payload={"quote": quote.strip(), "changed": ["quota"]})
+    return Result(lines=[f"run {short} re-pinned quota from the config files (\"{quote.strip()}\")", *(f"  {d}" for d in diff)],
+                  next="later dispatches of this run route from the re-pinned quota",
+                  data={"run": run["id"], "changed": ["quota"], "diff": diff})
 
 
 # The verification limits a running run may re-pin (#755): how long a check may run and how many run at once.
@@ -623,7 +653,7 @@ def _run_reserves(run: dict, short: str, cwd: Path) -> Result:
              for fam in cfg.RESERVE_FAMILIES if live_by_role.get(fam) != by_role.get(fam)]
     if moved:
         res.notices.append(f"note: the config files now say {'; '.join(moved)}; the run keeps its pinned value until "
-                           f"office config --run {short} --apply-routing --quote \"<user's words>\"")
+                           f"office config --run {short} --apply-quota --quote \"<user's words>\"")
         res.data["live"] = {"by_role": live_by_role, "origins": live_origins}
     return res
 
@@ -655,7 +685,8 @@ def run_get(con, run_arg: str, key: str, origin: bool, cwd: Path) -> Result:
         how = (f"office config --run {short} --apply-verification --quote \"<user's words>\""
                if top == "verification" and leaf in VERIFICATION_REPIN
                else f"office config --run {short} --apply-routing --quote \"<user's words>\""
-               if top in ("roles", "routing", "quota") else None)
+               if top in ("roles", "routing") else f"office config --run {short} --apply-quota --quote \"<user's words>\""
+               if top == "quota" else None)
         res.notices.append(f"note: the config files now say {_show(key, live_value)} ({live_where}); the run keeps its "
                            "pinned value" + (f" until {how}" if how else ""))
         res.data["live"] = {"value": live_value, "origin": live_where}
@@ -675,7 +706,7 @@ def run_set(con, run_arg: str, key: str, raw: str, quote: str | None) -> Result:
     kind = RUN_SETTABLE.get(key)
     if kind is None:
         raise _usage(f"a run's pinned {key} is read-only; only {', '.join(sorted(RUN_SETTABLE))} can be set on a run",
-                     next_step="office config --run <id> --apply-routing or --apply-verification re-pins from the config files")
+                     next_step="office config --run <id> --apply-routing, --apply-quota or --apply-verification re-pins from the config files")
     run = state.find_run(con, run_arg)
     if run is None:
         raise _usage(f"no run {run_arg!r}", next_step="office list shows run ids")

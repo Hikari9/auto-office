@@ -105,7 +105,9 @@ Auto Office {ver}
                                     while plan review is open: re-pin the plan reviewer and re-run only that review
   office config [<key> [<value>]]   read or set preferences like git config (--list, --unset, --edit, --repo)
   office config --run <id> --apply-routing --quote "<user's words>"
-                                    re-pin one run's roles, routing and quota from the current config files
+                                    re-pin one run's roles and routing (not quota) from the current config files
+  office config --run <id> --apply-quota --quote "<user's words>"
+                                    re-pin one run's quota reserves and budgets from the current config files
   office config --run <id> --apply-verification --quote "<user's words>"
                                     re-pin one run's check timeouts and check concurrency
   office config --run <id> <key>    the value that run pinned at start (what its gates use)
@@ -511,10 +513,12 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--show-origin", dest="origin", action="store_true")
     s.add_argument("--force", action="store_true", help="set a key the shipped config does not define")
     s.add_argument("--apply-routing", action="store_true",
-                   help="with --run: re-pin roles, routing and quota from the current config files into that run")
+                   help="with --run: re-pin roles and routing (not quota) from the current config files into that run")
+    s.add_argument("--apply-quota", action="store_true",
+                   help="with --run: re-pin the quota reserves and budgets from the current config files into that run")
     s.add_argument("--apply-verification", action="store_true",
                    help="with --run: re-pin the check timeouts and check concurrency from the current config files")
-    s.add_argument("--quote", help="with --apply-routing, --apply-verification or a --run <key> <value> set: "
+    s.add_argument("--quote", help="with --apply-routing, --apply-quota, --apply-verification or a --run <key> <value> set: "
                                    "the user's words authorizing it")
     s = sp.add_parser("queue", parents=[common])
     s.add_argument("action", choices=["list", "add", "pause", "resume", "priority", "demote", "auto"])
@@ -1041,13 +1045,15 @@ def _run(args, unknown) -> int:
             raise OfficeError("usage", "--effective applies to route policy inspection only", exit_code=2)
         return emit(routecmd.change(args.action, role=args.role, route=args.ident, wildcard=args.wildcard,
                                     sizes=[v.strip().upper() for v in args.size.split(",")] if args.size is not None else None), args)
-    if cmd == "config" and (args.apply_routing or args.apply_verification):
+    if cmd == "config" and (args.apply_routing or args.apply_quota or args.apply_verification):
         from office import configcmd
-        flag = "--apply-routing" if args.apply_routing else "--apply-verification"
-        if args.key or args.value or args.unset or args.list_ or args.edit or args.path or \
-                (args.apply_routing and args.apply_verification):
-            raise OfficeError("usage", f"{flag} re-pins a run; it takes only --run and --quote", exit_code=2)
-        apply = configcmd.apply_run_routing if args.apply_routing else configcmd.apply_run_verification
+        flags = {"--apply-routing": (args.apply_routing, configcmd.apply_run_routing),
+                 "--apply-quota": (args.apply_quota, configcmd.apply_run_quota),
+                 "--apply-verification": (args.apply_verification, configcmd.apply_run_verification)}
+        chosen = [f for f, (on, _) in flags.items() if on]
+        if args.key or args.value or args.unset or args.list_ or args.edit or args.path or len(chosen) > 1:
+            raise OfficeError("usage", f"{' / '.join(chosen)} re-pins a run; it takes only --run and --quote", exit_code=2)
+        apply = flags[chosen[0]][1]
         con = _con()
         try:
             return emit(apply(con, getattr(args, "run_arg", None), args.quote), args)
@@ -1057,7 +1063,7 @@ def _run(args, unknown) -> int:
         from office import configcmd
         if args.unset or args.tier:
             raise OfficeError("usage", "a run's pinned config is read-only: office config --run <id> <key> reads it; "
-                              "--apply-routing or --apply-verification re-pins from the config files", exit_code=2)
+                              "--apply-routing, --apply-quota or --apply-verification re-pins from the config files", exit_code=2)
         con = _con()
         try:
             if args.value is not None:
