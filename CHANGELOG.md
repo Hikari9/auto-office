@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.39.6
+
+- Preserve indented soft wraps within task `accept:` and `interfaces:` bullets instead of silently truncating them (#1222).
+
 ## 3.39.5
 
 - Plan diagrams and revision deltas mark reviewer routes as advisory lane previews on convergence plans; legacy per-task labels and structured route values stay unchanged (#1125).
