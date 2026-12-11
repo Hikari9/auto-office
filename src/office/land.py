@@ -48,6 +48,7 @@ from office.state import Refused, Usage
 from office.util import now_iso, short
 
 MODES = ("preview", "merge", "e2e")
+PREVIEW_CLOSE_NEXT = closeout.DOCS_STEP + "office close (PRs stay open for the user to merge)"
 CHECKS_TIMEOUT = int(os.environ.get("OFFICE_PR_CHECKS_TIMEOUT", "1800"))
 # `gh pr checks` exits 1 both for a failing check and for a lookup GitHub did not answer (#772).
 CHECKS_LOOKUP_FAILED = re.compile(r"rate limit|abuse detection|graphql:|http (?:429|5\d\d)|could not resolve host|"
@@ -168,6 +169,15 @@ def _tree(repo: Path, commit: str) -> str:
     return paths.git(repo, "rev-parse", f"{commit}^{{tree}}")
 
 
+def preview_delivered(run: dict, commit: str | None) -> bool:
+    """A completed preview receipt only covers the currently accepted tree."""
+    landing = run.get("landing") or {}
+    tree = ((landing.get("deployed") or {}).get("preview") or {}).get("tree")
+    if not (landing.get("delivered") and tree and commit):
+        return False
+    return paths.git(run["repo_root"], "rev-parse", f"{commit}^{{tree}}", check=False) == tree
+
+
 def _land_preview(con, run: dict, snap: dict, deploy: dict) -> Result:
     res = Result(lines=_waivers(con, run))
     commit = snap["commit"]
@@ -182,8 +192,7 @@ def _land_preview(con, run: dict, snap: dict, deploy: dict) -> Result:
             _deploy(con, run, "preview", deploy, checkout, res, commit=head, tree=head_tree)
         _record_deployed(con, run, "preview", head, head_tree)
     _record(con, run, delivered=f"preview deployed from {commit[:12]}; PRs left open for review")
-    res.next = (_push_refusal_next(con, run)
-                or closeout.DOCS_STEP + "office close (PRs stay open for the user to merge)")
+    res.next = _push_refusal_next(con, run) or PREVIEW_CLOSE_NEXT
     return res
 
 
