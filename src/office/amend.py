@@ -462,6 +462,8 @@ def _ordinary(con, run: dict, scope: str, scope_ids: list[str], delta: str, plan
         elif plans.review_required(run) and not plans.plan_review_ended(con, run):
             # A round already in flight reviews this revision too: its first PASS ends the review (Q14, S3).
             rereview = None if plans.review_in_flight(con, run) else plans.queue_plan_review(con, run, version)
+        if contract.is_convergence(run):
+            convergence.reconsider_lanes(con, state.get_run(con, run["id"]))  # #1554: a re-laned accepted set
         state.emit(con, run, "plan.amended", f"plan p{version} ({amendment_id}, ordinary)"
                    + (f" | affected {', '.join(affected)}" if affected else ""), audience="runtime")
     jobs.kick(con, run["id"])
@@ -602,6 +604,9 @@ def _apply_contract_text(con, run, scope_ids, delta, text, author, redirect: dic
         elif plans.review_required(run):
             plans.queue_plan_review(con, run, version, escalated=plans.plan_review_ended(con, run))
         _resume_amendment_pauses(con, run)
+        if contract.is_convergence(run):
+            # #1554: re-laning accepted tasks accepts nothing, so only this queues the new lane's composition.
+            convergence.reconsider_lanes(con, state.get_run(con, run["id"]))
         state.emit(con, run, "plan.amended", f"plan p{version} ({amendment_id}, contract)", audience="runtime")
     jobs.kick(con, run["id"])
     lines = [f"plan p{version} | {amendment_id} contract | affected {','.join(affected) or 'none'}", *recaptured,
