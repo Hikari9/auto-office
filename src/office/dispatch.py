@@ -1824,6 +1824,24 @@ def _demoted_by_amendment(con, run_id: str, task: dict, pending: list) -> bool:
     return not any(marker in reason for marker in _REOPENED_FOR_WORK)
 
 
+_CONTRACT_FIELDS = ("scope", "depends", "interfaces", "accept", "checks", "visual", "title", "phases")
+
+
+def _own_contract_changed(con, run_id: str, task_id: str, version: int) -> bool:
+    """Whether plan `version` changed the task's own entry against its parent version (#1556). A task a contract
+    amendment only delivered to (it builds on a changed task, or its scope was widened beside it) is not owed
+    executor work by it. Unreadable plans count as changed, so a task is never restored on a guess."""
+    plan = state.get_plan(con, run_id, version)
+    parent = state.get_plan(con, run_id, plan["parent_version"]) if plan and plan.get("parent_version") else None
+    if plan is None or parent is None:
+        return True
+    entries = [next((t for t in p["tasks"] if t.get("id") == task_id), None) for p in (parent, plan)]
+    if None in entries:
+        return True
+    old, new = entries
+    return any(old.get(k) != new.get(k) for k in _CONTRACT_FIELDS)
+
+
 def _revoke_standing(con, run_id: str, task: dict) -> tuple[str | None, str | None, list[str], list[str]]:
     """How a revoke leaves a task: (status to set or None to keep it, pause_reason, unapplied ordinary
     amendment ids, contract-class amendment ids that block keeping it accepted).
@@ -1834,6 +1852,8 @@ def _revoke_standing(con, run_id: str, task: dict) -> tuple[str | None, str | No
     already blocked it. A version bump for prose alone does not demote, and checks-only edits are re-gated.
     Structured acceptance or ownership changes still need executor work, even for an ordinary amendment;
     they and unapplied contract-class amendments leave changes_required naming the amendment.
+    A contract amendment owes work only to a task whose own entry in the plan changed (`_own_contract_changed`): a task it
+    merely built on or sat beside is restored, so one scope widening never costs every dependant a relaunch (#1556).
     A task that is not accepted now is restored only when an amendment delivery alone demoted it (`_demoted_by_amendment`):
     a task with no such delivery was blocked or paused for something else, open blocking findings (a convergence
     RECHECK, an APPROVED-cleanup fix), a restack or a hold reopened it without a new revision, and that work is still
@@ -1844,15 +1864,18 @@ def _revoke_standing(con, run_id: str, task: dict) -> tuple[str | None, str | No
     rev = con.execute("SELECT applied_version FROM revisions WHERE id=?", (rev_id,)).fetchone() if rev_id else None
     if rev is None or rev_id != task.get("current_revision_id"):
         return "paused", None, [], []
-    pending = con.execute("SELECT d.amendment_id, COALESCE(a.class, 'contract') AS class, a.structured_json FROM deliveries d "
+    pending = con.execute("SELECT d.amendment_id, d.target_version, COALESCE(a.class, 'contract') AS class, a.structured_json "
+                          "FROM deliveries d "
                           "LEFT JOIN amendments a ON a.run_id=d.run_id AND a.id=substr(d.run_id, 1, 8) || ':' || d.amendment_id "
                           "WHERE d.run_id=? AND d.task_id=? AND d.target_version>? ORDER BY d.target_version",
                           (run_id, task["id"], rev["applied_version"] or 0)).fetchall()
     if not _demoted_by_amendment(con, run_id, task, pending):
         return "paused", None, [], []
     def owes_work(row):
+        if row["class"] == "contract":
+            return _own_contract_changed(con, run_id, task["id"], row["target_version"])
         if row["class"] != "ordinary":
-            return True
+            return True  # requirements and any other class do not bump the plan: the executor still owes the work
         edit = (loads(row["structured_json"], {}).get("changed") or {}).get(task["id"]) or {}
         before, after = edit.get("before") or {}, edit.get("after") or {}
         # Checks-only amendments are independently re-gated; new acceptance or
