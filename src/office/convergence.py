@@ -350,6 +350,9 @@ def _consider(con, run: dict, scope: dict) -> None:
     if key is None:
         return
     st = scope_state(run, scope["id"])
+    if st.get("status") in HELD:
+        # A new review of a held scope requires an operator decision.
+        return
     if st.get("key") == key and st.get("status") not in (None, "pending") \
             and not dropped_gates(con, run, scope["id"]):
         return
@@ -364,9 +367,8 @@ def _consider(con, run: dict, scope: dict) -> None:
         state.emit(con, run, "convergence.cleanup", f"{scope['id']}: APPROVED cleanup accepted without re-review"
                    + (f" (fixed {', '.join(fixed)})" if fixed else ""), audience="runtime")
         return
-    if st.get("status") in ("escalated", "stopped", "intake_gap"):
-        # Held for the operator: no fourth round, and no review of a new
-        # composition, starts until office decide (#337).
+    if not scope.get("shared") and _lane_jobs(con, run, scope["id"], kinds=("converge",)):
+        # The existing job owns this lane's compose checkout. Reclaim considers the new set when it finishes.
         return
     # A settled or in-flight review may carry over to an identical composed tree (see _carry_over).
     carry = st.get("status") if st.get("status") in (*CONVERGED, "reviewing") else (
@@ -508,6 +510,11 @@ def _busy(con, run: dict, scope_id: str) -> bool:
         (run["id"], scope_id)).fetchall())
 
 
+def is_running(con, run: dict) -> bool:
+    """Whether an active lane or shared scope has a composition or review in flight."""
+    return any(_busy(con, run, scope["id"]) for scope in all_scopes(con, run))
+
+
 def _never_launched(con, run: dict, gate: dict) -> bool:
     """No job ever named this gate. A gate whose job ended without settling it is orphaned_gates' (#1022)."""
     return con.execute("SELECT 1 FROM outbox WHERE run_id=? AND payload_json LIKE ? LIMIT 1",
@@ -542,7 +549,7 @@ def stall(con, run: dict, scope: dict) -> dict | None:
     or None. kind: `moved` (its accepted set changed and no recomposition was queued: an amendment re-laned
     accepted tasks, or a review job closed its gate stale on a moved composition), `pending` (a composition or
     round is queued with no job, or its gates closed stale outside this cycle), `unlaunched` (a round's gate
-    whose job was never created). A gate dropped in this cycle is dropped_gates' (next: names office review)."""
+    whose job was never created), or dropped (a current-cycle gate that office review can rerun)."""
     if scope.get("shared"):
         return None
     key = _key(con, run, scope)
@@ -550,7 +557,7 @@ def stall(con, run: dict, scope: dict) -> dict | None:
         return None
     st = scope_state(state.get_run(con, run["id"]), scope["id"])
     status = st.get("status")
-    if status in HELD or _busy(con, run, scope["id"]):
+    if status in HELD or (status == "waived" and st.get("key") != key) or _busy(con, run, scope["id"]):
         return None
     if st.get("key") != key:
         return {"kind": "moved", "detail": "its accepted members were never composed" if not status else
@@ -567,9 +574,10 @@ def stall(con, run: dict, scope: dict) -> dict | None:
         return {"kind": "unlaunched", "gates": unlaunched,
                 "detail": f"round {st.get('round') or 1} review queued but no job was created for "
                           + ", ".join(f"{g['kind'].replace('_', ' ')} gate {g['id']}" for g in unlaunched)}
-    if any(g["status"] == "stale" for g in latest.values()) and not dropped_gates(con, run, scope["id"]):
-        return {"kind": "pending", "detail": "its review gates closed stale outside the current cycle"}
-    return None
+    dropped = dropped_gates(con, run, scope["id"])
+    if dropped:
+        return {"kind": "dropped", "gates": dropped, "detail": "its current review closed stale without a verdict"}
+    return {"kind": "pending", "detail": "its current round has no live review job"}
 
 
 def _requeue(con, run: dict, scope: dict, reason: str) -> str | None:
@@ -605,6 +613,15 @@ def recover_stalls(con, run: dict) -> list[str]:
         if found is None or _restack_pending(con, run, lane):
             continue
         sid = lane["id"]
+        if found["kind"] == "dropped":
+            # Keep the #1228 review-only recovery and record it once for these gates.
+            payload = {"scope": sid, "kind": "dropped", "gates": sorted(g["id"] for g in found["gates"])}
+            if not con.execute("SELECT 1 FROM events WHERE run_id=? AND kind='convergence.stall' AND payload_json=?",
+                               (run["id"], dumps(payload))).fetchone():
+                state.emit(con, run, "convergence.stall",
+                           f"{sid} stalled ({found['detail']}); next: office review {sid}", audience="runtime",
+                           payload=payload)
+            continue
         if found["kind"] == "unlaunched":
             for g in found["gates"]:
                 kind = "convergence_review" if g["kind"] == "convergence_review" else "lane_visual"
@@ -641,7 +658,9 @@ def reconsider_lanes(con, run: dict) -> list[str]:
     out = []
     for lane in lanes(con, run):
         key = _key(con, run, lane)
-        if key is None or scope_state(run, lane["id"]).get("key") == key or _restack_pending(con, run, lane):
+        st = scope_state(run, lane["id"])
+        if (key is None or st.get("key") == key or st.get("status") == "waived"
+                or _restack_pending(con, run, lane)):
             continue
         _consider(con, run, lane)
         out.append(lane["id"])
@@ -717,7 +736,8 @@ def job_converge(con, run: dict, job: dict) -> dict:
     composed = _compose(con, run, scope)
     with db.transaction(con):
         run = state.get_run(con, run["id"])
-        if _key(con, run, scope) != job["payload"]["key"]:
+        scope = find_scope(con, run, job["payload"]["scope"])
+        if scope is None or _key(con, run, scope) != job["payload"]["key"]:
             return {"skipped": "scope changed while composing"}
         if composed["status"] != "composed":
             _set_scope(con, run, scope["id"], status=composed["status"], detail=composed["detail"])
@@ -1791,7 +1811,7 @@ def next_action(con, run: dict, *, dispositions: bool = False) -> str | None:
         if s["status"] == "stale_waiver":
             return (f"{sid} historical waiver is stale and cannot authorize the latest accepted revision; "
                     f"record a new review decision: office decide {sid} review --quote \"<user words>\"")
-        if s["status"] == "reviewing" and dropped_gates(con, run, sid):
+        if s["status"] == "reviewing" and not _busy(con, run, sid) and dropped_gates(con, run, sid):
             return (f"{sid} review closed stale with no verdict recorded and nothing is reviewing it now; "
                     f"run it again: office review {sid}")
         if s["status"] == "escalated":
@@ -2034,11 +2054,16 @@ def _require_current_waiver_target(con, run: dict, scope: dict, st: dict) -> Non
     """
     key = _key(con, run, scope)
     if key is None or st.get("key") != key or not st.get("commit"):
+        status = st.get("status")
+        if (status in HELD or _historical_waiver_stale(con, run, scope, st)
+                or (status in ("pending", "reviewing") and lane_idle(con, run, scope))):
+            next_step = f'office decide {scope["id"]} review --quote "<user words>", then office status'
+        else:
+            next_step = "office status for the next action on this lane"
         raise Refused("stale-composition", f"{scope['id']} acceptance changed since its reviewed composition; "
                       "a waiver for the older commit would not cover the new accepted revision",
                       scope=scope["id"], preserved="waiver authority unchanged; no stale waiver recorded",
-                      next_step=f'office decide {scope["id"]} review --quote "<user words>" to authorize a fresh '
-                                'composition/review cycle, then office status')
+                      next_step=next_step)
 
 
 def _visual_launch(con, gate: dict) -> dict:

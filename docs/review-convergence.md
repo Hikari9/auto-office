@@ -387,11 +387,25 @@ Reviewer dispatch (what runs between a gate opening and its verdict):
   composition moved and closed its gate stale with no recomposition queued, a lost or deduplicated compose job, and a
   round's gate whose job was never created. The reclaim path that `office status`, `office resume`, `office wait` and
   every job kick run detects it. It re-queues the composition (or the gate's job) and records one `convergence.stall`
-  event, with no round spent and no task reopened. A lane holding a task stale against a dependency is left for its
-  restack. A compose that already failed for the same accepted set marks the lane `blocked` with the error instead
+  event, with no round spent and no task reopened. When the current composition's gate already closed stale in
+  this cycle, the event names `office review <lane>` to retry that gate on the same composition. A lane holding
+  a task stale against a dependency is left for its restack. A compose that already failed for the same accepted
+  set marks the lane `blocked` with the error instead
   of looping, and `office resume` retries it. `next:` says lane convergence is running only while such a job or
   reviewer is live. Otherwise it names `office resume`, `office review <lane>` or `office decide <lane> review`. Both
   of the last two recompose a stalled lane and keep its round and cycle.
+  Recomposition queues every applicable review, so an explicit `--as` route for that recovery must serve each
+  role the lane needs. A stale waiver stays held after a plan amendment until the operator authorizes review.
+- The 3.39.0 stall reported in #1183 was an accepted-set mismatch. The run recorded an APPROVED convergence
+  verdict and a visual RECHECK with two ownerless findings. Re-acceptance queued both gates on the next composition.
+  While those reviews ran, another lane member was re-accepted and a visual-task amendment temporarily reopened
+  a member. With an incomplete accepted set, the acceptance hook could not queue composition. When the code
+  supervisor re-entered the review job, its accepted-set check closed the code gate stale before ingesting the
+  reply. The visual job still returned RECHECK on the old composition. The stored lane key remained on that
+  composition even after all tasks showed as accepted. The outbox records show that enqueue succeeded for both
+  gates. The lost transition was after the accepted set moved, when the stale path exited without arranging
+  recomposition. Reclaim now compares the stored key with the current accepted set after live jobs have drained
+  and queues the current composition in the same round and cycle.
 - Async launch. The review job launches the reviewer with its packet, lease and session id and does not wait; a
   `review_supervise` job waits for the dispatch to end and settles it. A launched reviewer is released when its gate
   closes, goes stale or is revoked, and a revoked reviewer's late submit is refused.
