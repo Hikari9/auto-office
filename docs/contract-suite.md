@@ -500,3 +500,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_issue_1516_reviewer_canary.py` | keep |
 | `tests/v31/test_issue_1544_executor_artifacts.py` | keep |
 | `tests/v31/test_visual_coverage_1501.py` | keep |
+| `tests/v31/test_issue1125_plan_review_labels.py` | keep |
+| `tests/v31/test_issue1222_plan_continuations.py` | keep |
+| `tests/v31/test_issue_1500_visual_startup.py` | keep |
+| `tests/v31/test_visual_capture_options.py` | keep |
