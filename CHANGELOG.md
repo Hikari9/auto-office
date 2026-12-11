@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.39.5
+
+- Plan diagrams and revision deltas mark reviewer routes as advisory lane previews on convergence plans; legacy per-task labels and structured route values stay unchanged (#1125).
+
 ## 3.39.4
 
 - `office status` and `office context` now suggest finishing closeout after the current integration tree has been previewed, rather than repeating `office land` (#1337).

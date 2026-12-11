@@ -222,7 +222,7 @@ def show_diagram(con, run: dict, version: int, tasks: list[dict], plan_path: Pat
         plan_view.write_into(plan_path, version, full)
     prev = plan_view.load(con, run["id"], version - 1) if version > 1 else None
     if prev:
-        res.lines.extend(plan_view.diff(prev, pv, version - 1))
+        res.lines.extend(plan_view.diff(prev, pv, version - 1, run=run))
         res.lines.append("full diagram: office inspect plan")
     else:
         res.lines.extend(["", *full])
