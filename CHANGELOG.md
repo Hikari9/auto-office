@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.40.0
+
+- Visual evidence can capture a viewport or a named element instead of stitching an entire tall page (#1508). A state can also require a specific 4xx response, such as a designed 404 page, without ignoring unexpected HTTP errors (#1206).
+
 ## 3.39.7
 
 - Structured harness smoke output now requires a reply-text `READY` marker instead of counting metadata or non-assistant events as answers (#1323).
