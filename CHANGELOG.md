@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.39.1
+
+- Select affected PR tests even when the changed Office module is a later name in a multi-name or multiline import (#1119); keep the existing cross-module selection limits.
+
 ## 3.39.0
 
 - Finalize the owner-selected XS–XL executor preference rungs (#1555): Terra joins the small/medium first-rung peers, L prefers Claude Opus medium then Neon medium = Sol medium, and XL has equal Sol high = Claude Opus high = Neon high peers. Enforce Opus medium only at L and high only at XL, deny Sol medium outside L, and hold automatic executor user allows to the existing intelligence floors. Preserve Hydrogen qualification/frontend bias, the explicit Haiku xhigh S score exception, adaptive scoring, and all non-executor policy. Keep exact Opus conformance probes available while rejecting automatic Opus routes with an unclassified policy size. Exact route conformance and live qualification remain release requirements; no trust grants or benchmark scores are invented.

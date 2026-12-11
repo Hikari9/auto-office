@@ -128,8 +128,8 @@ def is_full_suite(command: str) -> bool:
 
 _SCOPED_GATE_SHA256 = {
     "scripts/validate.sh": "0aab876cc701a45192c3b5fd66ffe097398648e2a5e5028530363c51aaddbbaf",
-    "scripts/select_pr_tests.py": "64af5b7689bf97b624878e6fcd7d83396c14fe555c339cd670f5cf4e8ec3a499",
-    "tests/test_pr_test_selection.py": "61961f870f3956f8cdedb9047114e1ca3cfe26c5164c1cf4e5738b557ce0d387",
+    "scripts/select_pr_tests.py": "28fd092f3f170cfba4eaf80806e495a94e570aefbd769065be0e40b5421df7ae",
+    "tests/test_pr_test_selection.py": "aa0c8d73971ec4a0e7c25ea05a3bb03b6a3affd9609a87d9e6105940da34cd0d",
     "tests/test_version_single_source.py": "fe6547051a4444ae0bc39575afcbc36fbfe613ad693cf4a2a78e7783c8fe35e3",
     "tests/v31/test_verification_coverage.py": "5fae8eceb4c9326239949437beb6540e1aa797ecf1a689efa2d306b2e71d384f",
     "tests/v31/test_issue_563_artifact_integrity.py": "5829d9ae9bce96cade8dab0b8ec7c239d48d4a214d26773f3ab1eb2526525c8b",
