@@ -117,16 +117,40 @@ def states(spec: dict) -> list[dict]:
     out = []
     for item in [s.strip() for s in re.split(r"(?<!;);(?!;)", raw) if s.strip()]:
         name, _, actions = item.partition("=")
-        steps, expect = [], None
+        steps, expect, expected_status = [], None, None
         actions = actions.strip()
         if "->" in actions:
             actions, _, exp = actions.partition("->")
-            expect = exp.strip().removeprefix("expect").strip()
+            exp = exp.strip()
+            status_clause = re.match(r"^expect-status(?:\s|$)", exp)
+            if status_clause:
+                status, separator, selector_clause = exp[status_clause.end():].partition(";;")
+                expected_status = status.strip()
+                if separator:
+                    expect = selector_clause.strip().removeprefix("expect").strip()
+            else:
+                expect = exp.removeprefix("expect").strip()
         for step in _state_steps(actions):
             verb, _, arg = step.partition(" ")
             steps.append({"verb": verb.lower(), "arg": arg.strip()})
-        out.append({"name": name.strip() or "default", "steps": steps, "expect": expect})
+        state = {"name": name.strip() or "default", "steps": steps, "expect": expect}
+        if expected_status is not None:
+            state["expect_status"] = expected_status
+        out.append(state)
     return out
+
+
+def _valid_expected_status(status: str) -> bool:
+    return re.fullmatch(r"4[0-9]{2}", status) is not None
+
+
+def _capture_target(spec: dict) -> tuple[str, str]:
+    parts = (spec.get("capture") or "full-page").split(maxsplit=1)
+    return (parts[0], parts[1].strip() if len(parts) == 2 else "") if parts else ("", "")
+
+
+def _valid_capture_target(mode: str, selector: str) -> bool:
+    return bool(selector) if mode == "element" else mode in ("full-page", "viewport") and not selector
 
 
 def _select_target(target: str) -> tuple[str, str, str]:
@@ -249,7 +273,12 @@ def preflight(tasks: list[dict]) -> tuple[list[str], list[str]]:
             if problem and problem.startswith("not reachable"):
                 errors.append(f"{t['id']}: visual url {url} is {problem} and the block has no `start:`; add "
                               "`start: <command that serves the app from the worktree>`, or start the server first")
+        mode, selector = _capture_target(spec)
+        if not _valid_capture_target(mode, selector):
+            errors.append(f"{t['id']}: visual capture must be full-page, viewport, or element <selector>")
         for st in states(spec):
+            if "expect_status" in st and not _valid_expected_status(st["expect_status"]):
+                errors.append(f"{t['id']}: visual state '{st['name']}' expect-status must be a 4xx status (400–499)")
             for step in st.get("steps") or []:
                 verb = step.get("verb", "")
                 if verb and verb not in ALLOWED_VERBS:
@@ -581,11 +610,12 @@ def job_capture(con, run: dict, job: dict) -> dict:
 INTERACTION = "interaction"
 
 
-def _failed_step_shot(page, evdir: Path, name: str) -> dict:
+def _failed_step_shot(page, evdir: Path, name: str, mode: str) -> dict:
     """A screenshot of the page as the failed step left it, so the vision reviewer sees why; {} if it cannot."""
     shot = evdir / f"{name}-failed-step.png"
     try:
-        page.screenshot(path=str(shot), full_page=True)
+        # The selector may be the very thing the step failed to reveal.
+        page.screenshot(path=str(shot), full_page=mode == "full-page")
         os.chmod(shot, 0o600)
     except Exception:  # the failure itself is the evidence; a missing picture never hides it
         return {}
@@ -1001,7 +1031,7 @@ def _capture_frames(browser, url: str, spec: dict, evdir: Path, ref: Path | None
             if st["name"] == "default":
                 default_shot_hash = shot_hash
             elif default_shot_hash and shot_hash == default_shot_hash and not frame.get("invalid") \
-                    and not frame.get("failed_step"):  # a step that failed leaves the default page: that is the evidence
+                    and not frame.get("failed_step") and not frame.get("failures"):  # a failure is itself evidence
                 frame["cause"] = "capture"
                 frame["invalid"] = f"state '{st['name']}' screenshot identical to default"
             if ref is not None and not frame.get("invalid"):
@@ -1033,6 +1063,12 @@ def _invalid_probe_selector(page, selectors: list[str]) -> dict | None:
 
 def _capture_one(browser, url, w, h, st, selectors, evdir, name, spec, reference=False) -> dict:
     from playwright.sync_api import Error as PWError
+    mode, capture_selector = _capture_target(spec)
+    if not _valid_capture_target(mode, capture_selector):
+        return {"cause": "spec", "invalid": "visual capture must be full-page, viewport, or element <selector>"}
+    expected_status = st.get("expect_status")
+    if expected_status is not None and not _valid_expected_status(expected_status):
+        return {"cause": "spec", "invalid": f"state '{st['name']}' expect-status must be a 4xx status (400–499)"}
     ctx_args = {"viewport": {"width": w, "height": h}, "device_scale_factor": 1}
     if spec.get(_STORAGE_KEY) and not reference:  # the reference is a local file: it never gets the session
         ctx_args["storage_state"] = spec[_STORAGE_KEY]
@@ -1065,7 +1101,15 @@ def _capture_one(browser, url, w, h, st, selectors, evdir, name, spec, reference
             return {"invalid": f"page did not settle at {w}x{h}: {str(exc)[:120]}"}
         out["url"] = page.url or target_url
         out["http_status"] = resp.status if resp is not None else None
-        if resp is not None and resp.status >= 400 and not reference:
+        if not reference and expected_status is not None:
+            expected = int(expected_status)
+            out["expected_http_status"] = expected
+            if out["http_status"] != expected:
+                actual = f"HTTP {resp.status}" if resp is not None else "no HTTP response"
+                out["failures"] = [{"location": f"{target_url} @ {w}x{h}",
+                                    "summary": f"page returned {actual}; expected HTTP {expected}",
+                                    "action": "the route must return the declared status", "measurement": "method: http"}]
+        elif resp is not None and resp.status >= 400 and not reference:
             out["failures"] = [{"location": f"{target_url} @ {w}x{h}", "summary": f"page returned HTTP {resp.status}",
                                 "action": "the route must load", "measurement": "method: http"}]
         try:
@@ -1133,8 +1177,8 @@ def _capture_one(browser, url, w, h, st, selectors, evdir, name, spec, reference
                     return {**out, "invalid": f"reference cannot reach state {st['name']}: {str(exc)[:100]}"}
                 lines = str(exc).splitlines()
                 err_line = lines[0][:120] if lines else str(exc)[:120]
-                return {**out, **_failed_step_shot(page, evdir, name),
-                        "failures": [{"location": f"{target} @ {w}x{h} state {st['name']}",
+                return {**out, **_failed_step_shot(page, evdir, name, mode),
+                        "failures": [*out.get("failures", []), {"location": f"{target} @ {w}x{h} state {st['name']}",
                                       "summary": f"interaction '{step['verb']} {target}' failed: {err_line}",
                                       "action": "the intended interaction must work", "measurement": "method: dom",
                                       "kind": INTERACTION}]}
@@ -1142,8 +1186,8 @@ def _capture_one(browser, url, w, h, st, selectors, evdir, name, spec, reference
         if st.get("expect") and page.query_selector(st["expect"]) is None:
             if reference:
                 return {**out, "invalid": f"reference is not in state {st['name']}"}
-            return {**out, **_failed_step_shot(page, evdir, name),
-                    "failures": [{"location": f"{st['expect']} @ {w}x{h}",
+            return {**out, **_failed_step_shot(page, evdir, name, mode),
+                    "failures": [*out.get("failures", []), {"location": f"{st['expect']} @ {w}x{h}",
                                   "summary": f"state '{st['name']}' did not produce {st['expect']} after its interaction",
                                   "action": "fix the interaction so the intended state appears", "measurement": "method: dom",
                                   "kind": INTERACTION}]}
@@ -1151,7 +1195,15 @@ def _capture_one(browser, url, w, h, st, selectors, evdir, name, spec, reference
             return {**out, **wall}
         page.wait_for_timeout(300)
         shot = evdir / f"{name}.png"
-        page.screenshot(path=str(shot), full_page=True)
+        if mode == "element":
+            try:
+                page.locator(capture_selector).first.screenshot(path=str(shot), timeout=8000)
+            except PWError as exc:
+                detail = str(exc).splitlines()[0][:120] if str(exc) else type(exc).__name__
+                return {**out, **_failed_step_shot(page, evdir, name, mode),
+                        "cause": "capture", "invalid": f"could not capture element '{capture_selector}': {detail}"}
+        else:
+            page.screenshot(path=str(shot), full_page=mode == "full-page")
         os.chmod(shot, 0o600)
         probe = page.evaluate(_PROBE_JS, selectors)
         out.update({"screenshot": str(shot), "probe": probe, "page_errors": errors})
@@ -1159,9 +1211,10 @@ def _capture_one(browser, url, w, h, st, selectors, evdir, name, spec, reference
             return {**out, "invalid": f"viewport mismatch: requested {w}, got {probe['innerWidth']}"}
         if probe["failedFonts"]:
             return {**out, "invalid": f"font(s) failed to load at capture time: {', '.join(probe['failedFonts'][:3])}"}
-        if shot.stat().st_size < 1200:
+        # A legitimate element crop can be much smaller than a full screenshot.
+        if mode != "element" and shot.stat().st_size < 1200:
             return {**out, **_wall_frame(BLANK, "partial or blank capture")}
-        if not reference and (blank := _blank_detail(shot, _page_probe(page))):
+        if mode != "element" and not reference and (blank := _blank_detail(shot, _page_probe(page))):
             return {**out, **_wall_frame(BLANK, blank)}
         if not reference:
             fails = list(out.get("failures", []))
