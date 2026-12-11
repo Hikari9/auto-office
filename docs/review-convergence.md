@@ -380,6 +380,18 @@ Reviewer dispatch (what runs between a gate opening and its verdict):
 - Lane review recovery. `office review <lane>` re-runs a lane gate that returned no verdict, one left `EVIDENCE_BLOCKED`
   by a reviewer or self-review subagent failure, and a visual gate left `EVIDENCE_BLOCKED` unless its evidence is a plan
   `SPEC_DEFECT`. `office review <lane> --report` still covers only gates that returned no verdict.
+- Stalled lanes (#1554, #1183). A lane whose members are all accepted, that waits on no operator decision, and that
+  nothing composes or reviews (no queued or claimed `converge`, `convergence_review` or `lane_visual` job, and no
+  open gate a job or reviewer owns) is stalled. Examples: re-laning accepted tasks with `office amend plan --contract`
+  (no acceptance queues the new lane, so the amendment itself now queues it), a lane review job that found its
+  composition moved and closed its gate stale with no recomposition queued, a lost or deduplicated compose job, and a
+  round's gate whose job was never created. The reclaim path that `office status`, `office resume`, `office wait` and
+  every job kick run detects it. It re-queues the composition (or the gate's job) and records one `convergence.stall`
+  event, with no round spent and no task reopened. A lane holding a task stale against a dependency is left for its
+  restack. A compose that already failed for the same accepted set marks the lane `blocked` with the error instead
+  of looping, and `office resume` retries it. `next:` says lane convergence is running only while such a job or
+  reviewer is live. Otherwise it names `office resume`, `office review <lane>` or `office decide <lane> review`. Both
+  of the last two recompose a stalled lane and keep its round and cycle.
 - Async launch. The review job launches the reviewer with its packet, lease and session id and does not wait; a
   `review_supervise` job waits for the dispatch to end and settles it. A launched reviewer is released when its gate
   closes, goes stale or is revoked, and a revoked reviewer's late submit is refused.
@@ -424,12 +436,13 @@ office decide <scope> escalate|continue|waive|stop|review --quote "<user's words
 |---|---|
 | `escalate` | A new bounded cycle that excludes the earlier reviewer routes. For a stronger producer, also `office rerun <task> --fresh --reroute`. |
 | `continue` | A new bounded cycle on the same routes. The open blocking findings are routed to their owners, which reopen as `changes_required`, and the command prints which tasks it reopens. |
-| `review` | A new bounded cycle that reviews the composed lane again and reopens no accepted producer. The open findings go to the reviewer, which resolves or restates them. |
+| `review` | A new bounded cycle that reviews the composed lane again and reopens no accepted producer. The open findings go to the reviewer, which resolves or restates them. On a stalled lane (section on lane review recovery: queued or reviewing with nothing composing or reviewing it), it recomposes the lane in the same round and cycle, because no verdict was recorded. |
 | `waive` | Land despite the unmet gate. Needs landing authority (section 11); it records a user waiver of each unmet gate. Every kind is checked before any is waived, so a gate that cannot be waived stops the whole command. |
 | `stop` | Pause the lane: its tasks are paused and nothing from it lands. |
 
 Round exhaustion is never turned into `INTAKE_GAP`. `office decide` is refused for workers and needs
-the user's quote.
+the user's quote. It is refused (`no-decision-pending`) for a lane that is live or settled. It is accepted for a held
+lane (escalated, stopped, `INTAKE_GAP`, stale waiver) and, for `review` only, for a stalled lane.
 
 **Dismissing a blocking finding.** When the user judges a blocking finding a reviewer defect, the
 orchestrator records their words instead of sending the finding to a producer with nothing to change:
