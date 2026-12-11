@@ -123,19 +123,17 @@ def test_reclaim_snapshots_then_records_then_closes_and_is_idempotent(env, monke
 
 
 @pytest.mark.approved
-def test_failed_snapshot_keeps_the_pane_unless_explicit(env, monkeypatch):
+def test_failed_snapshot_closes_after_retries(env, monkeypatch):
+    # #1325: an always-empty snapshot no longer keeps the pane; keep-panes is covered below.
+    monkeypatch.setenv("OFFICE_SNAPSHOT_RETRY_DELAY", "0")
     state_file = _fake(env, monkeypatch, text="")
     run, did = _dispatch(env)
     from office import dispatch
-    assert dispatch.reclaim_pane(run, did) == "kept"
-    assert "w1:p7" not in _data(state_file).get("closed", [])
-    assert any(r.get("kept") and r.get("reason") == "snapshot failed" for r in _ledger(run))
-    con = env.con()
-    notes = [r[0] for r in con.execute("SELECT summary FROM events WHERE kind='launch'")]
-    con.close()
-    assert any("kept open" in n for n in notes), notes
-    assert dispatch.reclaim_pane(run, did, explicit=True) == "closed"
+    assert dispatch.reclaim_pane(run, did) == "closed"
     assert "w1:p7" in _data(state_file)["closed"]
+    assert any(r.get("note") == "snapshot failed" and not r.get("snapshot") for r in _ledger(run))
+    assert not any(r.get("kept") for r in _ledger(run))
+    assert dispatch.reclaim_pane(run, did, explicit=True) == "closed"  # idempotent on a closed pane
 
 
 @pytest.mark.approved
