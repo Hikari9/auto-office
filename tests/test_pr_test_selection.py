@@ -64,6 +64,41 @@ def test_changed_runtime_module_selects_importers_but_not_all_tests(pr_repo):
     assert all(p.startswith("tests/") and (pr_repo / p).is_file() for p in chosen)
 
 
+@pytest.mark.parametrize("import_line", [
+    "from office import contract, self_review_proof",
+    "from office import (\n    contract,\n    self_review_proof,\n)",
+    "from office import contract, self_review_proof as proof",
+])
+def test_changed_runtime_module_selects_later_from_office_import(pr_repo, import_line):
+    (pr_repo / "tests/test_unrelated.py").write_text(import_line + "\n")
+    (pr_repo / "tests/test_routing.py").write_text(
+        '# from office import contract, self_review_proof\n'
+        'from another_package import contract, self_review_proof\n'
+        'from .office import contract, self_review_proof\n'
+    )
+    (pr_repo / "tests/v31/test_routing_fallback.py").write_text(
+        'from office import self_review_proof_helper as self_review_proof\n'
+    )
+    source = pr_repo / "src/office/self_review_proof.py"
+    source.write_text("def prove(): return False\n")
+    _commit_all(pr_repo, "baseline multi-name imports")
+    git(pr_repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    source.write_text("def prove(): return True\n")
+
+    reasons = {}
+    _, changed, chosen = selection(pr_repo, reasons=reasons)
+    assert changed == ["src/office/self_review_proof.py"]
+    assert set(chosen) - set(SAFETY_SMOKE) == {"tests/test_unrelated.py"}
+    assert reasons["tests/test_unrelated.py"] == {
+        "bounded import dependency: src/office/self_review_proof.py",
+    }
+
+
+def _commit_all(root, message):
+    git(root, "add", ".")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message)
+
+
 def test_modified_test_module_is_selected(pr_repo):
     (pr_repo / "tests/test_unrelated.py").write_text("def test_new(): assert True\n")
     _, _, chosen = selection(pr_repo)
