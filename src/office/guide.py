@@ -282,7 +282,9 @@ def next_action(con, run: dict) -> str:
                 return (f"{sid} is {status} but nothing is composing or reviewing it (runtime status, no round "
                         f"spent): office resume re-queues it; if it stays stuck, office review {sid} or office decide "
                         f"{sid} review --quote \"<user's words>\" recomposes it and queues its review")
-            return f"no action; lane convergence is running ({integ.get('detail', '')})"
+            if convergence.is_running(con, run):
+                return f"no action; lane convergence is running ({integ.get('detail', '')})"
+            return "office resume checks convergence; office inspect convergence shows unresolved scopes"
         return "no action; integration verification is running"
     if ((run.get("landing") or {}).get("prs") or {}).get("enabled"):
         from office import land

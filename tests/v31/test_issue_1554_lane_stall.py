@@ -10,11 +10,10 @@ import re
 
 import pytest
 
-from conftest import GOOD_ADD, GOOD_MUL, PLAN_ONE, PLAN_TWO, task_row
+from conftest import GOOD_ADD, GOOD_MUL, PLAN_TWO, task_row
 from test_convergence_contract import (APPROVED, _events, _fake_capture, _gates, _q, _run_row, _scope, _start, finding,
                                        recheck)
 
-PLAN_VISUAL = PLAN_ONE.replace("visual: none", "visual:\n  url: http://localhost:3999/\n  viewports: desktop")
 MANUAL = {"OFFICE_JOBS": "manual"}
 
 
@@ -48,71 +47,77 @@ def _approved_lane(env):
 # ------------------------------------------------------------------ #1183: the 3.39.0 repro
 
 
+PLAN_TWO_CORE = PLAN_TWO.replace("scope: calc.py\ndepends: none", "scope: calc.py\nlane: core\ndepends: none")
+PLAN_TWO_ONE_LANE = PLAN_TWO_CORE.replace("scope: mul.py\ndepends: none", "scope: mul.py\nlane: core\ndepends: none")
+
+
 def test_1183_reaccepted_visual_owner_gets_a_new_round_with_a_job(env, monkeypatch, tmp_path):
-    """Convergence APPROVED + visual RECHECK whose blocking finding no task owns; a contract amendment fixes the
-    visual-owning task's capture spec and it is re-accepted. The round it queues raced a member change that queued
-    no recomposition: the convergence review job closed its gate stale (scope recomposed) and nothing re-queued it,
-    so the lane sat "[reviewing] round 1 review queued" with no outbox job. The reclaim path now recomposes it.
+    """Hold the queued review while another acceptance moves the lane and the visual task is paused.
 
-    The amendment, re-acceptance and composition are the real commands. The race itself is simulated: the fake
-    harness cannot move a member mid-round, so the test moves the lane's stored key right after the composition."""
-    from office import convergence
+    Only the planner's temporary pause is staged directly. The visual amendment, both submissions, the stale
+    gate check and the restoration of the visual task's existing acceptance use the runtime paths.
+    """
+    from office import amend, jobs, state
+
     _fake_capture(monkeypatch, tmp_path)
+    plan = PLAN_TWO_ONE_LANE.replace("visual: none", "visual:\n  url: http://localhost:3999/\n  viewports: desktop", 1)
+    scope = "L-core"
     vis = ("EVIDENCE_STATUS: COMPARABLE\nOBSERVATION desktop-default.png | renders\n"
-           + recheck(finding("U1", where="screens/missing-state.png", what="state not captured", owner="none")))
-    _start(env, plan=PLAN_VISUAL, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}, {"submit": True}],
-           convergence_reviewer=[{"reply": APPROVED}] * 3, visual_reviewer=[{"reply": vis}] * 3,
-           probe=[{"reply": "auto"}])
+           + recheck(finding("U1", where="screens/missing-state.png", what="state not captured", owner="none"),
+                     finding("U2", where="screens/empty-state.png", what="empty state not captured", owner="none")))
+    work = {"T1": {"calc.py": GOOD_ADD}, "T2": {"mul.py": GOOD_MUL}}
+    _start(env, plan=plan, executor=[{"write_by_task": work, "submit": True}] * 2
+           + [{"ack": aid, "submit": True} for aid in ("A1", "A2")],
+           convergence_reviewer=[{"reply": APPROVED}], visual_reviewer=[{"reply": vis}], probe=[{"reply": "auto"}])
     env.office("dispatch", "T1", "--as", "claude/claude-opus-5-5@medium", check=0)
-    st = _scope(env, "L-T1")
-    assert st["status"] == "attention" and "scope gap" in st["detail"], st
-    assert [(g["kind"], g["verdict"]) for g in _q(env, "SELECT kind, verdict FROM gates WHERE subject='lane'")] == [
-        ("convergence_review", "APPROVED"), ("visual", "RECHECK")]
-    env.write_plan(PLAN_VISUAL.replace("viewports: desktop", "viewports: desktop\n  states: default, empty"))
+    env.office("dispatch", "T2", "--as", "claude/claude-opus-5-5@medium", check=0)
+    assert _scope(env, scope)["status"] == "attention"
+    assert [g["verdict"] for g in _gates(env, "convergence_review")] == ["APPROVED"]
+    assert [g["verdict"] for g in _gates(env, "visual")] == ["RECHECK"]
+    assert len(_q(env, "SELECT id FROM findings WHERE scope=? AND state='open' AND task_id IS NULL", (scope,))) == 2
+
+    old_rev = task_row(env, "T1")["accepted_revision_id"]
+    monkeypatch.setenv("OFFICE_JOBS", "manual")
+    env.write_plan(plan.replace("viewports: desktop", "viewports: desktop\n  states: default, empty"))
     env.office("amend", "T1", "--contract", "--", "capture the empty state", check=0)
+    con = env.con()
+    run_id = _run_row(env)["id"]
+    review_kinds = ("convergence_review", "lane_visual")
+    for _ in range(30):
+        if _lane_jobs(env, scope, kinds=review_kinds, status="queued"):
+            break
+        assert jobs.run_pending(con, run_id, limit=1) == 1, "the amended task stopped before queuing a review"
+    queued = _lane_jobs(env, scope, kinds=review_kinds, status="queued")
+    assert {j["kind"] for j in queued} == set(review_kinds)
+    accepted = task_row(env, "T1")
+    assert accepted["status"] == "accepted" and accepted["accepted_revision_id"] != old_rev
 
-    real = convergence.job_converge
-    raced = []
+    # Model the contract planner's pause across the other member's acceptance and review completion.
+    _with(env, lambda c, r: state.update_task(c, r["id"], "T1", status="paused",
+                                             pause_reason="contract amendment in flight"))
+    other_rev = task_row(env, "T2")["accepted_revision_id"]
+    env.office("amend", "T2", "--", "rerun after checking multiplication", check=0)
+    jobs.run_pending(con, run_id)
+    assert task_row(env, "T2")["accepted_revision_id"] != other_rev
+    for job in queued:
+        gate_id = json.loads(job["payload_json"])["gate_id"]
+        gate = _q(env, "SELECT status, stale_reason, verdict FROM gates WHERE id=?", (gate_id,))[0]
+        assert gate == {"status": "stale", "stale_reason": "scope recomposed", "verdict": None}
+    before = _scope(env, scope)
+    assert before["status"] == "reviewing" and not _lane_jobs(env, scope, status="queued")
+    _with(env, amend._resume_amendment_pauses)
+    assert task_row(env, "T1")["accepted_revision_id"] == accepted["accepted_revision_id"]
+    assert task_row(env, "T1")["status"] == task_row(env, "T2")["status"] == "accepted"
 
-    def converge_then_member_moves(con, run, job):
-        out = real(con, run, job)
-        if out.get("status") == "reviewing" and not raced:
-            # The race: the lane's accepted set moves on with no recomposition queued for it, before its round's
-            # review jobs run (the stored key no longer names the members' accepted revisions).
-            raced.append(_scope(env, "L-T1")["commit"])
-            raced.append({g["id"] for g in _q(env, "SELECT id FROM gates WHERE subject='lane'")})
-            _with(env, lambda c, r: convergence._set_scope(c, r, "L-T1", key="sha256:raced"))
-        return out
-
-    monkeypatch.setattr(convergence, "job_converge", converge_then_member_moves)
-    env.office("rerun", "T1", "--fresh", check=0)
-    assert task_row(env)["status"] == "accepted" and raced
-    dropped = [g for g in _q(env, "SELECT * FROM gates WHERE subject='lane' AND input_key=?", (f"L-T1:{raced[0]}",))
-               if g["id"] in raced[1]]
-    conv = [g for g in dropped if g["kind"] == "convergence_review"]
-    assert conv and conv[0]["status"] == "stale" and conv[0]["stale_reason"] == "scope recomposed", dropped
-    visual = [g for g in dropped if g["kind"] == "visual"]
-    assert visual and visual[0]["status"] == "stale" and visual[0]["verdict"] is None, \
-        "the visual job applies the same moved-composition test: no verdict on a composition that moved"
-    # Before: the lane stayed reviewing with this stale gate and no job. Now the next reclaim recomposed it and the
-    # new round has its review jobs.
-    assert _events(env, "convergence.stall"), "the stall is detected and recorded"
-    st = _scope(env, "L-T1")
-    assert st["key"] != "sha256:raced", st
-    # (A recomposition in the same second can reproduce the same commit: the new gates are told apart by id.)
-    new = [g for g in _q(env, "SELECT * FROM gates WHERE subject='lane' AND input_key=?", (f"L-T1:{st['commit']}",))
-           if g["id"] not in raced[1]]
-    assert {g["kind"] for g in new} == {"convergence_review", "visual"}, new
-    for g in new:
-        assert _q(env, "SELECT 1 FROM outbox WHERE payload_json LIKE ?", (f'%"{g["id"]}"%',)), f"{g['id']} has a job"
-    assert not convergence.lane_idle(env.con(), _run_row(env), {"id": "L-T1", "tasks": ["T1"]})
-    assert st["round"] == 1 and task_row(env)["status"] == "accepted", "no round spent, nothing reopened"
+    env.office("status", check=0)
+    assert _events(env, "convergence.stall")
+    assert _lane_jobs(env, scope, kinds=("converge",), status="queued")
+    after = _scope(env, scope)
+    assert after["key"] != before["key"]
+    assert (after["cycle"], after["round"]) == (before["cycle"], before["round"])
 
 
 # ------------------------------------------------------------------ #1554: re-laning accepted tasks
-
-PLAN_TWO_ONE_LANE = PLAN_TWO.replace("scope: calc.py\ndepends: none", "scope: calc.py\nlane: core\ndepends: none").replace(
-    "scope: mul.py\ndepends: none", "scope: mul.py\nlane: core\ndepends: none")
 
 
 def test_1554_relaning_accepted_tasks_queues_the_new_lane_at_once(env):
@@ -135,6 +140,69 @@ def test_1554_relaning_accepted_tasks_queues_the_new_lane_at_once(env):
     env.office("resume", check=0)  # inline jobs: the composition runs and its review returns
     assert _scope(env, "L-core")["status"] == "approved"
     assert _gates(env, "convergence_review")[-1]["input_key"].startswith("L-core:")
+
+
+@pytest.mark.parametrize("status", ["approved", "waived", "stale_waiver"])
+def test_relaning_existing_lane_queues_review_unless_held_by_stale_waiver(env, status):
+    from office import convergence
+
+    work = {"T1": {"calc.py": GOOD_ADD}, "T2": {"mul.py": GOOD_MUL}}
+    _start(env, plan=PLAN_TWO_CORE, executor=[{"write_by_task": work, "submit": True}],
+           convergence_reviewer=[{"reply": APPROVED}])
+    env.office("dispatch", "T1", "T2", "--parallel", check=0)
+    _with(env, lambda con, run: convergence._set_scope(con, run, "L-core", status=status))
+
+    env.write_plan(PLAN_TWO_ONE_LANE)
+    env.office("amend", "plan", "--contract", "--", "review both tasks as one lane", env=MANUAL, check=0)
+    if status != "approved":
+        env.office("status", check=0, env=MANUAL)
+        assert _scope(env, "L-core")["status"] in ("waived", "stale_waiver")
+        assert "office decide L-core review" in _next(env)
+        assert not _lane_jobs(env, "L-core", status="queued")
+        env.office("decide", "L-core", "review", "--quote", "Authorize fresh review", env=MANUAL, check=0)
+
+    assert _lane_jobs(env, "L-core", kinds=("converge",), status="queued")
+    assert task_row(env, "T1")["status"] == task_row(env, "T2")["status"] == "accepted"
+
+
+def test_inflight_compose_cannot_publish_after_relaning(env, monkeypatch):
+    from office import convergence, jobs, state
+
+    work = {"T1": {"calc.py": GOOD_ADD}, "T2": {"mul.py": GOOD_MUL}}
+    _start(env, plan=PLAN_TWO_CORE, executor=[{"write_by_task": work, "submit": True}],
+           convergence_reviewer=[{"reply": APPROVED}])
+    env.office("dispatch", "T1", "T2", "--parallel", check=0)
+    monkeypatch.setenv("OFFICE_JOBS", "manual")
+
+    def queue_original(con, run):
+        previous = convergence.scope_state(run, "L-core")
+        key = previous["key"]
+        convergence._set_scope(con, run, "L-core", status="pending", carry_from=None)
+        return state.enqueue(con, run, "converge", {"scope": "L-core", "key": key}, dedup_key="compose-old-members")
+
+    job = _with(env, queue_original)
+    original_compose = convergence._compose
+    gates_before = len(_gates(env, "convergence_review"))
+
+    def relane_before_publish(con, run, scope):
+        old_composition = original_compose(con, run, scope)
+        env.write_plan(PLAN_TWO_ONE_LANE)
+        env.office("amend", "plan", "--contract", "--", "review both tasks together", check=0)
+        assert not _lane_jobs(env, "L-core", kinds=("converge",), status="queued")
+        return old_composition
+
+    with monkeypatch.context() as patch:
+        patch.setattr(convergence, "_compose", relane_before_publish)
+        assert jobs.execute(env.con(), job) == 0
+    assert len(_gates(env, "convergence_review")) == gates_before
+    assert json.loads(_q(env, "SELECT result_json FROM outbox WHERE id=?", (job,))[0]["result_json"]) == {
+        "skipped": "scope changed while composing"
+    }
+
+    env.office("status", check=0)
+    assert _lane_jobs(env, "L-core", kinds=("converge",), status="queued")
+    env.office("resume", env={"OFFICE_JOBS": "inline"}, check=0)
+    assert json.loads(_gates(env, "convergence_review")[-1]["members_json"]) == ["T1", "T2"]
 
 
 # ------------------------------------------------------------------ stuck states, detection and recovery
@@ -160,10 +228,13 @@ def _stuck(env, state_):
             return convergence._new_gate(con, run, scope, convergence._rev("L-T1", st["commit"]), kind, 1, 1)[0]
         elif state_ == "reviewing-no-gate":  # reviewing a composition that has no gate
             convergence._set_scope(con, run, "L-T1", status="reviewing", commit="0" * 40)
-        elif state_ == "stale-outside-cycle":  # its gate closed stale, recorded under another cycle
+        elif state_ in ("stale-outside-cycle", "dropped"):
+            cycle = 2 if state_ == "stale-outside-cycle" else 1
             gid, _ = convergence._new_gate(con, run, scope, convergence._rev("L-T1", st["commit"]),
-                                           "convergence_review", 1, 2)
+                                           "convergence_review", 1, cycle)
             con.execute("UPDATE gates SET status='stale', stale_reason='scope recomposed' WHERE id=?", (gid,))
+            convergence._set_scope(con, run, "L-T1", status="reviewing", detail="round 1 review queued")
+        elif state_ == "reviewing-done":
             convergence._set_scope(con, run, "L-T1", status="reviewing", detail="round 1 review queued")
         elif state_ == "moved-stale":  # #1183: gate closed stale on a moved composition, nothing re-queued
             gid, _ = convergence._new_gate(con, run, scope, convergence._rev("L-T1", st["commit"]),
@@ -174,12 +245,37 @@ def _stuck(env, state_):
     return _with(env, make)
 
 
-STUCK = ["never-composed", "pending-no-job", "unlaunched", "unlaunched-visual", "reviewing-no-gate",
+STUCK = ["never-composed", "pending-no-job", "unlaunched", "unlaunched-visual", "reviewing-no-gate", "reviewing-done",
          "stale-outside-cycle", "moved-stale"]
 RELAUNCH = {"unlaunched": "convergence_review", "unlaunched-visual": "lane_visual"}
 
 
 COMMANDS = {"status": ["status"], "resume": ["resume"], "wait": ["wait", "--timeout", "0.2", "--poll", "0.05"]}
+
+
+def test_dropped_current_review_reports_one_stall_with_working_recovery(env):
+    _approved_lane(env)
+    _stuck(env, "dropped")
+    before = _scope(env, "L-T1")
+    env.office("status", env=MANUAL, check=0)
+    env.office("status", env=MANUAL, check=0)
+    events = _events(env, "convergence.stall")
+    assert len(events) == 1 and "next: office review L-T1" in events[0]["summary"]
+    assert "office review L-T1" in _next(env)
+    env.office("review", "L-T1", env=MANUAL, check=0)
+    assert _lane_jobs(env, "L-T1", kinds=("convergence_review",), status="queued")
+    after = _scope(env, "L-T1")
+    assert (after["commit"], after["cycle"], after["round"]) == (before["commit"], before["cycle"], before["round"])
+
+
+def test_stale_waiver_refusal_waits_for_reopened_member_instead_of_offering_decide(env):
+    from office import state
+
+    _approved_lane(env)
+    _with(env, lambda con, run: state.update_task(con, run["id"], "T1", status="changes_required"))
+    code, out = env.office("approve", "waive", "L-T1:convergence", "--quote", "accept the review", env=MANUAL)
+    assert code == 4 and "stale-composition" in out, out
+    assert "next: office status" in out and "office decide L-T1 review" not in out, out
 
 
 @pytest.mark.parametrize("state_", STUCK)
@@ -251,7 +347,10 @@ def test_each_command_next_names_succeeds_in_every_stuck_state(env, monkeypatch,
     nxt = _next(env)
     named = {"review": "office review L-T1", "decide": "office decide L-T1 review"}[command]
     assert named in nxt, nxt
-    args = ["review", "L-T1"] if command == "review" else ["decide", "L-T1", "review", "--quote", "review it again"]
+    if command == "review":
+        args = ["review", "L-T1:visual" if state_ == "unlaunched-visual" else "L-T1"]
+    else:
+        args = ["decide", "L-T1", "review", "--quote", "review it again"]
     code, out = env.office(*args)
     assert code == 0, out
     assert _lane_jobs(env, "L-T1", kinds=("converge",), status="queued"), out
