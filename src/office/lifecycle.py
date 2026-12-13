@@ -6,6 +6,7 @@ a status call never does.
 from __future__ import annotations
 
 import os
+import shlex
 import signal
 import subprocess
 from pathlib import Path
@@ -32,16 +33,46 @@ def _ensure_local_exclude(common_dir: Path) -> None:
         pass
 
 
-def _safe_start_base(repo: Path, explicit: str | None) -> str:
+def _origin_default(repo: Path) -> tuple[str | None, str | None]:
+    """Read the remote's current default without fetching or changing local refs."""
+    if not paths.git(repo, "remote", "get-url", "origin", check=False):
+        return None, None
+    try:
+        result = subprocess.run(["git", "-C", str(repo), "ls-remote", "--symref", "origin", "HEAD"],
+                                capture_output=True, text=True, encoding="utf-8", timeout=5,
+                                env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never"})
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        result = None
+    if result and result.returncode == 0:
+        for line in result.stdout.splitlines():
+            ref, _, name = line.partition("\t")
+            if name == "HEAD" and ref.startswith("ref: refs/heads/"):
+                return ref.removeprefix("ref: refs/heads/"), None
+    return None, "warning: could not confirm the remote default branch"
+
+
+def _safe_start_base(
+    repo: Path, explicit: str | None, *, probe_origin: bool = True,
+) -> tuple[str, str | None, str | None]:
     # A task PR targets the default branch. A feature-only run base silently
     # includes unrelated commits in every PR (#678); refuse before run creation.
     candidate = paths.git(repo, "rev-parse", explicit or "HEAD")
-    default = paths.git(repo, "symbolic-ref", "-q", "refs/remotes/origin/HEAD",
-                        check=False).strip()
+    branch, notice = _origin_default(repo) if probe_origin else (None, None)
+    remote_base = ""
+    if branch:
+        default = f"refs/remotes/origin/{branch}"
+        remote_base = paths.git(repo, "rev-parse", "--verify", f"{default}^{{commit}}", check=False)
+        if not remote_base:
+            refspec = shlex.quote(f"refs/heads/{branch}:{default}")
+            raise Usage("default-branch-unfetched",
+                        f"origin advertises {branch} as its default branch, but origin/{branch} has not been fetched",
+                        next_step=f"run git fetch origin {refspec}, then retry office start")
+    else:
+        default = paths.git(repo, "symbolic-ref", "-q", "refs/remotes/origin/HEAD", check=False)
     if not default:
         # Some clones have a tracking branch but no origin/HEAD symref.
         # Only infer main/master when exactly one exists; never guess between
-        # two different remote branches or make a network call during start.
+        # two different remote branches when the remote name was unavailable.
         refs = [ref for ref in ("refs/remotes/origin/main", "refs/remotes/origin/master")
                 if subprocess.run(["git", "-C", str(repo), "show-ref", "--verify", "-q", ref],
                                   capture_output=True).returncode == 0]
@@ -52,9 +83,23 @@ def _safe_start_base(repo: Path, explicit: str | None) -> str:
                         "origin/HEAD is not set and both origin/main and origin/master exist, "
                         "so the default branch cannot be determined to check the run base",
                         next_step="run git remote set-head origin -a to configure origin/HEAD, then retry")
+    if notice:
+        # Git transport and the hosting API may be reachable independently.
+        # Preserve the exact cached branch we anchor on, not just its commit,
+        # so later PR discovery cannot silently select a different branch.
+        prefix = "refs/remotes/origin/"
+        if default.startswith(prefix):
+            remote_base = paths.git(repo, "rev-parse", "--verify", f"{default}^{{commit}}", check=False)
+        if not remote_base:
+            raise Usage("default-branch-unverified",
+                        "could not confirm the remote default branch, and no usable cached origin branch is available",
+                        next_step="restore access, run git fetch origin and git remote set-head origin -a, then retry; "
+                                  "or use office start --no-prs for a local run")
+        branch = default.removeprefix(prefix)
+        notice += f"; pinned cached origin/{branch} for the run and its task PRs"
     if not default:
-        return candidate  # Local-only/offline worktrees retain existing behavior.
-    remote_base = paths.git(repo, "rev-parse", f"{default}^{{commit}}")
+        return candidate, None, None  # Repositories without origin retain existing local behavior.
+    remote_base = remote_base or paths.git(repo, "rev-parse", f"{default}^{{commit}}")
     check = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", candidate, remote_base],
                            capture_output=True)
     if check.returncode == 1:
@@ -74,7 +119,7 @@ def _safe_start_base(repo: Path, explicit: str | None) -> str:
                     next_step=f"retry office start --base {ref} with the same goal")
     # The caller may be detached or its local main may lag the already-fetched
     # remote. Pin the fetched commit without moving either local branch (#734).
-    return remote_base
+    return remote_base, branch, notice
 
 
 def greenfield_detection(new_work) -> dict | None:
@@ -230,8 +275,11 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
                                     **({"quote": quote.strip()} if quote and quote.strip() else {})}
     # HEAD and relative refs belong to the caller, even when its linked
     # checkout is disposable. All later Git work uses the durable anchor.
-    base_sha = (paths.git(caller_top, "rev-parse", f"{base or 'HEAD'}^{{commit}}")
-                if no_prs else _safe_start_base(caller_top, base))
+    if no_prs:
+        base_sha = paths.git(caller_top, "rev-parse", f"{base or 'HEAD'}^{{commit}}")
+        base_branch, base_notice = None, None
+    else:
+        base_sha, base_branch, base_notice = _safe_start_base(caller_top, base, probe_origin=blast_radius != "local")
     top = paths.repository_anchor(common, checkout=caller_top)
     if top is None:
         raise Usage("repository-unavailable", f"cannot locate a durable repository root for {common}",
@@ -281,8 +329,13 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
                  sha256_obj(config), "planning", ver, str(top), str(common), goal.strip(), "planning", gear,
                  playbook, base_sha, str(sdir), 1, 0, 1, dumps(pinned), dumps(risk), dumps(gates), dumps([]),
                  dumps(plan_review), planner_mode, now))
-            landing = {**({"issue": issue} if issue else {}),
-                       **({"prs": {"enabled": False, "reason": "--no-prs"}} if no_prs else {})}
+            landing = {"issue": issue} if issue else {}
+            if no_prs:
+                landing["prs"] = {"enabled": False, "reason": "--no-prs"}
+            elif base_branch:
+                # Deferred GitHub settings fill the rest without retargeting
+                # this run to a different default after its base was pinned.
+                landing["prs"] = {"base_branch": base_branch}
             if source:
                 from office import contract
                 landing["derived_from"] = {"run": source["id"], "review_contract": contract.of(source),
@@ -353,6 +406,8 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
         res.add("routing policy: allow / neutral / deny per role; a new route is neutral and eligible | "
                 "office route policy --effective --role <role>")
         res.notices += planner_notices
+        if base_notice:
+            res.notices.append(base_notice)
         if planner_problem:
             res.notices.append(planner_problem)
         if top != caller_top:

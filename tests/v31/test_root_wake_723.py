@@ -318,6 +318,43 @@ def test_723_silent_stall_is_a_separate_deduplicated_event_and_wakes_idle_root(e
 
 
 
+@pytest.mark.parametrize("pause_scope", ["run", "task"])
+def test_1205_paused_executor_does_not_trigger_watchdog(env, monkeypatch, pause_scope):
+    from office import questions, watchdog
+
+    approved_run(env, executor=[{"submit": False}])
+    env.office("dispatch", "T1", env=EXTERNAL, check=0)
+    con, run = setup_root(env, monkeypatch)
+    did = task_row(env)["current_dispatch_id"]
+    with db.transaction(con):
+        con.execute("UPDATE dispatches SET launcher='herdr', pane_id='w1:p1', status='running' WHERE id=?", (did,))
+    act = {"alive": True, "busy": False, "text": "> waiting", "hash": "still-idle"}
+    monkeypatch.setattr(questions, "scan", lambda *_: ([], [], {did: act}))
+    monkeypatch.setattr(watchdog, "child_state", lambda *_: False)
+    monkeypatch.setenv("OFFICE_EXECUTOR_IDLE_STALL_S", "0")
+
+    def watchdog_events():
+        return con.execute(
+            "SELECT COUNT(*) FROM events WHERE run_id=? AND kind='watchdog.stall'", (run["id"],)
+        ).fetchone()[0]
+
+    args = ["--run", run["id"]]
+    if pause_scope == "task":
+        args += ["--task", "T1"]
+    env.office("queue", "pause", *args, check=0)
+    assert root_wake.watchdog_tick(con, run) == "unchanged"
+    assert watchdog_events() == 0
+
+    env.office("queue", "resume", *args, check=0)
+    assert root_wake.watchdog_tick(con, run) == "alerted"
+    assert watchdog_events() == 1
+
+    env.office("queue", "pause", *args, check=0)
+    assert root_wake.watchdog_tick(con, run) == "cleared"
+    assert root_wake.watchdog_tick(con, run) == "unchanged"
+    assert watchdog_events() == 1
+
+
 def test_723_settled_event_and_duplicate_do_not_prompt_unmodified_guidance(env, monkeypatch):
     approved_run(env)
     con, run = setup_root(env, monkeypatch)
