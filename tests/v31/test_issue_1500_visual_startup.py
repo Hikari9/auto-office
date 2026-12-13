@@ -137,18 +137,12 @@ def test_launch_failure_omits_raw_exception_text(capture, monkeypatch):
 def test_http_success_returned_at_the_deadline_is_not_ready(monkeypatch):
     now = [0.0]
 
-    class Response:
-        status = 200
-
-        def __enter__(self):
-            now[0] = 1.0
-            return self
-
-        def __exit__(self, *_):
-            pass
+    def probe(*args, **kwargs):
+        now[0] = 1.0
+        return 200, None
 
     monkeypatch.setattr(visual.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(visual.urllib.request, "urlopen", lambda *_, **__: Response())
+    monkeypatch.setattr(visual, "_probe_readiness", probe)
     assert visual._wait_url("http://127.0.0.1:8765/", 1, require_success=True) == (
         "HTTP 200 response arrived after the readiness deadline")
 
@@ -159,15 +153,22 @@ def test_dripped_response_cannot_pass_its_wall_clock_deadline():
             self.wfile.write(b"HTTP/1.1 200 OK\r\n")
             time.sleep(0.55)
             self.wfile.write(b"Content-Length: 0\r\n")
-            time.sleep(0.65)
-            self.wfile.write(b"Connection: close\r\n\r\n")
+            time.sleep(0.75)
+            try:
+                self.wfile.write(b"X-Warmup: pending\r\n")
+                time.sleep(0.75)
+                self.wfile.write(b"Connection: close\r\n\r\n")
+            except BrokenPipeError:
+                pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), SlowHeaders)
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
+        start = time.monotonic()
         result = visual._wait_url(f"http://127.0.0.1:{server.server_port}/", 1, require_success=True)
-        assert result == "HTTP 200 response arrived after the readiness deadline"
+        assert time.monotonic() - start < 1.7
+        assert result == "not reachable: HTTP probe timed out"
     finally:
         server.shutdown()
         server.server_close()
