@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.42.0
+
+- Scale reviewer startup canary windows by harness and host load (#1599).
+
 ## 3.41.3
 
 - Cancel an in-flight visual readiness probe at its wall-clock deadline and keep private startup diagnostics (#1500).

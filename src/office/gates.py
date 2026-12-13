@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+import math
 import os
 import re
 import shlex
@@ -44,7 +45,8 @@ SETTLE_KEY = "review_settle"  # the job payload key naming the launched dispatch
 CANARY_RECORD = "canary.json"  # the nonce and launch time Office keeps in the dispatch dir
 CANARY_ACK = "ack.txt"  # where the reviewer writes the nonce
 CANARY_FAILED = "canary-failed.txt"  # why the canary failed, for the settle that follows
-REVIEW_CANARY_SECONDS = 180
+CANARY_TAIL = "canary-tail.txt"  # the last pane/log lines of a reviewer that failed its canary, saved before its pane closes
+CANARY_TAIL_LINES, CANARY_TAIL_BYTES = 40, 8192
 MAX_DIFF_CHARS = 120_000
 
 
@@ -1345,6 +1347,8 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
     # convergence job runs every self-review subagent in turn, and a user re-pin
     # (office config --apply-routing) made meanwhile must reach the next reviewer.
     run = state.get_run(con, run["id"]) or run
+    from office import dispatch as dispatch_mod
+    dispatch_mod.release_recovered_cooldowns(con)  # a route benched until its quota reset returns once a probe reads headroom
     convergence = contract.is_convergence(run)
     limit = int((run.get("gates") or {}).get("environment_retry_max", 2)) if not convergence else 12
     rc = contract.of(run)
@@ -1739,7 +1743,11 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
         # The reviewer never acknowledged its brief (#1516): it never started, so the route failed to launch and the
         # next one runs at once, after the one same-route retry a held brief pointer gets. Nothing is re-prompted.
         dispatch_mod.reclaim_pane(run, dispatch_id)
-        return pointer_retry() or failed("launch", canary)
+        if (retried := pointer_retry()):
+            return retried
+        # A reviewer that never started on a harness whose quota is OUT hit the wall silently (#1606).
+        quota, evidence = _record_quota_wall(con, run, dispatch_id, ddir)
+        return failed("wall" if quota else "launch", canary + _quota_tag(quota, evidence), harness_wide=quota)
     if not launch_failed and (text.strip() or wrote_file) and (late := unacked_at_end(run, d, ddir)):
         # No verdict is accepted without the brief's nonce (#1516): a reviewer that left a reply, readable or not, but
         # never acknowledged its brief failed to launch, so the next route runs and nothing is re-prompted. One that
@@ -1747,7 +1755,8 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
         with db.transaction(con):
             state.emit(con, run, "review.canary_failed", f"{gate.get('task_id') or gate.get('scope') or 'plan'} {role} "
                        f"{dispatch_id}: {late}; the next reviewer route runs", task_id=gate.get("task_id"),
-                       dispatch_id=dispatch_id, payload={"route": triple, "gate": gate["id"], "at_end": True})
+                       dispatch_id=dispatch_id, payload={"route": triple, "gate": gate["id"], "at_end": True,
+                                **_canary_sample(ddir), **_tail_payload(_persist_canary_tail(d, ddir))})
         dispatch_mod.reclaim_pane(run, dispatch_id)
         return pointer_retry() or failed("launch", late)
     if not parsed.valid and not launch_failed and not text.strip() and not wrote_file:
@@ -1764,12 +1773,15 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
             return retried
         log_text = _log_text(state.get_dispatch(con, dispatch_id), ddir, pane=True)
         wall = "quota" if _quota_signature(log_text) else "auth" if _auth_signature(log_text) else None
-        # Only a recognised quota or auth wall, or a second silent route on the same harness, rules out the whole
-        # harness; one empty session drops only its own route.
+        quota, evidence = (False, None) if wall == "auth" else _record_quota_wall(con, run, dispatch_id, ddir,
+                                                                                 known=wall == "quota")
+        # Only a recognised quota or auth wall (or the quota probe reading OUT), or a second silent route on the same
+        # harness, rules out the whole harness; one empty session drops only its own route.
         repeated = any(a.get("harness") == d.get("harness") and (a.get("failure") or {}).get("class") == "silent"
                        for a in attempts if a.get("id") != dispatch_id)
         return failed("silent", f"{triple}: no reply, the session ended with an empty reply and was not re-prompted"
-                      + (f" [{wall}]" if wall else ""), harness_wide=bool(wall) or repeated)
+                      + (" [auth]" if wall == "auth" else _quota_tag(quota, evidence)),
+                      harness_wide=bool(wall) or quota or repeated)
     if not parsed.valid and not launch_failed:
         # The reviewer wrote a reply that is missing its parts or unparseable. Its work is not discarded and no other
         # reviewer is substituted: the same session is asked to rewrite the file with the exact errors (R11). Results
@@ -1832,9 +1844,56 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
     if pane_terminal_status:
         reason += f" (Herdr pane status {pane_terminal_status})"
     wall = "quota" if pane_wall or _quota_signature(log_text) else "auth" if _auth_signature(log_text) else None
-    if wall:
-        reason += f" [{wall}" + (f": {pane_wall}" if pane_wall else "") + "]"
+    if wall == "auth":
+        reason += " [auth]"
+    else:
+        quota, evidence = _record_quota_wall(con, run, dispatch_id, ddir, known=wall == "quota")
+        wall = "quota" if quota else None
+        reason += _quota_tag(quota, pane_wall or evidence)
     return failed("wall" if wall else "launch", reason, harness_wide=bool(wall))
+
+
+def _quota_tag(quota: bool, evidence: str | None) -> str:
+    return f" [quota: {evidence}]" if quota and evidence else " [quota]" if quota else ""
+
+
+def _saved_tail(ddir: Path) -> str:
+    """The pane text kept for a failed reviewer: its canary tail, else the pane tail a log read saved."""
+    for name in (CANARY_TAIL, "pane-tail.txt"):
+        with contextlib.suppress(OSError):
+            return (ddir / name).read_text(encoding="utf-8", errors="replace")[-CANARY_TAIL_BYTES:]
+    return ""
+
+
+def _record_quota_wall(con, run: dict, dispatch_id: str, ddir: Path, *, known: bool = False) -> tuple[bool, str | None]:
+    """Whether this reviewer's silent failure (no reply, or a canary it never acknowledged) was a quota wall, and its
+    evidence (#1606): a wall line in its log or saved pane text, or its harness's quota probe reading OUT. `known` is a
+    wall the caller already read. A wall benches the route (the next dispatch on any run skips it) until the probe's
+    reset time while it reads OUT, else for the cooldown ttl."""
+    from office import dispatch as dispatch_mod
+    d = state.get_dispatch(con, dispatch_id)
+    found = dispatch_mod.silent_quota_wall(run, d, tail=_saved_tail(ddir))
+    if not found and not known:
+        return False, None
+    with db.transaction(con):
+        dispatch_mod._record_route_cooldown(con, run, d, reset=found[1] if found else None)
+    return True, found[0] if found else None
+
+
+def _persist_canary_tail(d: dict, ddir: Path) -> Path | None:
+    """Write the last pane/log lines of a reviewer that failed its canary to `canary-tail.txt` in its dispatch dir,
+    bounded, so the cause outlives the pane (#1606). Call before the pane is reclaimed. Best effort."""
+    with contextlib.suppress(Exception):
+        lines = [ln.rstrip() for ln in _log_text(d, ddir, pane=True).splitlines() if ln.strip()]
+        body = "\n".join(lines[-CANARY_TAIL_LINES:])[-CANARY_TAIL_BYTES:]
+        if body:
+            (ddir / CANARY_TAIL).write_text(body + "\n", encoding="utf-8")
+            return ddir / CANARY_TAIL
+    return None
+
+
+def _tail_payload(path: Path | None) -> dict:
+    return {"tail": str(path)} if path else {}
 
 
 def pointer_retried_on(attempts: list[dict], triple: str) -> bool:
@@ -2038,14 +2097,33 @@ def review_route_lines(con, run_id: str, *, skip_task: str | None = None, limit:
 REPLY_FILE_RULE = ("Office reads your review only from that file; text you print in the terminal is not read.")
 
 
+def canary_window(run: dict, dispatch: dict, load: float | None, cpu_count: int | None) -> tuple[float, float | None, float]:
+    """Compute base, sampled load per CPU, and first-ack window for one launch."""
+    from office import config
+    review = state.pinned_config(run).get("review") or {}
+    settings = config.review_canary_settings(review.get("canary") if isinstance(review, dict) else None)
+    harness = dispatch.get("adapter_id") or dispatch.get("harness") or ""
+    base = float(settings["base_seconds_by_harness"].get(harness, settings["base_seconds"]))
+    per_cpu = None
+    if (isinstance(load, (int, float)) and not isinstance(load, bool) and math.isfinite(load) and load >= 0
+            and isinstance(cpu_count, int) and not isinstance(cpu_count, bool) and cpu_count > 0):
+        per_cpu = load / cpu_count
+    raw = os.environ.get("OFFICE_REVIEW_CANARY_SECONDS")
+    if raw is None:
+        raw = (run.get("gates") or {}).get("review_canary_seconds")
+    if raw is not None:
+        try:
+            fixed = float(raw)
+            if math.isfinite(fixed):
+                return base, per_cpu, max(0.0, fixed)
+        except (TypeError, ValueError):
+            pass
+    return base, per_cpu, min(float(settings["max_seconds"]), base * max(1.0, per_cpu or 0.0))
+
+
 def review_canary_seconds(run: dict) -> float:
-    """How long a launched reviewer has to acknowledge its brief (#1516): OFFICE_REVIEW_CANARY_SECONDS, else
-    gates.review_canary_seconds, else 180. Zero turns the canary off."""
-    raw = os.environ.get("OFFICE_REVIEW_CANARY_SECONDS") or (run.get("gates") or {}).get("review_canary_seconds")
-    try:
-        return max(0.0, float(REVIEW_CANARY_SECONDS if raw is None else raw))
-    except (TypeError, ValueError):
-        return float(REVIEW_CANARY_SECONDS)
+    """First-ack window with fixed environment or run override, otherwise the default computed window."""
+    return canary_window(run, {}, None, None)[2]
 
 
 def canary_brief(ddir: Path, brief: str) -> str:
@@ -2127,7 +2205,7 @@ def unacked_at_end(run: dict, d: dict, ddir: Path) -> str | None:
     """Why an ended reviewer failed its canary, for every launch form: it left no nonce in its ack file, its output or
     its reply file, so no verdict it left is accepted. A dispatch with no nonce record (its brief carried no startup
     check) is never exempt: nothing proves it took its brief. None when it acknowledged or the canary is off."""
-    if not review_canary_seconds(run):
+    if not canary_window(run, d, None, None)[2]:
         return None
     nonce = _launch_spec_file(ddir / CANARY_RECORD).get("nonce")
     if not nonce:
@@ -2136,20 +2214,24 @@ def unacked_at_end(run: dict, d: dict, ddir: Path) -> str | None:
     if _canary_acked(d, ddir, nonce):
         return None
     return (f"{d.get('triple')}: canary: reviewer never acknowledged its brief (its session ended with no nonce in "
-            f"{CANARY_ACK}, its output or its reply)")
+            f"{CANARY_ACK}, its output or its reply) {_canary_sample_text(_canary_sample(ddir))}")
 
 
 REVIEW_CANARY_READONLY_SECONDS = 3600
 
 
-def canary_deadline_seconds(run: dict, d: dict, ddir: Path) -> float:
-    """The acknowledgment deadline, in seconds from the window's start, for this launch (0: the canary is off).
-    The rule (requirements r3): a reviewer that can write to its dispatch dir acknowledges within 180 s; a read-only,
-    output-only reviewer acknowledges by its review's hard timeout. A launch that can ack early gets `review_canary_seconds` (180). A read-only launch that buffers its output to the
-    end cannot show its nonce before its output lands, so 180 s would stop a working review: its bound is the review's
-    own hard timeout (the profile's `max_minutes`, the wall cap the supervisor enforces), else
-    `gates.review_canary_readonly_seconds` (`OFFICE_REVIEW_CANARY_READONLY_SECONDS`; 3600 by default)."""
-    window = review_canary_seconds(run)
+def canary_deadline_seconds(run: dict, d: dict, ddir: Path, *, window: float | None = None) -> float:
+    """Use the computed first-ack window, or the read-only launch's hard timeout, never below that window.
+
+    The window uses an environment or pinned fixed override, otherwise a harness base scaled by host load.
+    """
+    if window is None:
+        try:
+            load = portable.loadavg()
+            load = load[0] if load else None
+        except (OSError, AttributeError, IndexError, TypeError):
+            load = None
+        window = canary_window(run, d, load, os.cpu_count())[2]
     if not window or acks_early(d, ddir):
         return window
     from office import adapters
@@ -2157,13 +2239,13 @@ def canary_deadline_seconds(run: dict, d: dict, ddir: Path) -> float:
     prof = adapters.profile(adapter, _launch_spec(ddir).get("kind") or "reviewer") or {}
     minutes = prof.get("max_minutes")
     if isinstance(minutes, (int, float)) and not isinstance(minutes, bool) and minutes > 0:
-        return float(minutes) * 60
+        return max(window, float(minutes) * 60)
     raw = os.environ.get("OFFICE_REVIEW_CANARY_READONLY_SECONDS") or \
         (run.get("gates") or {}).get("review_canary_readonly_seconds")
     try:
         return max(window, float(REVIEW_CANARY_READONLY_SECONDS if raw is None else raw))
     except (TypeError, ValueError):
-        return float(REVIEW_CANARY_READONLY_SECONDS)
+        return max(window, float(REVIEW_CANARY_READONLY_SECONDS))
 
 
 def _canary_start(d: dict, rec: dict) -> float | None:
@@ -2196,10 +2278,21 @@ def _canary_failure(ddir: Path) -> str | None:
         return None
 
 
+def _canary_sample(ddir: Path) -> dict:
+    return _launch_spec_file(ddir / CANARY_RECORD).get("sample") or {}
+
+
+def _canary_sample_text(sample: dict) -> str:
+    if not sample:
+        return "(canary sample unavailable)"
+    return (f"(base={sample.get('base')}s, load_per_cpu={sample.get('load_per_cpu')}, "
+            f"first_ack_window={sample.get('first_ack_window')}s, window={sample.get('window')}s)")
+
+
 def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
     """Wait, up to the canary window, for the reviewer to acknowledge its brief (`_canary_acked`). One path for every
     launch form (interactive pane, pane-hosted supervisor, headless, sync, hc, external) and every harness, each bound
-    by `canary_deadline_seconds` (180 s, or the read-only bound for a launch that cannot ack early). Returns None when
+    by `canary_deadline_seconds` (the computed or fixed window, or the read-only bound). Returns None when
     it acknowledged, when the canary is off, or when the session ended first (the settle reads what it left: a reply,
     a wall, or an empty reply, itself a failed launch). Else the window closed on a live session that never
     acknowledged: the dispatch is stopped, its pane closed, CANARY_FAILED left for the settle (which records the
@@ -2211,9 +2304,21 @@ def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
     rec = _launch_spec_file(ddir / CANARY_RECORD)
     nonce = rec.get("nonce")
     d = state.get_dispatch(con, dispatch_id)
-    window = canary_deadline_seconds(run, d, ddir) if nonce and d else 0
+    try:
+        load = portable.loadavg()
+        load = load[0] if load else None
+    except (OSError, AttributeError, IndexError, TypeError):
+        load = None
+    base, load_per_cpu, first_ack_window = canary_window(run, d or {}, load, os.cpu_count())
+    window = canary_deadline_seconds(run, d, ddir, window=first_ack_window) if nonce and d else 0
     if not window:
         return None
+    sample = {"base": base, "load_per_cpu": load_per_cpu, "first_ack_window": first_ack_window, "window": window}
+    if not rec.get("sample"):
+        atomic_write_json(ddir / CANARY_RECORD, {**rec, "sample": sample})
+    else:
+        sample = rec["sample"]
+        window = sample["window"]
     poll = float(os.environ.get("OFFICE_REVIEW_CANARY_POLL") or 2)
     while True:
         if _canary_acked(d, ddir, nonce):
@@ -2228,7 +2333,9 @@ def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
         time.sleep(max(0.05, min(poll, left)))
     reason = (f"{d.get('triple')}: canary: reviewer never acknowledged its brief (no nonce in {CANARY_ACK} or its "
               f"output within {window:g}s of {'its recorded start' if d.get('launcher') == 'external' else 'launch'})")
+    reason += " " + _canary_sample_text(sample)
     failed_file.write_text(reason, encoding="utf-8")
+    tail = _persist_canary_tail(d, ddir)  # before the pane is stopped and reclaimed
     with contextlib.suppress(Exception):  # a failed stop still records the end below
         dispatch_mod.stop_dispatch(run, d)
     with db.transaction(con):
@@ -2238,7 +2345,7 @@ def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
     with db.transaction(con):
         state.emit(con, run, "review.canary_failed", f"{d.get('task_id') or 'plan'} {d['role']} {dispatch_id}: {reason}; "
                    "the next reviewer route runs", task_id=d.get("task_id"), dispatch_id=dispatch_id,
-                   payload={"route": d.get("triple"), "gate": d.get("gate_id"), "window": window})
+                   payload={"route": d.get("triple"), "gate": d.get("gate_id"), **sample, **_tail_payload(tail)})
     return reason
 
 
