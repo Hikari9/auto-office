@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+import math
 import os
 import re
 import shlex
@@ -2038,14 +2039,33 @@ def review_route_lines(con, run_id: str, *, skip_task: str | None = None, limit:
 REPLY_FILE_RULE = ("Office reads your review only from that file; text you print in the terminal is not read.")
 
 
+def canary_window(run: dict, dispatch: dict, load: float | None, cpu_count: int | None) -> tuple[float, float | None, float]:
+    """Compute base, sampled load per CPU, and first-ack window for one launch."""
+    from office import config
+    review = state.pinned_config(run).get("review") or {}
+    settings = config.review_canary_settings(review.get("canary") if isinstance(review, dict) else None)
+    harness = dispatch.get("adapter_id") or dispatch.get("harness") or ""
+    base = float(settings["base_seconds_by_harness"].get(harness, settings["base_seconds"]))
+    per_cpu = None
+    if (isinstance(load, (int, float)) and not isinstance(load, bool) and math.isfinite(load) and load >= 0
+            and isinstance(cpu_count, int) and not isinstance(cpu_count, bool) and cpu_count > 0):
+        per_cpu = load / cpu_count
+    raw = os.environ.get("OFFICE_REVIEW_CANARY_SECONDS")
+    if raw is None:
+        raw = (run.get("gates") or {}).get("review_canary_seconds")
+    if raw is not None:
+        try:
+            fixed = float(raw)
+            if math.isfinite(fixed):
+                return base, per_cpu, max(0.0, fixed)
+        except (TypeError, ValueError):
+            pass
+    return base, per_cpu, min(float(settings["max_seconds"]), base * max(1.0, per_cpu or 0.0))
+
+
 def review_canary_seconds(run: dict) -> float:
-    """How long a launched reviewer has to acknowledge its brief (#1516): OFFICE_REVIEW_CANARY_SECONDS, else
-    gates.review_canary_seconds, else 180. Zero turns the canary off."""
-    raw = os.environ.get("OFFICE_REVIEW_CANARY_SECONDS") or (run.get("gates") or {}).get("review_canary_seconds")
-    try:
-        return max(0.0, float(REVIEW_CANARY_SECONDS if raw is None else raw))
-    except (TypeError, ValueError):
-        return float(REVIEW_CANARY_SECONDS)
+    """First-ack window with fixed environment or run override, otherwise the default computed window."""
+    return canary_window(run, {}, None, None)[2]
 
 
 def canary_brief(ddir: Path, brief: str) -> str:
@@ -2127,7 +2147,7 @@ def unacked_at_end(run: dict, d: dict, ddir: Path) -> str | None:
     """Why an ended reviewer failed its canary, for every launch form: it left no nonce in its ack file, its output or
     its reply file, so no verdict it left is accepted. A dispatch with no nonce record (its brief carried no startup
     check) is never exempt: nothing proves it took its brief. None when it acknowledged or the canary is off."""
-    if not review_canary_seconds(run):
+    if not canary_window(run, d, None, None)[2]:
         return None
     nonce = _launch_spec_file(ddir / CANARY_RECORD).get("nonce")
     if not nonce:
@@ -2142,14 +2162,18 @@ def unacked_at_end(run: dict, d: dict, ddir: Path) -> str | None:
 REVIEW_CANARY_READONLY_SECONDS = 3600
 
 
-def canary_deadline_seconds(run: dict, d: dict, ddir: Path) -> float:
-    """The acknowledgment deadline, in seconds from the window's start, for this launch (0: the canary is off).
-    The rule (requirements r3): a reviewer that can write to its dispatch dir acknowledges within 180 s; a read-only,
-    output-only reviewer acknowledges by its review's hard timeout. A launch that can ack early gets `review_canary_seconds` (180). A read-only launch that buffers its output to the
-    end cannot show its nonce before its output lands, so 180 s would stop a working review: its bound is the review's
-    own hard timeout (the profile's `max_minutes`, the wall cap the supervisor enforces), else
-    `gates.review_canary_readonly_seconds` (`OFFICE_REVIEW_CANARY_READONLY_SECONDS`; 3600 by default)."""
-    window = review_canary_seconds(run)
+def canary_deadline_seconds(run: dict, d: dict, ddir: Path, *, window: float | None = None) -> float:
+    """Use the computed first-ack window, or the read-only launch's hard timeout, never below that window.
+
+    The window uses an environment or pinned fixed override, otherwise a harness base scaled by host load.
+    """
+    if window is None:
+        try:
+            load = portable.loadavg()
+            load = load[0] if load else None
+        except (OSError, AttributeError, IndexError, TypeError):
+            load = None
+        window = canary_window(run, d, load, os.cpu_count())[2]
     if not window or acks_early(d, ddir):
         return window
     from office import adapters
@@ -2157,13 +2181,13 @@ def canary_deadline_seconds(run: dict, d: dict, ddir: Path) -> float:
     prof = adapters.profile(adapter, _launch_spec(ddir).get("kind") or "reviewer") or {}
     minutes = prof.get("max_minutes")
     if isinstance(minutes, (int, float)) and not isinstance(minutes, bool) and minutes > 0:
-        return float(minutes) * 60
+        return max(window, float(minutes) * 60)
     raw = os.environ.get("OFFICE_REVIEW_CANARY_READONLY_SECONDS") or \
         (run.get("gates") or {}).get("review_canary_readonly_seconds")
     try:
         return max(window, float(REVIEW_CANARY_READONLY_SECONDS if raw is None else raw))
     except (TypeError, ValueError):
-        return float(REVIEW_CANARY_READONLY_SECONDS)
+        return max(window, float(REVIEW_CANARY_READONLY_SECONDS))
 
 
 def _canary_start(d: dict, rec: dict) -> float | None:
@@ -2199,7 +2223,7 @@ def _canary_failure(ddir: Path) -> str | None:
 def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
     """Wait, up to the canary window, for the reviewer to acknowledge its brief (`_canary_acked`). One path for every
     launch form (interactive pane, pane-hosted supervisor, headless, sync, hc, external) and every harness, each bound
-    by `canary_deadline_seconds` (180 s, or the read-only bound for a launch that cannot ack early). Returns None when
+    by `canary_deadline_seconds` (the computed or fixed window, or the read-only bound). Returns None when
     it acknowledged, when the canary is off, or when the session ended first (the settle reads what it left: a reply,
     a wall, or an empty reply, itself a failed launch). Else the window closed on a live session that never
     acknowledged: the dispatch is stopped, its pane closed, CANARY_FAILED left for the settle (which records the
@@ -2211,7 +2235,13 @@ def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
     rec = _launch_spec_file(ddir / CANARY_RECORD)
     nonce = rec.get("nonce")
     d = state.get_dispatch(con, dispatch_id)
-    window = canary_deadline_seconds(run, d, ddir) if nonce and d else 0
+    try:
+        load = portable.loadavg()
+        load = load[0] if load else None
+    except (OSError, AttributeError, IndexError, TypeError):
+        load = None
+    base, load_per_cpu, first_ack_window = canary_window(run, d or {}, load, os.cpu_count())
+    window = canary_deadline_seconds(run, d, ddir, window=first_ack_window) if nonce and d else 0
     if not window:
         return None
     poll = float(os.environ.get("OFFICE_REVIEW_CANARY_POLL") or 2)
@@ -2228,6 +2258,7 @@ def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
         time.sleep(max(0.05, min(poll, left)))
     reason = (f"{d.get('triple')}: canary: reviewer never acknowledged its brief (no nonce in {CANARY_ACK} or its "
               f"output within {window:g}s of {'its recorded start' if d.get('launcher') == 'external' else 'launch'})")
+    reason += f" (base={base:g}s, load_per_cpu={load_per_cpu}, first_ack_window={first_ack_window:g}s)"
     failed_file.write_text(reason, encoding="utf-8")
     with contextlib.suppress(Exception):  # a failed stop still records the end below
         dispatch_mod.stop_dispatch(run, d)
@@ -2238,7 +2269,8 @@ def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
     with db.transaction(con):
         state.emit(con, run, "review.canary_failed", f"{d.get('task_id') or 'plan'} {d['role']} {dispatch_id}: {reason}; "
                    "the next reviewer route runs", task_id=d.get("task_id"), dispatch_id=dispatch_id,
-                   payload={"route": d.get("triple"), "gate": d.get("gate_id"), "window": window})
+                   payload={"route": d.get("triple"), "gate": d.get("gate_id"), "window": window, "base": base,
+                            "load_per_cpu": load_per_cpu, "first_ack_window": first_ack_window})
     return reason
 
 

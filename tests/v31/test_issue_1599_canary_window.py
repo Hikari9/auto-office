@@ -1,0 +1,116 @@
+"""The reviewer first-ack window is pinned, load-aware and bounded (#1599)."""
+
+import pytest
+
+from office import config, gates
+from test_reviewer_async_launch import scratch  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def no_override(monkeypatch):
+    monkeypatch.delenv("OFFICE_REVIEW_CANARY_SECONDS", raising=False)
+    monkeypatch.delenv("OFFICE_REVIEW_CANARY_READONLY_SECONDS", raising=False)
+
+
+def run_config(canary):
+    return {"policy": {"review": {"canary": canary}}}
+
+
+@pytest.mark.parametrize("dispatch,load,cores,expected", [
+    ({"harness": "codex"}, 21, 18, (300, 21 / 18, 350)),
+    ({"harness": "pi"}, 1, 18, (180, 1 / 18, 180)),
+    ({"harness": "claude"}, 0, 18, (180, 0, 180)),
+    ({"harness": "codex"}, 100, 1, (300, 100, 900)),
+    ({"adapter_id": "codex", "harness": "claude"}, 0, 18, (300, 0, 300)),
+    ({"harness": "codex"}, None, 18, (300, None, 300)),
+    ({"harness": "codex"}, 21, None, (300, None, 300)),
+])
+def test_default_window(dispatch, load, cores, expected):
+    base, per_cpu, window = gates.canary_window({}, dispatch, load, cores)
+    assert base == expected[0]
+    assert per_cpu == pytest.approx(expected[1]) if expected[1] is not None else per_cpu is None
+    assert window == pytest.approx(expected[2])
+
+
+def test_pinned_config_and_override_precedence(monkeypatch):
+    run = {**run_config({"base_seconds": 20, "base_seconds_by_harness": {"codex": 40}, "max_seconds": 100}),
+           "gates": {"review_canary_seconds": 7}}
+    dispatch = {"harness": "codex"}
+    assert gates.canary_window(run, dispatch, 30, 1)[2] == 7
+    monkeypatch.setenv("OFFICE_REVIEW_CANARY_SECONDS", "3")
+    assert gates.canary_window(run, dispatch, 30, 1)[2] == 3
+    monkeypatch.setenv("OFFICE_REVIEW_CANARY_SECONDS", "0")
+    assert gates.canary_window(run, dispatch, 30, 1)[2] == 0
+    monkeypatch.delenv("OFFICE_REVIEW_CANARY_SECONDS")
+    del run["gates"]
+    assert gates.canary_window(run, dispatch, 30, 1)[2] == 100
+
+
+@pytest.mark.parametrize("bad", [
+    {"base_seconds": "bad"}, {"base_seconds": -1}, {"max_seconds": -1},
+    {"base_seconds_by_harness": {"codex": -1}},
+    {"base_seconds_by_harness": {"codex": "bad"}},
+    {"base_seconds": 901}, {"max_seconds": 299},
+])
+def test_invalid_config_falls_back_and_is_reported(bad):
+    assert gates.canary_window(run_config(bad), {"harness": "codex"}, 21, 18)[2] == pytest.approx(350)
+    # Use validation's normal resolved-config path; string shape mismatches are
+    # ignored by merge, so exercise the validator directly for those values.
+    effective = config.load_yaml(config.default_config_path())
+    effective["review"]["canary"].update(bad)
+    assert config._canary_problems(effective["review"]["canary"])
+
+
+def test_read_only_deadline_keeps_its_bound(tmp_path, monkeypatch):
+    from office import adapters
+    monkeypatch.setattr(adapters, "load_all", lambda: {"ro": {"office_profiles": {"reviewer": {"argv": []}}}})
+    monkeypatch.setenv("OFFICE_REVIEW_CANARY_SECONDS", "4000")
+    dispatch = {"harness": "ro", "launcher": "process"}
+    assert gates.canary_deadline_seconds({}, dispatch, tmp_path) == 4000
+    monkeypatch.setenv("OFFICE_REVIEW_CANARY_READONLY_SECONDS", "5000")
+    assert gates.canary_deadline_seconds({}, dispatch, tmp_path) == 5000
+    monkeypatch.setenv("OFFICE_REVIEW_CANARY_SECONDS", "0")
+    assert gates.canary_deadline_seconds({}, dispatch, tmp_path) == 0
+
+
+def test_bad_value_is_reported_by_normal_config_resolution():
+    with pytest.raises(ValueError, match="review.canary"):
+        config.resolve(None, sets=["review.canary.max_seconds=10"], files={})
+
+
+def test_read_only_profile_timeout_never_shortens_window(tmp_path, monkeypatch):
+    from office import adapters
+    monkeypatch.setattr(adapters, "load_all", lambda: {
+        "ro": {"office_profiles": {"reviewer": {"argv": [], "max_minutes": 1}}}
+    })
+    monkeypatch.setenv("OFFICE_REVIEW_CANARY_SECONDS", "400")
+    assert gates.canary_deadline_seconds({}, {"harness": "ro", "launcher": "process"}, tmp_path) == 400
+
+
+def test_failure_records_sample_and_window_without_sleep(scratch, monkeypatch):
+    import json
+    from office import dispatch, portable
+    from test_issue_1516_reviewer_canary import _dispatch
+
+    con, run, tmp = scratch
+    ddir = tmp / "D1"
+    ddir.mkdir()
+    (ddir / gates.CANARY_RECORD).write_text(json.dumps({"nonce": "secret-nonce", "launched_at": 1}))
+    _dispatch(con, "D1", harness="codex", launcher="external", ddir=ddir)
+    # External starts use the dispatch's timestamp, so use a process launch instead.
+    con.execute("UPDATE dispatches SET launcher='process' WHERE id='D1'")
+    monkeypatch.setattr(portable, "loadavg", lambda: (21, 0, 0))
+    monkeypatch.setattr(gates.os, "cpu_count", lambda: 18)
+    monkeypatch.setattr(gates.time, "time", lambda: 1000)
+    monkeypatch.setattr(gates.time, "sleep", lambda _: pytest.fail("must not sleep"))
+    monkeypatch.setattr(gates, "acks_early", lambda *_: True)
+    monkeypatch.setattr(dispatch, "stop_dispatch", lambda *_: True)
+    monkeypatch.setattr(dispatch, "reclaim_pane", lambda *_, **__: "closed")
+    reason = gates.await_canary(con, run, "D1", ddir)
+    assert "base=300s" in reason and "first_ack_window=350s" in reason
+    assert "load_per_cpu=" in reason
+    row = con.execute("SELECT payload_json FROM events WHERE kind='review.canary_failed'").fetchone()
+    payload = json.loads(row["payload_json"])
+    assert payload["base"] == 300
+    assert payload["load_per_cpu"] == pytest.approx(21 / 18)
+    assert payload["first_ack_window"] == payload["window"] == pytest.approx(350)

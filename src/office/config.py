@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,50 @@ CLAUDE_PERMISSION_KEY = "claude"
 CLAUDE_PERMISSION_MODES = ("bypass", "auto")
 # claude.auto_trust (#1350): Office answers Claude Code's folder-trust prompts for its own launches.
 AUTO_TRUST_KEY = "auto_trust"
+
+CANARY_DEFAULTS = {"base_seconds": 180, "base_seconds_by_harness": {"codex": 300}, "max_seconds": 900}
+
+
+def _canary_problems(value: Any, *, check_bounds: bool = True) -> list[str]:
+    if not isinstance(value, dict):
+        return ["review.canary must be a mapping"]
+    problems = []
+
+    def valid_number(number: Any) -> bool:
+        if not isinstance(number, (int, float)) or isinstance(number, bool) or number < 0:
+            return False
+        try:
+            return math.isfinite(number)
+        except OverflowError:
+            return False
+
+    for key in ("base_seconds", "max_seconds"):
+        if key in value and not valid_number(value[key]):
+            problems.append(f"review.canary.{key} must be a finite non-negative number")
+    bases = value.get("base_seconds_by_harness", CANARY_DEFAULTS["base_seconds_by_harness"])
+    if not isinstance(bases, dict):
+        problems.append("review.canary.base_seconds_by_harness must be a mapping")
+    else:
+        for key, number in bases.items():
+            if not isinstance(key, str) or not valid_number(number):
+                problems.append(f"review.canary.base_seconds_by_harness.{key} must be a finite non-negative number")
+    if check_bounds and not problems:
+        maximum = value.get("max_seconds", CANARY_DEFAULTS["max_seconds"])
+        base = value.get("base_seconds", CANARY_DEFAULTS["base_seconds"])
+        if maximum < max([base, *bases.values()]):
+            problems.append("review.canary.max_seconds must be at least every base")
+    return problems
+
+
+def review_canary_settings(value: Any) -> dict:
+    """Return valid pinned canary settings, or shipped defaults for an invalid block."""
+    if value is None:
+        value = {}
+    if _canary_problems(value):
+        value = {}
+    return {"base_seconds": value.get("base_seconds", CANARY_DEFAULTS["base_seconds"]),
+            "base_seconds_by_harness": dict(value.get("base_seconds_by_harness", CANARY_DEFAULTS["base_seconds_by_harness"])),
+            "max_seconds": value.get("max_seconds", CANARY_DEFAULTS["max_seconds"])}
 
 
 def require_supported_gear(gear: str | None) -> None:
@@ -133,6 +178,11 @@ def resolve(repo_root: Path | None, sets: list[str] | None = None,
     for tier, data in layers:
         if not isinstance(data, dict):
             raise ValueError(f"{tier} config must be a mapping")
+        review = data.get("review")
+        if isinstance(review, dict) and "canary" in review:
+            problems = _canary_problems(review["canary"], check_bounds=False)
+            if problems:
+                raise ValueError("; ".join(problems))
         kept = {}
         for k, v in (data or {}).items():
             if k == "schema_version":
@@ -180,6 +230,7 @@ def resolve(repo_root: Path | None, sets: list[str] | None = None,
     from office import harness_preference, hydrogen_trials
     problems = (adaptive.validate(effective) + hydrogen_trials.validate(effective) + harness_preference.validate(effective)
                 + _validate_claude_permission(effective)
+                + _canary_problems((effective.get("review") or {}).get("canary", {}))
                 + route_policy.validate_discovery(effective)
                 + route_policy.validate_user_policy(effective) + route_policy.validate_ceiling(effective))
     if problems:
