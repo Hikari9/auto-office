@@ -57,6 +57,7 @@ def test_inspect_task_packet_text_carries_a_long_raise_byte_for_byte(env):
 
 
 def test_answer_lines_without_task_id_omits_notice():
+    from office import briefs
     a = {"kind": "question", "text": "x" * 500, "answer": "ok", "seq": 1}
     assert "full text:" not in "\n".join(briefs.answer_lines(a))
     assert "full text:" in "\n".join(briefs.answer_lines(a, "T1"))
