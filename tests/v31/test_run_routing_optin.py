@@ -152,18 +152,16 @@ def test_a_worker_cannot_apply_routing_even_with_a_quote(env, worker_env):
     assert env.con().execute("SELECT COUNT(*) FROM events WHERE kind='run.routing_applied'").fetchone()[0] == 0
 
 
-def test_apply_routing_repins_the_quota_reserve_routing_reads(env):
-    """Route choice reads the run's pinned quota.reserve_percent, so a lowered
-    reserve must reach a live run through --apply-routing too."""
+def test_apply_routing_leaves_the_pinned_quota_alone(env):
+    """#1562: --apply-routing re-pins roles and routing only; quota has its own opt-in."""
     _approve(env, plan=PLAN_ONE)
     before = (_run(env)["policy"].get("quota") or {}).get("reserve_percent")
     assert before != 1, before
     env.office("config", "quota.reserve_percent", "1", env=EXTERNAL, check=0)
-    assert (_run(env)["policy"].get("quota") or {}).get("reserve_percent") == before, "a config edit alone does not re-pin"
+    env.office("config", "roles.executor.preferred_seed", SEED, env=EXTERNAL, check=0)
     rid = _run(env)["id"]
-    code, out = env.office("config", "--run", rid[:8], "--apply-routing", "--quote", "lower the reserve",
-                           env=EXTERNAL)
-    assert code == 0 and "quota" in out, out
-    assert _run(env)["policy"]["quota"]["reserve_percent"] == 1
+    code, out = env.office("config", "--run", rid[:8], "--apply-routing", "--quote", "new seed", env=EXTERNAL)
+    assert code == 0 and "quota" not in out, out
+    assert (_run(env)["policy"].get("quota") or {}).get("reserve_percent") == before
     (event,) = [json.loads(r[0]) for r in env.con().execute("SELECT payload_json FROM events WHERE kind='run.routing_applied'")]
-    assert event["changed"] == ["quota"], event
+    assert "quota" not in event["changed"], event
