@@ -43,6 +43,9 @@ def test_pinned_config_and_override_precedence(monkeypatch):
     assert gates.canary_window(run, dispatch, 30, 1)[2] == 0
     monkeypatch.delenv("OFFICE_REVIEW_CANARY_SECONDS")
     del run["gates"]
+    assert gates.canary_window(run, dispatch, 0, 1)[2] == 40
+    assert gates.canary_window(run, dispatch, 2, 1)[2] == 80
+    assert gates.canary_window(run, {"harness": "pi"}, 0, 1)[2] == 20
     assert gates.canary_window(run, dispatch, 30, 1)[2] == 100
 
 
@@ -107,10 +110,31 @@ def test_failure_records_sample_and_window_without_sleep(scratch, monkeypatch):
     monkeypatch.setattr(dispatch, "stop_dispatch", lambda *_: True)
     monkeypatch.setattr(dispatch, "reclaim_pane", lambda *_, **__: "closed")
     reason = gates.await_canary(con, run, "D1", ddir)
-    assert "base=300s" in reason and "first_ack_window=350s" in reason
+    assert "base=300.0s" in reason and "first_ack_window=350.0s" in reason
     assert "load_per_cpu=" in reason
     row = con.execute("SELECT payload_json FROM events WHERE kind='review.canary_failed'").fetchone()
     payload = json.loads(row["payload_json"])
     assert payload["base"] == 300
     assert payload["load_per_cpu"] == pytest.approx(21 / 18)
     assert payload["first_ack_window"] == payload["window"] == pytest.approx(350)
+
+
+def test_ended_canary_uses_harness_base_and_saved_sample(scratch, monkeypatch):
+    import json
+    from office import portable
+    from test_issue_1516_reviewer_canary import _dispatch
+
+    con, run, tmp = scratch
+    run["policy"] = {"review": {"canary": {"base_seconds": 0, "base_seconds_by_harness": {"codex": 300}}}}
+    ddir = tmp / "D2"
+    ddir.mkdir()
+    (ddir / gates.CANARY_RECORD).write_text(json.dumps({"nonce": "nonce", "launched_at": 1}))
+    _dispatch(con, "D2", harness="codex", launcher="external", ddir=ddir)
+    con.execute("UPDATE dispatches SET status='exited', ended_at='2026-01-01' WHERE id='D2'")
+    monkeypatch.setattr(portable, "loadavg", lambda: (21, 0, 0))
+    monkeypatch.setattr(gates.os, "cpu_count", lambda: 18)
+    assert gates.await_canary(con, run, "D2", ddir) is None
+    d = gates.state.get_dispatch(con, "D2")
+    reason = gates.unacked_at_end(run, d, ddir)
+    assert "base=300.0s" in reason and "first_ack_window=350.0s" in reason
+    assert gates._canary_sample(ddir)["load_per_cpu"] == pytest.approx(21 / 18)

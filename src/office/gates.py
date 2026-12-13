@@ -1748,7 +1748,8 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
         with db.transaction(con):
             state.emit(con, run, "review.canary_failed", f"{gate.get('task_id') or gate.get('scope') or 'plan'} {role} "
                        f"{dispatch_id}: {late}; the next reviewer route runs", task_id=gate.get("task_id"),
-                       dispatch_id=dispatch_id, payload={"route": triple, "gate": gate["id"], "at_end": True})
+                       dispatch_id=dispatch_id, payload={"route": triple, "gate": gate["id"], "at_end": True,
+                                **_canary_sample(ddir)})
         dispatch_mod.reclaim_pane(run, dispatch_id)
         return pointer_retry() or failed("launch", late)
     if not parsed.valid and not launch_failed and not text.strip() and not wrote_file:
@@ -2156,7 +2157,7 @@ def unacked_at_end(run: dict, d: dict, ddir: Path) -> str | None:
     if _canary_acked(d, ddir, nonce):
         return None
     return (f"{d.get('triple')}: canary: reviewer never acknowledged its brief (its session ended with no nonce in "
-            f"{CANARY_ACK}, its output or its reply)")
+            f"{CANARY_ACK}, its output or its reply) {_canary_sample_text(_canary_sample(ddir))}")
 
 
 REVIEW_CANARY_READONLY_SECONDS = 3600
@@ -2220,6 +2221,15 @@ def _canary_failure(ddir: Path) -> str | None:
         return None
 
 
+def _canary_sample(ddir: Path) -> dict:
+    return _launch_spec_file(ddir / CANARY_RECORD).get("sample") or {}
+
+
+def _canary_sample_text(sample: dict) -> str:
+    return (f"(base={sample.get('base')}s, load_per_cpu={sample.get('load_per_cpu')}, "
+            f"first_ack_window={sample.get('first_ack_window')}s)") if sample else "(canary sample unavailable)"
+
+
 def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
     """Wait, up to the canary window, for the reviewer to acknowledge its brief (`_canary_acked`). One path for every
     launch form (interactive pane, pane-hosted supervisor, headless, sync, hc, external) and every harness, each bound
@@ -2244,6 +2254,12 @@ def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
     window = canary_deadline_seconds(run, d, ddir, window=first_ack_window) if nonce and d else 0
     if not window:
         return None
+    sample = {"base": base, "load_per_cpu": load_per_cpu, "first_ack_window": first_ack_window, "window": window}
+    if not rec.get("sample"):
+        atomic_write_json(ddir / CANARY_RECORD, {**rec, "sample": sample})
+    else:
+        sample = rec["sample"]
+        window = sample["window"]
     poll = float(os.environ.get("OFFICE_REVIEW_CANARY_POLL") or 2)
     while True:
         if _canary_acked(d, ddir, nonce):
@@ -2258,7 +2274,7 @@ def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
         time.sleep(max(0.05, min(poll, left)))
     reason = (f"{d.get('triple')}: canary: reviewer never acknowledged its brief (no nonce in {CANARY_ACK} or its "
               f"output within {window:g}s of {'its recorded start' if d.get('launcher') == 'external' else 'launch'})")
-    reason += f" (base={base:g}s, load_per_cpu={load_per_cpu}, first_ack_window={first_ack_window:g}s)"
+    reason += " " + _canary_sample_text(sample)
     failed_file.write_text(reason, encoding="utf-8")
     with contextlib.suppress(Exception):  # a failed stop still records the end below
         dispatch_mod.stop_dispatch(run, d)
@@ -2269,8 +2285,7 @@ def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
     with db.transaction(con):
         state.emit(con, run, "review.canary_failed", f"{d.get('task_id') or 'plan'} {d['role']} {dispatch_id}: {reason}; "
                    "the next reviewer route runs", task_id=d.get("task_id"), dispatch_id=dispatch_id,
-                   payload={"route": d.get("triple"), "gate": d.get("gate_id"), "window": window, "base": base,
-                            "load_per_cpu": load_per_cpu, "first_ack_window": first_ack_window})
+                   payload={"route": d.get("triple"), "gate": d.get("gate_id"), **sample})
     return reason
 
 
