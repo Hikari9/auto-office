@@ -1,7 +1,10 @@
 """#1552: amend options --prs reads the plan's current blast radius and names the real cause."""
 import json
 
+import pytest
 from conftest import PLAN_ONE, start_inline
+from office import run_options
+from office.state import Refused
 from test_task_prs import github
 
 LOCAL = PLAN_ONE.replace("blast_radius: repo", "blast_radius: local")
@@ -59,3 +62,15 @@ def test_github_refusal_keeps_github_next_line(env, monkeypatch):
     start_inline(env, extra=("--no-prs",))
     code, out = env.office("amend", "options", "--prs", *QUOTE)
     assert code == 4 and "no origin remote" in out and "GitHub/origin" in out, out
+
+
+def test_confirm_requires_quote_and_confirmation(monkeypatch):
+    run = {"id": "8da4ddb9-0000"}
+    monkeypatch.setattr(run_options.sys.stdin, "isatty", lambda: False, raising=False)
+    with pytest.raises(Refused) as no_quote:
+        run_options._confirm(run, True, "  ", True)
+    assert no_quote.value.category == "user-authorization-required"
+    with pytest.raises(Refused) as no_confirm:
+        run_options._confirm(run, True, "User approved", False)
+    assert no_confirm.value.category == "confirmation-required"
+    assert run_options._confirm(run, True, "  User approved  ", True) == "User approved"
