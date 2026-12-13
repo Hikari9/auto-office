@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+from unittest import mock
 
 from office import db, jobs, prs, state
 from office.result import Result
@@ -15,6 +16,22 @@ from office.state import Refused, Usage
 from office.util import now_iso
 
 USAGE = ('office amend options --prs|--no-prs --quote "<user approval>" --confirm')
+
+
+LOCAL_REASON = "blast radius is local"
+
+
+def _detect_for_plan(con, run: dict) -> dict:
+    """prs._detect, but a local intake/frozen blast radius yields to the plan's current non-local one (#1552)."""
+    detected = prs._detect(con, run)
+    if detected.get("reason") != LOCAL_REASON:
+        return detected
+    plan = state.current_plan(con, run["id"])
+    blast = ((plan or {}).get("requirements") or {}).get("blast_radius")
+    if not blast or blast == "local":
+        return detected
+    with mock.patch.object(prs, "_blast_radius", lambda _con, _run: blast):
+        return prs._detect(con, run)
 
 
 def _confirm(run: dict, enabled: bool, quote: str | None, confirmed: bool) -> str:
@@ -76,10 +93,15 @@ def amend(con, run: dict, *, enable_prs: bool | None, quote: str | None,
         return Result(lines=[f"task PRs already {'on' if desired else 'off'}; no change recorded"],
                       next="office status", data={"prs": before, "changed": False})
     if desired:
-        detected = prs._detect(con, run)
+        detected = _detect_for_plan(con, run)
         if not detected.get("enabled"):
-            raise Refused("prs-unavailable", f"cannot enable task PRs: {detected.get('reason') or 'GitHub unavailable'}",
-                          next_step="fix GitHub/origin access and retry " + USAGE)
+            reason = detected.get("reason") or "GitHub unavailable"
+            if reason == LOCAL_REASON:
+                next_step = ("raise blast_radius to repo in the plan's Requirements (office amend <task> --contract) "
+                             'or the requirements (office amend requirements --quote "<user\'s words>"), then retry ' + USAGE)
+            else:
+                next_step = "fix GitHub/origin access and retry " + USAGE
+            raise Refused("prs-unavailable", f"cannot enable task PRs: {reason}", next_step=next_step)
     else:
         # Carry over repo, base_branch and merge_method when the prior record has them.
         kept = {k: before[k] for k in ("repo", "base_branch", "merge_method") if k in before}
