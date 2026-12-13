@@ -368,6 +368,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1106_reprompt_submitted.py` | keep |  |
 | `tests/v31/test_issue_1143_hydrogen_trials.py` | keep |  |
 | `tests/v31/test_issue_1186_reviewer_shell.py` | keep |  |
+| `tests/v31/test_issue_1325_pane_snapshot_retry.py` | keep |  |
 | `tests/v31/test_issue_1373_proof_data_files.py` | keep |  |
 | `tests/v31/test_issue_1384_worktree_gc.py` | keep |  |
 | `tests/v31/test_issue_1393_worktree_lifecycle.py` | keep |  |
@@ -405,6 +406,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_705_squash_close.py` | keep |  |
 | `tests/v31/test_issue_707_route_authority.py` | keep |  |
 | `tests/v31/test_issue_709_invocation_guidance.py` | keep |  |
+| `tests/v31/test_issue_711_deploy_commands.py` | keep |  |
 | `tests/v31/test_issue_712_deploy_artifacts.py` | keep |  |
 | `tests/v31/test_issue_714_topological_restack.py` | keep |  |
 | `tests/v31/test_issue_721_accepted_route.py` | keep |  |
@@ -634,13 +636,19 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1516_empty_reply_fallback.py` | keep |  |
 | `tests/v31/test_issue_1516_reviewer_canary.py` | keep |  |
 | `tests/v31/test_issue_1544_executor_artifacts.py` | keep |  |
+| `tests/v31/test_issue_1552_prs_blast_radius.py` | keep |  |
+| `tests/v31/test_issue_1553_raise_text.py` | keep |  |
+| `tests/v31/test_issue_1556_scope_amendment_demotion.py` | keep |  |
+| `tests/v31/test_issue_1560_status_route_running.py` | keep |  |
+| `tests/v31/test_issue_1562_quota_repin.py` | keep |  |
+| `tests/v31/test_issue_1563_root_wake_busy_hold.py` | keep |  |
 | `tests/v31/test_visual_coverage_1501.py` | keep |  |
 | `tests/v31/test_issue1125_plan_review_labels.py` | keep |  |
 | `tests/v31/test_issue1222_plan_continuations.py` | keep |  |
 | `tests/v31/test_issue_1500_visual_startup.py` | keep |  |
 | `tests/v31/test_visual_capture_options.py` | keep |  |
 
-Totals: {'keep': 415, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 423, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 
