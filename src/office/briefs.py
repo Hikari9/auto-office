@@ -367,7 +367,7 @@ def harness_subagents(con, packet: dict) -> bool:
     return adapter.get("subagents") is not False
 
 
-def answer_lines(a: dict, task_id: str) -> list[str]:
+def answer_lines(a: dict, task_id: str | None = None) -> list[str]:
     """The brief lines for one recorded answer: up to ANSWER_BRIEF_CHARS in full, then a notice that names
     where the rest is stored."""
     from office import raising
@@ -377,7 +377,7 @@ def answer_lines(a: dict, task_id: str) -> list[str]:
     cut = len(ans) > ANSWER_BRIEF_CHARS
     body = ans[:ANSWER_BRIEF_CHARS] if cut else ans
     cut_text = (f" [shortened; full text: {raising.inspect_command(task_id)}]"
-                if raising._is_shortened(a["text"], 160) else "")
+                if task_id and raising._is_shortened(a["text"], 160) else "")
     lines = ["", f"ANSWER to your raised {a['kind']} ({raising._shown(a['text'], 160)}){cut_text}: "
              + "\n    ".join(body.splitlines())]
     if cut:

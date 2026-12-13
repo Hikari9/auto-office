@@ -54,3 +54,9 @@ def test_inspect_task_packet_text_carries_a_long_raise_byte_for_byte(env):
     code, out = env.office("inspect", "task", "T1", env=EXTERNAL)
     assert code == 0, out
     assert LONG in out, out[-3000:]
+
+
+def test_answer_lines_without_task_id_omits_notice():
+    a = {"kind": "question", "text": "x" * 500, "answer": "ok", "seq": 1}
+    assert "full text:" not in "\n".join(briefs.answer_lines(a))
+    assert "full text:" in "\n".join(briefs.answer_lines(a, "T1"))
