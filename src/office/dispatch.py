@@ -1826,6 +1826,40 @@ def _demoted_by_amendment(con, run_id: str, task: dict, pending: list) -> bool:
     return not any(marker in reason for marker in _REOPENED_FOR_WORK)
 
 
+_CONTRACT_FIELDS = ("scope", "depends", "interfaces", "accept", "checks", "visual", "title", "phases")
+
+
+def _contract_owes_work(con, run_id: str, task_id: str, version: int) -> bool:
+    """Whether the contract delivery of plan `version` leaves the task owed executor work (#1556). Only a task the
+    delivery merely reached is restored: its own entry is unchanged and every other changed task is a pure scope
+    widening (nothing removed, no other contract field touched) whose added paths miss this task's scope. A changed
+    interface, a narrowed or overlapping scope, a new or dropped task and an unreadable plan all stay owed, so a
+    task is never restored on a guess."""
+    plan = state.get_plan(con, run_id, version)
+    parent = state.get_plan(con, run_id, plan["parent_version"]) if plan and plan.get("parent_version") else None
+    if plan is None or parent is None:
+        return True
+    old_tasks, new_tasks = ({t.get("id"): t for t in p["tasks"]} for p in (parent, plan))
+    mine = new_tasks.get(task_id)
+    if mine is None or old_tasks.get(task_id) is None:
+        return True
+    for tid in old_tasks.keys() | new_tasks.keys():
+        old, new = old_tasks.get(tid), new_tasks.get(tid)
+        if old is None or new is None:
+            return True
+        if all(old.get(k) == new.get(k) for k in _CONTRACT_FIELDS):
+            continue
+        if tid == task_id:
+            return True
+        old_scope, new_scope = old.get("scope") or [], new.get("scope") or []
+        added = [p for p in new_scope if p not in old_scope]
+        if (any(p not in new_scope for p in old_scope)
+                or any(old.get(k) != new.get(k) for k in _CONTRACT_FIELDS if k != "scope")
+                or planfile.scopes_overlap(added, mine.get("scope") or [])):
+            return True
+    return False
+
+
 def _revoke_standing(con, run_id: str, task: dict) -> tuple[str | None, str | None, list[str], list[str]]:
     """How a revoke leaves a task: (status to set or None to keep it, pause_reason, unapplied ordinary
     amendment ids, contract-class amendment ids that block keeping it accepted).
@@ -1836,6 +1870,9 @@ def _revoke_standing(con, run_id: str, task: dict) -> tuple[str | None, str | No
     already blocked it. A version bump for prose alone does not demote, and checks-only edits are re-gated.
     Structured acceptance or ownership changes still need executor work, even for an ordinary amendment;
     they and unapplied contract-class amendments leave changes_required naming the amendment.
+    A contract amendment owes work unless it only widened another task's scope without touching the interfaces or this
+    task's scope (`_contract_owes_work`), so one scope widening never costs every dependant a relaunch (#1556).
+    A delivery with no amendments row (a planner revision delivered under `P<version>`) is always owed.
     A task that is not accepted now is restored only when an amendment delivery alone demoted it (`_demoted_by_amendment`):
     a task with no such delivery was blocked or paused for something else, open blocking findings (a convergence
     RECHECK, an APPROVED-cleanup fix), a restack or a hold reopened it without a new revision, and that work is still
@@ -1846,15 +1883,18 @@ def _revoke_standing(con, run_id: str, task: dict) -> tuple[str | None, str | No
     rev = con.execute("SELECT applied_version FROM revisions WHERE id=?", (rev_id,)).fetchone() if rev_id else None
     if rev is None or rev_id != task.get("current_revision_id"):
         return "paused", None, [], []
-    pending = con.execute("SELECT d.amendment_id, COALESCE(a.class, 'contract') AS class, a.structured_json FROM deliveries d "
+    pending = con.execute("SELECT d.amendment_id, d.target_version, a.class AS class, a.structured_json "
+                          "FROM deliveries d "
                           "LEFT JOIN amendments a ON a.run_id=d.run_id AND a.id=substr(d.run_id, 1, 8) || ':' || d.amendment_id "
                           "WHERE d.run_id=? AND d.task_id=? AND d.target_version>? ORDER BY d.target_version",
                           (run_id, task["id"], rev["applied_version"] or 0)).fetchall()
     if not _demoted_by_amendment(con, run_id, task, pending):
         return "paused", None, [], []
     def owes_work(row):
+        if row["class"] == "contract":
+            return _contract_owes_work(con, run_id, task["id"], row["target_version"])
         if row["class"] != "ordinary":
-            return True
+            return True  # no amendments row, requirements and any other class: the executor still owes the work
         edit = (loads(row["structured_json"], {}).get("changed") or {}).get(task["id"]) or {}
         before, after = edit.get("before") or {}, edit.get("after") or {}
         # Checks-only amendments are independently re-gated; new acceptance or
