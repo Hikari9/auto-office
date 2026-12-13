@@ -364,6 +364,7 @@ def recorded(con, run: dict) -> list[str]:
             out.append(line(d, json.loads(last["payload_json"] or "{}")))
     out += [line(d, q) for d, q in _ended_question_dispatches(con, run)]
     from office import raising, startup
+    startup._abandon_dead(con, run)  # a prompt whose launcher died is closed, so status never lists what answer refuses
     return out + [raising.line(r, covered=raising.scope_covers(con, r)) for r in raising.open_raises(con, run)] \
         + startup.recorded(con, run)
 
