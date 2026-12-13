@@ -8,9 +8,11 @@ information is missing. The full suite remains scripts/validate.sh.
 from __future__ import annotations
 
 import argparse
+import ast
 import re
 import subprocess
 import sys
+from functools import cache
 from pathlib import Path
 
 # Named safety-smoke checks accompany the mandatory tests/contracts suite.
@@ -73,6 +75,19 @@ def git_paths(root: Path, *args: str) -> list[str]:
     return [p for p in _run(root, *args).split("\0") if p]
 
 
+def _office_from_imports(source: str) -> set[str]:
+    """Return the original names in absolute `from office import ...` statements."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        # A malformed unrelated test must not abort selection. Dotted references,
+        # direct filenames and explicit mappings can still select it for pytest.
+        return set()
+    return {alias.name for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module == "office" and node.level == 0
+            for alias in node.names}
+
+
 def selection(root: Path, base_ref: str = "refs/remotes/origin/main", *,
               reasons: dict[str, set[str]] | None = None) -> tuple[str, list[str], list[str]]:
     """Return (merge base, changed files, relevant existing test modules)."""
@@ -123,12 +138,17 @@ def selection(root: Path, base_ref: str = "refs/remotes/origin/main", *,
             for test in tests:
                 if test.startswith("tests/web/") and ("browser" not in test or "test_workbench" in test):
                     include(test, f"web asset: {path}")
+    @cache
+    def references(test: str) -> tuple[str, set[str]]:
+        text = (root / test).read_text(encoding="utf-8", errors="replace")
+        return text, _office_from_imports(text)
+
     for source in relevant:
         # Hyphenated scripts (agy-usage.py) cannot be imported, so their tests use underscores.
         stem = Path(source).stem.replace("-", "_")
         if stem in ("__init__", "_version"):
             continue
-        pattern = re.compile(r"\b(?:from\s+office\s+import\s+|office\.|import\s+office\.|from\s+office\.)" + re.escape(stem) + r"\b")
+        pattern = re.compile(r"\boffice\." + re.escape(stem) + r"\b")
         direct = [test for test in tests if Path(test).stem == f"test_{stem}"
                   or Path(test).stem.startswith(f"test_{stem}_")]
         for test in direct:
@@ -140,7 +160,7 @@ def selection(root: Path, base_ref: str = "refs/remotes/origin/main", *,
                      and any(t in tests for t in targets)
                      for prefix, targets in SPECIAL.items())
         indirect = [test for test in tests if test not in direct
-                    and pattern.search((root / test).read_text(encoding="utf-8", errors="replace"))]
+                    and (stem in references(test)[1] or pattern.search(references(test)[0]))]
         indirect.sort(key=lambda test: (stem not in Path(test).stem, test))
         for test in indirect[:1 if (direct or mapped) else 2]:
             include(test, f"bounded import dependency: {source}")
