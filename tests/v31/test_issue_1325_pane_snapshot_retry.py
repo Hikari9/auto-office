@@ -17,9 +17,9 @@ def _reads(state_file) -> int:
 def test_always_empty_snapshot_still_closes_the_pane(env, monkeypatch):
     state_file = _fake(env, monkeypatch, text="")
     monkeypatch.setenv("OFFICE_SNAPSHOT_RETRY_DELAY", "0")
-    run, did = _dispatch(env)
+    run, did = _dispatch(env, accepted=True)
     from office import dispatch, paths
-    assert dispatch.reclaim_pane(run, did, accepted=True) == "closed"
+    assert dispatch.reclaim_pane(run, did) == "closed"
     assert "w1:p7" in _data(state_file)["closed"]
     assert _col(env, did, "pane_closed_at")
     assert not (paths.run_dir(run["id"]) / "dispatches" / did / "pane-final.txt").exists()
@@ -37,7 +37,7 @@ def test_always_empty_snapshot_still_closes_the_pane(env, monkeypatch):
 def test_empty_snapshot_is_retried_until_text_arrives(env, monkeypatch):
     state_file = _fake(env, monkeypatch, text="")
     monkeypatch.setenv("OFFICE_SNAPSHOT_RETRY_DELAY", "0")
-    run, did = _dispatch(env)
+    run, did = _dispatch(env, accepted=True)
     from office import dispatch, paths
     calls = {"n": 0}
     real = dispatch._pane_snapshot
@@ -47,7 +47,7 @@ def test_empty_snapshot_is_retried_until_text_arrives(env, monkeypatch):
         return "late final text" if calls["n"] == 3 else ""
 
     monkeypatch.setattr(dispatch, "_pane_snapshot", flaky)
-    assert dispatch.reclaim_pane(run, did, accepted=True) == "closed"
+    assert dispatch.reclaim_pane(run, did) == "closed"
     assert calls["n"] == 3
     snap = paths.run_dir(run["id"]) / "dispatches" / did / "pane-final.txt"
     assert snap.read_text() == "late final text"
@@ -60,9 +60,9 @@ def test_empty_snapshot_is_retried_until_text_arrives(env, monkeypatch):
 def test_keep_panes_and_explicit_and_failed_close_are_unchanged(env, monkeypatch):
     state_file = _fake(env, monkeypatch, text="")
     monkeypatch.setenv("OFFICE_SNAPSHOT_RETRY_DELAY", "0")
-    run, did = _dispatch(env, keep=1)
+    run, did = _dispatch(env, keep=1, accepted=True)
     from office import dispatch
-    assert dispatch.reclaim_pane(run, did, accepted=True) == "kept"
+    assert dispatch.reclaim_pane(run, did) == "kept"
     assert "w1:p7" not in _data(state_file).get("closed", [])
     n = _reads(state_file)
     assert dispatch.reclaim_pane(run, did, explicit=True) == "closed"
@@ -73,9 +73,9 @@ def test_keep_panes_and_explicit_and_failed_close_are_unchanged(env, monkeypatch
 def test_pane_herdr_cannot_close_is_still_kept_after_empty_snapshot(env, monkeypatch):
     state_file = _fake(env, monkeypatch, text="", close_fails=True)
     monkeypatch.setenv("OFFICE_SNAPSHOT_RETRY_DELAY", "0")
-    run, did = _dispatch(env)
+    run, did = _dispatch(env, accepted=True)
     from office import dispatch
-    assert dispatch.reclaim_pane(run, did, accepted=True) == "kept"
+    assert dispatch.reclaim_pane(run, did) == "kept"
     assert not _col(env, did, "pane_closed_at")
     assert any(r.get("reason") == "herdr pane close did not close it" for r in _ledger(run))
 

@@ -5863,14 +5863,15 @@ def _ledger_event(run: dict, d: dict, **fields) -> None:
 _SNAPSHOT_RETRIES = 4  # extra reads after an empty first snapshot, OFFICE_SNAPSHOT_RETRY_DELAY apart
 
 
-def reclaim_pane(run: dict, dispatch_id: str, *, explicit: bool = False, accepted: bool = False) -> str:
+def reclaim_pane(run: dict, dispatch_id: str, *, explicit: bool = False) -> str:
     """Snapshot, then close, the herdr pane Office opened for this dispatch.
 
     Returns "closed", "kept", or "skipped". Order: pane-final.txt, the ledger
     row (`result: accepted` carrying the snapshot path; the Stop hook closes
     only rows whose snapshot exists), `herdr pane close`, a check that the pane
     is gone, then `pane_closed_at` and a `closed_at` row. Only this dispatch's
-    own pane is ever touched. For an `accepted` executor/planner pane an empty
+    own pane is ever touched. For an accepted executor/planner pane (it ended in success
+    with a submission, the check `_finish` uses) an empty
     snapshot is retried a few times, then the pane closes anyway with a
     "snapshot failed" note and no snapshot path. Any other automatic caller
     keeps the pane on an empty snapshot, with a notice to `office dismiss` it
@@ -5879,6 +5880,8 @@ def reclaim_pane(run: dict, dispatch_id: str, *, explicit: bool = False, accepte
     con = db.connect()
     try:
         d = state.get_dispatch(con, dispatch_id)
+        accepted = bool(d and d["kind"] in ("planner", "executor") and d.get("terminal_classification") == "success"
+                        and _submitted(con, d))
     finally:
         con.close()
     if not d or d.get("launcher") != "herdr" or not d.get("pane_id") or not shutil.which("herdr"):
@@ -6372,7 +6375,7 @@ def _finish(dispatch_id: str, code, sig, classification: str, wall: float, *, em
         # R1: a worker that ended with an accepted submission leaves no pane
         # behind. Every other end keeps its pane for diagnosis (R4).
         try:
-            reclaim_pane(run, dispatch_id, accepted=True)
+            reclaim_pane(run, dispatch_id)
         except Exception as exc:  # reclaiming must never lose the recorded end
             _launch_notice(run, d, f"pane reclaim failed: {exc}")
     con = db.connect()
