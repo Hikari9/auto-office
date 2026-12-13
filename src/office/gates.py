@@ -45,6 +45,8 @@ SETTLE_KEY = "review_settle"  # the job payload key naming the launched dispatch
 CANARY_RECORD = "canary.json"  # the nonce and launch time Office keeps in the dispatch dir
 CANARY_ACK = "ack.txt"  # where the reviewer writes the nonce
 CANARY_FAILED = "canary-failed.txt"  # why the canary failed, for the settle that follows
+CANARY_TAIL = "canary-tail.txt"  # the last pane/log lines of a reviewer that failed its canary, saved before its pane closes
+CANARY_TAIL_LINES, CANARY_TAIL_BYTES = 40, 8192
 MAX_DIFF_CHARS = 120_000
 
 
@@ -1345,6 +1347,8 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
     # convergence job runs every self-review subagent in turn, and a user re-pin
     # (office config --apply-routing) made meanwhile must reach the next reviewer.
     run = state.get_run(con, run["id"]) or run
+    from office import dispatch as dispatch_mod
+    dispatch_mod.release_recovered_cooldowns(con)  # a route benched until its quota reset returns once a probe reads headroom
     convergence = contract.is_convergence(run)
     limit = int((run.get("gates") or {}).get("environment_retry_max", 2)) if not convergence else 12
     rc = contract.of(run)
@@ -1739,7 +1743,11 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
         # The reviewer never acknowledged its brief (#1516): it never started, so the route failed to launch and the
         # next one runs at once, after the one same-route retry a held brief pointer gets. Nothing is re-prompted.
         dispatch_mod.reclaim_pane(run, dispatch_id)
-        return pointer_retry() or failed("launch", canary)
+        if (retried := pointer_retry()):
+            return retried
+        # A reviewer that never started on a harness whose quota is OUT hit the wall silently (#1606).
+        quota, evidence = _record_quota_wall(con, run, dispatch_id, ddir)
+        return failed("wall" if quota else "launch", canary + _quota_tag(quota, evidence), harness_wide=quota)
     if not launch_failed and (text.strip() or wrote_file) and (late := unacked_at_end(run, d, ddir)):
         # No verdict is accepted without the brief's nonce (#1516): a reviewer that left a reply, readable or not, but
         # never acknowledged its brief failed to launch, so the next route runs and nothing is re-prompted. One that
@@ -1748,7 +1756,7 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
             state.emit(con, run, "review.canary_failed", f"{gate.get('task_id') or gate.get('scope') or 'plan'} {role} "
                        f"{dispatch_id}: {late}; the next reviewer route runs", task_id=gate.get("task_id"),
                        dispatch_id=dispatch_id, payload={"route": triple, "gate": gate["id"], "at_end": True,
-                                **_canary_sample(ddir)})
+                                **_canary_sample(ddir), **_tail_payload(_persist_canary_tail(d, ddir))})
         dispatch_mod.reclaim_pane(run, dispatch_id)
         return pointer_retry() or failed("launch", late)
     if not parsed.valid and not launch_failed and not text.strip() and not wrote_file:
@@ -1765,12 +1773,15 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
             return retried
         log_text = _log_text(state.get_dispatch(con, dispatch_id), ddir, pane=True)
         wall = "quota" if _quota_signature(log_text) else "auth" if _auth_signature(log_text) else None
-        # Only a recognised quota or auth wall, or a second silent route on the same harness, rules out the whole
-        # harness; one empty session drops only its own route.
+        quota, evidence = (False, None) if wall == "auth" else _record_quota_wall(con, run, dispatch_id, ddir,
+                                                                                 known=wall == "quota")
+        # Only a recognised quota or auth wall (or the quota probe reading OUT), or a second silent route on the same
+        # harness, rules out the whole harness; one empty session drops only its own route.
         repeated = any(a.get("harness") == d.get("harness") and (a.get("failure") or {}).get("class") == "silent"
                        for a in attempts if a.get("id") != dispatch_id)
         return failed("silent", f"{triple}: no reply, the session ended with an empty reply and was not re-prompted"
-                      + (f" [{wall}]" if wall else ""), harness_wide=bool(wall) or repeated)
+                      + (" [auth]" if wall == "auth" else _quota_tag(quota, evidence)),
+                      harness_wide=bool(wall) or quota or repeated)
     if not parsed.valid and not launch_failed:
         # The reviewer wrote a reply that is missing its parts or unparseable. Its work is not discarded and no other
         # reviewer is substituted: the same session is asked to rewrite the file with the exact errors (R11). Results
@@ -1833,9 +1844,56 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
     if pane_terminal_status:
         reason += f" (Herdr pane status {pane_terminal_status})"
     wall = "quota" if pane_wall or _quota_signature(log_text) else "auth" if _auth_signature(log_text) else None
-    if wall:
-        reason += f" [{wall}" + (f": {pane_wall}" if pane_wall else "") + "]"
+    if wall == "auth":
+        reason += " [auth]"
+    else:
+        quota, evidence = _record_quota_wall(con, run, dispatch_id, ddir, known=wall == "quota")
+        wall = "quota" if quota else None
+        reason += _quota_tag(quota, pane_wall or evidence)
     return failed("wall" if wall else "launch", reason, harness_wide=bool(wall))
+
+
+def _quota_tag(quota: bool, evidence: str | None) -> str:
+    return f" [quota: {evidence}]" if quota and evidence else " [quota]" if quota else ""
+
+
+def _saved_tail(ddir: Path) -> str:
+    """The pane text kept for a failed reviewer: its canary tail, else the pane tail a log read saved."""
+    for name in (CANARY_TAIL, "pane-tail.txt"):
+        with contextlib.suppress(OSError):
+            return (ddir / name).read_text(encoding="utf-8", errors="replace")[-CANARY_TAIL_BYTES:]
+    return ""
+
+
+def _record_quota_wall(con, run: dict, dispatch_id: str, ddir: Path, *, known: bool = False) -> tuple[bool, str | None]:
+    """Whether this reviewer's silent failure (no reply, or a canary it never acknowledged) was a quota wall, and its
+    evidence (#1606): a wall line in its log or saved pane text, or its harness's quota probe reading OUT. `known` is a
+    wall the caller already read. A wall benches the route (the next dispatch on any run skips it) until the probe's
+    reset time while it reads OUT, else for the cooldown ttl."""
+    from office import dispatch as dispatch_mod
+    d = state.get_dispatch(con, dispatch_id)
+    found = dispatch_mod.silent_quota_wall(run, d, tail=_saved_tail(ddir))
+    if not found and not known:
+        return False, None
+    with db.transaction(con):
+        dispatch_mod._record_route_cooldown(con, run, d, reset=found[1] if found else None)
+    return True, found[0] if found else None
+
+
+def _persist_canary_tail(d: dict, ddir: Path) -> Path | None:
+    """Write the last pane/log lines of a reviewer that failed its canary to `canary-tail.txt` in its dispatch dir,
+    bounded, so the cause outlives the pane (#1606). Call before the pane is reclaimed. Best effort."""
+    with contextlib.suppress(Exception):
+        lines = [ln.rstrip() for ln in _log_text(d, ddir, pane=True).splitlines() if ln.strip()]
+        body = "\n".join(lines[-CANARY_TAIL_LINES:])[-CANARY_TAIL_BYTES:]
+        if body:
+            (ddir / CANARY_TAIL).write_text(body + "\n", encoding="utf-8")
+            return ddir / CANARY_TAIL
+    return None
+
+
+def _tail_payload(path: Path | None) -> dict:
+    return {"tail": str(path)} if path else {}
 
 
 def pointer_retried_on(attempts: list[dict], triple: str) -> bool:
@@ -2277,6 +2335,7 @@ def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
               f"output within {window:g}s of {'its recorded start' if d.get('launcher') == 'external' else 'launch'})")
     reason += " " + _canary_sample_text(sample)
     failed_file.write_text(reason, encoding="utf-8")
+    tail = _persist_canary_tail(d, ddir)  # before the pane is stopped and reclaimed
     with contextlib.suppress(Exception):  # a failed stop still records the end below
         dispatch_mod.stop_dispatch(run, d)
     with db.transaction(con):
@@ -2286,7 +2345,7 @@ def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
     with db.transaction(con):
         state.emit(con, run, "review.canary_failed", f"{d.get('task_id') or 'plan'} {d['role']} {dispatch_id}: {reason}; "
                    "the next reviewer route runs", task_id=d.get("task_id"), dispatch_id=dispatch_id,
-                   payload={"route": d.get("triple"), "gate": d.get("gate_id"), **sample})
+                   payload={"route": d.get("triple"), "gate": d.get("gate_id"), **sample, **_tail_payload(tail)})
     return reason
 
 
