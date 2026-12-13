@@ -129,7 +129,7 @@ def test_failed_snapshot_closes_after_retries(env, monkeypatch):
     state_file = _fake(env, monkeypatch, text="")
     run, did = _dispatch(env)
     from office import dispatch
-    assert dispatch.reclaim_pane(run, did) == "closed"
+    assert dispatch.reclaim_pane(run, did, accepted=True) == "closed"
     assert "w1:p7" in _data(state_file)["closed"]
     assert any(r.get("note") == "snapshot failed" and not r.get("snapshot") for r in _ledger(run))
     assert not any(r.get("kept") for r in _ledger(run))

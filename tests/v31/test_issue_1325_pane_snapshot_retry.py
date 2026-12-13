@@ -19,7 +19,7 @@ def test_always_empty_snapshot_still_closes_the_pane(env, monkeypatch):
     monkeypatch.setenv("OFFICE_SNAPSHOT_RETRY_DELAY", "0")
     run, did = _dispatch(env)
     from office import dispatch, paths
-    assert dispatch.reclaim_pane(run, did) == "closed"
+    assert dispatch.reclaim_pane(run, did, accepted=True) == "closed"
     assert "w1:p7" in _data(state_file)["closed"]
     assert _col(env, did, "pane_closed_at")
     assert not (paths.run_dir(run["id"]) / "dispatches" / did / "pane-final.txt").exists()
@@ -47,7 +47,7 @@ def test_empty_snapshot_is_retried_until_text_arrives(env, monkeypatch):
         return "late final text" if calls["n"] == 3 else ""
 
     monkeypatch.setattr(dispatch, "_pane_snapshot", flaky)
-    assert dispatch.reclaim_pane(run, did) == "closed"
+    assert dispatch.reclaim_pane(run, did, accepted=True) == "closed"
     assert calls["n"] == 3
     snap = paths.run_dir(run["id"]) / "dispatches" / did / "pane-final.txt"
     assert snap.read_text() == "late final text"
@@ -62,7 +62,7 @@ def test_keep_panes_and_explicit_and_failed_close_are_unchanged(env, monkeypatch
     monkeypatch.setenv("OFFICE_SNAPSHOT_RETRY_DELAY", "0")
     run, did = _dispatch(env, keep=1)
     from office import dispatch
-    assert dispatch.reclaim_pane(run, did) == "kept"
+    assert dispatch.reclaim_pane(run, did, accepted=True) == "kept"
     assert "w1:p7" not in _data(state_file).get("closed", [])
     n = _reads(state_file)
     assert dispatch.reclaim_pane(run, did, explicit=True) == "closed"
@@ -75,6 +75,23 @@ def test_pane_herdr_cannot_close_is_still_kept_after_empty_snapshot(env, monkeyp
     monkeypatch.setenv("OFFICE_SNAPSHOT_RETRY_DELAY", "0")
     run, did = _dispatch(env)
     from office import dispatch
-    assert dispatch.reclaim_pane(run, did) == "kept"
+    assert dispatch.reclaim_pane(run, did, accepted=True) == "kept"
     assert not _col(env, did, "pane_closed_at")
     assert any(r.get("reason") == "herdr pane close did not close it" for r in _ledger(run))
+
+
+@pytest.mark.approved
+def test_non_accepted_automatic_caller_keeps_pane_on_empty_snapshot(env, monkeypatch):
+    state_file = _fake(env, monkeypatch, text="")
+    monkeypatch.setenv("OFFICE_SNAPSHOT_RETRY_DELAY", "0")
+    run, did = _dispatch(env)
+    from office import dispatch
+    assert dispatch.reclaim_pane(run, did) == "kept"
+    assert "w1:p7" not in _data(state_file).get("closed", [])
+    assert not _col(env, did, "pane_closed_at")
+    assert any(r.get("reason") == "snapshot failed" and r.get("kept") for r in _ledger(run))
+    con = env.con()
+    notes = [r[0] for r in con.execute("SELECT summary FROM events WHERE kind='launch'")]
+    con.close()
+    assert any("office dismiss" in n for n in notes), notes
+    assert _reads(state_file) <= 3  # one snapshot attempt, no retry off the accepted path
