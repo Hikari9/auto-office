@@ -73,13 +73,19 @@ def _data(state: Path) -> dict:
     return json.loads(state.read_text())
 
 
-def _dispatch(env, *, pane="w1:p7", launcher="herdr", keep=None):
+def _dispatch(env, *, pane="w1:p7", launcher="herdr", keep=None, accepted=False):
     approved_run(env)
     env.office("dispatch", "T1", env={"OFFICE_WORKER_LAUNCHER": "external"}, check=0)
     from office import state
     con = env.con()
     did = con.execute("SELECT id FROM dispatches WHERE task_id='T1'").fetchone()[0]
     con.execute("UPDATE dispatches SET launcher=?, pane_id=?, keep_pane=? WHERE id=?", (launcher, pane, keep, did))
+    if accepted:  # ended in success with a submission: what _finish treats as accepted
+        con.execute("UPDATE dispatches SET terminal_classification='success' WHERE id=?", (did,))
+        con.execute("INSERT INTO revisions(id, run_id, task_id, seq, dispatch_id, commit_sha, tree_sha, requirements_version, "
+                    "plan_version, applied_version, env_fingerprint, operation_id, status, created_at) "
+                    "SELECT 'R1', run_id, task_id, 1, id, 'c', 't', 1, 1, 1, 'e', 'op1', 'submitted', '2026-10-07' "
+                    "FROM dispatches WHERE id=?", (did,))
     con.commit()
     run = state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
     con.close()
@@ -123,19 +129,17 @@ def test_reclaim_snapshots_then_records_then_closes_and_is_idempotent(env, monke
 
 
 @pytest.mark.approved
-def test_failed_snapshot_keeps_the_pane_unless_explicit(env, monkeypatch):
+def test_failed_snapshot_closes_after_retries(env, monkeypatch):
+    # #1325: an always-empty snapshot no longer keeps the pane; keep-panes is covered below.
+    monkeypatch.setenv("OFFICE_SNAPSHOT_RETRY_DELAY", "0")
     state_file = _fake(env, monkeypatch, text="")
-    run, did = _dispatch(env)
+    run, did = _dispatch(env, accepted=True)
     from office import dispatch
-    assert dispatch.reclaim_pane(run, did) == "kept"
-    assert "w1:p7" not in _data(state_file).get("closed", [])
-    assert any(r.get("kept") and r.get("reason") == "snapshot failed" for r in _ledger(run))
-    con = env.con()
-    notes = [r[0] for r in con.execute("SELECT summary FROM events WHERE kind='launch'")]
-    con.close()
-    assert any("kept open" in n for n in notes), notes
-    assert dispatch.reclaim_pane(run, did, explicit=True) == "closed"
+    assert dispatch.reclaim_pane(run, did) == "closed"
     assert "w1:p7" in _data(state_file)["closed"]
+    assert any(r.get("note") == "snapshot failed" and not r.get("snapshot") for r in _ledger(run))
+    assert not any(r.get("kept") for r in _ledger(run))
+    assert dispatch.reclaim_pane(run, did, explicit=True) == "closed"  # idempotent on a closed pane
 
 
 @pytest.mark.approved

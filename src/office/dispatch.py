@@ -5862,6 +5862,9 @@ def _ledger_event(run: dict, d: dict, **fields) -> None:
         fh.write(json.dumps(row) + "\n")
 
 
+_SNAPSHOT_RETRIES = 4  # extra reads after an empty first snapshot, OFFICE_SNAPSHOT_RETRY_DELAY apart
+
+
 def reclaim_pane(run: dict, dispatch_id: str, *, explicit: bool = False) -> str:
     """Snapshot, then close, the herdr pane Office opened for this dispatch.
 
@@ -5869,12 +5872,18 @@ def reclaim_pane(run: dict, dispatch_id: str, *, explicit: bool = False) -> str:
     row (`result: accepted` carrying the snapshot path; the Stop hook closes
     only rows whose snapshot exists), `herdr pane close`, a check that the pane
     is gone, then `pane_closed_at` and a `closed_at` row. Only this dispatch's
-    own pane is ever touched. On the automatic path a failed snapshot or
-    `keep_pane` (OFFICE_KEEP_PANES=1 at launch) keeps the pane with a `kept`
-    row; `explicit` (dismiss, close, revoke) closes regardless."""
+    own pane is ever touched. For an accepted executor/planner pane (it ended in success
+    with a submission, the check `_finish` uses) an empty
+    snapshot is retried a few times, then the pane closes anyway with a
+    "snapshot failed" note and no snapshot path. Any other automatic caller
+    keeps the pane on an empty snapshot, with a notice to `office dismiss` it
+    (R4); `keep_pane` (OFFICE_KEEP_PANES=1 at launch) keeps the pane with a
+    `kept` row; `explicit` (dismiss, close, revoke) closes regardless."""
     con = db.connect()
     try:
         d = state.get_dispatch(con, dispatch_id)
+        accepted = bool(d and d["kind"] in ("planner", "executor") and d.get("terminal_classification") == "success"
+                        and _submitted(con, d))
     finally:
         con.close()
     if not d or d.get("launcher") != "herdr" or not d.get("pane_id") or not shutil.which("herdr"):
@@ -5890,17 +5899,26 @@ def reclaim_pane(run: dict, dispatch_id: str, *, explicit: bool = False) -> str:
     ddir.mkdir(parents=True, exist_ok=True, mode=0o700)
     snap = ddir / "pane-final.txt"
     text = _pane_snapshot(herdr_agent_name(dispatch_id), pane)
+    if not text and accepted and not explicit:
+        delay = float(os.environ.get("OFFICE_SNAPSHOT_RETRY_DELAY", "1"))
+        for _ in range(_SNAPSHOT_RETRIES):
+            if delay:
+                time.sleep(delay)
+            text = _pane_snapshot(herdr_agent_name(dispatch_id), pane)
+            if text:
+                break
     if text:
         snap.write_text(text, encoding="utf-8")
     if d.get("keep_pane") and not explicit:
         _ledger_event(run, d, kept=True, reason="OFFICE_KEEP_PANES", snapshot=str(snap) if text else None)
         return "kept"
-    if not text and not explicit:
+    if not text and not explicit and not accepted:
         _ledger_event(run, d, kept=True, reason="snapshot failed")
         _launch_notice(run, d, f"pane {pane} kept open: its final text could not be saved; "
                                f"close it with office dismiss {d.get('task_id') or dispatch_id}")
         return "kept"
-    _ledger_event(run, d, result="accepted" if not explicit else "dismissed", snapshot=str(snap) if text else None)
+    _ledger_event(run, d, result="accepted" if not explicit else "dismissed", snapshot=str(snap) if text else None,
+                  **({} if text else {"note": "snapshot failed"}))
     grace = float(os.environ.get("OFFICE_RECLAIM_GRACE", "3"))
     if grace and not explicit:
         time.sleep(grace)  # let the agent's own `office submit` finish printing
