@@ -54,6 +54,9 @@ PENDING_WAIT_SECONDS = 1.0  # budget for applying a deferred marker outside a ho
 # held receipts are delivered once, with the latest event id, when the window ends: the at-least-once guarantee of
 # #723 is kept as a timer, not a drop.
 COALESCE_SECONDS = 180.0
+BUSY_HOLD_SECONDS = 600.0  # how long intents wait for a working root before a stall is recorded (#1563)
+BUSY_HOLD_REASON = "root busy; queued for idle"
+BUSY_STALL_REASON = "root busy; stalled"
 FAILURE_BACKOFF_CAP = 30.0  # a supervisor tick that keeps failing retries no faster than this (#920)
 MAX_ATTEMPTS = 4
 WATCHDOG_POLL_SECONDS = 15.0  # separate from completion wake
@@ -579,6 +582,39 @@ def _unobserved_delivery(con, run_id: str, now: str) -> bool:
                        "AND delivered_at>? LIMIT 1", (run_id, cutoff)).fetchone() is not None
 
 
+def _busy_hold_seconds() -> float:
+    try:
+        return max(0.0, float(os.environ.get("OFFICE_WAKE_BUSY_HOLD_SECONDS", BUSY_HOLD_SECONDS)))
+    except ValueError:
+        return BUSY_HOLD_SECONDS
+
+
+def _hold_busy(con, run_id: str, seqs: list[int], token: str) -> str:
+    """The root is working: hold the claimed batch for idle, for a bounded time (#1563).
+
+    Past the bound the batch collapses to its newest intent, which stays queued for the next idle root and is
+    marked stalled so `office status` can say why nothing arrived. Older intents are settled, never delivered."""
+    keys = ",".join("?" for _ in seqs)
+    oldest = con.execute(f"SELECT MIN(created_at) FROM root_wake_intents WHERE run_id=? AND event_seq IN ({keys})",
+                         (run_id, *seqs)).fetchone()[0]
+    age = (parse_iso(now_iso()) - parse_iso(oldest)).total_seconds() if oldest else 0.0
+    bound = _busy_hold_seconds()
+    if age <= bound:
+        _finish(con, run_id, seqs, token, "defer", BUSY_HOLD_REASON)
+        return "busy"
+    newest = max(seqs)
+    older = [s for s in seqs if s != newest]
+    with db.transaction(con):
+        con.executemany("UPDATE root_wake_intents SET state='settled', token=NULL, lease_until=NULL, last_error=? "
+                        "WHERE run_id=? AND event_seq=? AND token=?",
+                        [(f"coalesced into newest intent {newest} after the busy hold", run_id, s, token) for s in older])
+        # The survivor inherits the hold's start, so the next poll keeps measuring from it and the stall persists.
+        con.execute("UPDATE root_wake_intents SET created_at=? WHERE run_id=? AND event_seq=? AND token=?",
+                    (oldest, run_id, newest, token))
+    _finish(con, run_id, [newest], token, "defer", f"{BUSY_STALL_REASON} {int(age)}s (hold {int(bound)}s)")
+    return "busy"
+
+
 def _claim(con, run: dict) -> tuple[dict, list[int], str, str, str, bool] | None:
     binding = _binding(con, run["id"])
     if not binding:
@@ -706,8 +742,7 @@ def poll(con, run: dict) -> str:
                 return "detached"
         if verified[1] not in IDLE_STATES:
             if verified[1] == "working":
-                _finish(con, run["id"], seqs, token, "defer", "root busy; queued for idle")
-                return "busy"
+                return _hold_busy(con, run["id"], seqs, token)
             _finish(con, run["id"], seqs, token, "awaiting_attachment", "root state not safely idle")
             return "unsupported"
         # The worker/reviewer may have finished, been accepted or been
@@ -721,8 +756,7 @@ def poll(con, run: dict) -> str:
                 _finish(con, run["id"], seqs, token, "awaiting_attachment", "root agent unavailable or mismatched")
                 return "detached"
             if again[1] not in IDLE_STATES:
-                _finish(con, run["id"], seqs, token, "defer", "root busy; queued for idle")
-                return "busy"
+                return _hold_busy(con, run["id"], seqs, token)
             current = _actionable_now(con, run, seqs)
             live = _binding(con, run["id"])
             if (not live or live["generation"] != binding["generation"] or
@@ -879,6 +913,11 @@ def lines(con, run: dict) -> list[str]:
     if failed:
         text += ("; next: inspect native Claude session before office resume --auto-wake"
                  if binding["harness"] == "proc" else "; next: inspect pane before office resume")
+    stalled = con.execute("SELECT last_error FROM root_wake_intents WHERE run_id=? AND state='retry' "
+                          "AND last_error LIKE ? ORDER BY event_seq DESC LIMIT 1",
+                          (run["id"], BUSY_STALL_REASON + "%")).fetchone()
+    if stalled:
+        text += f"; stalled: {stalled[0]}; delivers when the root is idle"
     last_ms = metrics(con, run).get("last_delivery_ms")
     if last_ms is not None:
         text += f"; last completion wake {last_ms}ms"
