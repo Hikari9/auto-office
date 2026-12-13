@@ -249,6 +249,12 @@ roles:
 #     rolling plan review and per-task independent review.
 review:
   contract: convergence-v1
+  # Reviewer first-ack window scales with one-minute host load per CPU, up to
+  # the cap. Fixed env and pinned gate overrides take precedence.
+  canary:
+    base_seconds: 180
+    base_seconds_by_harness: {codex: 300}
+    max_seconds: 900
   # Substantive rounds (1-10) per lane or shared-scope RECHECK sequence before
   # the orchestrator must waive with a recorded reason or escalate to the user
   # (#423). Pinned per run at `office start` (or --review-rounds N).
