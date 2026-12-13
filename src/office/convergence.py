@@ -307,11 +307,21 @@ def _visual_digest(con, run: dict, scope: dict) -> str:
                        for tid in sorted(scope["tasks"], key=_tid_key)})
 
 
-def _visual_moved(con, run: dict, scope: dict, st: dict) -> bool:
-    """A visual spec changed since the scope's visual gate was last queued. A scope that recorded no digest
-    (it predates this) never reads as moved."""
+def _visual_moved(con, run: dict, scope: dict, st: dict, gate: dict | None = None) -> bool:
+    """A visual spec changed since the scope's visual gate was last queued. A scope that recorded no digest (it
+    predates this) reads as moved only when `gate`, the visual gate in question, was captured under a plan whose
+    `visual:` blocks differ from the tasks' current ones."""
     judged = st.get("reviewed_visual")
-    return judged is not None and judged != _visual_digest(con, run, scope)
+    if judged is not None:
+        return judged != _visual_digest(con, run, scope)
+    row = gate and con.execute("SELECT tasks_json FROM plans WHERE run_id=? AND version=?",
+                               (run["id"], gate["plan_version"])).fetchone()
+    if not row:
+        return False
+    from office import visual
+    captured = {t["id"]: t.get("visual") for t in json.loads(row["tasks_json"] or "[]")}
+    return any(tid in captured and visual.spec_digest({"visual": captured[tid]})
+               != visual.spec_digest(state.get_task(con, run["id"], tid) or {}) for tid in scope["tasks"])
 
 
 def rebase_code_review(con, run: dict, task_ids) -> None:
@@ -1478,13 +1488,26 @@ def _visual_blocked(con, run: dict, gate: dict, evidence_status: str, cause: str
 
 # ------------------------------------------------------------------ ingest
 
-def _file_location(location: str, *, visual: bool = False) -> bool:
-    """Whether a finding's location names a file. A visual finding's location is often a description of what the
-    page shows ('volunteer view + labels @ desktop/after check-in'), which names none (#1409)."""
+VIEW_WORDS = {"desktop", "mobile", "tablet", "before", "after", "default", "empty"}
+
+
+def _location_path(location: str, *, visual: bool = False) -> tuple[str, bool]:
+    """The path a finding's location points at, and whether it names a file. A visual finding's location is often
+    a description of what the page shows ('volunteer view + labels @ desktop/after check-in'), which names none
+    (#1409): only its first word, up to a space or an '@', can be a file, a directory or a numbered line, and a
+    version ('v1.2') or a viewport pair ('desktop/mobile') is not one."""
     path = location.split(":")[0].strip().strip("`").removeprefix("./")
-    if visual and re.search(r"\s", path):
-        return bool(re.search(r"\.[\w-]+$", path.split()[0]))  # 'Header.tsx @ desktop', not 'labels @ desktop/after'
-    return bool(path and ("/" in path or re.search(r"\.[\w-]+$", path) or re.search(r":\d+(?:\D|$)", location)))
+    numbered = bool(re.search(r":\d+(?:\D|$)", location))
+    if not visual:
+        return path, bool(path and ("/" in path or re.search(r"\.[\w-]+$", path) or numbered))
+    head = re.split(r"\s|(?<=.)@", path, maxsplit=1)[0]
+    named = bool(re.search(r"\.[A-Za-z][\w-]*$", head) or ("/" in head and not set(head.lower().split("/")) <= VIEW_WORDS)
+                 or (numbered and head == path))
+    return (head if named else ""), named
+
+
+def _file_location(location: str, *, visual: bool = False) -> bool:
+    return _location_path(location, visual=visual)[1]
 
 
 def _visual_owners(con, run: dict, scope: dict) -> list[str]:
@@ -1495,13 +1518,10 @@ def _visual_owners(con, run: dict, scope: dict) -> list[str]:
 
 def _owners(con, run: dict, scope: dict, f: dict, *, visual: bool = False) -> list[str]:
     location = (f.get("location") or "").strip()
-    path = location.split(":")[0].strip().strip("`").removeprefix("./")
     # A concrete file outside every lane member's envelope is an orchestrator
     # scope gap. Reviewer-declared owners cannot grant write authority (#720).
     # A visual finding that names no file has no scope to leave: the visual spec's tasks own it (#1409).
-    file_path = _file_location(location, visual=visual)
-    if visual and not file_path:
-        path = ""
+    path, file_path = _location_path(location, visual=visual)
     hit = [tid for tid in scope["tasks"]
            if planfile.path_in_scope(path, (state.get_task(con, run["id"], tid) or {}).get("scope") or [])] if path else []
     other_owner = any(t["status"] != "cancelled" and t["id"] not in scope["tasks"]
@@ -1991,7 +2011,7 @@ def next_action(con, run: dict, *, dispositions: bool = False) -> str | None:
                 held_rechecks.append(f"{sid} RECHECK: {'; '.join(held)}")
 
         spec_gate = spec_defect_gate(con, run, sid)
-        if spec_gate and _visual_moved(con, run, find_scope(con, run, sid), scope_state(run, sid)):
+        if spec_gate and _visual_moved(con, run, find_scope(con, run, sid), scope_state(run, sid), spec_gate):
             # #1183: the visual: block was amended after the capture that found the defect. Amending it again
             # changes nothing; only a new capture can clear the blocker.
             return (f"{sid}: the visual: block was amended since the capture that reported this spec defect "

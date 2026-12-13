@@ -157,10 +157,12 @@ def test_a_visual_amendment_reattributes_an_existing_visual_gap(env, monkeypatch
     assert row and row[0]["task_id"] == "T1" and json.loads(row[0]["owners"]) == ["T1"], row
 
 
-@pytest.mark.parametrize("where", ["screens/missing-state.png", "Header.tsx @ desktop", "src/styles/app.css @ mobile"])
+@pytest.mark.parametrize("where", ["screens/missing-state.png", "Header.tsx @ desktop", "src/styles/app.css @ mobile",
+                                   "src/ui @ desktop"])
 def test_a_code_file_visual_finding_outside_the_lane_is_still_a_scope_gap(env, monkeypatch, tmp_path, where):
-    """#720 holds: a visual finding that names a file no lane task owns stays an orchestrator scope gap, also when
-    the location carries a description after the file name."""
+    """#720 holds: a visual finding that names a file or directory no lane task owns is an orchestrator scope gap,
+    also when the location carries a description after it. (A bare 'Header.tsx @ desktop' read as no file before
+    #1409 and went to every lane task; it names a concrete file, so it is a gap like the others.)"""
     vis = "EVIDENCE_STATUS: COMPARABLE\nOBSERVATION desktop-default.png | renders\n" + recheck(
         finding("U1", where=where, what="state not captured", owner="none"))
     _capture(monkeypatch, tmp_path)
@@ -186,10 +188,27 @@ def test_next_after_a_visual_block_amendment_does_not_repeat_the_amend_instructi
     assert "amend the plan visual: block" not in nxt and "amending it again changes nothing" in nxt, nxt
 
 
+def test_next_after_a_visual_block_amendment_reads_a_spec_defect_recorded_before_the_digest(env, monkeypatch, tmp_path):
+    """#1183 Expected 3 for the in-flight lanes: a scope that recorded no digest compares the amended `visual:`
+    block with the plan the spec-defect capture ran under, and an unamended block still says to amend it."""
+    from office import convergence, db, state
+    _blocked_lane(env, monkeypatch, tmp_path, cause="spec")
+    con = env.con()
+    with db.transaction(con):
+        convergence._set_scope(con, state.get_run(con, _run_row(env)["id"]), "L-T1", reviewed_visual=None)
+    assert "amend the plan visual: block" in convergence.next_action(con, state.get_run(con, _run_row(env)["id"]))
+    _amend_visual(env, rerun=False)
+    con = env.con()
+    assert convergence.scope_state(state.get_run(con, _run_row(env)["id"]), "L-T1").get("reviewed_visual") is None
+    nxt = convergence.next_action(con, state.get_run(con, _run_row(env)["id"]))
+    assert "amend the plan visual: block" not in nxt and "amending it again changes nothing" in nxt, nxt
+
+
 @pytest.mark.parametrize("location,named", [
     (AREA, False), ("labels on the volunteer view", False), ("desktop/after check-in", False),
+    ("labels@desktop/mobile", False), ("v1.2 banner @ desktop", False), ("v1.2", False), ("desktop/mobile layout", False),
     ("Header.tsx @ desktop", True), ("src/styles/app.css @ mobile", True), ("page.tsx line 12", True),
-    ("screens/missing-state.png", True), ("calc.py:3", True), ("src/ui @ desktop", False)])
+    ("screens/missing-state.png", True), ("calc.py:3", True), ("src/ui @ desktop", True), ("Makefile:12", True)])
 def test_only_a_visual_location_that_names_a_file_is_a_file(location, named):
     from office import convergence
     assert convergence._file_location(location, visual=True) is named

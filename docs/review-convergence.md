@@ -108,7 +108,7 @@ envelope to leave, so it is not a scope gap: it belongs to the lane task(s) whos
 captured (#1409). After an amendment, findings of that kind recorded before this rule are attributed the same way. Once
 that task's amended `visual:` block is re-accepted, the visual review runs again, the same reviewer rechecks the
 finding, and `office disposition <lane>:<code> fixed` is accepted on the owner's later accepted revision like any
-owned finding. A finding that names a code file keeps the rules above (#720).
+owned finding. A finding that names a code file keeps the rules above (#720). Only the first word of a visual location (up to a space or an `@`) can name one: a file with an extension that starts with a letter, a directory path, or a numbered line. `Header.tsx @ desktop` and `src/ui @ desktop` name one and are a scope gap when no lane task owns it; a version (`v1.2 banner @ desktop`), a viewport pair (`labels@desktop/mobile`) and a description name none.
 
 Severity (`high | medium | low`) says how serious a finding is. Blocking (`blocking | non-blocking`)
 says whether progression must wait for another independent review. They are decided separately: a
@@ -497,7 +497,9 @@ the visual gate is queued. An amendment that changes only a `visual:` block, and
 therefore does not carry a visual gate that is `UNAVAILABLE`, `EVIDENCE_BLOCKED`, in `RECHECK` or running: its capture
 runs again on the current composition (`convergence.carried` names it). The convergence code review judged nothing that
 changed, so its gates, verdict, waivers and finding dispositions carry to the new commit and no code review round is
-spent. A waiver of the visual gate on that tree still binds.
+spent. A waiver of the visual gate on that tree still binds. After a visual-spec defect, `next:` says `office resume`
+re-runs the capture once the `visual:` block was amended and does not repeat the amend instruction. A scope that recorded
+no digest (a gate from before this) is compared with the plan version the defect's capture ran under.
 
 A lane `INTAKE_GAP` uses the same command: ask the user, record the answer (`office amend
 requirements|plan ...`), then `office decide <lane> continue --quote "<user's words>"`.
