@@ -45,7 +45,6 @@ SETTLE_KEY = "review_settle"  # the job payload key naming the launched dispatch
 CANARY_RECORD = "canary.json"  # the nonce and launch time Office keeps in the dispatch dir
 CANARY_ACK = "ack.txt"  # where the reviewer writes the nonce
 CANARY_FAILED = "canary-failed.txt"  # why the canary failed, for the settle that follows
-REVIEW_CANARY_SECONDS = 180
 MAX_DIFF_CHARS = 120_000
 
 
@@ -2226,8 +2225,10 @@ def _canary_sample(ddir: Path) -> dict:
 
 
 def _canary_sample_text(sample: dict) -> str:
+    if not sample:
+        return "(canary sample unavailable)"
     return (f"(base={sample.get('base')}s, load_per_cpu={sample.get('load_per_cpu')}, "
-            f"first_ack_window={sample.get('first_ack_window')}s)") if sample else "(canary sample unavailable)"
+            f"first_ack_window={sample.get('first_ack_window')}s, window={sample.get('window')}s)")
 
 
 def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:

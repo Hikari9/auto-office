@@ -138,3 +138,31 @@ def test_ended_canary_uses_harness_base_and_saved_sample(scratch, monkeypatch):
     reason = gates.unacked_at_end(run, d, ddir)
     assert "base=300.0s" in reason and "first_ack_window=350.0s" in reason
     assert gates._canary_sample(ddir)["load_per_cpu"] == pytest.approx(21 / 18)
+
+
+def test_ended_read_only_canary_reports_hard_timeout_window(scratch, monkeypatch):
+    import json
+    from office import adapters, dispatch, portable
+    from test_issue_1516_reviewer_canary import _dispatch
+
+    con, run, tmp = scratch
+    # A read-only launch cannot write its ack file, so its window is the profile's 60-minute hard timeout, while the
+    # sample still records the 180 s first-ack window. The ended diagnostic must report the window that applies.
+    monkeypatch.setattr(adapters, "load_all", lambda: {
+        "ro": {"office_profiles": {"reviewer": {"argv": [], "max_minutes": 60}}}})
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(gates.time, "time", lambda: clock["now"])
+    monkeypatch.setattr(gates.time, "sleep", lambda s: clock.__setitem__("now", clock["now"] + s))
+    monkeypatch.setenv("OFFICE_REVIEW_CANARY_POLL", "100000")
+    monkeypatch.setattr(portable, "loadavg", lambda: (18, 0, 0))
+    monkeypatch.setattr(gates.os, "cpu_count", lambda: 18)
+    monkeypatch.setattr(dispatch, "stop_dispatch", lambda *_: True)
+    monkeypatch.setattr(dispatch, "reclaim_pane", lambda *_, **__: "closed")
+    ddir = tmp / "D3"
+    ddir.mkdir()
+    (ddir / gates.CANARY_RECORD).write_text(json.dumps({"nonce": "secret-nonce", "launched_at": 1}))
+    _dispatch(con, "D3", harness="ro", launcher="process", ddir=ddir)
+    assert gates.await_canary(con, run, "D3", ddir)
+    ended = gates.unacked_at_end(run, gates.state.get_dispatch(con, "D3"), ddir)
+    assert "first_ack_window=180.0s" in ended
+    assert "window=3600.0s" in ended
