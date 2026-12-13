@@ -350,6 +350,9 @@ def _consider(con, run: dict, scope: dict) -> None:
     if key is None:
         return
     st = scope_state(run, scope["id"])
+    if st.get("status") in HELD:
+        # A new review of a held scope requires an operator decision.
+        return
     if st.get("key") == key and st.get("status") not in (None, "pending") \
             and not dropped_gates(con, run, scope["id"]):
         return
@@ -364,18 +367,24 @@ def _consider(con, run: dict, scope: dict) -> None:
         state.emit(con, run, "convergence.cleanup", f"{scope['id']}: APPROVED cleanup accepted without re-review"
                    + (f" (fixed {', '.join(fixed)})" if fixed else ""), audience="runtime")
         return
-    if st.get("status") in ("escalated", "stopped", "intake_gap"):
-        # Held for the operator: no fourth round, and no review of a new
-        # composition, starts until office decide (#337).
+    if not scope.get("shared") and _lane_jobs(con, run, scope["id"], kinds=("converge",)):
+        # The existing job owns this lane's compose checkout. Reclaim considers the new set when it finishes.
         return
     # A settled or in-flight review may carry over to an identical composed tree (see _carry_over).
     carry = st.get("status") if st.get("status") in (*CONVERGED, "reviewing") else (
         st.get("carry_from") if st.get("status") == "pending" else None)
     _set_scope(con, run, scope["id"], status="pending", key=key, detail="composition queued", carry_from=carry,
                fallback_available=False, fallback_kind=None)
-    state.enqueue(con, run, "converge", {"scope": scope["id"], "key": key},
-                  # The cycle is part of the key: an operator decision may review the same composition again.
-                  dedup_key=f"converge:{run['id']}:{scope['id']}:{key}:c{int(st.get('cycle') or 1)}", max_attempts=2)
+    # The cycle is part of the key: an operator decision may review the same composition again.
+    dedup = f"converge:{run['id']}:{scope['id']}:{key}:c{int(st.get('cycle') or 1)}"
+    if state.enqueue(con, run, "converge", {"scope": scope["id"], "key": key}, dedup_key=dedup, max_attempts=2) is None \
+            and (con.execute("SELECT status FROM outbox WHERE dedup_key=?", (dedup,)).fetchone() or {"status": None})[
+                "status"] == "done" and not _lane_jobs(con, run, scope["id"], kinds=("converge",)):
+        # #1554: this composition already ran in this cycle (a member returned to an earlier accepted set). The
+        # scope is now pending, so a dedup hit would leave it with no compose job at all. A failed compose is not
+        # retried here: a lane is marked blocked with its error (recover_stalls).
+        state.enqueue(con, run, "converge", {"scope": scope["id"], "key": key},
+                      dedup_key=f"{dedup}:again:{uuid.uuid4().hex[:6]}", max_attempts=2)
 
 
 def _close_fixes(con, run: dict, scope: dict) -> list[str]:
@@ -475,6 +484,190 @@ def _covered_by(con, run: dict, scope: dict, composed: dict) -> str | None:
     return None
 
 
+# ------------------------------------------------------------------ lane liveness (#1554, #1183)
+
+LANE_JOB_KINDS = ("converge", "convergence_review", "lane_visual")
+HELD = ("escalated", "stopped", "intake_gap", "stale_waiver")  # waiting on an operator decision
+IDLE_STATUSES = (None, "waiting", "pending", "reviewing")
+
+
+def _lane_jobs(con, run: dict, scope_id: str, *, kinds: tuple[str, ...] = LANE_JOB_KINDS,
+               statuses: tuple[str, ...] = ("queued", "claimed")) -> list[dict]:
+    """This scope's compose and lane review jobs in `statuses` (each names its scope in the payload)."""
+    rows = con.execute(f"SELECT * FROM outbox WHERE run_id=? AND kind IN ({','.join('?' * len(kinds))}) "
+                       f"AND status IN ({','.join('?' * len(statuses))}) ORDER BY created_at",
+                       (run["id"], *kinds, *statuses)).fetchall()
+    return [dict(r) for r in rows if (json.loads(r["payload_json"] or "{}") or {}).get("scope") == scope_id]
+
+
+def _busy(con, run: dict, scope_id: str) -> bool:
+    """A compose or lane review of this scope is queued or running: a queued or claimed job of its own, or an open
+    gate some job or reviewer still owns (a launched reviewer's supervise job, a self-review subagent)."""
+    if _lane_jobs(con, run, scope_id):
+        return True
+    return any(gates.owner_state(con, run, dict(g))[0] != "none" for g in con.execute(
+        "SELECT * FROM gates WHERE run_id=? AND subject='lane' AND scope=? AND status IN ('queued','running')",
+        (run["id"], scope_id)).fetchall())
+
+
+def is_running(con, run: dict) -> bool:
+    """Whether an active lane or shared scope has a composition or review in flight."""
+    return any(_busy(con, run, scope["id"]) for scope in all_scopes(con, run))
+
+
+def _never_launched(con, run: dict, gate: dict) -> bool:
+    """No job ever named this gate. A gate whose job ended without settling it is orphaned_gates' (#1022)."""
+    return con.execute("SELECT 1 FROM outbox WHERE run_id=? AND payload_json LIKE ? LIMIT 1",
+                       (run["id"], f'%"{gate["id"]}"%')).fetchone() is None
+
+
+def lane_idle(con, run: dict, scope: dict) -> bool:
+    """A lane whose members are all accepted, that waits on no operator decision and no repair, and that nothing is
+    composing or reviewing: its round is "queued" or "running" in name only (#1554, #1183). office decide <lane>
+    review and office review <lane> recompose it; office resume re-queues it (recover_stalls)."""
+    if scope.get("shared") or _key(con, run, scope) is None:
+        return False
+    st = scope_state(state.get_run(con, run["id"]), scope["id"])
+    return (st.get("status") in IDLE_STATUSES and not _busy(con, run, scope["id"])
+            and not _restack_pending(con, run, scope))
+
+
+def _restack_pending(con, run: dict, scope: dict) -> bool:
+    """A member is stale against a dependency: the composition is about to be restacked (as on_task_accepted)."""
+    return any(gates.stale_dependency(con, run, state.get_task(con, run["id"], tid)) for tid in scope["tasks"])
+
+
+def idle_lanes(con, run: dict) -> list[tuple[str, str]]:
+    """(lane id, stored status) of every idle lane."""
+    run = state.get_run(con, run["id"])
+    return [(lane["id"], scope_state(run, lane["id"]).get("status") or "waiting")
+            for lane in lanes(con, run) if lane_idle(con, run, lane)]
+
+
+def stall(con, run: dict, scope: dict) -> dict | None:
+    """Why a lane with every member accepted has no composition or review in flight and nothing will start one,
+    or None. kind: `moved` (its accepted set changed and no recomposition was queued: an amendment re-laned
+    accepted tasks, or a review job closed its gate stale on a moved composition), `pending` (a composition or
+    round is queued with no job, or its gates closed stale outside this cycle), `unlaunched` (a round's gate
+    whose job was never created), or dropped (a current-cycle gate that office review can rerun)."""
+    if scope.get("shared"):
+        return None
+    key = _key(con, run, scope)
+    if key is None:
+        return None
+    st = scope_state(state.get_run(con, run["id"]), scope["id"])
+    status = st.get("status")
+    if status in HELD or (status == "waived" and st.get("key") != key) or _busy(con, run, scope["id"]):
+        return None
+    if st.get("key") != key:
+        return {"kind": "moved", "detail": "its accepted members were never composed" if not status else
+                f"its accepted set changed while {status} and no recomposition was queued"}
+    if status in (None, "waiting", "pending"):
+        return {"kind": "pending", "detail": "its composition is queued but no compose job exists"}
+    if status != "reviewing":
+        return None
+    latest = _latest(con, run, scope["id"], st["commit"]) if st.get("commit") else {}
+    if not latest:
+        return {"kind": "pending", "detail": "it is reviewing but its composition has no review gate"}
+    unlaunched = [g for g in latest.values() if g["status"] == "queued" and _never_launched(con, run, g)]
+    if unlaunched:
+        return {"kind": "unlaunched", "gates": unlaunched,
+                "detail": f"round {st.get('round') or 1} review queued but no job was created for "
+                          + ", ".join(f"{g['kind'].replace('_', ' ')} gate {g['id']}" for g in unlaunched)}
+    dropped = dropped_gates(con, run, scope["id"])
+    if dropped:
+        return {"kind": "dropped", "gates": dropped, "detail": "its current review closed stale without a verdict"}
+    return {"kind": "pending", "detail": "its current round has no live review job"}
+
+
+def _requeue(con, run: dict, scope: dict, reason: str) -> str | None:
+    """Queue a fresh composition of the lane's current accepted set. Cycle and round stay: no verdict was recorded,
+    so no round is spent and no accepted task is reopened. An open gate nothing owns is closed stale first: it would
+    otherwise block close, read as running, or be settled UNAVAILABLE later (orphaned_gates) on top of the new
+    composition. Caller holds tx."""
+    key = _key(con, run, scope)
+    for g in scope_gates(con, run, scope["id"]):
+        if g["status"] in ("queued", "running") and gates.owner_state(con, run, g)[0] == "none":
+            con.execute("UPDATE gates SET status='stale', stale_reason=?, finished_at=? WHERE id=?",
+                        (f"superseded: the lane is recomposed ({reason})"[:200], now_iso(), g["id"]))
+    st = scope_state(state.get_run(con, run["id"]), scope["id"])
+    _set_scope(con, run, scope["id"], status="pending", key=key, detail=f"composition queued ({reason})"[:200],
+               carry_from=None, fallback_available=False, fallback_kind=None)
+    return state.enqueue(con, run, "converge", {"scope": scope["id"], "key": key},
+                         dedup_key=f"converge:{run['id']}:{scope['id']}:{key}:c{int(st.get('cycle') or 1)}:"
+                                   f"requeue:{uuid.uuid4().hex[:6]}", max_attempts=2)
+
+
+def recover_stalls(con, run: dict) -> list[str]:
+    """The lane half of the reclaim path (#1554, #1183): every office command that reclaims dead job claims (status,
+    resume, wait, each job kick) also re-queues what a stalled lane is missing, so a queued round always has a job.
+    No round is spent and nothing is reopened. A lane holding a task stale against a dependency is left alone (its
+    restack is next, as on_task_accepted does); a composition whose compose job already failed is marked blocked,
+    with the error, instead of looping. Caller holds tx."""
+    run = state.get_run(con, run["id"])
+    if run is None or state.is_terminal(run) or not contract.is_convergence(run):
+        return []
+    out = []
+    for lane in lanes(con, run):
+        found = stall(con, run, lane)
+        if found is None or _restack_pending(con, run, lane):
+            continue
+        sid = lane["id"]
+        if found["kind"] == "dropped":
+            # Keep the #1228 review-only recovery and record it once for these gates.
+            payload = {"scope": sid, "kind": "dropped", "gates": sorted(g["id"] for g in found["gates"])}
+            if not con.execute("SELECT 1 FROM events WHERE run_id=? AND kind='convergence.stall' AND payload_json=?",
+                               (run["id"], dumps(payload))).fetchone():
+                state.emit(con, run, "convergence.stall",
+                           f"{sid} stalled ({found['detail']}); next: office review {sid}", audience="runtime",
+                           payload=payload)
+            continue
+        if found["kind"] == "unlaunched":
+            for g in found["gates"]:
+                kind = "convergence_review" if g["kind"] == "convergence_review" else "lane_visual"
+                state.enqueue(con, run, kind, {"gate_id": g["id"], "scope": sid},
+                              dedup_key=f"{g['kind']}:{g['id']}:relaunch", max_attempts=2)
+            what = "its review job" + ("s" if len(found["gates"]) > 1 else "")
+        else:
+            key = _key(con, run, lane)
+            failed = [j for j in _lane_jobs(con, run, sid, kinds=("converge",), statuses=("failed",))
+                      if (json.loads(j["payload_json"] or "{}") or {}).get("key") == key]
+            if failed and found["kind"] == "pending":
+                detail = f"composition failed: {(failed[-1].get('error') or 'no error recorded')[:200]}"
+                _set_scope(con, run, sid, status="blocked", detail=detail)
+                state.emit(con, run, "convergence.blocked", f"{sid} BLOCKED: {detail}; fix the cause, then office resume")
+                out.append(f"{sid} blocked: {detail}")
+                continue
+            if found["kind"] == "moved":
+                _consider(con, run, lane)  # held states, APPROVED cleanup and carry-over apply as on acceptance
+            else:
+                _requeue(con, run, lane, found["detail"])
+            what = "its composition"
+        state.emit(con, run, "convergence.stall", f"{sid} stalled ({found['detail']}): Office re-queued {what}; "
+                   "no round spent, no task reopened", audience="runtime",
+                   payload={"scope": sid, "kind": found["kind"]})
+        out.append(f"{sid}: re-queued {what} ({found['detail']})")
+        run = state.get_run(con, run["id"])
+    return out
+
+
+def reconsider_lanes(con, run: dict) -> list[str]:
+    """#1554: after an amendment, queue every lane whose accepted set it changed. Re-laning accepted tasks accepts
+    nothing, so on_task_accepted never queues the new lane. Caller holds tx."""
+    run = state.get_run(con, run["id"])
+    out = []
+    for lane in lanes(con, run):
+        key = _key(con, run, lane)
+        st = scope_state(run, lane["id"])
+        if (key is None or st.get("key") == key or st.get("status") == "waived"
+                or _restack_pending(con, run, lane)):
+            continue
+        _consider(con, run, lane)
+        out.append(lane["id"])
+        run = state.get_run(con, run["id"])
+    return out
+
+
 def requeue_all(con, run: dict) -> None:
     """After a rebase: lanes stay converged; the rebase scope is queued."""
     progress(con, run)
@@ -543,7 +736,8 @@ def job_converge(con, run: dict, job: dict) -> dict:
     composed = _compose(con, run, scope)
     with db.transaction(con):
         run = state.get_run(con, run["id"])
-        if _key(con, run, scope) != job["payload"]["key"]:
+        scope = find_scope(con, run, job["payload"]["scope"])
+        if scope is None or _key(con, run, scope) != job["payload"]["key"]:
             return {"skipped": "scope changed while composing"}
         if composed["status"] != "composed":
             _set_scope(con, run, scope["id"], status=composed["status"], detail=composed["detail"])
@@ -996,7 +1190,11 @@ def job_lane_visual(con, run: dict, job: dict) -> dict:
     run = state.get_run(con, run["id"])
     scope = find_scope(con, run, gate["scope"])
     st = scope_state(run, gate["scope"])
-    if scope is None or gate["input_key"] != f"{gate['scope']}:{st.get('commit')}":
+    if (scope is None or gate["input_key"] != f"{gate['scope']}:{st.get('commit')}"
+            # #1183: the same test as the convergence review job. A visual review of a composition whose members
+            # moved would record a verdict nothing can settle beside the stale code review.
+            or _key(con, run, scope) != st.get("key")
+            or (gate_members(gate) is not None and gate_members(gate) != scope["tasks"])):
         with db.transaction(con):
             con.execute("UPDATE gates SET status='stale', stale_reason='scope recomposed', finished_at=? WHERE id=?",
                         (now_iso(), gate["id"]))
@@ -1613,7 +1811,7 @@ def next_action(con, run: dict, *, dispositions: bool = False) -> str | None:
         if s["status"] == "stale_waiver":
             return (f"{sid} historical waiver is stale and cannot authorize the latest accepted revision; "
                     f"record a new review decision: office decide {sid} review --quote \"<user words>\"")
-        if s["status"] == "reviewing" and dropped_gates(con, run, sid):
+        if s["status"] == "reviewing" and not _busy(con, run, sid) and dropped_gates(con, run, sid):
             return (f"{sid} review closed stale with no verdict recorded and nothing is reviewing it now; "
                     f"run it again: office review {sid}")
         if s["status"] == "escalated":
@@ -1856,11 +2054,16 @@ def _require_current_waiver_target(con, run: dict, scope: dict, st: dict) -> Non
     """
     key = _key(con, run, scope)
     if key is None or st.get("key") != key or not st.get("commit"):
+        status = st.get("status")
+        if (status in HELD or _historical_waiver_stale(con, run, scope, st)
+                or (status in ("pending", "reviewing") and lane_idle(con, run, scope))):
+            next_step = f'office decide {scope["id"]} review --quote "<user words>", then office status'
+        else:
+            next_step = "office status for the next action on this lane"
         raise Refused("stale-composition", f"{scope['id']} acceptance changed since its reviewed composition; "
                       "a waiver for the older commit would not cover the new accepted revision",
                       scope=scope["id"], preserved="waiver authority unchanged; no stale waiver recorded",
-                      next_step=f'office decide {scope["id"]} review --quote "<user words>" to authorize a fresh '
-                                'composition/review cycle, then office status')
+                      next_step=next_step)
 
 
 def _visual_launch(con, gate: dict) -> dict:
@@ -2072,49 +2275,62 @@ def decide(con, run: dict, scope_id: str, choice: str, *, quote: str | None, rea
         if st.get("status") == "stale_waiver" and choice != "review":
             raise Refused("stale-waiver-decision", f"{scope['id']} needs a new independent review",
                           next_step=f'office decide {scope["id"]} review --quote "<user words>"')
-        if st.get("status") not in ("escalated", "stopped", "intake_gap", "stale_waiver"):
+        # #1554, #1183: a lane stuck queued or reviewing with nothing composing or reviewing it (a stale, missing or
+        # never-launched gate) takes a review decision too: next: names it there.
+        idle = choice == "review" and st.get("status") not in HELD and lane_idle(con, run, scope)
+        if st.get("status") not in HELD and not idle:
             raise Refused("no-decision-pending", f"{scope['id']} is {st.get('status') or 'waiting'}; nothing waits on "
                           "an operator decision", next_step="office status")
         con.execute("INSERT INTO authorizations(id, run_id, kind, target, requirements_version, authorized_by, quote, "
                     "created_at) VALUES(?,?,?,?,?,?,?,?)", ("Z" + uuid.uuid4().hex[:8], run["id"], "decision",
                                                             f"{scope['id']}:{choice}", run["requirements_version"], "user",
                                                             quote.strip(), now_iso()))
-        if choice == "stop":
-            for tid in scope["tasks"]:
-                t = state.get_task(con, run["id"], tid)
-                if t and t["status"] not in ("cancelled",):
-                    state.update_task(con, run["id"], tid, status="paused", pause_reason=f"{scope['id']} stopped by the operator")
-            _set_scope(con, run, scope["id"], status="stopped", detail="stopped by the operator; nothing lands from it")
-            state.emit(con, run, "convergence.stopped", f"{scope['id']} stopped by the operator")
-            return Result(lines=[f"{scope['id']} stopped; its tasks are paused and nothing from it lands"],
-                          next="office status")
-        blocking = [dict(r) for r in con.execute("SELECT * FROM findings WHERE run_id=? AND scope=? AND state='open'",
-                                                 (run["id"], scope["id"])).fetchall()]
-        # `review` judges the composition again and reopens no producer: the open findings go to the reviewer.
-        repair = bool(blocking) and choice != "review"
-        exclude = list(st.get("exclude_routes") or [])
-        if choice == "escalate":
-            routes = [g.get("route") for g in scope_gates(con, run, scope["id"]) if g.get("route")
-                      and g.get("independence") == contract.INDEPENDENT]
-            exclude = sorted(set(exclude) | set(routes))
-        cycle = int(st.get("cycle") or 1) + 1
-        if st.get("status") == "stopped":
-            for tid in scope["tasks"]:
-                t = state.get_task(con, run["id"], tid)
-                if t and t["status"] == "paused" and (t.get("pause_reason") or "").endswith("stopped by the operator"):
-                    state.update_task(con, run["id"], tid, status=gates.derive_status(con, run, t), pause_reason=None)
-        _set_scope(con, run, scope["id"], status="recheck" if repair else "pending", cycle=cycle, round=1,
-                   exclude_routes=exclude, escalation=None, intake_gap=None, decision=choice, carry_from=None,
-                   fallback_available=False, fallback_kind=None, detail=f"operator chose {choice}: cycle {cycle}")
-        owners = route_repairs(con, run, scope, blocking) if repair else []
-        reopened = [tid for tid in owners if (state.get_task(con, run["id"], tid) or {}).get("status") == "changes_required"]
-        if not repair:
-            _consider(con, state.get_run(con, run["id"]), scope)
-        state.emit(con, run, "convergence.decided", f"{scope['id']}: operator chose {choice}; cycle {cycle} of up to "
-                   f"{contract.round_cap(run)} rounds" + (f"; reopens {', '.join(reopened)} for repair" if reopened else "")
-                   + ("; the next review excludes the earlier reviewer routes" if choice == "escalate" else ""))
-    from office import jobs
+        if idle:
+            # No verdict was recorded, so the round and cycle stay and no accepted task is reopened.
+            _requeue(con, run, scope, "operator chose review of a stalled lane")
+            state.emit(con, run, "convergence.decided", f"{scope['id']}: operator chose review of a stalled lane; "
+                       f"recomposed in round {st.get('round') or 1} of cycle {st.get('cycle') or 1}, no round spent")
+            stalled = Result(lines=[f"{scope['id']}: review recorded; the stalled lane is recomposed and its review "
+                                    "queued (no round spent, no accepted task reopened)"],
+                             next="exceptions only; office status")
+        else:
+            if choice == "stop":
+                for tid in scope["tasks"]:
+                    t = state.get_task(con, run["id"], tid)
+                    if t and t["status"] not in ("cancelled",):
+                        state.update_task(con, run["id"], tid, status="paused", pause_reason=f"{scope['id']} stopped by the operator")
+                _set_scope(con, run, scope["id"], status="stopped", detail="stopped by the operator; nothing lands from it")
+                state.emit(con, run, "convergence.stopped", f"{scope['id']} stopped by the operator")
+                return Result(lines=[f"{scope['id']} stopped; its tasks are paused and nothing from it lands"],
+                              next="office status")
+            blocking = [dict(r) for r in con.execute("SELECT * FROM findings WHERE run_id=? AND scope=? AND state='open'",
+                                                     (run["id"], scope["id"])).fetchall()]
+            # `review` judges the composition again and reopens no producer: the open findings go to the reviewer.
+            repair = bool(blocking) and choice != "review"
+            exclude = list(st.get("exclude_routes") or [])
+            if choice == "escalate":
+                routes = [g.get("route") for g in scope_gates(con, run, scope["id"]) if g.get("route")
+                          and g.get("independence") == contract.INDEPENDENT]
+                exclude = sorted(set(exclude) | set(routes))
+            cycle = int(st.get("cycle") or 1) + 1
+            if st.get("status") == "stopped":
+                for tid in scope["tasks"]:
+                    t = state.get_task(con, run["id"], tid)
+                    if t and t["status"] == "paused" and (t.get("pause_reason") or "").endswith("stopped by the operator"):
+                        state.update_task(con, run["id"], tid, status=gates.derive_status(con, run, t), pause_reason=None)
+            _set_scope(con, run, scope["id"], status="recheck" if repair else "pending", cycle=cycle, round=1,
+                       exclude_routes=exclude, escalation=None, intake_gap=None, decision=choice, carry_from=None,
+                       fallback_available=False, fallback_kind=None, detail=f"operator chose {choice}: cycle {cycle}")
+            owners = route_repairs(con, run, scope, blocking) if repair else []
+            reopened = [tid for tid in owners if (state.get_task(con, run["id"], tid) or {}).get("status") == "changes_required"]
+            if not repair:
+                _consider(con, state.get_run(con, run["id"]), scope)
+            state.emit(con, run, "convergence.decided", f"{scope['id']}: operator chose {choice}; cycle {cycle} of up to "
+                       f"{contract.round_cap(run)} rounds" + (f"; reopens {', '.join(reopened)} for repair" if reopened else "")
+                       + ("; the next review excludes the earlier reviewer routes" if choice == "escalate" else ""))
     jobs.kick(con, run["id"])
+    if idle:
+        return stalled
     line = f"{scope['id']}: {choice} recorded (cycle {cycle})"
     if reopened:
         codes = sorted({f["code"] for f in blocking})
@@ -2300,10 +2516,16 @@ def _review_only_targets(con, run_id: str, spec: str, pin: dict | None) -> dict:
     blocked = [g for g in [*_unreviewed_gates(con, run, scope["id"]), *_reviewer_blocked_gates(con, run, scope["id"]),
                            *dropped_list]
                if (kind is None or g["kind"] == kind) and g.get("evidence_status") != SPEC_DEFECT]
+    st = scope_state(run, scope["id"])
+    if not blocked and lane_idle(con, run, scope):
+        # #1554, #1183: queued or reviewing with nothing composing or reviewing it (a stale, missing or never-launched
+        # gate) is a review that returned no verdict: recompose it, with no round spent.
+        return {"run": run, "scope": scope, "recompose": True,
+                "seen": (scope["id"], tuple(scope["tasks"]), run["plan_version"],
+                         tuple(st.get(k) for k in ("commit", "cycle", "status", "key")))}
     if not blocked:
         raise Refused("nothing-to-review", f"{scope['id']} has no review that returned no verdict on its current composition; "
                       "there is no review-only recovery to run", scope=scope["id"], next_step="office status")
-    st = scope_state(run, scope["id"])
     overrides = {tid: (state.get_task(con, run["id"], tid) or {}).get("review_override") for tid in scope["tasks"]}
     pinned = pin or next((o for o in overrides.values() if o), None)
     seen = (scope["id"], tuple(scope["tasks"]), run["plan_version"],
@@ -2325,6 +2547,8 @@ def review_only(con, run: dict, spec: str, *, pin: dict | None = None) -> list[s
     every other Office writer for minutes (#1486). The transaction reads the targets again, refuses if they
     moved since, and only writes."""
     t = _review_only_targets(con, run["id"], spec, pin)
+    if t.get("recompose"):
+        return _review_stalled(con, t, spec, pin)
     run, scope, blocked, dropped, pinned = t["run"], t["scope"], t["blocked"], t["dropped"], t["pinned"]
     roles = sorted({"visual_reviewer" if g["kind"] == "visual" else "code_reviewer" for g in blocked})
     if pin:  # the route must fit the role of every gate it re-runs
@@ -2368,6 +2592,33 @@ def review_only(con, run: dict, spec: str, *, pin: dict | None = None) -> list[s
         state.emit(con, run, "convergence.review_only", f"{scope['id']}: review-only re-run of "
                    f"{', '.join(g['kind'] for g in blocked)}" + (f" on {pin['as']}" if pin else ""))
     return lines
+
+
+def _review_stalled(con, t: dict, spec: str, pin: dict | None) -> list[str]:
+    """`office review <lane>` on an idle lane: queue a fresh composition and its review. A pin is stored for the
+    lane's reviewers as for any review-only re-run."""
+    scope = t["scope"]
+    if pin:  # the route must fit the role of every review the composition queues
+        run = t["run"]
+        roles = (["code_reviewer"] if review_required(run) or sensitive_lane(con, run, scope) else []) + (
+            ["visual_reviewer"] if visual_tasks(con, run, scope) else [])
+        for role in roles:
+            candidates.declared_decision(pin["as"], flag="--as", role=role, config=state.pinned_config(run),
+                                         run_id=run["id"])
+    with db.transaction(con):
+        now = _review_only_targets(con, t["run"]["id"], spec, pin)
+        if not now.get("recompose") or now["seen"] != t["seen"]:
+            raise Refused("review-state-changed", f"{scope['id']}: its reviews or composition changed while this command "
+                          "prepared the re-run; nothing was written", scope=scope["id"],
+                          next_step=f"office status, then office review {spec} again")
+        run = now["run"]
+        if pin:
+            gates.store_review_pin(con, run, scope["id"], scope["tasks"], pin)
+        _requeue(con, run, scope, "office review of a stalled lane")
+        state.emit(con, run, "convergence.review_only", f"{scope['id']}: stalled lane recomposed for review"
+                   + (f" on {pin['as']}" if pin else ""))
+    return [f"{scope['id']} had no composition or review running; recomposed and its review queued (no executor "
+            "launched, no round spent)"]
 
 
 def fallback_review(con, run: dict, spec: str, report: Path, *, inspected: list[str]) -> Result:

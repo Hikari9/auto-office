@@ -274,7 +274,17 @@ def next_action(con, run: dict) -> str:
             return (f"integration {integ['status']}: {integ.get('detail', '')}; fix the cause, then office resume "
                     "to retry integration")
         if integ["status"] == "converging":
-            return f"no action; lane convergence is running ({integ.get('detail', '')})"
+            from office import convergence
+            idle = convergence.idle_lanes(con, run)
+            if idle:
+                # #1554, #1183: queued or reviewing in name only. office resume re-queues it (the reclaim path).
+                sid, status = idle[0]
+                return (f"{sid} is {status} but nothing is composing or reviewing it (runtime status, no round "
+                        f"spent): office resume re-queues it; if it stays stuck, office review {sid} or office decide "
+                        f"{sid} review --quote \"<user's words>\" recomposes it and queues its review")
+            if convergence.is_running(con, run):
+                return f"no action; lane convergence is running ({integ.get('detail', '')})"
+            return "office resume checks convergence; office inspect convergence shows unresolved scopes"
         return "no action; integration verification is running"
     if ((run.get("landing") or {}).get("prs") or {}).get("enabled"):
         from office import land

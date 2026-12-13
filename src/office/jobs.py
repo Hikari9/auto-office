@@ -343,6 +343,11 @@ def reclaim(con, run_id: str | None = None) -> int:
                 "log_tail": _log_tail(row["run_id"], row["id"])[-600:] or "(empty)"}
         recover(con, row, f"worker process died: {why}", diag)
         n += 1
+    if run_id:
+        # #1554, #1183: a convergence lane whose round is queued with no job is the same kind of lost work as a dead
+        # claim, and this path runs on every status, resume, wait and job kick.
+        from office import convergence
+        convergence.recover_stalls(con, state.get_run(con, run_id))
     return n
 
 
