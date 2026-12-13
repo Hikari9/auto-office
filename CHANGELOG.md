@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.43.0
+
+- Fix today's Office bugs from run 8da4ddb9 (#1565): change or clear a run's structured deploy commands, and exempt read-only verify commands from the push detector (#711). `amend options --prs` reads the plan's blast radius (#1552). Full raise text is readable by the orchestrator (#1553). A scope-only contract amendment no longer demotes unrelated accepted tasks, and revoke restores amendment-only demotions (#1556). Fix the Workbench copy-link browser test race (#1558). Status shows route skips (#1560). `--apply-routing` no longer silently re-pins quota; use the new `--apply-quota` (#1562). The root-busy wake hold is bounded (#1563). A dead startup question is dropped from status (#1564). An accepted executor pane whose snapshot comes back empty is retried, then closed (#1325). Register the new regression modules in the test retirement inventory.
+
 ## 3.42.0
 
 - Scale reviewer startup canary windows by harness and host load (#1599).
