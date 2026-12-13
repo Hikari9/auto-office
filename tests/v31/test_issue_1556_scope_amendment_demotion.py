@@ -29,6 +29,7 @@ WIDER = PLAN.replace("scope: calc.py", "scope: calc.py, extra.py")
 PROVIDER = PLAN.replace("scope: calc.py\n", "scope: calc.py\ninterfaces: provides add\n")
 PROVIDER_CHANGED = PROVIDER.replace("provides add", "provides add, add3")
 OVERLAPPING = PLAN.replace("scope: calc.py", "scope: calc.py, sub.py")
+SHARES_MUL = PLAN.replace("scope: calc.py", "scope: calc.py, mul.py")
 
 
 def _status(env):
@@ -127,6 +128,20 @@ def test_revoke_keeps_a_dependant_owed_when_the_added_scope_overlaps_its_scope(e
     _accepted(env, PLAN)
     _amend_t1(env, OVERLAPPING, "T1 also takes sub.py")
     _revoked_t3_owes_a1(env)
+
+
+def test_a_scope_widening_reaches_an_unrelated_task_whose_scope_meets_the_added_paths(env):
+    """T2 has no edge to T1, but T1 now also owns mul.py (T2's file): T2 shares ownership of that code, so it reopens
+    with the amendment, and revoke leaves it owed. T3 builds on T1 and reopens as before."""
+    _accepted(env, PLAN)
+    _amend_t1(env, SHARES_MUL, "T1 also takes mul.py")
+    row = task_row(env, "T2")
+    assert row["status"] == "changes_required" and "A1" in row["pause_reason"], row
+    assert _deliveries(env, "T2"), "the overlapping task was handed no delivery"
+    code, out = env.office("revoke", "T2", env=EXTERNAL)
+    assert code == 0, out
+    row = task_row(env, "T2")
+    assert row["status"] == "changes_required" and "A1" in row["pause_reason"], (row, out)
 
 
 def test_revoke_keeps_a_delivery_with_no_amendment_row_owed(amended):

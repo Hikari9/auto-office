@@ -589,7 +589,7 @@ def _apply_contract_text(con, run, scope_ids, delta, text, author, redirect: dic
         plans.apply_run_checks(con, run, parsed.run_checks)
         run = state.get_run(con, run["id"])
         affected = (set(scope_ids) | set(sync["contract"]) | set(sync["acceptance"])) - set(sync["capture_only"])
-        ripple = _ripple(con, run, prior_graph, sync)
+        ripple = _ripple(con, run, prior_graph, sync, version)
         affected -= set(ripple)
         from office import convergence
         convergence.rebase_code_review(con, run, visual_only)
@@ -692,13 +692,24 @@ def _require_contract_edit(con, run: dict, scope_ids: list[str], delta: str, tex
                       f'office amend {",".join(changed)} --contract -- "<summary>"')
 
 
-def _ripple(con, run: dict, prior_graph: dict, sync: dict) -> list[str]:
+def _ripple(con, run: dict, prior_graph: dict, sync: dict, version: int | None = None) -> list[str]:
     """The tasks built on one whose scope or interface just changed: dependants in the old plan or the new one
-    (an edit that drops the edge still changed what the dependant built on), minus the changed tasks. Caller holds tx."""
-    graph = {t["id"]: t["depends"] for t in state.tasks(con, run["id"])}
+    (an edit that drops the edge still changed what the dependant built on), plus any other live task whose scope
+    meets a path the edit added to a changed task (#1556: it now shares ownership of that code), minus the changed
+    tasks. Caller holds tx."""
+    tasks = state.tasks(con, run["id"])
+    graph = {t["id"]: t["depends"] for t in tasks}
     out: set[str] = set()
     for tid in sync["contract"]:
         out |= planfile.dependants(graph, tid) | planfile.dependants(prior_graph, tid)
+    plan = (state.get_plan(con, run["id"], version) if version else None) or {}
+    parent = state.get_plan(con, run["id"], plan["parent_version"]) if plan.get("parent_version") else None
+    old_scopes = {t.get("id"): t.get("scope") or [] for t in (parent or {}).get("tasks") or []}
+    for t in tasks:
+        if t["id"] in sync["contract"] and parent:
+            added = [p for p in t["scope"] if p not in old_scopes.get(t["id"], [])]
+            out |= {o["id"] for o in tasks if o["status"] != "cancelled" and o["id"] != t["id"]
+                    and planfile.scopes_overlap(added, o["scope"])}
     return sorted(out - set(sync["contract"]) - set(sync["acceptance"]) - set(sync["cancelled"]))
 
 
@@ -713,7 +724,7 @@ def contract_from_planner(con, run: dict, amendment_id: str | None, changes: dic
     _sync_leases(con, run, changes.get("contract", []))
     _deliver(con, run, aid, affected, f"plan p{version} contract revision", version,
              hold=_amended_holds(con, run, affected))
-    ripple = _ripple(con, run, prior_graph or {}, changes)
+    ripple = _ripple(con, run, prior_graph or {}, changes, version)
     owners = sorted(changes.get("contract", []))
     _deliver(con, run, aid, ripple, f"plan p{version} contract revision {_ripple_note(owners)}",
              version, hold=ripple, owners=owners)
