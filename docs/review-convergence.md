@@ -103,6 +103,13 @@ amendment changes a lane task's scope, open blocking gap findings are re-attribu
 envelopes resolve and the lane settles again, reopening them (#1135). `office disposition ... fix` on a
 blocking finding is refused and points at `office rerun <owner>`.
 
+A visual finding whose location describes the page ("volunteer view + labels @ desktop") and names no file has no
+envelope to leave, so it is not a scope gap: it belongs to the lane task(s) whose `visual:` block the visual gate
+captured (#1409). After an amendment, findings of that kind recorded before this rule are attributed the same way. Once
+that task's amended `visual:` block is re-accepted, the visual review runs again, the same reviewer rechecks the
+finding, and `office disposition <lane>:<code> fixed` is accepted on the owner's later accepted revision like any
+owned finding. A finding that names a code file keeps the rules above (#720). Only the first word of a visual location (up to a space or an `@`) can name one: a file with an extension that starts with a letter, a directory path, or a numbered line. `Header.tsx @ desktop` and `src/ui @ desktop` name one and are a scope gap when no lane task owns it; a version (`v1.2 banner @ desktop`), a viewport pair (`labels@desktop/mobile`) and a description name none.
+
 Severity (`high | medium | low`) says how serious a finding is. Blocking (`blocking | non-blocking`)
 says whether progression must wait for another independent review. They are decided separately: a
 high finding can be non-blocking and a low one blocking.
@@ -379,7 +386,35 @@ Reviewer dispatch (what runs between a gate opening and its verdict):
   tasks of a lane, prints a notice naming the uncovered tasks.
 - Lane review recovery. `office review <lane>` re-runs a lane gate that returned no verdict, one left `EVIDENCE_BLOCKED`
   by a reviewer or self-review subagent failure, and a visual gate left `EVIDENCE_BLOCKED` unless its evidence is a plan
-  `SPEC_DEFECT`. `office review <lane> --report` still covers only gates that returned no verdict.
+  `SPEC_DEFECT`. `office review <lane> --report` still covers only gates that returned no verdict. After the
+  `visual:` block was amended since the capture that reported a `SPEC_DEFECT`, `next:` no longer says to amend it
+  again: only `office resume` (a new capture) can clear the blocker, or a waiver with landing authority.
+- Stalled lanes (#1554, #1183). A lane whose members are all accepted, that waits on no operator decision, and that
+  nothing composes or reviews (no queued or claimed `converge`, `convergence_review` or `lane_visual` job, and no
+  open gate a job or reviewer owns) is stalled. Examples: re-laning accepted tasks with `office amend plan --contract`
+  (no acceptance queues the new lane, so the amendment itself now queues it), a lane review job that found its
+  composition moved and closed its gate stale with no recomposition queued, a lost or deduplicated compose job, and a
+  round's gate whose job was never created. The reclaim path that `office status`, `office resume`, `office wait` and
+  every job kick run detects it. It re-queues the composition (or the gate's job) and records one `convergence.stall`
+  event, with no round spent and no task reopened. When the current composition's gate already closed stale in
+  this cycle, the event names `office review <lane>` to retry that gate on the same composition. A lane holding
+  a task stale against a dependency is left for its restack. A compose that already failed for the same accepted
+  set marks the lane `blocked` with the error instead
+  of looping, and `office resume` retries it. `next:` says lane convergence is running only while such a job or
+  reviewer is live. Otherwise it names `office resume`, `office review <lane>` or `office decide <lane> review`. Both
+  of the last two recompose a stalled lane and keep its round and cycle.
+  Recomposition queues every applicable review, so an explicit `--as` route for that recovery must serve each
+  role the lane needs. A stale waiver stays held after a plan amendment until the operator authorizes review.
+- The 3.39.0 stall reported in #1183 was an accepted-set mismatch. The run recorded an APPROVED convergence
+  verdict and a visual RECHECK with two ownerless findings. Re-acceptance queued both gates on the next composition.
+  While those reviews ran, another lane member was re-accepted and a visual-task amendment temporarily reopened
+  a member. With an incomplete accepted set, the acceptance hook could not queue composition. When the code
+  supervisor re-entered the review job, its accepted-set check closed the code gate stale before ingesting the
+  reply. The visual job still returned RECHECK on the old composition. The stored lane key remained on that
+  composition even after all tasks showed as accepted. The outbox records show that enqueue succeeded for both
+  gates. The lost transition was after the accepted set moved, when the stale path exited without arranging
+  recomposition. Reclaim now compares the stored key with the current accepted set after live jobs have drained
+  and queues the current composition in the same round and cycle.
 - Async launch. The review job launches the reviewer with its packet, lease and session id and does not wait; a
   `review_supervise` job waits for the dispatch to end and settles it. A launched reviewer is released when its gate
   closes, goes stale or is revoked, and a revoked reviewer's late submit is refused.
@@ -424,12 +459,13 @@ office decide <scope> escalate|continue|waive|stop|review --quote "<user's words
 |---|---|
 | `escalate` | A new bounded cycle that excludes the earlier reviewer routes. For a stronger producer, also `office rerun <task> --fresh --reroute`. |
 | `continue` | A new bounded cycle on the same routes. The open blocking findings are routed to their owners, which reopen as `changes_required`, and the command prints which tasks it reopens. |
-| `review` | A new bounded cycle that reviews the composed lane again and reopens no accepted producer. The open findings go to the reviewer, which resolves or restates them. |
+| `review` | A new bounded cycle that reviews the composed lane again and reopens no accepted producer. The open findings go to the reviewer, which resolves or restates them. On a stalled lane (section on lane review recovery: queued or reviewing with nothing composing or reviewing it), it recomposes the lane in the same round and cycle, because no verdict was recorded. |
 | `waive` | Land despite the unmet gate. Needs landing authority (section 11); it records a user waiver of each unmet gate. Every kind is checked before any is waived, so a gate that cannot be waived stops the whole command. |
 | `stop` | Pause the lane: its tasks are paused and nothing from it lands. |
 
 Round exhaustion is never turned into `INTAKE_GAP`. `office decide` is refused for workers and needs
-the user's quote.
+the user's quote. It is refused (`no-decision-pending`) for a lane that is live or settled. It is accepted for a held
+lane (escalated, stopped, `INTAKE_GAP`, stale waiver) and, for `review` only, for a stalled lane.
 
 **Dismissing a blocking finding.** When the user judges a blocking finding a reviewer defect, the
 orchestrator records their words instead of sending the finding to a producer with nothing to change:
@@ -455,6 +491,15 @@ byte-identical resubmit is the usual cause: the compose merge commit is new, its
 verdicts, waivers and finding dispositions stay in force for the new commit (`convergence.carried`). Waivers record
 the composed tree and match on it; a waiver recorded before trees were stored still binds its commit only, so it
 does not carry. A scope in `RECHECK` is reviewed again after its repairs, and `decide` always starts a new cycle.
+
+The visual spec is part of what the visual review judged (#1183). Each lane task's whole `visual:` block is digested when
+the visual gate is queued. An amendment that changes only a `visual:` block, and so leaves the composed tree equal,
+therefore does not carry a visual gate that is `UNAVAILABLE`, `EVIDENCE_BLOCKED`, in `RECHECK` or running: its capture
+runs again on the current composition (`convergence.carried` names it). The convergence code review judged nothing that
+changed, so its gates, verdict, waivers and finding dispositions carry to the new commit and no code review round is
+spent. A waiver of the visual gate on that tree still binds. After a visual-spec defect, `next:` says `office resume`
+re-runs the capture once the `visual:` block was amended and does not repeat the amend instruction. A scope that recorded
+no digest (a gate from before this) is compared with the plan version the defect's capture ran under.
 
 A lane `INTAKE_GAP` uses the same command: ask the user, record the answer (`office amend
 requirements|plan ...`), then `office decide <lane> continue --quote "<user's words>"`.

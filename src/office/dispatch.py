@@ -32,7 +32,7 @@ try:
 except ImportError:  # not POSIX: a pane's terminal mode cannot be read
     termios = None
 
-from office import adapters, briefs, candidates, contract, db, executor_slates, frontdoor, hc, jobs, pane_labels, paths, planfile, planner_eligibility, planpath, portable, read_scope, review_submit, route_policy, route_probe, routing, scoring, state, task_sizing, version, worktree_setup
+from office import adapters, briefs, candidates, contract, cooldowns, db, executor_slates, frontdoor, hc, jobs, pane_labels, paths, planfile, planner_eligibility, planpath, portable, read_scope, review_submit, route_policy, route_probe, routing, scoring, state, task_sizing, version, worktree_setup
 from office import config as office_config
 from office.result import Result
 from office.state import Refused, Usage
@@ -888,6 +888,8 @@ def planned_route(con, run: dict, task: dict, *, override: str | None = None, re
     shows: no quota probe, no notice, no write, and the same order a launch would take."""
     tid = task["id"]
     kind = "fix" if task.get("current_dispatch_id") else "fresh"
+    if not observe:
+        release_recovered_cooldowns(con)
     planned = None if (override or reroute) else _effective_slate(con, run, task)
     # A declared route is a manual one: overkill rules never remove it. Denial, quarantine,
     # capability, permission, archive and quota gates still apply to the fresh evidence.
@@ -6292,6 +6294,14 @@ def _finish(dispatch_id: str, code, sig, classification: str, wall: float, *, em
     accepted = False
     con = db.connect()
     try:
+        walled, reset = False, None  # `wall` is the wall-clock seconds
+        if classification != "success":
+            # Read the wall, which may probe the harness's quota, before the write transaction opens.
+            before = state.get_dispatch(con, dispatch_id)
+            if before.get("triple") and not (only_if_open and before.get("ended_at")):
+                before["terminal_classification"] = classification
+                if _quota_wall(state.get_run(con, before["run_id"]), before):
+                    walled, reset = True, _wall_reset(before)
         with db.transaction(con):
             d = state.get_dispatch(con, dispatch_id)
             if only_if_open and d.get("ended_at"):
@@ -6308,8 +6318,8 @@ def _finish(dispatch_id: str, code, sig, classification: str, wall: float, *, em
             run = state.get_run(con, d["run_id"])
             if classification != "success" and d.get("triple"):
                 d["terminal_classification"] = classification
-                if _quota_wall(run, d):
-                    credits = _record_route_cooldown(con, run, d)
+                if walled:
+                    credits = _record_route_cooldown(con, run, d, reset=reset)
                     if credits:
                         state.emit(con, run, "route.failed",
                                    f"{d['task_id'] or d['role']} agy AI credits exhausted: every agy route skipped until "
@@ -7304,15 +7314,50 @@ def _ended_on_question(run: dict, d: dict) -> dict | None:
     return q
 
 
-def _quota_wall(run: dict, d: dict) -> str | None:
-    """The harness's own quota/rate-limit line when a worker ended nonzero on
-    one. Only the last few log lines count: the harness prints the wall last,
-    while the worker's narration above it may mention quotas for any reason."""
-    if d.get("terminal_classification") in (None, "success"):
+def quota_reading(harness: str | None, model: str | None = None) -> dict:
+    """The harness's quota probe (cached, so a failure path rarely pays for a live probe) read for `model`'s family;
+    {} when the harness has no adapter or the probe raises."""
+    adapter = adapters.load_all().get(harness or "")
+    if not adapter:
+        return {}
+    try:
+        return candidates.quota_for_candidate({"harness": harness, "adapter_id": adapter.get("id"), "model_id": model},
+                                              candidates.probe_quota(adapter)) or {}
+    except Exception:
+        return {}
+
+
+def _probe_wall(d: dict) -> tuple[str, datetime | None] | None:
+    """(evidence, reset time) when the harness's quota probe reads OUT now for a dispatch whose session launched.
+    The reset is the probe's parseable future reset_time, else None. A dispatch that never launched has no quota to
+    be out of, and none is probed for it."""
+    if not d.get("harness") or not d.get("launched_at"):
+        return None
+    reading = quota_reading(d["harness"], d.get("invocation_model_id") or d.get("model"))
+    if not cooldowns.quota_out(reading):
+        return None
+    reset = cooldowns.parse_reset(reading.get("reset_time"))
+    return (f"probe OUT, resets {reset:%Y-%m-%dT%H:%MZ}" if reset else "probe OUT"), reset
+
+
+def _wall_reset(d: dict) -> datetime | None:
+    """The probe's reset time for a quota wall's cooldown expiry, only while the probe reads OUT."""
+    probed = _probe_wall(d)
+    return probed[1] if probed else None
+
+
+def _quota_wall(run: dict, d: dict, *, silent: bool = False, tail: str = "") -> str | None:
+    """The evidence that a dispatch ended on a quota/rate-limit wall: the harness's own wall line, else the
+    quota probe reading OUT (#1606). Only the last few log lines count: the harness prints the wall last, while the
+    worker's narration above it may mention quotas for any reason. A failed exit counts, and so does `silent`: a
+    reviewer that ended with no reply or never acknowledged its brief (a canary failure), whose `tail` is its saved
+    pane text."""
+    if not silent and d.get("terminal_classification") in (None, "success"):
         return None
     from office import gates
     text = gates._log_text(d, paths.run_dir(run["id"]) / "dispatches" / d["id"])
     lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("[office]")][-5:]
+    lines += [ln.strip() for ln in tail.splitlines() if ln.strip()][-gates.PANE_WALL_LINES:]
     for line in lines[::-1]:
         if gates._quota_signature(line):
             return line[:200]
@@ -7320,7 +7365,31 @@ def _quota_wall(run: dict, d: dict) -> str | None:
     sig = adapters.classify_failure(adapters.load_all().get(d.get("adapter_id") or ""), "\n".join(lines))
     if sig and sig.get("attribution") == "quota/account":
         return next((ln[:200] for ln in lines[::-1] if str(sig["pattern"]).lower() in ln.lower()), str(sig["pattern"]))
-    return None
+    probed = _probe_wall(d)
+    return probed[0] if probed else None
+
+
+def silent_quota_wall(run: dict, d: dict, *, tail: str = "") -> tuple[str, datetime | None] | None:
+    """(evidence, reset time) when a reviewer that failed silently did so on a quota wall (#1606), else None."""
+    wall = _quota_wall(run, d, silent=True, tail=tail)
+    return (wall, _wall_reset(d)) if wall else None
+
+
+def release_recovered_cooldowns(con, now: datetime | None = None) -> list[str]:
+    """Release the until-reset cooldowns whose harness no longer reads OUT on a fresh probe (an account switch or an
+    early reset): routing then sees the route again. A probe that cannot read keeps the cooldown. Returns the keys."""
+    now = now or datetime.now(timezone.utc)
+    recovered = []
+    for key in cooldowns.until_reset_routes(con, now):
+        harness, _, model = key.partition("/")
+        reading = quota_reading(harness, model if model != "*" else None)
+        percent = reading.get("tightest_remaining_percent")
+        if reading.get("status") == "ok" and isinstance(percent, (int, float)) and percent > 0:
+            recovered.append(key)
+    if recovered:
+        with db.transaction(con):
+            cooldowns.release(con, recovered)
+    return recovered
 
 
 def _cooldown_key(route: str, harness: str | None = None,
@@ -7350,23 +7419,26 @@ def _ai_credits_wall(run: dict, d: dict) -> bool:
                for ln in [ln.strip() for ln in text.splitlines() if ln.strip()][-5:])
 
 
-def _record_route_cooldown(con, run: dict, d: dict, *, now: datetime | None = None) -> datetime | None:
+def _record_route_cooldown(con, run: dict, d: dict, *, now: datetime | None = None,
+                           reset: datetime | None = None) -> datetime | None:
     """Persist a quota wall for this invocation across efforts, runs and processes. An agy AI-credits wall
-    also cools the whole harness; returns that expiry, else None."""
-    from office import cooldowns
+    also cools the whole harness; returns that expiry, else None. `reset` is the quota probe's future reset time
+    while it reads OUT: the cooldown then lasts until it (released early by a re-probe that no longer reads OUT)."""
     now = now or datetime.now(timezone.utc)
     # A short cooldown, never the provider's whole usage window: the next dispatch after it tries the route again, and a
-    # repeat hit cools it once more. An account switch can restore headroom long before the window resets.
-    expires = (now + cooldowns.ttl(state.pinned_config(run))).astimezone(timezone.utc)
-    keys = [_cooldown_key(d.get("triple") or "", d.get("harness"), d.get("invocation_model_id"))]
-    credits = d.get("harness") == "agy" and _ai_credits_wall(run, d)
-    if credits:
-        keys.append(routing.harness_demotion_key("agy"))
-    for key in keys:
-        con.execute("INSERT INTO route_cooldowns(route, expires_at, updated_at) VALUES(?,?,?) "
-                    "ON CONFLICT(route) DO UPDATE SET expires_at=excluded.expires_at, updated_at=excluded.updated_at",
-                    (key, expires.isoformat(), now.isoformat()))
-    return expires if credits else None
+    # repeat hit cools it once more. An account switch can restore headroom long before the window resets. Only a probe
+    # that reads OUT with a known reset benches the route until it: a retry before then fails the same way.
+    cfg = state.pinned_config(run)
+    until_reset = bool(reset and reset > now)
+    expires = cooldowns.expiry(cfg, reset, now).astimezone(timezone.utc)
+    cooldowns.bench(con, _cooldown_key(d.get("triple") or "", d.get("harness"), d.get("invocation_model_id")),
+                    expires, now, until_reset=until_reset)
+    if not (d.get("harness") == "agy" and _ai_credits_wall(run, d)):
+        return None
+    # The AI-credits wall is account-wide: it has no model reset time, so the whole harness cools for the short ttl.
+    short = (now + cooldowns.ttl(cfg)).astimezone(timezone.utc)
+    cooldowns.bench(con, routing.harness_demotion_key("agy"), short, now)
+    return short
 
 
 def job_notify_worker(con, run: dict, job: dict) -> dict:

@@ -678,11 +678,33 @@ lists). Legacy commas before another action verb still work. Native `<select>` c
 The selector itself may contain spaces when you use an explicit `label:` or `value:` choice. These state-step selectors may use Playwright selectors; `visual.selectors:` for DOM measurements
 accepts plain CSS only.
 
+Use `capture: viewport` for the current viewport (with a `scroll` step if needed), or
+`capture: element #show-older` to capture the first matching element in each state.
+The default is `capture: full-page`. An HTML reference uses the same capture option;
+choose a selector present in both the candidate and its reference.
+
+To test a designed error page, use
+`states: not-found = navigate /missing -> expect-status 404 ;; expect main h1`.
+The optional DOM expectation still runs. The exact 4xx assertion applies to the
+state's initial navigation (the first `navigate` selects that URL); it does not
+inspect responses triggered by later clicks. Omit it to keep the default rule
+that 4xx/5xx candidate responses are failures. HTML reference captures do not
+assert HTTP status.
+
 For a self-started visual preview, Office waits for its URL to return HTTP 2xx/3xx
 before taking screenshots. A port returning boot-time 502 or 404 is not ready.
 When every captured route fails with HTTP errors and any is 5xx, evidence is
 CAPTURE_BLOCKED rather than consuming a review round. Healthy routes with
 failing subroutes still produce application findings.
+
+Set `ready_timeout: <seconds>` in the `visual:` block to override the readiness
+window (1–600 whole seconds; default 90 for an Office-started preview, 10
+for an already-running server). A response seen after this deadline does not
+count as ready, even if an in-flight HTTP probe returns later. An
+Office-started preview that exits before
+readiness is reported with its exit status. Its combined stdout/stderr is
+saved as a private log under the run's `jobs/` directory and listed by
+`office inspect evidence <gate>`. The gate reports the path, not the contents.
 
 Install the visual extra when you expect browser/UI work:
 

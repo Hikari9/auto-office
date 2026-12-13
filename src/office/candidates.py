@@ -384,6 +384,39 @@ def _verified_pool(data: dict) -> dict:
     return {**{f: data[f].strip() for f in fields}, "shared_pool_verified": True}
 
 
+# A probe window's remaining percent and the keys that may carry its reset time: claude-usage.py (`*_resets_at`) and
+# codex-usage.py (`*_reset_at`), session first. A probe that reports one `reset_time` (or `window_reset_at`) is taken as is.
+_PROBE_WINDOWS = (("session_remaining_percent", ("session_resets_at", "session_reset_at")),
+                  ("weekly_remaining_percent", ("weekly_resets_at", "weekly_reset_at")))
+
+
+def _reset_value(value):
+    """A reset time a probe may report: a non-empty string (ISO) or a number (epoch seconds); never a bool."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        return value.strip() or None
+    return value if _is_number(value) else None
+
+
+def _probe_reset_time(data: dict):
+    """The reset time of the probe's tightest window, as the probe reports it, or None. With several windows the one
+    with the least remaining governs, and a tie goes to the later window (weekly): a harness out of both is out until
+    the weekly reset. The caller parses it (`cooldowns.parse_reset`)."""
+    if (direct := _reset_value(data.get("reset_time"))) is not None or \
+            (direct := _reset_value(data.get("window_reset_at"))) is not None:
+        return direct
+    best, best_left = None, None
+    for left_key, reset_keys in _PROBE_WINDOWS:
+        reset = next((r for k in reset_keys if (r := _reset_value(data.get(k))) is not None), None)
+        if reset is None:
+            continue
+        left = float(data[left_key]) if _is_number(data.get(left_key)) else math.inf
+        if best_left is None or left <= best_left:
+            best, best_left = reset, left
+    return best
+
+
 def _normalize_probe_result(data: dict, unknown) -> dict:
     if not isinstance(data, dict) or "tightest_remaining_percent" not in data:
         return unknown("command response missing tightest_remaining_percent")
@@ -401,7 +434,8 @@ def _normalize_probe_result(data: dict, unknown) -> dict:
     if not math.isfinite(percent):  # json accepts NaN and Infinity; neither is a reading
         return unknown("command returned a non-finite tightest_remaining_percent")
     result = {"status": "ok", "tightest_remaining_percent": percent, **_verified_pool(data)}
-
+    if (reset := _probe_reset_time(data)) is not None:
+        result["reset_time"] = reset
     if isinstance(data.get("families"), dict):
         result["families"] = {str(f): _normalize_family(str(f), raw) for f, raw in data["families"].items()}
     return result
