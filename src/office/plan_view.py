@@ -347,6 +347,9 @@ def landing_chain(pv: dict) -> list[str]:
             "e2e": ["PRs ready", merge, f"deploy prod `{deploy.get('prod')}`", *verify, "closeout"]}[end]
 
 
+LANE_REVIEW_PREVIEW_NOTE = " [lane convergence preview, not per-task review]"
+
+
 def render(run: dict, version: int, pv: dict) -> list[str]:
     tasks = pv["tasks"]
     waves = sorted({e["wave"] for e in tasks.values()})
@@ -385,7 +388,9 @@ def render(run: dict, version: int, pv: dict) -> list[str]:
                 elif e.get("preferred_route"):
                     lines.append(f"  {'':<{width}}  preferred (preview only): {e['preferred_route']}")
             if e.get("review"):
-                lines.append(f"  {'':<{width}}  review: {e['review']}" + (f" ({e['review_why']})" if e.get("review_why") else ""))
+                why = f" ({e['review_why']})" if e.get("review_why") else ""
+                note = LANE_REVIEW_PREVIEW_NOTE if contract.is_convergence(run) else ""
+                lines.append(f"  {'':<{width}}  review: {e['review']}{why}{note}")
         lines.append("")
     lines.append(f"checkpoints: {checkpoints(run, pv)}")
     lines.append(f"end state: {pv.get('end_state') or 'ask'}")
@@ -444,7 +449,7 @@ def _display_route(entry: dict) -> str:
     return f"{label} (trial, fallback {disc.get('fallback')})" if disc.get("intent") == "trial" else label
 
 
-def diff(prev: dict | None, cur: dict, prev_version: int) -> list[str]:
+def diff(prev: dict | None, cur: dict, prev_version: int, *, run: dict | None = None) -> list[str]:
     """What changed against the previous plan version's diagram."""
     if not prev:
         return []
@@ -471,8 +476,9 @@ def diff(prev: dict | None, cur: dict, prev_version: int) -> list[str]:
         if x.get("profile") != y.get("profile"):
             out.append(f"{tid} profile: {x.get('profile') or 'unknown'} -> {y.get('profile') or 'unknown'}")
         if x.get("review") != y.get("review"):
-            out.append(f"{tid} review: {x.get('review') or 'none'} -> {y.get('review') or 'none'}"
-                       + (f" ({y['review_why']})" if y.get("review_why") else ""))
+            why = f" ({y['review_why']})" if y.get("review_why") else ""
+            note = LANE_REVIEW_PREVIEW_NOTE if contract.is_convergence(run) else ""
+            out.append(f"{tid} review: {x.get('review') or 'none'} -> {y.get('review') or 'none'}{why}{note}")
     out += [f"{tid} removed" for tid in a if tid not in b]
     if not out:
         return [f"diagram unchanged from p{prev_version}"]

@@ -428,6 +428,7 @@ def _ordinary(con, run: dict, scope: str, scope_ids: list[str], delta: str, plan
                     (run["id"], version, "ordinary", new_text, dumps(parsed.tasks), dumps(parsed.requirements),
                      "orchestrator", now_iso(), sha256_bytes(new_text.encode()), run["plan_version"], amendment_id))
         before = _snapshot(con, run)
+        visual_only = _visual_only_changes(con, run, parsed.tasks)
         sync = plans.sync_tasks(con, run, parsed.tasks, version, rerun_checks=True, capture_only=True)
         _audit(con, run, amendment_id, before, version, delta)
         # A checks-only change to an accepted task reruns its checks instead of reopening it; a capture-only
@@ -446,6 +447,7 @@ def _ordinary(con, run: dict, scope: str, scope_ids: list[str], delta: str, plan
         run = state.get_run(con, run["id"])
         rechecked = [tid for tid in sync["checks_only"] if plans.rerun_accepted_checks(con, run, tid, amendment_id)]
         from office import convergence
+        convergence.rebase_code_review(con, run, visual_only)
         convergence.reattribute_gaps(con, run, set(scope_ids) | set(sync["contract"]) | set(sync["acceptance"]))
         recaptured = _recapture(con, run, sync["capture_only"], amendment_id)
         delivered = _deliver(con, run, amendment_id, affected, delta.strip(), version)
@@ -462,6 +464,8 @@ def _ordinary(con, run: dict, scope: str, scope_ids: list[str], delta: str, plan
         elif plans.review_required(run) and not plans.plan_review_ended(con, run):
             # A round already in flight reviews this revision too: its first PASS ends the review (Q14, S3).
             rereview = None if plans.review_in_flight(con, run) else plans.queue_plan_review(con, run, version)
+        if contract.is_convergence(run):
+            convergence.reconsider_lanes(con, state.get_run(con, run["id"]))  # #1554: a re-laned accepted set
         state.emit(con, run, "plan.amended", f"plan p{version} ({amendment_id}, ordinary)"
                    + (f" | affected {', '.join(affected)}" if affected else ""), audience="runtime")
     jobs.kick(con, run["id"])
@@ -576,6 +580,7 @@ def _apply_contract_text(con, run, scope_ids, delta, text, author, redirect: dic
                      now_iso(), sha256_bytes(text.encode()), run["plan_version"], amendment_id))
         before = _snapshot(con, run)
         prior_graph = {t["id"]: t["depends"] for t in state.tasks(con, run["id"])}
+        visual_only = _visual_only_changes(con, run, parsed.tasks)
         sync = plans.sync_tasks(con, run, parsed.tasks, version, capture_only=True)
         _audit(con, run, amendment_id, before, version, delta)
         _sync_leases(con, run, sync["contract"])
@@ -584,9 +589,10 @@ def _apply_contract_text(con, run, scope_ids, delta, text, author, redirect: dic
         plans.apply_run_checks(con, run, parsed.run_checks)
         run = state.get_run(con, run["id"])
         affected = (set(scope_ids) | set(sync["contract"]) | set(sync["acceptance"])) - set(sync["capture_only"])
-        ripple = _ripple(con, run, prior_graph, sync)
+        ripple = _ripple(con, run, prior_graph, sync, version)
         affected -= set(ripple)
         from office import convergence
+        convergence.rebase_code_review(con, run, visual_only)
         convergence.reattribute_gaps(con, run, set(scope_ids) | set(sync["contract"]) | set(sync["acceptance"]))
         recaptured = _recapture(con, run, sync["capture_only"], amendment_id)
         affected = sorted(affected)
@@ -602,6 +608,9 @@ def _apply_contract_text(con, run, scope_ids, delta, text, author, redirect: dic
         elif plans.review_required(run):
             plans.queue_plan_review(con, run, version, escalated=plans.plan_review_ended(con, run))
         _resume_amendment_pauses(con, run)
+        if contract.is_convergence(run):
+            # #1554: re-laning accepted tasks accepts nothing, so only this queues the new lane's composition.
+            convergence.reconsider_lanes(con, state.get_run(con, run["id"]))
         state.emit(con, run, "plan.amended", f"plan p{version} ({amendment_id}, contract)", audience="runtime")
     jobs.kick(con, run["id"])
     lines = [f"plan p{version} | {amendment_id} contract | affected {','.join(affected) or 'none'}", *recaptured,
@@ -626,6 +635,21 @@ def _recapture(con, run: dict, task_ids: list[str], amendment_id: str) -> list[s
         else:
             lines.append(f"{tid} visual capture contract updated by {amendment_id}; its next visual capture uses it")
     return lines
+
+
+def _visual_only_changes(con, run: dict, planned: list[dict]) -> list[str]:
+    """Live tasks whose plan entry differs from the record in the `visual:` block alone (#1183): the convergence
+    code review judged nothing that changed. A greenfield run also versions phase changes, so none qualifies."""
+    from office import greenfield
+    if greenfield.enabled(run):
+        return []
+    out = []
+    for p in planned:
+        cur = state.get_task(con, run["id"], p["id"])
+        if cur and cur["status"] != "cancelled" and cur["visual"] != p["visual"] \
+                and not _task_changed({**cur, "visual": p["visual"]}, p):
+            out.append(p["id"])
+    return out
 
 
 def _task_changed(cur: dict, planned: dict | None) -> bool:
@@ -668,13 +692,24 @@ def _require_contract_edit(con, run: dict, scope_ids: list[str], delta: str, tex
                       f'office amend {",".join(changed)} --contract -- "<summary>"')
 
 
-def _ripple(con, run: dict, prior_graph: dict, sync: dict) -> list[str]:
+def _ripple(con, run: dict, prior_graph: dict, sync: dict, version: int | None = None) -> list[str]:
     """The tasks built on one whose scope or interface just changed: dependants in the old plan or the new one
-    (an edit that drops the edge still changed what the dependant built on), minus the changed tasks. Caller holds tx."""
-    graph = {t["id"]: t["depends"] for t in state.tasks(con, run["id"])}
+    (an edit that drops the edge still changed what the dependant built on), plus any other live task whose scope
+    meets a path the edit added to a changed task (#1556: it now shares ownership of that code), minus the changed
+    tasks. Caller holds tx."""
+    tasks = state.tasks(con, run["id"])
+    graph = {t["id"]: t["depends"] for t in tasks}
     out: set[str] = set()
     for tid in sync["contract"]:
         out |= planfile.dependants(graph, tid) | planfile.dependants(prior_graph, tid)
+    plan = (state.get_plan(con, run["id"], version) if version else None) or {}
+    parent = state.get_plan(con, run["id"], plan["parent_version"]) if plan.get("parent_version") else None
+    old_scopes = {t.get("id"): t.get("scope") or [] for t in (parent or {}).get("tasks") or []}
+    for t in tasks:
+        if t["id"] in sync["contract"] and parent:
+            added = [p for p in t["scope"] if p not in old_scopes.get(t["id"], [])]
+            out |= {o["id"] for o in tasks if o["status"] != "cancelled" and o["id"] != t["id"]
+                    and planfile.scopes_overlap(added, o["scope"])}
     return sorted(out - set(sync["contract"]) - set(sync["acceptance"]) - set(sync["cancelled"]))
 
 
@@ -689,7 +724,7 @@ def contract_from_planner(con, run: dict, amendment_id: str | None, changes: dic
     _sync_leases(con, run, changes.get("contract", []))
     _deliver(con, run, aid, affected, f"plan p{version} contract revision", version,
              hold=_amended_holds(con, run, affected))
-    ripple = _ripple(con, run, prior_graph or {}, changes)
+    ripple = _ripple(con, run, prior_graph or {}, changes, version)
     owners = sorted(changes.get("contract", []))
     _deliver(con, run, aid, ripple, f"plan p{version} contract revision {_ripple_note(owners)}",
              version, hold=ripple, owners=owners)

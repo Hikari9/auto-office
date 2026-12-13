@@ -95,12 +95,33 @@ def test_failing_required_checks_merge_nothing(env, monkeypatch):
 
 def test_preview_deploys_the_integration_and_leaves_prs_open(env, monkeypatch):
     marker = env.tmp / "preview"
-    bare, _, _ = _run(env, monkeypatch, _plan("preview", preview=f"cp calc.py {marker.as_posix()}"))
-    code, out = env.office("land")
-    assert code == 0 and "preview deploy ok" in out, out
+    bare, _, before = _run(env, monkeypatch, _plan("preview", preview=f"cp calc.py {marker.as_posix()}"))
+    assert before["next"] == "office land (end state: preview)", before
+    code, landed = env.ojson("land")
+    assert code == 0 and any("preview deploy ok" in line for line in landed["lines"]), landed
     assert "return a + b" in marker.read_text()
     assert [p["state"] for p in gh(env)["prs"]] == ["open", "open"]
+    assert "office close (PRs stay open" in landed["next"], landed
+    for cmd in ("status", "context"):
+        code, after = env.ojson(cmd)
+        assert code == 0 and after["next"] == landed["next"], after
     env.office("close", check=0)
+
+
+def test_preview_status_still_requires_land_when_receipt_names_a_different_tree(env, monkeypatch):
+    from office import land, state
+
+    bare, _, _ = _run(env, monkeypatch, _plan("preview", preview="true"))
+    with env.con() as con:
+        run_id = con.execute("SELECT id FROM runs").fetchone()[0]
+        run = state.get_run(con, run_id)
+        main_tree = _main_tree(env, bare)
+        assert main_tree != _integration_tree(env)
+        land._record_deployed(con, run, "preview", remote_head(bare, "main"), main_tree)
+        land._record(con, run, delivered="previous preview completed")
+
+    code, out = env.ojson("status")
+    assert code == 0 and out["next"] == "office land (end state: preview)", out
 
 
 def test_detect_proposes_vercel_commands_before_any_run(env):
