@@ -428,6 +428,7 @@ def _ordinary(con, run: dict, scope: str, scope_ids: list[str], delta: str, plan
                     (run["id"], version, "ordinary", new_text, dumps(parsed.tasks), dumps(parsed.requirements),
                      "orchestrator", now_iso(), sha256_bytes(new_text.encode()), run["plan_version"], amendment_id))
         before = _snapshot(con, run)
+        visual_only = _visual_only_changes(con, run, parsed.tasks)
         sync = plans.sync_tasks(con, run, parsed.tasks, version, rerun_checks=True, capture_only=True)
         _audit(con, run, amendment_id, before, version, delta)
         # A checks-only change to an accepted task reruns its checks instead of reopening it; a capture-only
@@ -446,6 +447,7 @@ def _ordinary(con, run: dict, scope: str, scope_ids: list[str], delta: str, plan
         run = state.get_run(con, run["id"])
         rechecked = [tid for tid in sync["checks_only"] if plans.rerun_accepted_checks(con, run, tid, amendment_id)]
         from office import convergence
+        convergence.rebase_code_review(con, run, visual_only)
         convergence.reattribute_gaps(con, run, set(scope_ids) | set(sync["contract"]) | set(sync["acceptance"]))
         recaptured = _recapture(con, run, sync["capture_only"], amendment_id)
         delivered = _deliver(con, run, amendment_id, affected, delta.strip(), version)
@@ -578,6 +580,7 @@ def _apply_contract_text(con, run, scope_ids, delta, text, author, redirect: dic
                      now_iso(), sha256_bytes(text.encode()), run["plan_version"], amendment_id))
         before = _snapshot(con, run)
         prior_graph = {t["id"]: t["depends"] for t in state.tasks(con, run["id"])}
+        visual_only = _visual_only_changes(con, run, parsed.tasks)
         sync = plans.sync_tasks(con, run, parsed.tasks, version, capture_only=True)
         _audit(con, run, amendment_id, before, version, delta)
         _sync_leases(con, run, sync["contract"])
@@ -589,6 +592,7 @@ def _apply_contract_text(con, run, scope_ids, delta, text, author, redirect: dic
         ripple = _ripple(con, run, prior_graph, sync)
         affected -= set(ripple)
         from office import convergence
+        convergence.rebase_code_review(con, run, visual_only)
         convergence.reattribute_gaps(con, run, set(scope_ids) | set(sync["contract"]) | set(sync["acceptance"]))
         recaptured = _recapture(con, run, sync["capture_only"], amendment_id)
         affected = sorted(affected)
@@ -631,6 +635,21 @@ def _recapture(con, run: dict, task_ids: list[str], amendment_id: str) -> list[s
         else:
             lines.append(f"{tid} visual capture contract updated by {amendment_id}; its next visual capture uses it")
     return lines
+
+
+def _visual_only_changes(con, run: dict, planned: list[dict]) -> list[str]:
+    """Live tasks whose plan entry differs from the record in the `visual:` block alone (#1183): the convergence
+    code review judged nothing that changed. A greenfield run also versions phase changes, so none qualifies."""
+    from office import greenfield
+    if greenfield.enabled(run):
+        return []
+    out = []
+    for p in planned:
+        cur = state.get_task(con, run["id"], p["id"])
+        if cur and cur["status"] != "cancelled" and cur["visual"] != p["visual"] \
+                and not _task_changed({**cur, "visual": p["visual"]}, p):
+            out.append(p["id"])
+    return out
 
 
 def _task_changed(cur: dict, planned: dict | None) -> bool:
