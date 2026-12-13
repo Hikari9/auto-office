@@ -272,7 +272,7 @@ def test_a_re_probe_that_no_longer_reads_out_releases_an_until_reset_cooldown(wa
     con.commit()
     _probe(monkeypatch, "out")
     assert dispatch.release_recovered_cooldowns(con) == [] and cooldowns.active(con), "still out: stays benched"
-    monkeypatch.undo()
+    monkeypatch.delenv("OFFICE_QUOTA_FIXTURE")  # back to the hermetic, disabled probe: unknown
     _probe(monkeypatch, "unknown")
     assert dispatch.release_recovered_cooldowns(con) == [] and cooldowns.active(con), "unreadable: stays benched"
     _probe(monkeypatch, "ok")
@@ -323,6 +323,49 @@ def test_a_worker_that_ends_nonzero_with_the_probe_ok_is_not_cooled(walled, monk
     _probe(monkeypatch, "ok")
     dispatch._finish("D1", 1, None, "nonzero", 1.0)
     assert cooldowns.active(con) == []
+
+
+FIXED = "2030-06-01T12:00:00+00:00"
+NEXT = (datetime.now(timezone.utc) + timedelta(hours=2)).replace(microsecond=0)  # not a parametrize value: ids stay stable
+
+
+@pytest.mark.parametrize("data,expected", [
+    ({"tightest_remaining_percent": 0, "session_resets_at": FIXED}, FIXED),  # claude-usage.py
+    ({"tightest_remaining_percent": 0, "session_reset_at": 1_900_000_000}, 1_900_000_000),  # codex-usage.py
+    ({"tightest_remaining_percent": 0, "reset_time": "2030-01-01T00:00:00Z", "session_resets_at": "x"}, "2030-01-01T00:00:00Z"),
+    ({"tightest_remaining_percent": 0, "window_reset_at": "2030-01-01T00:00:00Z"}, "2030-01-01T00:00:00Z"),
+    # the window with the least left governs; a tie goes to the weekly window
+    ({"tightest_remaining_percent": 0, "session_remaining_percent": 40, "session_resets_at": "S",
+      "weekly_remaining_percent": 0, "weekly_resets_at": "W"}, "W"),
+    ({"tightest_remaining_percent": 0, "session_remaining_percent": 0, "session_resets_at": "S",
+      "weekly_remaining_percent": 55, "weekly_resets_at": "W"}, "S"),
+    ({"tightest_remaining_percent": 0, "session_remaining_percent": 0, "session_resets_at": "S",
+      "weekly_remaining_percent": 0, "weekly_resets_at": "W"}, "W"),
+    ({"tightest_remaining_percent": 0, "weekly_resets_at": "W"}, "W"),
+    ({"tightest_remaining_percent": 0}, None),
+    ({"tightest_remaining_percent": 0, "session_resets_at": "  ", "reset_time": True}, None),
+])
+def test_the_probe_normaliser_carries_the_tightest_windows_reset_time(data, expected):
+    result = candidates._normalize_probe_result(data, lambda cause: {"status": "unknown", "cause": cause})
+    assert result.get("reset_time") == expected
+    assert result["status"] == "ok" and result["tightest_remaining_percent"] == 0
+
+
+def test_an_unknown_reading_carries_no_reset_time():
+    result = candidates._normalize_probe_result({"tightest_remaining_percent": None, "session_resets_at": "S"},
+                                                lambda cause: {"status": "unknown", "cause": cause})
+    assert "reset_time" not in result
+
+
+def test_a_probe_reporting_codex_and_claude_windows_benches_the_route_until_that_reset(settle, monkeypatch):
+    go, con, ddir, seen = settle
+    for field in ("session_resets_at", "session_reset_at"):
+        monkeypatch.setenv("OFFICE_QUOTA_FIXTURE", json.dumps({"codex": {"tightest_remaining_percent": 0,
+                                                                         field: NEXT.isoformat()}}))
+        failure, cooled = go(**FAILURES["canary"])
+        assert f"[quota: probe OUT, resets {NEXT:%Y-%m-%dT%H:%MZ}]" in failure["reason"], failure
+        assert [datetime.fromisoformat(c["expires_at"]) for c in cooled] == [NEXT]
+        assert cooldowns.until_reset_routes(con) == [KEY]
 
 
 class _Stop(Exception):
