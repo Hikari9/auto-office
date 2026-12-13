@@ -180,6 +180,7 @@ def test_filter_and_copy_link(page, web_url):
     page.wait_for_selector('[data-testid="run-workbench"]')
     assert page.locator('#ww-search').input_value() == 'zzz-filter'
     page.locator('#ww-search').fill('')
+    page.wait_for_selector('[data-testid="wb-copy-link"]')
     assert page.locator('[data-testid="wb-copy-link"]').count() == 1
 
 
