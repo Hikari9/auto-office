@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.41.3
+
+- Cancel an in-flight visual readiness probe at its wall-clock deadline and keep private startup diagnostics (#1500).
+
 ## 3.41.2
 
 - Select affected PR tests even when the changed Office module is a later name in a multi-name or multiline import (#1119); keep the existing cross-module selection limits.

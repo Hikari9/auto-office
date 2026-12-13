@@ -25,9 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 import uuid
 from pathlib import Path
 
@@ -642,6 +640,45 @@ def _failed_step_shot(page, evdir: Path, name: str, mode: str) -> dict:
     return {"screenshot": str(shot), "failed_step": True}
 
 
+# urllib's socket timeout resets on progress and redirects. A disposable
+# process makes the whole probe cancellable, including DNS and header reads.
+# Pass the URL on stdin so credentials are never exposed in process arguments.
+_READINESS_PROBE = """
+import json
+import sys
+import urllib.error
+import urllib.request
+
+url, timeout, private = json.load(sys.stdin)
+try:
+    with urllib.request.urlopen(url, timeout=timeout) as response:
+        result = response.status, None
+except urllib.error.HTTPError as exc:
+    result = exc.code, None
+except (urllib.error.URLError, OSError) as exc:
+    reason = getattr(exc, "reason", exc)
+    result = None, type(reason).__name__ if private else str(exc)
+print(json.dumps(result))
+"""
+
+
+def _probe_readiness(url: str, timeout: float, *, private: bool) -> tuple[int | None, str | None]:
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", _READINESS_PROBE],
+            input=json.dumps((url, timeout, private)), text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "HTTP probe timed out"
+    except OSError as exc:
+        return None, type(exc).__name__
+    if result.returncode:
+        return None, "HTTP probe could not run"
+    code, error = json.loads(result.stdout)
+    return code, error
+
+
 def _wait_url(url: str, timeout: float, *, require_success: bool = False,
               process: subprocess.Popen | None = None) -> str | None:
     # Wait for healthy HTTP responses, not just a listening preview port (#669).
@@ -650,16 +687,9 @@ def _wait_url(url: str, timeout: float, *, require_success: bool = False,
     deadline = time.monotonic() + timeout
     last = "not reachable: no response"
     while (remaining := deadline - time.monotonic()) > 0:
-        code = None
-        try:
-            with urllib.request.urlopen(url, timeout=min(5.0, remaining)) as resp:
-                code = resp.status
-        except urllib.error.HTTPError as exc:
-            code = exc.code
-        except (urllib.error.URLError, OSError) as exc:
-            # Owned startup diagnostics should not echo URLs, headers, or logs.
-            reason = getattr(exc, "reason", exc)
-            last = f"not reachable: {type(reason).__name__}" if process is not None else f"not reachable: {exc}"
+        code, error = _probe_readiness(url, min(5.0, remaining), private=process is not None)
+        if error is not None:
+            last = f"not reachable: {error}"
         if code is not None:
             # urllib's timeout bounds individual socket operations, not the
             # whole redirect/read sequence. Never accept a late response.

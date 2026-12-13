@@ -4,43 +4,37 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from types import ModuleType, SimpleNamespace
 import sys
-import urllib.error
 
 from office import db, gates, paths, state, submit, visual
-
-
-def _response(status):
-    class Reply:
-        def __enter__(self): return SimpleNamespace(status=status)
-        def __exit__(self, *args): pass
-    return Reply()
 
 
 def test_probe_waits_through_502_404_until_200(monkeypatch):
     codes = iter([502, 404, 200])
     seen = []
-    def urlopen(url, timeout):
+
+    def probe(url, timeout, *, private):
         code = next(codes)
         seen.append(code)
-        if code >= 400: raise urllib.error.HTTPError(url, code, "booting", {}, None)
-        return _response(code)
-    monkeypatch.setattr(visual.urllib.request, "urlopen", urlopen)
+        return code, None
+
+    monkeypatch.setattr(visual, "_probe_readiness", probe)
     assert visual._wait_url("http://127.0.0.1:5555/", 3, require_success=True) is None
     assert seen == [502, 404, 200]
 
 
 def test_supplied_server_keeps_404_route_diagnosis(monkeypatch):
-    monkeypatch.setattr(visual.urllib.request, "urlopen", lambda u, timeout:
-                        (_ for _ in ()).throw(urllib.error.HTTPError(u, 404, "missing", {}, None)))
+    monkeypatch.setattr(visual, "_probe_readiness", lambda *a, **kw: (404, None))
     assert visual._wait_url("http://127.0.0.1:5555/", 0.2) is None
 
 
 def test_probe_does_not_stop_at_persistent_502(monkeypatch):
     calls = []
-    def urlopen(url, timeout):
+
+    def probe(url, timeout, *, private):
         calls.append(1)
-        raise urllib.error.HTTPError(url, 502, "booting", {}, None)
-    monkeypatch.setattr(visual.urllib.request, "urlopen", urlopen)
+        return 502, None
+
+    monkeypatch.setattr(visual, "_probe_readiness", probe)
     # A fake clock: on a loaded host a real 0.3s window can fit only one probe (#1273).
     now = [0.0]
     monkeypatch.setattr(visual.time, "monotonic", lambda: now[0])
