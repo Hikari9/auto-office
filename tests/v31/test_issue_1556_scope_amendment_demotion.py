@@ -26,25 +26,36 @@ visual: none
 """
 PLAN = PLAN_TWO.rstrip("\n") + "\n" + T3
 WIDER = PLAN.replace("scope: calc.py", "scope: calc.py, extra.py")
+PROVIDER = PLAN.replace("scope: calc.py\n", "scope: calc.py\ninterfaces: provides add\n")
+PROVIDER_CHANGED = PROVIDER.replace("provides add", "provides add, add3")
+OVERLAPPING = PLAN.replace("scope: calc.py", "scope: calc.py, sub.py")
 
 
 def _status(env):
     return {t: task_row(env, t)["status"] for t in ("T1", "T2", "T3")}
 
 
-@pytest.fixture
-def amended(env):
-    """T1 (leaf scope widened), T2 (independent) and T3 (built on T1) accepted, then T1's scope widened."""
-    approved_run(env, plan=PLAN,
+def _accepted(env, plan):
+    approved_run(env, plan=plan,
                  executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}, {"write": {"mul.py": GOOD_MUL}, "submit": True},
                            {"write": {"sub.py": GOOD_SUB}, "submit": True}],
                  code_reviewer=[{"reply": "VERDICT: PASS"}] * 3)
     for tid in ("T1", "T2", "T3"):
         env.office("dispatch", tid, check=0)
     assert _status(env) == {"T1": "accepted", "T2": "accepted", "T3": "accepted"}
-    env.write_plan(WIDER)
-    code, out = env.office("amend", "T1", "--contract", "--", "add extra.py to T1 scope", env=EXTERNAL)
+
+
+def _amend_t1(env, plan, summary):
+    env.write_plan(plan)
+    code, out = env.office("amend", "T1", "--contract", "--", summary, env=EXTERNAL)
     assert code == 0 and "A1 contract" in out, out
+
+
+@pytest.fixture
+def amended(env):
+    """T1 (leaf scope widened), T2 (independent) and T3 (built on T1) accepted, then T1's scope widened."""
+    _accepted(env, PLAN)
+    _amend_t1(env, WIDER, "add extra.py to T1 scope")
     return env
 
 
@@ -93,3 +104,37 @@ def test_revoke_keeps_a_requirements_delta_owed_after_a_ripple_reopen(amended):
     row = task_row(amended, "T3")
     assert row["status"] == "changes_required" and "A2" in row["pause_reason"], (row, out)
     assert "stays accepted" not in out and "office rerun T3 --resume to apply" in out, out
+
+
+def _revoked_t3_owes_a1(env):
+    code, out = env.office("revoke", "T3", env=EXTERNAL)
+    assert code == 0, out
+    row = task_row(env, "T3")
+    assert row["status"] == "changes_required" and "A1" in row["pause_reason"], (row, out)
+    assert "stays accepted" not in out and "no relaunch is needed" not in out, out
+
+
+def test_revoke_keeps_a_consumer_owed_after_the_provider_interface_changed(env):
+    """T3 builds on what T1 provides: the interface edit is work T3 may owe even though its own entry is unchanged."""
+    _accepted(env, PROVIDER)
+    _amend_t1(env, PROVIDER_CHANGED, "T1 also provides add3")
+    assert task_row(env, "T3")["status"] == "changes_required"
+    _revoked_t3_owes_a1(env)
+    assert task_row(env, "T2")["status"] == "accepted"
+
+
+def test_revoke_keeps_a_dependant_owed_when_the_added_scope_overlaps_its_scope(env):
+    _accepted(env, PLAN)
+    _amend_t1(env, OVERLAPPING, "T1 also takes sub.py")
+    _revoked_t3_owes_a1(env)
+
+
+def test_revoke_keeps_a_delivery_with_no_amendment_row_owed(amended):
+    """A planner revision is delivered under P<version> and has no amendments row: it is never restored on a guess."""
+    con = amended.con()
+    con.execute("UPDATE deliveries SET amendment_id='P2' WHERE task_id='T3'")
+    con.commit()
+    code, out = amended.office("revoke", "T3", env=EXTERNAL)
+    assert code == 0, out
+    row = task_row(amended, "T3")
+    assert row["status"] == "changes_required" and "P2" in row["pause_reason"], (row, out)
