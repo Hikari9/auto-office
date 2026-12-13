@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from office import candidates, contract, cooldowns, db, dispatch, gates, state
+from office import candidates, contract, cooldowns, db, discovery, dispatch, gates, state  # noqa: F401  (discovery binds state.get_run at import: import it before any patch)
 
 NOW = datetime(2026, 12, 13, 3, 0, tzinfo=timezone.utc)
 KEY = "codex/luna"
@@ -323,6 +323,36 @@ def test_a_worker_that_ends_nonzero_with_the_probe_ok_is_not_cooled(walled, monk
     _probe(monkeypatch, "ok")
     dispatch._finish("D1", 1, None, "nonzero", 1.0)
     assert cooldowns.active(con) == []
+
+
+class _Stop(Exception):
+    pass
+
+
+def test_routing_releases_recovered_cooldowns_before_it_picks_a_route(tmp_path, monkeypatch):
+    con = db.connect(tmp_path / "runs.db")
+    calls = []
+
+    def spy(con_):
+        calls.append(1)
+        raise _Stop
+    monkeypatch.setattr(dispatch, "release_recovered_cooldowns", spy)
+    with pytest.raises(_Stop):
+        gates._review_attempt(con, {"id": "R1"}, {"id": "G1"}, "code_reviewer", "brief", cwd=tmp_path, plan_review=False,
+                              visual=False, images=None, include_dirs=None, exclude=None, kind=None, resume_from=None,
+                              prefer_not=None, epoch=0)
+    with pytest.raises(_Stop):
+        dispatch.planned_route(con, {"id": "R1"}, {"id": "T1"})
+    assert len(calls) == 2
+    # a read-only status never writes: it reaches the slate without releasing anything
+    try:
+        dispatch.planned_route(con, {"id": "R1"}, {"id": "T1"}, observe=True)
+    except _Stop:
+        raise
+    except Exception:
+        pass  # whatever the bare run row cannot route; only the release matters
+    assert len(calls) == 2
+    con.close()
 
 
 # ------------------------------------------------------------------ the cooldown rules, pure
