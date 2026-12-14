@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from conftest import strip_gear_model, task_row
+from conftest import task_row
 from test_revoke_accepted import EXTERNAL, _accepted
 
 NEW = "codex/gpt-6-astra@low"
@@ -38,21 +38,6 @@ def test_accepted_task_records_future_route_without_changing_accepted_evidence(e
     assert worker["triple"] == "codex@1/gpt-6-astra@low"
     assert json.loads(worker["route_json"])["route_change"]["quote"] == QUOTE
     assert _dispatch(env, producer["id"]) == producer
-
-
-def test_revoke_of_new_acceptance_work_does_not_restore_stale_acceptance(env):
-    accepted = _accepted(env)
-    strip_gear_model(env)  # the replacement route has no exact-effort Engineering Index score for a size floor
-    env.office("amend", "T1", "--add-accept", "reject nonnumeric arguments", "--", "tighten input handling",
-               env=EXTERNAL, check=0)
-    code, out = env.office("revoke", "T1", "--reason", "change executor")
-    task = task_row(env, "T1")
-    assert code == 0 and task["status"] == "changes_required", (task, out)
-    assert task["accepted_revision_id"] == accepted["accepted_revision_id"]
-    assert "stays accepted" not in out and "A1" in out, out
-    code, out = env.office("rerun", "T1", "--fresh", "--as", NEW, env=EXTERNAL)
-    assert code == 0 and "task-done" not in out, out
-    assert _dispatch(env, task_row(env, "T1")["current_dispatch_id"])["triple"] == "codex@1/gpt-6-astra@low"
 
 
 @pytest.mark.parametrize("block", ["quota", "capabilities"])

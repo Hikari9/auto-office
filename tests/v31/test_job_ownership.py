@@ -380,23 +380,6 @@ def test_a_decided_checks_gate_rejects_a_second_result(env, monkeypatch, first, 
     assert payload["rejected"]["verdict"] == outcomes[second]["verdict"]
 
 
-@pytest.mark.review_contract("v3.1")
-def test_a_decided_v31_gate_rejects_a_second_result(env, monkeypatch):
-    con, run, job = _submitted(env, monkeypatch)
-    from office import db, gates, review_parse
-    gate_id = json.loads(job["payload_json"])["gate_id"]
-    with db.transaction(con):
-        gates.ingest_task_gate(con, run, gate_id, {"verdict": "PASS", "parsed": review_parse.Parsed(verdict="PASS")})
-    with db.transaction(con):
-        gates.ingest_task_gate(con, run, gate_id, {"verdict": "CHANGES_REQUIRED", "summary": "late", "parsed":
-                               review_parse.Parsed(verdict="CHANGES_REQUIRED", findings=[
-                                   {"code": "C1", "severity": "material", "location": "c", "summary": "x"}])})
-    assert _gate(con, gate_id)["verdict"] == "PASS"
-    assert con.execute("SELECT status FROM tasks WHERE id='T1'").fetchone()[0] != "changes_required"
-    assert con.execute("SELECT COUNT(*) FROM findings WHERE task_id='T1'").fetchone()[0] == 0
-    assert len(_events(con, run["id"], "gate.duplicate_result")) == 1
-
-
 def test_a_stale_revision_result_is_not_a_duplicate(env, monkeypatch):
     """Different audit reasons: a result for a superseded revision lands as
     `stale` on an open gate; only a result for a decided gate is a duplicate."""

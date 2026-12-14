@@ -588,26 +588,6 @@ def test_lane_re_review_carries_the_disposition_to_the_re_raised_finding(env):
 
 # ------------------------------------------------------------------ unavailable attempts spend no round (v3.1)
 
-@pytest.mark.review_contract("v3.1")
-def test_v31_unavailable_code_review_spends_no_round(env):
-    """The v3.1 round is a CHANGES_REQUIRED revision: an UNAVAILABLE attempt does not advance it, so the
-    retry is round 1 and a later CHANGES_REQUIRED is the first round, not the second."""
-    from office import gates
-    _start(env, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}], code_reviewer=[{"exit": 1}])
-    env.office("dispatch", "T1", check=0)
-    rows = _q(env, "SELECT round, verdict FROM gates WHERE kind='code_review' ORDER BY created_at")
-    assert rows and rows[-1]["verdict"] == "UNAVAILABLE" and rows[-1]["round"] == 1, rows
-    con = env.con()
-    run_id = con.execute("SELECT id FROM runs").fetchone()[0]
-    assert gates.current_round(con, run_id, "T1", "code_review") == 1
-    con.close()
-    env.script(code_reviewer=[{"reply": "VERDICT: PASS"}])
-    producer = _q(env, "SELECT d.model FROM revisions r JOIN dispatches d ON d.id=r.dispatch_id")[0]["model"]
-    reviewer = "codex/gpt-6-luna@xhigh" if "claude" in producer else "claude/claude-opus-5-5@high"
-    env.office("dispatch", "T1", "--review-as", reviewer, check=0)
-    rows = _q(env, "SELECT round, verdict FROM gates WHERE kind='code_review' ORDER BY created_at")
-    assert [(r["round"], r["verdict"]) for r in rows] == [(1, "UNAVAILABLE"), (1, "PASS")], rows
-
 
 def test_lane_retract_in_ingest_touches_only_the_current_finding(env):
     """convergence.ingest, not just its helpers: with two generations of F1 (the first dispositioned, the
@@ -636,25 +616,6 @@ def test_lane_retract_in_ingest_touches_only_the_current_finding(env):
     moved = {"state", "updated_at"}
     assert rows[1]["state"] == "retracted" and {k: v for k, v in rows[1].items() if k not in moved} == {
         k: v for k, v in first[1].items() if k not in moved}
-
-
-@pytest.mark.review_contract("v3.1")
-def test_v31_code_review_brief_lists_the_codes_the_task_already_used(env, monkeypatch):
-    from office import briefs
-    seen = []
-    real = briefs.code_review_brief
-
-    def spy(*args, **kwargs):
-        seen.append(kwargs.get("used_codes"))
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(briefs, "code_review_brief", spy)
-    _start(env, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}, {"write": {"calc.py": GOOD_ADD2}, "submit": True}],
-           code_reviewer=[{"reply": "VERDICT: CHANGES_REQUIRED\nFINDING F1 | material | calc.py:1 | add is wrong | fix it"},
-                          {"reply": "VERDICT: PASS"}])
-    env.office("dispatch", "T1", check=0)
-    env.office("rerun", "T1", "--fresh", check=0)
-    assert seen and seen[0] == [] and seen[-1] == ["F1"], seen
 
 
 def test_plan_review_brief_lists_the_codes_the_plan_review_already_used(env, monkeypatch):

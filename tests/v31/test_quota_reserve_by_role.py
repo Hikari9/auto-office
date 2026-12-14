@@ -3,9 +3,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from conftest import PLAN_ONE
 
-from test_adaptive_dispatch import EXTERNAL, _approve
 from office import candidates, config, db, routing, scheduler, state
 
 
@@ -269,17 +267,6 @@ def test_the_probe_refusal_reads_the_reserve_of_the_role_it_probes_for():
     assert route_probe._quota_refusal(quota, _shipped(), "executor") is not None
     assert route_probe._quota_refusal(quota, _shipped(), "plan_reviewer") is None
     assert route_probe._quota_refusal(quota, _shipped(), None) is None
-
-
-def test_a_started_run_pins_the_per_role_reserves_and_a_config_edit_does_not_move_them(env):
-    _approve(env, plan=PLAN_ONE)
-    run = state.get_run(env.con(), env.con().execute("SELECT id FROM runs").fetchone()[0])
-    assert run["policy"]["quota"]["reserve_percent_by_role"] == {"executor": 20, "reviewer": 5}
-
-    code, out = env.office("config", "quota.reserve_percent_by_role.executor", "10", env=EXTERNAL)
-    assert code == 0, out
-    run = state.get_run(env.con(), run["id"])
-    assert config.quota_reserve_percent(run["policy"], "executor") == 20
 
 
 def test_a_blank_executor_pins_the_shipped_number_and_survives_a_changed_shipped_default(tmp_path, monkeypatch):

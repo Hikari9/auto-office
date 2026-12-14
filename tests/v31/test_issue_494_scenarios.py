@@ -1282,20 +1282,3 @@ def test_s12_db_changes_are_additive_and_the_previous_runtime_keeps_working_on_t
     final.close()
 
 
-@pytest.mark.review_contract("v3.1")
-def test_s12_cli_a_v31_run_started_before_discovery_never_discovers_after_it_is_enabled(env):
-    """A run pins its policy at start. Enabling discovery afterwards leaves it, and a v3.1 review-contract run, as pinned."""
-    from conftest import GOOD_ADD, approved_run
-    user = env.tmp / "user-config.yaml"
-    user.write_text("review:\n  contract: v3.1\nrouting:\n  discovery:\n    enabled: false\n")
-    approved_run(env, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}])
-    pinned = json.loads(env.con().execute("SELECT policy_json FROM runs").fetchone()[0])
-    assert pinned["routing"]["discovery"]["enabled"] is False
-    user.write_text("review:\n  contract: v3.1\nrouting:\n  discovery:\n    enabled: true\n    max_trial_percent_rolling_20: 100\n")
-    code, out = env.office("dispatch", "T1")
-    assert code == 0, out
-    con = env.con()
-    for table in ("route_probes", "route_probe_reservations", "route_trials", "route_discovery_events"):
-        assert con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table
-    (d,) = [dict(r) for r in con.execute("SELECT triple FROM dispatches WHERE role='executor'")]
-    assert SOL not in d["triple"]

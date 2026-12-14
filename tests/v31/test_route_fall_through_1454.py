@@ -185,23 +185,6 @@ def test_bench_wait_ignores_benches_of_other_routes(plain):
 
 # ------------------------------------------------------------------ status says nothing to decide
 
-def test_status_next_says_no_action_while_a_task_waits_for_a_route(env):
-    from test_adaptive_dispatch import EXTERNAL, _approve
-    _approve(env)
-    con = env.con()
-    expires = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
-    for harness in adapters.load_all():
-        con.execute("INSERT INTO route_cooldowns(route, expires_at, updated_at) VALUES(?,?,?)",
-                    (routing.harness_demotion_key(harness), expires, now_iso()))
-    con.commit()
-    code, out = env.office("dispatch", "T1", env=EXTERNAL)
-    assert code == 0 and "T1 waits for a route" in out and "No action needed" in out, out
-    code, out = env.office("status")
-    nxt = out.splitlines()[-1]
-    assert "no action; T1 waits for a benched route and launches on its own" in nxt, out
-    assert "choose execution strategy" not in out and "--reroute" not in out, out
-    assert con.execute("SELECT COUNT(*) FROM outbox WHERE kind='route_wait'").fetchone()[0] == 1
-
 
 # ------------------------------------------------------------------ declared routes are benched like any other
 

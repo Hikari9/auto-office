@@ -44,7 +44,7 @@ def test_edit_task_refuses_unknown_task_and_ambiguous_drop():
 
 # ------------------------------------------------------------------ enforcement without plan review
 
-@pytest.mark.parametrize("cenv", [None, "v3.1"], indirect=True)
+@pytest.mark.parametrize("cenv", [None], indirect=True)
 def test_an_added_failing_check_is_enforced_at_the_gate_without_a_plan_review(cenv):
     before = _accepted(cenv)
     plan_gates = _plan_gates(cenv)
@@ -58,7 +58,7 @@ def test_an_added_failing_check_is_enforced_at_the_gate_without_a_plan_review(ce
     assert _plan_gates(cenv) == plan_gates, "no plan reviewer is launched by a post-initial amendment (#418)"
 
 
-@pytest.mark.parametrize("cenv", [None, "v3.1"], indirect=True)
+@pytest.mark.parametrize("cenv", [None], indirect=True)
 def test_an_added_passing_check_runs_and_the_task_stays_accepted(cenv):
     before = _accepted(cenv)
     dispatches = _dispatches(cenv)

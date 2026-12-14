@@ -2,13 +2,10 @@
 `fixed <test> mutation=failed` advice appears only for the finding line it fits."""
 from __future__ import annotations
 
-import json
 
 import pytest
 
 from office import briefs, preflight
-from test_preflight import _dispatched, _signals
-from test_self_review_ledger import ledger_text, write_ledger
 
 CAP = "self-review round cap spent with repairs outstanding: "
 MUTATION = "fixed <test> mutation=failed"
@@ -41,19 +38,6 @@ def test_next_names_the_refusal_not_the_generic_mutation_hint(case, reason, has,
     nxt = preflight._signal_next("T5", "D1", reason)
     assert has in nxt and lacks not in nxt, nxt
     assert nxt.startswith("office prompt D1 --") and "office preflight" in nxt and "office submit" in nxt, nxt
-
-
-@pytest.mark.review_contract("v3.1")
-@pytest.mark.parametrize("kw,has", [({"drop": ("edge-cases",)}, "LENS <name> reviewed"), ({"head": "0" * 40},
-                                                                                                "COMMIT is stale")])
-def test_a_spent_cap_signal_carries_the_repair_for_the_ledger_line_that_failed(env, kw, has):
-    wenv, wt, d = _dispatched(env)
-    head = env.git("rev-parse", "HEAD", cwd=wt).strip()
-    write_ledger(wt, ledger_text(kw.get("head", head), rnd=3, drop=kw.get("drop", ())))
-    code, out = env.office("preflight", cwd=wt, env=wenv)
-    assert code == 1, out
-    nexts = [json.loads(e["payload_json"])["next"] for e in _signals(env)]
-    assert nexts and all(has in n and MUTATION not in n for n in nexts), nexts
 
 
 def test_an_open_finding_at_the_cap_asks_the_orchestrator_to_decide_and_names_the_finding():

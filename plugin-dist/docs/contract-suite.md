@@ -13,11 +13,11 @@ The core suite is in `tests/contracts/core/`. It contains 41 named test function
 | 5 | Authorized user policy is auditable; forged quotes or candidate fields cannot create authority. | `test_exact_allow_overrides_a_wildcard_deny`, `test_explicit_user_allow_has_auditable_provenance`, `test_orchestrator_quote_cannot_forge_user_override`, `test_explicit_override_is_not_authorized_by_a_candidate_field` | `tests/v31/test_issue_845_user_allow.py::test_a_user_allow_skips_the_benchmark_floor_but_not_a_deny` |
 | 6 | Real launch failure attempts the next eligible route and records the failure; a declared route does not silently switch. | `test_quota_ordering_selects_safe_fallback` covers selection-time fallback. | `tests/v31/test_issue_845_user_allow.py::test_a_runtime_failure_is_logged_with_the_route_and_reason_then_falls_back`, `::test_a_declared_route_is_logged_and_demoted_but_never_swapped_silently` |
 | 7 | Changing a configured floor affects only eligibility within its declared size. | `test_changing_the_configured_floor_changes_only_that_candidate_gate` | `tests/contracts/test_executor_policy.py::test_temporary_floor_policy_changes_runtime_eligibility` |
-| 8 | Reviewer selection follows configured preferences; mandatory review still follows independent gate rules. | `test_preference_mutation_changes_the_runtime_winner_without_test_edits` | `tests/v31/test_issue809_xl_review.py::test_xl_initial_plan_review_runs_three_goldfish_then_one_distinct_lead`, `tests/v31/test_gates.py::test_waiving_failed_checks_still_requires_independent_review`, `::test_waiving_failed_checks_never_accepts_before_the_review_verdict` |
+| 8 | Reviewer selection follows configured preferences; mandatory review still follows independent gate rules. | `test_preference_mutation_changes_the_runtime_winner_without_test_edits` | `tests/v31/test_issue809_xl_review.py::test_xl_initial_plan_review_runs_three_goldfish_then_one_distinct_lead` |
 | 9 | New configuration does not rewrite a run's pinned policy or route history. | — | `tests/v31/test_executor_binding_config_drift.py::test_start_reads_each_config_file_once_so_pin_and_baseline_agree`, `::test_start_overrides_are_not_drift_but_file_edits_are` |
 | 10 | Missing, altered, or mismatched check evidence cannot attest a PASS. | `test_valid_artifact_attests_only_its_bound_revision`, `test_tampered_or_false_pass_evidence_is_rejected`, `test_gate_must_be_bound_to_the_recorded_revision` | `tests/v31/test_issue_563_artifact_integrity.py`, `tests/v31/test_verification_coverage.py` |
 | 11 | Input order cannot change deterministic winners; ineligible additions cannot displace valid candidates. | `test_input_permutation_preserves_the_unique_preferred_winner`, `test_equal_candidates_use_stable_tie_breaking_after_input_permutation`, `test_ineligible_route_cannot_change_a_valid_winner` | — |
-| 12 | A routing override cannot grant missing capability or self-approval. | `test_user_allow_does_not_create_missing_capability`, `test_role_allow_does_not_override_a_separate_technical_failure` | `tests/v31/test_convergence_cap_waiver.py::test_the_producing_session_cannot_review_its_own_work`, `tests/v31/test_gates.py::test_waiving_failed_checks_still_requires_independent_review` |
+| 12 | A routing override cannot grant missing capability or self-approval. | `test_user_allow_does_not_create_missing_capability`, `test_role_allow_does_not_override_a_separate_technical_failure` | `tests/v31/test_convergence_cap_waiver.py::test_the_producing_session_cannot_review_its_own_work` |
 
 ## Faults that must fail
 
@@ -25,9 +25,10 @@ The core suite is in `tests/contracts/core/`. It contains 41 named test function
 |---|---|
 | Ignore an executor user deny | `tests/contracts/core/test_policy_precedence.py::test_executor_deny_does_not_deny_independent_reviewer` |
 | Reverse the configured preference order | `tests/contracts/core/test_runtime_selection.py::test_reversing_only_preference_data_reverses_selection` |
-| Skip required independent review after checks are waived | `tests/v31/test_gates.py::test_waiving_failed_checks_still_requires_independent_review` |
 | Report fallback without attempting and recording the next route | `tests/v31/test_issue_845_user_allow.py::test_a_runtime_failure_is_logged_with_the_route_and_reason_then_falls_back` |
 | Accept forged or changed PASS evidence | `tests/contracts/core/test_receipts_replay.py::test_tampered_or_false_pass_evidence_is_rejected` |
+
+The fault "skip required independent review after checks are waived" had its detecting test in `tests/v31/test_gates.py`, which ran only the retired v3.1 review contract and was deleted (see [test retirement](test-retirement.md)). Its rows are removed from the tables above.
 
 The three CLI smoke tests invoke the real `office` executable in child processes. Their adapter executable is a temporary script that answers only local preflight and launch prompts; each uses isolated `OFFICE_USER_CONFIG`, `OFFICE_USER_ADAPTERS`, `OFFICE_DATA_HOME`, `OFFICE_STATE_HOME`, and runs DB paths. The checks do not call a real provider.
 
@@ -153,9 +154,9 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_convergence_contract.py` | keep |
 | `tests/v31/test_convergence_reviewed_commit.py` | keep |
 | `tests/v31/test_ctx_alert.py` | keep |
-| `tests/v31/test_declared_route_426.py` | keep |
-| `tests/v31/test_defect_criteria.py` | keep |
-| `tests/v31/test_defect_redirect.py` | keep |
+| `tests/v31/test_declared_route_426.py` | retire |
+| `tests/v31/test_defect_criteria.py` | retire |
+| `tests/v31/test_defect_redirect.py` | retire |
 | `tests/v31/test_delegation_shadow.py` | keep |
 | `tests/v31/test_dependency_readiness.py` | keep |
 | `tests/v31/test_deploy_env_files.py` | keep |
@@ -171,12 +172,12 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_executor_binding_config_drift.py` | keep |
 | `tests/v31/test_executor_context.py` | keep |
 | `tests/v31/test_executor_seed_1555.py` | keep |
-| `tests/v31/test_external_visual.py` | keep |
+| `tests/v31/test_external_visual.py` | retire |
 | `tests/v31/test_fable_5_2_registration.py` | keep |
 | `tests/v31/test_fable_5_2_role_boundary.py` | keep |
 | `tests/v31/test_finding_identity.py` | keep |
 | `tests/v31/test_fixture_source_path.py` | keep |
-| `tests/v31/test_gates.py` | keep |
+| `tests/v31/test_gates.py` | retire |
 | `tests/v31/test_haiku_5_5.py` | retire |
 | `tests/v31/test_harness_model_cli.py` | keep |
 | `tests/v31/test_harness_version_memo.py` | keep |
@@ -271,7 +272,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_issue_704_repository_root.py` | keep |
 | `tests/v31/test_issue_705_squash_close.py` | keep |
 | `tests/v31/test_issue_707_route_authority.py` | keep |
-| `tests/v31/test_issue_709_invocation_guidance.py` | keep |
+| `tests/v31/test_issue_709_invocation_guidance.py` | retire |
 | `tests/v31/test_issue_711_deploy_commands.py` | keep |
 | `tests/v31/test_issue_712_deploy_artifacts.py` | keep |
 | `tests/v31/test_issue_714_topological_restack.py` | keep |
@@ -282,7 +283,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_issue_740_recovery.py` | keep |
 | `tests/v31/test_issue_740_review_correctness.py` | keep |
 | `tests/v31/test_issue_753_reused_pane_text.py` | keep |
-| `tests/v31/test_issue_755_apply_verification.py` | keep |
+| `tests/v31/test_issue_755_apply_verification.py` | retire |
 | `tests/v31/test_issue_758_deploy_amend_applied.py` | keep |
 | `tests/v31/test_issue_773_stacked_inplace_edit.py` | keep |
 | `tests/v31/test_issue_783_cleanup.py` | keep |
@@ -298,7 +299,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_issue_856_stale_accepted_restack.py` | keep |
 | `tests/v31/test_issue_860_quota_pool_reroute.py` | keep |
 | `tests/v31/test_issue_894_verdict_line.py` | keep |
-| `tests/v31/test_issue_895_false_stalls.py` | keep |
+| `tests/v31/test_issue_895_false_stalls.py` | retire |
 | `tests/v31/test_issue_896_amend_contract_route.py` | keep |
 | `tests/v31/test_issue_897_full_suite_timeout.py` | keep |
 | `tests/v31/test_issue_899_policy_view.py` | keep |
@@ -360,17 +361,17 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_refused_submit_scope.py` | keep |
 | `tests/v31/test_request_scope_paths.py` | keep |
 | `tests/v31/test_rerun.py` | keep |
-| `tests/v31/test_retired_mimo_catalog.py` | keep |
+| `tests/v31/test_retired_mimo_catalog.py` | retire |
 | `tests/v31/test_review_fallback_job.py` | keep |
 | `tests/v31/test_review_reroute.py` | keep |
-| `tests/v31/test_review_stopping_rule.py` | keep |
+| `tests/v31/test_review_stopping_rule.py` | retire |
 | `tests/v31/test_review_submit_transport.py` | keep |
 | `tests/v31/test_reviewer_async_launch.py` | keep |
-| `tests/v31/test_reviewer_files.py` | keep |
+| `tests/v31/test_reviewer_files.py` | retire |
 | `tests/v31/test_reviewer_launch_parity.py` | keep |
 | `tests/v31/test_reviewer_outcome.py` | keep |
 | `tests/v31/test_reviewer_pane_quota_wall.py` | keep |
-| `tests/v31/test_reviewer_pin.py` | keep |
+| `tests/v31/test_reviewer_pin.py` | retire |
 | `tests/v31/test_reviewer_read_scope.py` | keep |
 | `tests/v31/test_reviewer_routes_from_current_pin.py` | keep |
 | `tests/v31/test_reviewer_worktree_guard.py` | keep |
@@ -378,14 +379,14 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_revoke_stops.py` | keep |
 | `tests/v31/test_risk_floor_lightweight.py` | keep |
 | `tests/v31/test_role_override_837.py` | keep |
-| `tests/v31/test_role_override_dispatch_837.py` | keep |
+| `tests/v31/test_role_override_dispatch_837.py` | retire |
 | `tests/v31/test_role_policy_837.py` | keep |
 | `tests/v31/test_role_policy_cli_837.py` | keep |
 | `tests/v31/test_role_seed_routing.py` | consolidate |
-| `tests/v31/test_rolling_review.py` | keep |
+| `tests/v31/test_rolling_review.py` | retire |
 | `tests/v31/test_root_wake_723.py` | keep |
 | `tests/v31/test_round_cap_stop.py` | keep |
-| `tests/v31/test_route_change.py` | keep |
+| `tests/v31/test_route_change.py` | retire |
 | `tests/v31/test_route_discovery_consumer_contract.py` | keep |
 | `tests/v31/test_route_discovery_routing.py` | keep |
 | `tests/v31/test_route_learning_discovery.py` | keep |
@@ -412,7 +413,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_self_review_receipt.py` | keep |
 | `tests/v31/test_session_capture.py` | keep |
 | `tests/v31/test_sonnet_5_5.py` | consolidate |
-| `tests/v31/test_stacked_restack.py` | keep |
+| `tests/v31/test_stacked_restack.py` | retire |
 | `tests/v31/test_start_trust.py` | keep |
 | `tests/v31/test_startup_prompts.py` | keep |
 | `tests/v31/test_startup_trust_short_pane.py` | keep |
@@ -423,7 +424,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_trust_major.py` | keep |
 | `tests/v31/test_upstream_reaccept.py` | keep |
 | `tests/v31/test_verification_coverage.py` | keep |
-| `tests/v31/test_visual.py` | keep |
+| `tests/v31/test_visual.py` | retire |
 | `tests/v31/test_visual_port_conflict.py` | keep |
 | `tests/v31/test_visual_preflight.py` | keep |
 | `tests/v31/test_visual_session.py` | keep |
@@ -480,8 +481,8 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_issue_1439_xl_opus_medium.py` | keep |
 | `tests/v31/test_routing_floor_audit.py` | keep |
 | `tests/v31/test_issue_752_recheck_next_requalifies.py` | keep |
-| `tests/v31/test_issue_814_amend_records_on_route_refusal.py` | keep |
-| `tests/v31/test_issue_858_quoted_amend_route.py` | keep |
+| `tests/v31/test_issue_814_amend_records_on_route_refusal.py` | retire |
+| `tests/v31/test_issue_858_quoted_amend_route.py` | retire |
 | `tests/test_s_slate_haiku_xhigh_1454.py` | keep |
 | `tests/v31/test_route_fall_through_1454.py` | keep |
 | `tests/test_frontend_bias.py` | keep |
@@ -507,8 +508,8 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_issue_1552_prs_blast_radius.py` | keep |
 | `tests/v31/test_issue_1553_raise_text.py` | keep |
 | `tests/v31/test_issue_1556_scope_amendment_demotion.py` | keep |
-| `tests/v31/test_issue_1560_status_route_running.py` | keep |
-| `tests/v31/test_issue_1562_quota_repin.py` | keep |
+| `tests/v31/test_issue_1560_status_route_running.py` | retire |
+| `tests/v31/test_issue_1562_quota_repin.py` | retire |
 | `tests/v31/test_issue_1563_root_wake_busy_hold.py` | keep |
 | `tests/v31/test_issue_1599_canary_window.py` | keep |
 | `tests/v31/test_issue_1606_silent_quota_wall.py` | keep |

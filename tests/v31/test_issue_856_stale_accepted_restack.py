@@ -10,7 +10,6 @@ from test_upstream_reaccept import (EXTERNAL, PASS, PLAN_STACK, _accepted_commit
 
 
 @pytest.mark.parametrize("review_contract", [
-    pytest.param("v3.1", marks=pytest.mark.review_contract("v3.1"), id="v3.1"),
     pytest.param("convergence", id="convergence"),
 ])
 def test_stale_accepted_dependent_can_follow_status_restack_recommendation(env, review_contract):

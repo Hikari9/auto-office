@@ -175,16 +175,6 @@ def test_the_missing_ledger_message_offers_the_exemption_only_on_the_inline_tier
 
 @pytest.mark.integration
 @pytest.mark.approved
-def test_a_run_pinned_to_v31_keeps_ledger_less_submission(env):
-    wenv, wt, d = _dispatch(env)
-    _set(env, gates_json=json.dumps({"review_contract": "v3.1"}))
-    code, out = env.office("submit", cwd=wt, env=wenv)
-    assert code == 0, out
-    assert _rev(env)["self_review_json"] is None
-
-
-@pytest.mark.integration
-@pytest.mark.approved
 def test_an_exemption_reason_is_one_printable_line(env):
     wenv, wt, d = _dispatch(env)
     _low_risk(env)
@@ -206,15 +196,6 @@ def test_a_missing_ledger_is_for_the_worker_and_does_not_signal_the_orchestrator
     assert con.execute("SELECT COUNT(*) FROM events WHERE kind=?", (state.SIGNAL_KIND,)).fetchone()[0] == 0
     assert con.execute("SELECT COUNT(*) FROM events WHERE kind='submit.rejected' AND summary LIKE "
                        "'self-review-missing:%'").fetchone()[0] == 1
-
-
-@pytest.mark.integration
-@pytest.mark.approved
-def test_an_exemption_flag_is_ignored_where_no_ledger_is_owed(env):
-    wenv, wt, d = _dispatch(env)
-    _set(env, gear="L", gates_json=json.dumps({"review_contract": "v3.1"}))  # v3.1 needs no ledger
-    code, out = env.office("submit", "--self-review-exempt", "mechanical", "--", "x", cwd=wt, env=wenv)
-    assert code == 0 and "allows no exemption" not in out, out
 
 
 @pytest.mark.integration

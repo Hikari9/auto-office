@@ -1,7 +1,6 @@
 """#1125: make advisory reviewer routes unambiguous on convergence plans."""
 from __future__ import annotations
 
-import pytest
 from conftest import PLAN_TWO, start_inline
 
 from office import plan_view
@@ -23,16 +22,6 @@ def test_convergence_submit_and_inspect_label_advisory_reviewer_routes(env):
     # The machine-readable diagram still exposes the existing stable field and route value.
     for item, line in zip(data["data"]["diagram"]["tasks"].values(), reviewed, strict=True):
         assert line.lstrip().startswith(f"review: {item['review']}"), data
-
-
-@pytest.mark.review_contract("v3.1")
-def test_legacy_inspect_keeps_per_task_reviewer_label(env):
-    env.trust()
-    start_inline(env, plan=PLAN_TWO)
-    code, data = env.ojson("inspect", "plan")
-    assert code == 0, data
-    shown = [line for line in data["lines"] if line.lstrip().startswith("review:")]
-    assert len(shown) == 2 and all(LANE_NOTE not in line for line in shown), data
 
 
 def test_reviewer_route_change_label_preserves_the_legacy_output():

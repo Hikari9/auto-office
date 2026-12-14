@@ -7,14 +7,12 @@ blocked and the orchestrator had to rerun a task that needed nothing. Revision i
 """
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
 
 from conftest import GOOD_ADD, PLAN_TWO, approved_run, self_reviewed, task_row
-from test_dormant_lease import PLAN_HELD, _end, _t2_submitted_and_held
-from test_self_review_ledger import write_ledger
+from test_dormant_lease import PLAN_HELD
 
 EXTERNAL = {"OFFICE_WORKER_LAUNCHER": "external"}
 DELTA = "also reject non-numeric arguments with a TypeError"
@@ -210,26 +208,6 @@ def test_a_resubmitted_revision_is_not_the_accepted_one_so_revoke_still_pauses(e
     code, out = env.office("revoke", "T1", "--reason", "x")
     assert code == 0 and task_row(env, "T1")["status"] != "accepted", out
     assert "stays accepted" not in out, out
-
-
-@pytest.mark.review_contract("v3.1")
-def test_an_unchanged_tree_resubmit_after_revoke_and_rerun_is_ready(env):
-    """T2 submitted while T1 is back in changes, so T2's revision stays unaccepted with nothing open against it."""
-    from office import paths
-    w2 = _t2_submitted_and_held(env)
-    rev = task_row(env, "T2")["current_revision_id"]
-    code, out = env.office("revoke", "T2", "--reason", "pane died")
-    assert code == 0 and "lease revoked" in out and task_row(env, "T2")["status"] == "paused", out
-    _end(env, w2["OFFICE_DISPATCH_ID"])
-    code, out = env.office("rerun", "T2", "--fresh", env=EXTERNAL)
-    assert code == 0, out
-    wenv, wt = _worker(env, "T2")
-    pkt = json.loads((paths.run_dir(wenv["OFFICE_RUN_ID"]) / "dispatches" / wenv["OFFICE_DISPATCH_ID"] / "packet.json").read_text())
-    assert pkt["fix_of"] == rev, pkt
-    write_ledger(wt)
-    code, out = env.office("preflight", cwd=wt, env=wenv)
-    assert code == 0 and "PREFLIGHT ready" in out and f"resubmit: {rev} is not accepted" in out, out
-    assert "no open findings or amendments" not in out, out
 
 
 def test_a_revoke_of_a_blocked_task_with_no_amendment_delivery_is_not_restored_to_accepted(env):

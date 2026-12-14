@@ -836,36 +836,6 @@ def _dispatch(env, plan=None):
     return wenv, wt, d
 
 
-@pytest.mark.review_contract("v3.1")
-@pytest.mark.integration
-def test_preflight_walks_missing_stale_open_then_ready_and_submit_consumes_the_ledger(env):
-    from conftest import PLAN_ONE
-    from office import briefs
-    wenv, wt, d = _dispatch(env, plan=PLAN_ONE.replace("scope: calc.py", "scope: calc.py, tests/**"))
-    (wt / "tests").mkdir()
-    (wt / "tests" / "test_calc.py").write_text("def test_add():\n    pass\n")
-    _git(wt, "add", "tests")
-    _git(wt, "-c", "user.email=t@e.test", "-c", "user.name=t", "commit", "-qm", "test")
-    code, out = env.office("preflight", cwd=wt, env=wenv)
-    assert code == 1 and f"fix: ledger: no {briefs.LEDGER_FILE}" in out, out
-    head = _git(wt, "rev-parse", "HEAD")
-    write_ledger(wt, ledger_text("0" * 40))
-    code, out = env.office("preflight", cwd=wt, env=wenv)
-    assert code == 1 and "ledger: names commit" in out, out
-    write_ledger(wt, ledger_text(head, findings=["FINDING medium security calc.py:1 | add drops negatives | open"]))
-    code, out = env.office("preflight", cwd=wt, env=wenv)
-    assert code == 1 and "medium calc.py:1 add drops negatives is open" in out, out
-    write_ledger(wt, ledger_text(head, findings=["FINDING medium security calc.py:1 | add drops negatives | fixed tests/test_calc.py mutation=failed"]))
-    code, out = env.office("preflight", cwd=wt, env=wenv)
-    assert code == 0 and out.startswith("PREFLIGHT ready"), out
-    code, out = env.office("submit", cwd=wt, env=wenv)
-    assert code == 0, out
-    assert "warning" not in out and briefs.LEDGER_FILE not in out, out
-    assert not (wt / briefs.LEDGER_FILE).exists(), "submit consumes the ledger"
-    rev = dict(env.con().execute("SELECT * FROM revisions WHERE task_id='T1'").fetchone())
-    assert briefs.LEDGER_FILE not in _git(wt, "ls-tree", "-r", "--name-only", rev["commit_sha"])
-
-
 @pytest.mark.integration
 @pytest.mark.approved
 def test_preflight_contract_conflict_is_a_stop_quoting_the_accept_line(env):
@@ -1060,7 +1030,6 @@ def test_a_staged_ledger_is_rejected_and_preserved(env):
     assert code == 4 and "committed or staged" in out, out
     assert not env.con().execute("SELECT 1 FROM revisions WHERE task_id='T1'").fetchone()
     assert path.exists() and briefs.LEDGER_FILE in _git(wt, "diff", "--cached", "--name-only")
-
 
 
 def test_issue_576_archive_rejects_preexisting_symlink(repo, tmp_path, monkeypatch):

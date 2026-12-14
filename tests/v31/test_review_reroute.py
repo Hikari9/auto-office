@@ -17,7 +17,6 @@ from conftest import GOOD_ADD, approved_run, task_row
 from test_convergence_contract import (APPROVED, PLAN_VISUAL, _fake_capture, _gates, _q, _scope, _start, _status, finding,
                                        recheck)
 
-V31 = pytest.mark.review_contract("v3.1")
 PASS = "VERDICT: PASS"
 EXECUTOR = [{"write": {"calc.py": GOOD_ADD}, "submit": True}]
 GARBAGE = {"reply": "looks fine to me"}  # headless and unreadable: ATTENTION (v3.1) / INVALID_RESULT (convergence)
@@ -69,10 +68,6 @@ def _lane_garbage(env):
         env.office("dispatch", "T1", check=0)
 
 
-def _code_gates(env):
-    return _q(env, "SELECT * FROM gates WHERE kind='code_review' ORDER BY created_at")
-
-
 def _triples(env, role="code_reviewer"):
     """The route of every reviewer dispatch, in launch order, without the harness build number (codex@1/...)."""
     return [re.sub(r"^(\w+)@\d+/", r"\1/", r["triple"])
@@ -90,214 +85,8 @@ def _pin(env, tid="T1"):
 
 # ------------------------------------------------------------------ v3.1 task reviews
 
-@V31
-@pytest.mark.parametrize("review, shown", [({"reply": "", "exit": 1}, "UNAVAILABLE"), (GARBAGE, "ATTENTION")])
-def test_review_only_reruns_the_review_of_the_same_revision_for_every_unreviewed_kind(env, review, shown):
-    t = _blocked(env, review)
-    assert _code_gates(env)[0]["verdict"] == shown
-    executors = _executor_calls(env)
-    reviewer = _reviewer(env)
-    env.script(code_reviewer=[{"reply": PASS}])
-    code, out = env.office("review", "T1", "--as", reviewer)
-    assert code == 0 and "no executor launched" in out and reviewer in out, out
-    after = task_row(env)
-    assert after["status"] == "accepted" and after["current_revision_id"] == t["current_revision_id"]
-    assert after["current_dispatch_id"] == t["current_dispatch_id"]
-    assert _executor_calls(env) == executors
-    assert [g["verdict"] for g in _code_gates(env)] == [shown, "PASS"]
-    assert {g["revision_id"] for g in _code_gates(env)} == {t["current_revision_id"]}
-    assert _pin(env)["as"] == reviewer and _pin(env)["by"] == "orchestrator", "no --quote: the orchestrator chose it"
-    assert _triples(env)[-1] == reviewer, _triples(env)  # the review ran on the route that was named
-
-
-@V31
-@pytest.mark.dispatched("_blocked_unavailable")
-def test_no_unavailable_or_attention_attempt_spends_a_round(env):
-    _blocked(env, {"reply": "", "exit": 1})
-    env.script(code_reviewer=[GARBAGE])
-    env.office("review", "T1", "--as", _reviewer(env), check=0)
-    assert task_row(env)["status"] == "blocked"
-    env.script(code_reviewer=[{"reply": "VERDICT: CHANGES_REQUIRED\nFINDING F1 | material | calc.py:1 | add is wrong | fix it"}])
-    env.office("review", "T1", "--as", _reviewer(env), check=0)
-    rounds = [(g["verdict"], g["round"]) for g in _code_gates(env)]
-    assert rounds == [("UNAVAILABLE", 1), ("ATTENTION", 1), ("CHANGES_REQUIRED", 1)], rounds
-
-
-@V31
-@pytest.mark.dispatched("_blocked_unavailable")
-def test_review_only_without_as_starts_on_a_route_the_earlier_attempts_did_not_use(env):
-    _blocked(env, {"reply": "", "exit": 1})
-    tried = {r["triple"] for r in _q(env, "SELECT triple FROM dispatches WHERE role='code_reviewer'")}
-    assert tried
-    env.script(code_reviewer=[{"reply": PASS}])
-    code, out = env.office("review", "T1")
-    assert code == 0 and "next fallback reviewer route" in out, out
-    payloads = [json.loads(r["payload_json"]) for r in _q(env, "SELECT payload_json FROM outbox WHERE kind='review'")]
-    assert set(payloads[-1]["exclude_routes"]) == tried, payloads
-    assert _pin(env) is None
-    assert _last_triple(env) not in tried and task_row(env)["status"] == "accepted", _triples(env)
-
-
-@V31
-def test_review_only_keeps_a_pinned_reviewer_until_as_re_pins_it(env):
-    approved_run(env, executor=EXECUTOR, code_reviewer=[{"reply": "", "exit": 1}])
-    env.office("dispatch", "T1", check=0)
-    first = _reviewer(env)
-    # the user pinned this reviewer at dispatch; it is unavailable
-    con = env.con()
-    con.execute("UPDATE tasks SET review_override_json=? WHERE id='T1'",
-                (json.dumps({"as": first, "cli": None, "external": False, "by": "user"}),))
-    con.commit()
-    env.script(code_reviewer=[GARBAGE])
-    code, out = env.office("review", "T1")
-    assert code == 0 and "pinned by the user and kept" in out, out
-    assert _pin(env)["as"] == first and _triples(env)[-1] == first
-    assert "exclude_routes" not in json.loads(_q(env, "SELECT payload_json FROM outbox WHERE kind='review'")[-1]["payload_json"])
-    other = "claude/claude-opus-5-5@high" if first.startswith("codex") else "codex/gpt-6-luna@xhigh"
-    env.script(code_reviewer=[{"reply": PASS}])
-    env.office("review", "T1", "--as", other, check=0)
-    assert _pin(env)["as"] == other and _triples(env)[-1] == other and task_row(env)["status"] == "accepted"
-
-
-@V31
-def test_review_only_refuses_a_task_that_is_not_blocked_on_its_review(env):
-    approved_run(env, executor=EXECUTOR, code_reviewer=[{"reply": PASS}])
-    env.office("dispatch", "T1", check=0)
-    code, out = env.office("review", "T1", "--as", _reviewer(env))
-    assert code == 4 and "nothing-to-review" in out, out
-    code, out = env.office("review", "T9")
-    assert code == 2 and "bad-review-target" in out, out
-
-
-@V31
-@pytest.mark.dispatched("_blocked_garbage")
-def test_dispatch_of_a_review_only_block_never_launches_an_executor_and_points_to_review(env):
-    _blocked(env, GARBAGE)
-    executors = _executor_calls(env)
-    for flags in (["--as", "claude/claude-sonnet-5-5@high"], ["--external"], ["--route", "claude/claude-sonnet-5-5@high"]):
-        code, out = env.office("dispatch", "T1", *flags)
-        assert code == 4 and "review-only-block" in out and "office review T1" in out, (flags, out)
-    assert _executor_calls(env) == executors
-    code, out = env.office("dispatch", "T1")
-    assert code == 0 and "no executor launched" in out and "office review T1 --as" in out, out
-    assert _executor_calls(env) == executors
-
-
-@V31
-@pytest.mark.parametrize("flags", [[], ["--fresh"], ["--resume"]])
-@pytest.mark.dispatched("_blocked_garbage")
-def test_rerun_review_as_on_a_review_only_block_reruns_the_review_only(env, flags):
-    t = _blocked(env, GARBAGE)
-    executors = _executor_calls(env)
-    env.script(code_reviewer=[{"reply": PASS}])
-    code, out = env.office("rerun", "T1", *flags, "--review-as", _reviewer(env))
-    assert code == 0 and "no executor launched" in out, out
-    assert (("ignored" in out) == bool(flags)), out
-    after = task_row(env)
-    assert after["status"] == "accepted" and after["current_revision_id"] == t["current_revision_id"]
-    assert _executor_calls(env) == executors
-    assert _pin(env)["as"] == _reviewer(env) and _triples(env)[-1] == _reviewer(env)
-
-
-@V31
-@pytest.mark.dispatched("_blocked_garbage")
-def test_rerun_fresh_without_review_as_is_still_an_executor_rerun(env):
-    _blocked(env, GARBAGE)
-    before = len(_executor_calls(env))
-    env.script(executor=EXECUTOR, code_reviewer=[{"reply": PASS}])
-    code, out = env.office("rerun", "T1", "--fresh")
-    assert "code review re-run" not in out and "no executor launched" not in out, out
-    assert _pin(env) is None and len(_executor_calls(env)) > before
-
-
-@V31
-@pytest.mark.dispatched("_blocked_garbage")
-def test_rerun_without_review_as_still_needs_a_mode(env):
-    _blocked(env, GARBAGE)
-    code, out = env.office("rerun", "T1")
-    assert code == 2 and "rerun-mode" in out, out
-
-
-@V31
-@pytest.mark.parametrize("review", [{"reply": "", "exit": 1}, GARBAGE])
-def test_resume_retries_an_unavailable_or_attention_task_review_on_the_same_revision(env, review):
-    t = _blocked(env, review)
-    executors = _executor_calls(env)
-    env.script(code_reviewer=[{"reply": PASS}])
-    env.office("resume", check=0)
-    after = task_row(env)
-    assert after["status"] == "accepted" and after["current_revision_id"] == t["current_revision_id"]
-    assert _executor_calls(env) == executors
-    assert [g["round"] for g in _code_gates(env)] == [1, 1]
-    assert _pin(env) is None  # resume re-pins nothing
-
-
-@V31
-@pytest.mark.dispatched("_blocked_garbage")
-def test_the_unavailable_next_text_names_the_fallback_reviewer_and_the_orchestrator_before_any_waiver(env):
-    _blocked(env, GARBAGE)
-    nxt = _status(env)["next"]
-    assert nxt.index("office review T1 [--as") < nxt.index("office review T1 --report") < nxt.index("waive"), nxt
-    assert "degraded" in nxt and "non-independent" in nxt, nxt
-
 
 # ------------------------------------------------------------------ v3.1: the orchestrator's own review
-
-def _set_producer_session(env, session):
-    con = env.con()
-    con.execute("UPDATE dispatches SET session_id=? WHERE role='executor'", (session,))
-    con.commit()
-
-
-@V31
-@pytest.mark.dispatched("_blocked_unavailable")
-def test_orchestrator_task_review_is_degraded_and_never_a_waiver(env, tmp_path):
-    t = _blocked(env, {"reply": "", "exit": 1})
-    report = tmp_path / "review.txt"
-    report.write_text(PASS)
-    _set_producer_session(env, "producer-session")
-    code, out = env.office("review", "T1", "--report", str(report),
-                           env={"OFFICE_HARNESS": "claude", "OFFICE_SESSION": "orchestrator-session"})
-    assert code == 0 and "degraded, non-independent" in out and "not a waiver" in out, out
-    gate = _code_gates(env)[-1]
-    assert gate["verdict"] == "PASS" and gate["independence"] == "degraded-orchestrator" and gate["round"] == 1
-    assert gate["revision_id"] == t["current_revision_id"] and "orchestrator" in gate["route"]
-    assert task_row(env)["status"] == "accepted"
-    assert not _q(env, "SELECT 1 FROM authorizations WHERE kind='waiver'")
-    ev = _q(env, "SELECT meta_json FROM evidence WHERE gate_id=?", (gate["id"],))[0]
-    meta = json.loads(ev["meta_json"])
-    assert meta["independence"] == "degraded-orchestrator" and meta["revision"] == t["current_revision_id"]
-    assert meta["by"] == "claude:orchestrator-session" and meta["replaces_gate"]
-    assert _q(env, "SELECT 1 FROM events WHERE kind='review.degraded_fallback'")
-
-
-@V31
-@pytest.mark.dispatched("_blocked_unavailable")
-def test_the_producing_session_cannot_review_its_own_task(env, tmp_path):
-    _blocked(env, {"reply": "", "exit": 1})
-    report = tmp_path / "review.txt"
-    report.write_text(PASS)
-    _set_producer_session(env, "shared-session")
-    code, out = env.office("review", "T1", "--report", str(report),
-                           env={"OFFICE_HARNESS": "claude", "OFFICE_SESSION": "shared-session"})
-    assert code == 4 and "self-review-prohibited" in out, out
-    assert task_row(env)["status"] == "blocked" and len(_code_gates(env)) == 1
-
-
-@V31
-@pytest.mark.dispatched("_blocked_unavailable")
-def test_orchestrator_task_review_refuses_a_worker_a_bad_report_and_a_healthy_task(env, tmp_path):
-    _blocked(env, {"reply": "", "exit": 1})
-    report = tmp_path / "review.txt"
-    report.write_text(PASS)
-    code, out = env.office("review", "T1", "--report", str(report), env={"OFFICE_DISPATCH_ID": "D123"})
-    assert code == 4 and "worker-cannot-review" in out, out
-    report.write_text("no verdict here")
-    code, out = env.office("review", "T1", "--report", str(report))
-    assert code == 4 and "report-invalid" in out, out
-    code, out = env.office("review", "T1", "--as", "claude/claude-opus-5-5@high", "--report", str(report))
-    assert code == 2 and "invalid-override" in out, out
-    assert task_row(env)["status"] == "blocked"
 
 
 # ------------------------------------------------------------------ convergence-v1 lane reviews
@@ -392,17 +181,6 @@ def test_lane_next_text_names_the_fallback_reviewer_and_the_orchestrator_before_
 MANUAL = {"OFFICE_JOBS": "manual"}  # queue the review, do not run it
 
 
-@V31
-@pytest.mark.dispatched("_blocked_garbage")
-def test_the_same_review_only_command_twice_queues_one_review(env):
-    _blocked(env, GARBAGE)
-    code, out = env.office("review", "T1", "--as", _reviewer(env), env=MANUAL)
-    assert code == 0, out
-    code, out = env.office("review", "T1", "--as", _reviewer(env), env=MANUAL)
-    assert code == 4 and "nothing-to-review" in out, out
-    assert len(_code_gates(env)) == 2
-
-
 @pytest.mark.dispatched("_lane_unavailable")
 def test_the_same_lane_review_only_command_twice_queues_one_review(env):
     _lane_unavailable(env)
@@ -411,41 +189,6 @@ def test_the_same_lane_review_only_command_twice_queues_one_review(env):
     code, out = env.office("review", "L-T1", "--as", _reviewer(env), env=MANUAL)
     assert code == 4 and "nothing-to-review" in out, out
     assert len(_gates(env, "convergence_review")) == 2
-
-
-@V31
-@pytest.mark.dispatched("_blocked_garbage")
-def test_review_only_validates_the_route_before_it_pins_anything(env):
-    _blocked(env, GARBAGE)
-    for flags in (["--as", "not-a-route"], ["--cli", "echo hi"], ["--external"],
-                  ["--as", _reviewer(env), "--cli", "echo hi", "--external"]):
-        code, out = env.office("review", "T1", *flags)
-        assert code == 2, (flags, out)
-    assert _pin(env) is None and len(_code_gates(env)) == 1
-    env.office("review", "T1", "--as", _reviewer(env), "--cli", "echo hi", env=MANUAL, check=0)
-    assert _pin(env)["cli"] == "echo hi" and not _pin(env)["external"]
-    _blocked_again = _q(env, "SELECT 1 FROM gates WHERE kind='code_review' AND status='queued'")
-    assert _blocked_again
-
-
-@V31
-@pytest.mark.dispatched("_blocked_garbage")
-def test_review_only_pins_an_external_reviewer(env):
-    _blocked(env, GARBAGE)
-    env.office("review", "T1", "--as", _reviewer(env), "--external", env=MANUAL, check=0)
-    assert _pin(env)["external"] is True
-
-
-@V31
-@pytest.mark.dispatched("_blocked_garbage")
-def test_review_only_refuses_a_terminal_run(env):
-    from office import gates, state
-    _blocked(env, GARBAGE)
-    con = env.con()
-    run = state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
-    with pytest.raises(state.Refused) as err:
-        gates.review_only(con, {**run, "phase": "abandoned"}, "T1")
-    assert err.value.category == "run-terminal" and len(_code_gates(env)) == 1
 
 
 def test_a_task_id_under_convergence_points_to_its_lane(env):
@@ -461,18 +204,6 @@ def test_a_task_id_under_convergence_points_to_its_lane(env):
     assert code == 2 and "bad-review-target" in out, out
 
 
-@V31
-@pytest.mark.parametrize("role_env", [{"OFFICE_ROLE": "reviewer"}, {"OFFICE_DISPATCH_ID": "D123"}])
-@pytest.mark.dispatched("_blocked_unavailable")
-def test_a_reviewer_or_worker_session_cannot_record_the_orchestrators_review(env, tmp_path, role_env):
-    _blocked(env, {"reply": "", "exit": 1})
-    report = tmp_path / "review.txt"
-    report.write_text(PASS)
-    code, out = env.office("review", "T1", "--report", str(report), env=role_env)
-    assert code == 4 and "worker-cannot-review" in out, out
-    assert task_row(env)["status"] == "blocked" and len(_code_gates(env)) == 1
-
-
 @pytest.mark.parametrize("role_env", [{"OFFICE_ROLE": "reviewer"}, {"OFFICE_DISPATCH_ID": "D123"}])
 @pytest.mark.dispatched("_lane_unavailable")
 def test_a_reviewer_or_worker_session_cannot_review_a_lane_for_the_orchestrator(env, tmp_path, role_env):
@@ -482,56 +213,6 @@ def test_a_reviewer_or_worker_session_cannot_review_a_lane_for_the_orchestrator(
     code, out = env.office("review", "L-T1:convergence", "--report", str(report), env=role_env)
     assert code == 4 and "worker-cannot-review" in out, out
     assert _scope(env, "L-T1")["status"] == "unavailable"
-
-
-@V31
-def test_the_orchestrator_cannot_review_a_task_that_is_not_blocked_on_its_review(env, tmp_path):
-    approved_run(env, executor=EXECUTOR, code_reviewer=[{"reply": PASS}])
-    env.office("dispatch", "T1", check=0)
-    assert task_row(env)["status"] == "accepted"
-    report = tmp_path / "review.txt"
-    report.write_text(PASS)
-    code, out = env.office("review", "T1", "--report", str(report))
-    assert code == 4 and "fallback-not-allowed" in out, out
-    assert len(_code_gates(env)) == 1
-
-
-@V31
-@pytest.mark.parametrize("review", [{"reply": "", "exit": 1}, GARBAGE])
-def test_an_orchestrator_changes_required_review_is_recorded_degraded_and_does_not_accept(env, tmp_path, review):
-    _blocked(env, review)
-    report = tmp_path / "review.txt"
-    report.write_text("VERDICT: CHANGES_REQUIRED\nFINDING F1 | material | calc.py:1 | add is wrong | fix it")
-    env.office("review", "T1", "--report", str(report), check=0)
-    gate = _code_gates(env)[-1]
-    assert gate["verdict"] == "CHANGES_REQUIRED" and gate["independence"] == "degraded-orchestrator", gate
-    assert gate["round"] == 1 and task_row(env)["status"] != "accepted"
-    assert not _q(env, "SELECT 1 FROM authorizations WHERE kind='waiver'")
-
-
-@V31
-@pytest.mark.dispatched("_blocked_garbage")
-def test_an_orchestrator_pass_after_an_attention_review_is_degraded(env, tmp_path):
-    _blocked(env, GARBAGE)
-    report = tmp_path / "review.txt"
-    report.write_text(PASS)
-    env.office("review", "T1", "--report", str(report), check=0)
-    assert _code_gates(env)[-1]["independence"] == "degraded-orchestrator" and task_row(env)["status"] == "accepted"
-
-
-@V31
-@pytest.mark.dispatched("_blocked_garbage")
-def test_resume_re_runs_the_review_on_the_pinned_reviewer_and_excludes_no_route(env):
-    _blocked(env, GARBAGE)
-    first = _reviewer(env)
-    con = env.con()
-    con.execute("UPDATE tasks SET review_override_json=? WHERE id='T1'",
-                (json.dumps({"as": first, "cli": None, "external": False, "by": "user"}),))
-    con.commit()
-    env.script(code_reviewer=[{"reply": PASS}])
-    env.office("resume", check=0)
-    assert _pin(env)["as"] == first and _triples(env)[-1] == first and task_row(env)["status"] == "accepted"
-    assert "exclude_routes" not in json.loads(_q(env, "SELECT payload_json FROM outbox WHERE kind='review'")[-1]["payload_json"])
 
 
 def test_a_lane_review_only_on_the_named_route_never_resumes_the_earlier_reviewer(env):
@@ -607,16 +288,6 @@ def test_the_builder_only_example_has_no_reviewer_profile():
     assert "reviewer" not in (kilo.get("office_profiles") or {}) and not kilo.get("reviewer_readonly_args")
 
 
-@V31
-@pytest.mark.dispatched("_blocked_garbage")
-def test_review_only_refuses_a_route_that_cannot_review_before_it_pins_anything(env):
-    _blocked(env, GARBAGE)
-    # kilo has a worker profile only. pi was the example until #993 gave it a read-only reviewer profile.
-    code, out = env.office("review", "T1", "--as", BUILDER_ONLY)
-    assert code == 4 and "capability-missing" in out, out
-    assert _pin(env) is None and len(_code_gates(env)) == 1
-
-
 @pytest.mark.dispatched("_lane_unavailable")
 def test_a_lane_review_only_refuses_a_route_that_cannot_review_before_it_pins_anything(env):
     _lane_unavailable(env)
@@ -634,26 +305,6 @@ def test_a_lane_id_in_any_case_records_the_orchestrators_review(env, tmp_path):
     assert _scope(env, "L-T1")["status"] == "approved"
 
 
-@V31
-@pytest.mark.dispatched("_blocked_unavailable")
-def test_review_only_reuses_a_tried_route_only_when_no_other_route_qualifies(env, monkeypatch):
-    from office import candidates
-    _blocked(env, {"reply": "", "exit": 1})
-    real, calls = candidates.route_role, []
-
-    def only_the_tried_route(con, config, run, role, **kw):
-        calls.append(sorted(kw.get("exclude") or []))
-        if kw.get("exclude"):  # every other route is out: the preference cannot be met
-            return {"status": "no_qualifying_route", "skipped": []}
-        return real(con, config, run, role, **kw)
-
-    monkeypatch.setattr(candidates, "route_role", only_the_tried_route)
-    env.script(code_reviewer=[{"reply": PASS}])
-    env.office("review", "T1", check=0)
-    assert task_row(env)["status"] == "accepted", calls
-    assert any(calls) and calls[-1] == [], calls  # tried away from the earlier route, then fell back to it
-
-
 def _hint(env, gate_id):
     from office import gates
     con = env.con()
@@ -661,14 +312,6 @@ def _hint(env, gate_id):
         return gates._review_only_hint(con, {"gate_id": gate_id})
     finally:
         con.close()
-
-
-@V31
-@pytest.mark.dispatched("_blocked_garbage")
-def test_the_reprompt_failure_hint_names_the_task_to_re_review(env):
-    _blocked(env, GARBAGE)
-    assert _hint(env, _code_gates(env)[0]["id"]).startswith("office review T1 --as <harness>/<model>")
-    assert _hint(env, None) == "office resume"
 
 
 @pytest.mark.dispatched("_lane_garbage")
@@ -744,28 +387,6 @@ def test_a_pinned_lane_review_only_rerun_never_resumes_the_earlier_reviewer(env,
     env.office("review", "L-T1", check=0)
     assert seen == [None], seen
     assert _pin(env)["as"] == first
-
-
-@V31
-@pytest.mark.parametrize("stale", [True, False])
-def test_every_review_only_path_refuses_a_terminal_run(env, tmp_path, stale):
-    """`stale`: the caller's run dict still says active while the database already says it ended."""
-    from office import convergence, gates, state
-    approved_run(env, executor=EXECUTOR, code_reviewer=[{"reply": "", "exit": 1}])
-    env.office("dispatch", "T1", check=0)
-    con = env.con()
-    run = state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
-    con.execute("UPDATE runs SET phase='abandoned'")
-    con.commit()
-    caller = run if stale else {**run, "phase": "abandoned"}
-    report = tmp_path / "r.txt"
-    report.write_text(PASS)
-    for call in (lambda: gates.review_only(con, caller, "T1"),
-                 lambda: gates.orchestrator_task_review(con, caller, "T1", report)):
-        with pytest.raises(state.Refused) as err:
-            call()
-        assert err.value.category == "run-terminal"
-    assert len(_code_gates(env)) == 1 and task_row(env)["status"] == "blocked"
 
 
 @pytest.mark.dispatched("_lane_unavailable")

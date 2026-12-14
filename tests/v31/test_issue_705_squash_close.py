@@ -249,14 +249,6 @@ def test_a_live_check_claim_is_preserved_without_launching_duplicate_checks(env,
     assert _run_row(env)["phase"] != "closed"
 
 
-@pytest.mark.review_contract("v3.1")
-def test_squash_close_preserves_the_pinned_v31_review_contract(env, monkeypatch):
-    import test_land
-    monkeypatch.setattr(test_land, "SCRIPT", {**test_land.SCRIPT,
-        "code_reviewer": [{"reply": "VERDICT: PASS"}, {"reply": "VERDICT: PASS"}]})
-    test_owned_squash_pr_close_proves_heads_and_checks_without_fake_ancestry_or_consent(env, monkeypatch)
-
-
 @pytest.mark.parametrize("failure", ["UNAVAILABLE", "STALE"])
 def test_missing_commands_or_changed_checkout_never_complete_the_proof(env, monkeypatch, failure):
     _interrupted(env, monkeypatch)
