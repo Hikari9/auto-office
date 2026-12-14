@@ -25,7 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "tests" / "slow_tests.txt"
-DEFAULT_THRESHOLD = 2.0
+DEFAULT_THRESHOLD = 0.7
 
 HEADER = """\
 # Tests left out of `pytest --all`, from measured per-test durations (setup + call + teardown).
