@@ -95,14 +95,19 @@ def load_policy(root: Path | None = None) -> dict:
             last_rung = 0
             for item in entries:
                 if (not isinstance(item, dict) or not {"model_id", "effort"} <= set(item) or
-                        set(item) - {"model_id", "effort", "harness", "conditional", "rung"} or
+                        set(item) - {"model_id", "effort", "harness", "conditional", "rung", "escalation"} or
+                        ("escalation" in item and (item["escalation"] is not True or field != "executor_preferred")) or
                         not isinstance(item.get("model_id"), str) or not item["model_id"].strip() or
                         not isinstance(item.get("effort"), str) or item["effort"] not in EFFORTS or
                         ("conditional" in item and not isinstance(item["conditional"], bool)) or
                         (item.get("harness") is not None and (not isinstance(item["harness"], str) or
                                                               not item["harness"].strip()))):
                     raise ExecutorPolicyError(f"{source}: invalid {field}.{size} route")
-                if "rung" in item:
+                if item.get("escalation") is True:
+                    # An escalation row is off the default slate: it sits last and takes no part in rung order.
+                    if item is not entries[-1] or type(item.get("rung")) is not int:
+                        raise ExecutorPolicyError(f"{source}: {field}.{size} escalation row must be last and carry a rung")
+                elif "rung" in item:
                     rung = item["rung"]
                     if field not in ("executor_preferred", "worker_preferred") or type(rung) is not int or rung < 1 or (
                             (last_rung and rung not in (last_rung, last_rung + 1)) or
@@ -233,7 +238,34 @@ def ideal_seed(task_size: str | None, policy: dict = POLICY, *, role: str = "exe
     # without a role-specific table retain their historical shared policy.
     preferences = (policy.get("worker_preferred", policy["executor_preferred"])
                    if role == "worker" else policy["executor_preferred"])
-    return [_seed_entry(row) for row in preferences.get(task_size, ())]
+    return [_seed_entry(row) for row in preferences.get(task_size, ()) if not row.get("escalation")]
+
+
+# Rico 2026-12-14: Opus medium at L only for UI or risky tasks. The risky signals are the plan's own
+# integration_risk high and the planner's intent migration; UI is frontend_reason.
+RISK_INTENTS = ("migration",)
+
+
+def escalation_reason(descriptor: dict | None, scope: list | None, plan_task: dict | None) -> str | None:
+    """Why a task earns its size's escalation route, or None."""
+    if reason := frontend_reason(descriptor, scope):
+        return f"frontend-heavy ({reason})"
+    if str((plan_task or {}).get("integration_risk") or "").lower() == "high":
+        return "the plan declares integration_risk high"
+    if (descriptor or {}).get("intent") in RISK_INTENTS:
+        return f"planner intent is {descriptor['intent']}"
+    return None
+
+
+def escalate(seed: list[dict], size: str | None, reason: str | None, policy: dict = POLICY) -> list[dict] | None:
+    """The slate with its escalation row at rung 1 (others one rung down), or None when nothing escalates.
+    The row is already on the policy slate, so it adds no route outside policy and lifts no gate."""
+    row = next((r for r in policy["executor_preferred"].get(size, ()) if r.get("escalation")), None) if reason else None
+    if not row:
+        return None
+    key = lambda r: (r.get("model_id"), r.get("effort"), r.get("harness"))
+    moved = {**_seed_entry(row), "rung": 1, "escalation_reason": reason}
+    return [moved] + [{**r, **({"rung": r["rung"] + 1} if "rung" in r else {})} for r in seed if key(r) != key(moved)]
 
 
 # AA v5 frontend bias: a frontend-heavy task moves its size's agy gemini-* rung to rung 1 for that task only.

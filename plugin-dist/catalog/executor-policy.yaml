@@ -1,6 +1,6 @@
 # #871: Mutable executor/planner policy data. Runtime catalog route facts remain in TSV files.
 schema_version: 1
-policy_version: owner-xs-xl-peers-2026-12-10-1555
+policy_version: owner-xs-xl-peers-2026-12-14-l-escalation
 benchmark_index: Artificial Analysis Engineering Index (2026-11)
 floors: {XS: 31, S: 37, M: 40, L: 45, XL: 52}
 # Owner-approved XS-XL advisory preference intent (not automatic model activation).
@@ -28,9 +28,12 @@ executor_preferred:
     - {rung: 1, model_id: claude-sonnet-5-5, effort: high, harness: claude}
     - {rung: 1, model_id: gemini-4-hydrogen, effort: high, harness: agy, conditional: true}
   L:
-    - {rung: 1, model_id: claude-opus-5-5, effort: medium, harness: claude}
+    - {rung: 1, model_id: claude-sonnet-5-5, effort: high, harness: claude}
     - {rung: 2, model_id: gemini-4-neon, effort: medium, harness: agy}
     - {rung: 2, model_id: gpt-6.2-sol, effort: medium, harness: codex}
+    # Rico 2026-12-14 ("Opus for UI/risky L only"): Opus medium is not on the default L slate. An `escalation` row
+    # moves to rung 1 only for a task that is frontend-heavy, plans integration_risk high, or has intent migration.
+    - {rung: 3, model_id: claude-opus-5-5, effort: medium, harness: claude, escalation: true}
   XL:
     - {rung: 1, model_id: gpt-6.2-sol, effort: high, harness: codex}
     - {rung: 1, model_id: claude-opus-5-5, effort: high, harness: claude}

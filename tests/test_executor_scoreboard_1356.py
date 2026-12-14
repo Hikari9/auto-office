@@ -41,10 +41,13 @@ def test_neon_is_on_no_slate_below_l():
         assert not any("neon" in model for _, _, model, _, _ in slate(size)), size
 
 
-def test_l_slate_is_opus_medium_then_neon_and_sol_medium_peers():
-    assert slate("L") == [(1, "claude", "claude-opus-5-5", "medium", False),
+def test_l_slate_is_sonnet_high_then_neon_and_sol_medium_with_an_opus_escalation_row():
+    assert slate("L") == [(1, "claude", "claude-sonnet-5-5", "high", False),
                           (2, "agy", "gemini-4-neon", "medium", False),
-                          (2, "codex", "gpt-6.2-sol", "medium", False)]
+                          (2, "codex", "gpt-6.2-sol", "medium", False),
+                          (3, "claude", "claude-opus-5-5", "medium", False)]
+    assert [r["model_id"] for r in executor_slates.ideal_seed("L")] == [
+        "claude-sonnet-5-5", "gemini-4-neon", "gpt-6.2-sol"], "Opus is off the default L seed"
 
 
 def test_xl_slate_has_sol_opus_and_neon_high_peers():

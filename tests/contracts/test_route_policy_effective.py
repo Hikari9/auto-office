@@ -12,7 +12,7 @@ EXECUTOR_SLATES = {
     "XS": f"1 codex/gpt-6.1-terra@low > 1 claude/claude-haiku-5-5@high > 1 agy/gemini-4-hydrogen@low {GATE}",
     "S": f"1 codex/gpt-6.1-terra@medium > 1 claude/claude-haiku-5-5@xhigh > 2 agy/gemini-4-hydrogen@medium {GATE}",
     "M": f"1 codex/gpt-6.1-terra@high > 1 claude/claude-sonnet-5-5@high > 1 agy/gemini-4-hydrogen@high {GATE}",
-    "L": "1 claude/claude-opus-5-5@medium > 2 agy/gemini-4-neon@medium > 2 codex/gpt-6.2-sol@medium",
+    "L": "1 claude/claude-sonnet-5-5@high > 2 agy/gemini-4-neon@medium > 2 codex/gpt-6.2-sol@medium > 3 claude/claude-opus-5-5@medium (escalation: only for frontend-heavy, integration_risk high or migration tasks)",
     "XL": "1 codex/gpt-6.2-sol@high > 1 claude/claude-opus-5-5@high > 1 agy/gemini-4-neon@high",
 }
 HYDROGEN_VISUAL = ("agy/gemini-4-hydrogen@low (conditional, not dispatching without the user's exact allow: "
@@ -43,7 +43,7 @@ def test_every_executor_size_slate_renders_in_rung_order(fresh_install):
         [line] = lines_with(result, f"executor slate {size}: ")
         assert line.startswith(f"  executor slate {size}: {slate}; ")
         assert "frontend-heavy task moves its agy gemini-* rung to rung 1" in line
-    assert [row["rung"] for row in result.data["executor_slates"]["L"]] == [1, 2, 2]
+    assert [row["rung"] for row in result.data["executor_slates"]["L"]] == [1, 2, 2, 3]
     assert [row["rung"] for row in result.data["executor_slates"]["XL"]] == [1, 1, 1]
 
 
