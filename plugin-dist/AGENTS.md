@@ -18,7 +18,7 @@ Every PR that lands on `main` bumps the release version in that same PR, followi
 
 ## Validation
 
-For an ordinary PR, run `scripts/validate.sh --pr`: it always runs `tests/contracts/`, the named safety-smoke set and tests selected for changed files. Use `scripts/validate.sh --full` for test infrastructure changes, deleted or renamed tests, release work, or when the task requires full regression coverage. See `docs/validation.md`.
+For an ordinary PR, run `scripts/validate.sh --pr`: it always runs `tests/contracts/`, the named safety-smoke set and tests selected for changed files. Use `scripts/validate.sh --full` for test infrastructure changes, deleted or renamed tests, release work, or when the task requires full regression coverage. It leaves out the slow and end-to-end tests listed in `tests/slow_tests.txt`; `VALIDATE_SLOW=1` adds them. See `docs/validation.md`.
 
 ## Owner-approved experimental exception (#1143)
 

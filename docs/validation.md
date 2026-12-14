@@ -2,7 +2,7 @@
 
 ## Ordinary pull requests
 
-The run-level gate for an ordinary PR is `scripts/validate.sh --pr` plus an APPROVED convergence review. The full suite is not that gate (#892). Run `scripts/validate.sh --pr`. The gate runs the static ecosystem check, the tests in `tests/contracts/`, the named safety-smoke set, and tests selected for changed files. Selected tests run with `--all`, so their `integration`, `legacy`, and `slow` cases remain enabled. The selector uses the merge base with `origin/main`, prints its selected modules and reasons, and fails closed when the base or changed-file coverage is missing.
+The run-level gate for an ordinary PR is `scripts/validate.sh --pr` plus an APPROVED convergence review. The full suite is not that gate (#892). Run `scripts/validate.sh --pr`. The gate runs the static ecosystem check, the tests in `tests/contracts/`, the named safety-smoke set, and tests selected for changed files. Selected tests run with `--all --slow`, so their `integration`, `legacy`, `slow` and `e2e` cases remain enabled. The selector uses the merge base with `origin/main`, prints its selected modules and reasons, and fails closed when the base or changed-file coverage is missing.
 
 The contract directory must exist and contain at least one `test_*.py` module. A missing or empty directory blocks scoped validation. Safety-smoke tests are declared in `scripts/select_pr_tests.py`; they supplement contract and affected-domain coverage rather than replace either.
 
@@ -10,15 +10,39 @@ Scoped validation is a change-relevant check, not a full-suite pass. The pre-pus
 
 ## Full validation
 
-Run `scripts/validate.sh --full` for release validation, test infrastructure changes, deleted or renamed tests, or when a task explicitly requires the full regression suite. The full command runs all tests under `tests/` with `--all`; it records a full-suite result only when the checked tree remains unchanged.
+Run `scripts/validate.sh --full` for release validation, test infrastructure changes, deleted or renamed tests, or when a task explicitly requires the full regression suite. The full command runs the tests under `tests/` with `--all`, which leaves out the `slow` and `e2e` tests (see [Excluded by default](#excluded-by-default)); `VALIDATE_SLOW=1 scripts/validate.sh --full` runs those too. It records a full-suite result only when the checked tree remains unchanged. The landing attestation (`verification_coverage.py`) credits a `pytest --all` run as the complete selection and does not distinguish whether `--slow` was also given.
 
 Office runs the full suite under `verification.full_suite_timeout_seconds` (default 7200) or `check_timeout_seconds`, whichever is larger. The full suite is exactly `scripts/validate.sh` or `./scripts/validate.sh`, alone or with `--full`. Shell launchers (`bash`, `sh`), `env`, chains, and redirections are not recognized, so they keep `check_timeout_seconds` (default 1800), as does a `--pr` check. A timed-out check names the limit it hit and the setting to raise. Office does not re-run it automatically: a timeout under host load blocks the task until `office resume`. A full-suite check holds a host-wide check slot (`check_concurrency`) for up to `full_suite_timeout_seconds`, so a hung full suite can hold a slot for two hours by default.
 
 `verification.job_timeout_seconds` is unused. No job-level timeout is enforced, so the full-suite check limit is not bounded by it.
 
-Workers: `scripts/validate.sh` runs pytest with `-n "${VALIDATE_WORKERS:-2}"`. The default stays 2 and accepts 1 to 4. `VALIDATE_WORKERS=4 scripts/validate.sh --full` is opt-in for an otherwise idle host only: with other runs, reviewers or a second suite on the machine, 4 workers contend for CPU and the lifecycle tests' subprocess timing, which costs more in flakes than it saves. Set it in the shell that runs the script. As an Office check command an `env`-style prefix is not recognized as the full suite (see above), so export it in the environment instead.
+Workers: `VALIDATE_WORKERS` accepts 1 to 8. `--pr` defaults to 2 and `--full` defaults to 8, run with `--dist worksteal` so the few long tests do not strand a worker at the end. 8 workers assume a host with spare cores and no second suite running: on a busy host, lower the count, because contention shows up as timing flakes in the lifecycle tests' subprocesses. Set it in the shell that runs the script. As an Office check command an `env`-style prefix is not recognized as the full suite (see above), so export it in the environment instead. The same goes for `VALIDATE_SLOW=1`.
 
 `VALIDATE_BUILD=1 scripts/validate.sh --full` also builds the wheel and checks packaged resources. A scoped receipt never satisfies a full-suite requirement.
+
+## Excluded by default
+
+`--all` runs unit, `integration` and `legacy` tests. It leaves out two more markers, which `--slow` (or `VALIDATE_SLOW=1 scripts/validate.sh --full`) brings back:
+
+- `slow`: long or wall-clock-sensitive tests. The perf budgets in `tests/web/test_perf.py` and the frame budget in `tests/web/browser/test_issues.py` carry this marker in source, because they fail under host load.
+- `e2e`: tests that drive a full lifecycle (start through dispatch, review or land) through the CLI.
+
+Every other member of the tail is listed in `tests/slow_tests.txt` (one line per test: marker, measured seconds, node id), which `tests/conftest.py` applies at collection. A listed test is any test that took at least 0.7 s (setup, call and teardown) in one `pytest tests/ -n 8 --dist worksteal --all` run on the T1 and T2 tree: 2,779 of 9,836 timed tests, holding 13,307 of the 13,972 s of test time. `scripts/slow_test_manifest.py` rewrites the file from a junit XML (`--check` reports a stale file) and picks `e2e` over `slow` when the test's source both starts a run and takes it to dispatch, rerun, review, submit or land. That rule reads source text, so it is a heuristic: a wrong label moves a test between the two excluded markers and never back into the default run. Time differs between hosts and loads, so a test near the 0.7 s edge can move; regenerate the file after a large change to the suite.
+
+| Group | Tests | Of which e2e | Measured time |
+| --- | --- | --- | --- |
+| Web UI performance budgets and server | 23 | 2 | 53 s |
+| Plugin and CLI contract smokes | 4 | 0 | 10 s |
+| Amendments, revokes and re-acceptance | 136 | 16 | 1,219 s |
+| Landing, closeout, deploy and cleanup | 322 | 38 | 3,572 s |
+| Convergence and review gates | 590 | 63 | 3,532 s |
+| Dispatch, routing and route discovery | 946 | 62 | 2,344 s |
+| Other lifecycle and CLI tests | 758 | 124 | 2,577 s |
+| Total | 2,779 | 305 | 13,307 s |
+
+The groups are by module name: for example `tests/v31/test_convergence_contract.py` and `test_issue_1554_lane_stall.py` fall under review gates, and `test_land_recovery.py` and `test_issue_1393_worktree_lifecycle.py` under landing and cleanup. Measured time is the sum of per-test times in the 8-worker run, so it is CPU-seconds under load and not wall time: the whole run took 1,788 s. Four more tests carry the `slow` marker in source and run under 0.7 s, so they are not in the file: `test_large_fixture_is_virtualized_and_scrolls_smoothly` and three in `tests/web/test_perf.py`.
+
+`--pr` always passes `--slow`, so the contract suite, the safety-smoke set and the affected tests run in full, including the excluded ones that belong to them. The safety-smoke modules `tests/v31/test_verification_coverage.py` and `tests/test_pr_test_selection.py` hold 35 of the listed tests (the gate-execution and blob-rejection cases), so a bare `pytest --all` on those two files skips them.
 
 ## Visual review diagnostics (#942)
 
@@ -38,3 +62,13 @@ On 2026-11-22 (#1302), `scripts/validate.sh --full` ran once per tree on the sam
 All three failures also fail on the untouched base when run alone. The base run is short one failure because one of them is intermittent there. The three tests are `test_declared_route_426.py::test_the_same_overkill_route_stays_skipped_for_an_undeclared_task`, `test_wait.py::test_a_working_agent_is_not_a_stall` and `test_wait.py::test_a_weekly_warning_pane_is_not_a_usage_limit_stall`. Each tree was timed once, so treat the wall-time difference as approximate.
 
 The earlier default-tier measurement (2026-10-29, `pytest -n 2`: 3,840 collected, 321 s on `986e9d8d`) is historical and is superseded by this one.
+
+## Full-run measurement without the slow tier
+
+On 2026-12-14, `scripts/validate.sh --full` ran once on the integrated T1, T2 and T3 tree after the repairs below (the default `-n 8 --dist worksteal --all`) on a Mac with 18 cores (`osmanthus`): the 1-minute load average was 12.1 when it started and 16.1 when it ended, under the 30 ceiling. It exited 0 and printed `Validation passed`.
+
+| Collected | Selected by `--all` | Passed | Failed | Skipped | Wall time |
+| --- | --- | --- | --- | --- | --- |
+| 9,851 | 7,069 | 6,889 | 0 | 177 | 106 s (pytest 102.8 s) |
+
+The run also reported 3 xfailed and 130 subtests passed. The same tree with `--all --slow` selects all 9,851. An earlier full run on the same tree failed two tests, and this change caused both: `test_routing_floor_audit.py::test_every_cited_function_and_proving_test_exists` (T1 deleted `tests/v31/test_reviewer_pin.py`, which P20 in `docs/routing-floor-audit.md` cited) and `test_test_retirement_inventory.py::test_the_inventory_lists_exactly_the_test_modules_that_exist_plus_the_retired_ones` (T2's new `tests/v31/test_hot_path_caches.py` had no row in `docs/test-retirement.md`). The repairs re-pointed P20 to `tests/v31/test_quota_reserve_by_role.py::test_a_user_quoted_executor_route_at_13_percent_is_refused_at_the_executor_reserve` and added the keep row to `docs/test-retirement.md` and `docs/contract-suite.md`. The deleted test also covered the reviewer wrapper `gates._reserve_blocked_pin`, and no live test covers that wrapper now. The first full run with the threshold at 1.0 s took 188 s, so 0.7 s is the value that leaves a margin under 180 s. A one-off `pytest tests/ -n 8 --dist worksteal --all` before the exclusion took 1,788 s on the same host (9,650 passed, 4 failed, 179 skipped); two of those four failures were the digest pins this change updates.

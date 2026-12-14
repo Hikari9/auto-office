@@ -117,30 +117,62 @@ def _clean_office_identity(request, monkeypatch, _empty_office_user_config):
     yield
 
 
-# Tiers: the default run is unit-only. integration, legacy and slow are
-# deselected unless --all is given or the user passes their own -m expression.
-_NON_UNIT = ("integration", "legacy", "slow")
+# Tiers: the default run is unit-only. integration, legacy, slow and e2e are deselected unless --all is
+# given or the user passes their own -m expression. --all still leaves out slow and e2e (the long tail
+# measured in tests/slow_tests.txt); --slow adds them back. See docs/validation.md.
+_NON_UNIT = ("integration", "legacy", "slow", "e2e")
+_OPT_IN = ("slow", "e2e")
+_SLOW_MANIFEST = Path(__file__).resolve().parent / "slow_tests.txt"
+
+
+def load_slow_manifest(path: Path = _SLOW_MANIFEST) -> dict[str, str]:
+    """Map node id to marker name from the checked-in manifest.
+
+    A line is `<marker> <seconds> <node id>`; the node id is the rest of the line, so a parameter id may
+    hold spaces. Blank lines and `#` comments are skipped. A missing file lists no test.
+    scripts/slow_test_manifest.py writes it from a junit XML.
+    """
+    entries: dict[str, str] = {}
+    if not path.is_file():
+        return entries
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        fields = line.split(None, 2)
+        if len(fields) != 3 or fields[0] not in _OPT_IN:
+            raise pytest.UsageError(f"{path.name}:{number}: expected '<slow|e2e> <seconds> <node id>', got {line!r}")
+        entries[fields[2].strip()] = fields[0]
+    return entries
 
 
 def pytest_addoption(parser):
     parser.addoption("--all", action="store_true", default=False,
-                     help="run every test: disable the default deselection of integration, legacy and slow")
+                     help="run every integration, legacy and unit test; slow and e2e stay out unless --slow is also given")
+    parser.addoption("--slow", action="store_true", default=False,
+                     help="also run the tests marked slow or e2e, including those listed in tests/slow_tests.txt")
 
 
 def pytest_collection_modifyitems(config, items):
     sys.path.insert(0, str(Path(__file__).resolve().parent / "v31"))
     from windows_limits import windows_skip_reason  # documented Windows limits, skipped there only
+    manifest = load_slow_manifest()
     for item in items:
         reason = windows_skip_reason(item.module.__name__.rsplit(".", 1)[-1], item.name)
         if reason:
             item.add_marker(pytest.mark.skip(reason=reason))
         if "env" in item.fixturenames:
             item.add_marker(pytest.mark.integration)
-    if config.getoption("--all") or config.getoption("markexpr"):
+        listed = manifest.get(item.nodeid)
+        if listed:
+            item.add_marker(getattr(pytest.mark, listed))
+    if config.getoption("markexpr"):
         return
+    # --all keeps integration and legacy, --slow keeps slow and e2e; a tier without its flag is dropped.
+    run_all, run_slow = config.getoption("--all"), config.getoption("--slow")
+    dropped = tuple(m for m in _NON_UNIT if not (run_slow if m in _OPT_IN else run_all))
     kept, deselected = [], []
     for item in items:
-        (deselected if any(item.get_closest_marker(m) for m in _NON_UNIT) else kept).append(item)
+        (deselected if any(item.get_closest_marker(m) for m in dropped) else kept).append(item)
     if deselected:
         config.hook.pytest_deselected(items=deselected)
         items[:] = kept

@@ -9,11 +9,12 @@ Auto Office is an agent engineering lifecycle (intent → plan → routed execut
 ```bash
 uv tool install --force --editable '.[visual]'     # puts `office` on PATH from this checkout
 scripts/validate.sh --pr                           # contract suite + named safety smoke + changed-file tests
-scripts/validate.sh                                # explicit full regression suite, takes 40+ minutes
+scripts/validate.sh                                # full regression without slow/e2e, about 2.5 minutes at 8 workers; VALIDATE_SLOW=1 adds them
 
 .venv/bin/python -m pytest -n 2                    # default: in-process unit smoke tier
-.venv/bin/python -m pytest -n 2 --all              # unit + integration + legacy + slow
-.venv/bin/python -m pytest -n 2 -m integration     # or -m legacy / -m slow
+.venv/bin/python -m pytest -n 2 --all              # unit + integration + legacy (slow and e2e stay out)
+.venv/bin/python -m pytest -n 2 --all --slow       # everything, including slow and e2e
+.venv/bin/python -m pytest -n 2 -m integration     # or -m legacy / -m slow / -m e2e
 .venv/bin/python -m pytest tests/test_amendments.py -k some_name   # single test
 
 python3 scripts/check_ecosystem.py                 # static ecosystem/contract check
@@ -23,12 +24,12 @@ VALIDATE_BUILD=1 scripts/validate.sh               # also builds the wheel and c
 git config core.hooksPath .githooks                # enable the pre-push gate
 ```
 
-- Cap pytest workers at 2 (`-n 2`); the gate does the same.
+- Cap pytest workers at 2 (`-n 2`) for ad-hoc runs; `--pr` does the same. `scripts/validate.sh --full` defaults to 8 workers (`VALIDATE_WORKERS` 1 to 8) with `--dist worksteal`.
 - There is no remote CI. Pre-push invokes `scripts/validate.sh --pr` and records scoped trees in `office-pr-validated`; explicit full validation records `office-validated`. A scoped receipt **never** attests the full suite.
-- For PR changes, set the plan's **run-level** `## Requirements` `checks: scripts/validate.sh --pr`. The gate runs `tests/contracts/`, the named safety-smoke set and changed-file affected tests with `--all` (including selected `integration`, `legacy`, and `slow` cases). It reports scoped coverage, never a full-suite pass. `office land` accepts recorded, integrity-checked scoped results, explicitly labeled **scoped** instead of **full**. Reviewers evaluate omitted cross-module risk; scoped checks do not prove every regression absent. A missing or empty contract directory, missing base or no changed files fails closed.
+- For PR changes, set the plan's **run-level** `## Requirements` `checks: scripts/validate.sh --pr`. The gate runs `tests/contracts/`, the named safety-smoke set and changed-file affected tests with `--all` (including selected `integration`, `legacy`, `slow` and `e2e` cases, because it adds `--slow`). It reports scoped coverage, never a full-suite pass. `office land` accepts recorded, integrity-checked scoped results, explicitly labeled **scoped** instead of **full**. Reviewers evaluate omitted cross-module risk; scoped checks do not prove every regression absent. A missing or empty contract directory, missing base or no changed files fails closed.
 - Test infrastructure changes, deleted or renamed tests, and release work require `scripts/validate.sh --full`. Scoped landing proof pins the validation script, selector, safety-smoke and integrity tests, and pre-push hook in `verification_coverage.py`; review and update the digest set together whenever one of those artifacts changes.
 - See `docs/validation.md` for the PR gate's scope and evidence rules.
-- Markers (`pyproject.toml`): `integration`, `legacy`, `slow` are deselected by default. `approved` starts from an approved-plan snapshot. `review_contract(name)` pins the run's review contract (v3.1 suites test pinned pre-#337 runs).
+- Markers (`pyproject.toml`): `integration`, `legacy`, `slow`, `e2e` are deselected by default; `--all` brings back `integration` and `legacy`, `--slow` brings back `slow` and `e2e`. `tests/slow_tests.txt` lists the measured long tail, applied at collection; regenerate it with `scripts/slow_test_manifest.py` (`docs/validation.md`). `approved` starts from an approved-plan snapshot. `review_contract(name)` pins the run's review contract (v3.1 suites test pinned pre-#337 runs).
 - Tests use isolated homes and scripted fake harness binaries. Never call a real model from a test.
 - Property tests use Hypothesis (`from hypothesis import given`). Use one where an invariant over generated inputs says more than a table of examples, not to convert ordinary example tests. `tests/conftest.py` loads a deterministic profile (`derandomize`, no example database); `HYPOTHESIS_PROFILE=explore` randomises and widens a one-off hunt. Keep a shrunk counterexample as an `@example(...)`. Keep a named example where the example itself is the contract or the historical regression.
 - Mutation testing (mutmut) audits the core-logic tests by hand and is not part of the gate: `docs/mutation-testing.md`. Install with `.[mutation]`.

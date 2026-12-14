@@ -3,6 +3,8 @@
 # No GitHub Actions CI by maintainer decision (#120).
 # The pre-push hook invokes --pr; bare invocation keeps the full regression gate.
 # VALIDATE_BUILD=1 also builds the wheel and checks it carries the packaged resources.
+# VALIDATE_WORKERS=1..8 sets the pytest workers: --pr defaults to 2, the full run to 8 with --dist worksteal.
+# VALIDATE_SLOW=1 adds the slow and e2e tests (tests/slow_tests.txt) to the full run; --pr always includes selected ones.
 set -euo pipefail
 mode="full"
 case "${1:-}" in
@@ -15,11 +17,14 @@ if [ "$#" -ne 0 ]; then
   echo "Unexpected validate arguments: $*" >&2
   exit 2
 fi
-# Default 2. VALIDATE_WORKERS=4 is opt-in for an otherwise idle host (docs/validation.md).
-if [ "${VALIDATE_WORKERS:-2}" -gt 4 ] || [ "${VALIDATE_WORKERS:-2}" -lt 1 ]; then
-  echo "[VALIDATE] VALIDATE_WORKERS must be 1 to 4 (default 2; 3-4 only on an idle host)" >&2
-  exit 2
-fi
+# Default 2 for --pr (selected tests are few) and 8 for the full run (docs/validation.md).
+default_workers=8
+[ "$mode" = "pr" ] && default_workers=2
+workers="${VALIDATE_WORKERS:-$default_workers}"
+case "$workers" in
+  [1-8]) ;;
+  *) echo "[VALIDATE] VALIDATE_WORKERS must be 1 to 8 (default $default_workers for this mode)" >&2; exit 2 ;;
+esac
 cd "$(git rev-parse --show-toplevel)"
 
 # A git hook exports GIT_DIR, GIT_INDEX_FILE and friends. Tests that run git inside their
@@ -98,8 +103,8 @@ unset PYTEST_ADDOPTS PYTEST_PLUGINS
 echo "== Ecosystem check"
 python3 scripts/check_ecosystem.py
 
-# Default two workers (VALIDATE_WORKERS, 1-4). PR selection still uses --all so selected integration,
-# legacy, and slow tests are never hidden by the default tier filter.
+# PR selection still uses --all --slow so selected integration, legacy, slow and e2e tests are never
+# hidden by the default tier filter. The full run leaves slow and e2e out unless VALIDATE_SLOW=1.
 if [ "$mode" = "pr" ]; then
   selection_file="$(mktemp)"
   trap 'rm -f "$selection_file"' EXIT
@@ -113,10 +118,13 @@ if [ "$mode" = "pr" ]; then
     exit 2
   fi
   echo "== SCOPED PR tests: contract suite + safety smoke + changed-file affected tests"
-  python3 -m pytest tests/contracts/ "${selected_tests[@]}" -q -n "${VALIDATE_WORKERS:-2}" --all
+  python3 -m pytest tests/contracts/ "${selected_tests[@]}" -q -n "$workers" --all --slow
+elif [ "${VALIDATE_SLOW:-0}" = "1" ]; then
+  echo "== Full test suite (unit, integration, legacy, slow, e2e; visual tests skip without Playwright)"
+  python3 -m pytest tests/ -q -n "$workers" --dist worksteal --all --slow
 else
-  echo "== Full test suite (unit, integration, legacy, slow; visual tests skip without Playwright)"
-  python3 -m pytest tests/ -q -n "${VALIDATE_WORKERS:-2}" --all
+  echo "== Full test suite (unit, integration, legacy; slow and e2e excluded, VALIDATE_SLOW=1 adds them; visual tests skip without Playwright)"
+  python3 -m pytest tests/ -q -n "$workers" --dist worksteal --all
 fi
 
 echo "== Adapter validation"
