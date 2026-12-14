@@ -61,10 +61,21 @@ def fast_session_keys() -> list[tuple[str, str]]:
     return keys
 
 
+_PROCESS_KEYS: dict[int, str | None] = {}
+
+
+def clear_process_key_cache() -> None:
+    _PROCESS_KEYS.clear()
+
+
 def process_key() -> str | None:
-    """'<harness>:<pid>:<start>' for the nearest ancestor harness process (None on Windows: no `ps`)."""
+    """'<harness>:<pid>:<start>' for the nearest ancestor harness process (None on Windows: no `ps`).
+    `ps` runs at most once per parent pid in a process; a failed `ps` is not remembered."""
     if portable.IS_WINDOWS:
         return None
+    ppid = os.getppid()
+    if ppid in _PROCESS_KEYS:
+        return _PROCESS_KEYS[ppid]
     try:
         out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,lstart=,comm="], capture_output=True, text=True,
                              timeout=5).stdout
@@ -80,15 +91,20 @@ def process_key() -> str | None:
             table[int(parts[0])] = (int(parts[1]), "-".join(parts[2:7]), os.path.basename(" ".join(parts[7:])))
         except ValueError:
             continue
-    pid = os.getppid()
+    if not table:
+        return None
+    key = None
+    pid = ppid
     for _ in range(16):
         if pid <= 1 or pid not in table:
-            return None
-        ppid, start, comm = table[pid]
+            break
+        parent, start, comm = table[pid]
         if comm in names:
-            return f"{comm}:{pid}:{start}"
-        pid = ppid
-    return None
+            key = f"{comm}:{pid}:{start}"
+            break
+        pid = parent
+    _PROCESS_KEYS[ppid] = key
+    return key
 
 
 def binding_file(primary: Path, harness: str, session: str) -> Path:

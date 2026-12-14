@@ -94,7 +94,8 @@ def default_config_path() -> Path:
 
 
 def load_yaml(path: Path) -> Any:
-    return yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    """The parsed file, read once per (path, mtime_ns, size) per process; the caller gets its own copy."""
+    return paths.read_yaml(path)
 
 
 def deep_merge(base: Any, over: Any, tier: str, warnings: list, path: str = "") -> Any:

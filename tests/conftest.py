@@ -108,6 +108,9 @@ def _clean_office_identity(request, monkeypatch, _empty_office_user_config):
     """
     for key in [k for k in os.environ if k.startswith(_SCRUBBED_PREFIXES)]:
         monkeypatch.delenv(key)
+    # `office.discovery` remembers the process table's answer per parent pid; a test that fakes `ps` starts clean.
+    if "office.discovery" in sys.modules:
+        sys.modules["office.discovery"].clear_process_key_cache()
     monkeypatch.setenv("OFFICE_USER_CONFIG", str(_empty_office_user_config))
     if "v31" not in Path(str(request.fspath)).parts:
         monkeypatch.setenv("OFFICE_PINNED_LEGACY", "1")
