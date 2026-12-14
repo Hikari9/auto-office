@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -80,13 +82,168 @@ def runs_db() -> Path:
     return data_home() / "runs.db"
 
 
+def clone_data(node: Any, _memo: dict | None = None) -> Any:
+    """An independent copy of parsed YAML/JSON data: containers are copied, scalars shared (they are immutable).
+    A node the document reaches twice (a YAML alias, even a cyclic one) stays one node in the copy, as in deepcopy."""
+    if isinstance(node, (dict, list)):
+        memo = {} if _memo is None else _memo
+        done = memo.get(id(node))
+        if done is not None:
+            return done
+        if isinstance(node, dict):
+            out: Any = {}
+            memo[id(node)] = out
+            for k, v in node.items():
+                out[k] = clone_data(v, memo)
+        else:
+            out = []
+            memo[id(node)] = out
+            out.extend(clone_data(v, memo) for v in node)
+        return out
+    if isinstance(node, (set, bytearray)):
+        return type(node)(node)
+    return node
+
+
+def file_stamp(files) -> tuple:
+    """(path, mtime_ns, size, inode) for each file, None fields for an absent one: a per-process cache key that
+    changes whenever one of the files does (an atomic replace changes the inode)."""
+    out = []
+    for p in files:
+        try:
+            st = Path(p).stat()
+            out.append((str(p), st.st_mtime_ns, st.st_size, st.st_ino))
+        except OSError:
+            out.append((str(p), None, None, None))
+    return tuple(out)
+
+
+_CACHE_LIMIT = 512
+_YAML_CACHE: dict[tuple, Any] = {}
+# A file written this recently may be written again within the same filesystem timestamp tick and keep its size and
+# inode, so it is read each time instead of cached (git's "racily clean" rule).
+_RACY_NS = 2_000_000_000
+
+
+def recently_modified(stamp: tuple) -> bool:
+    """Whether any file in a `file_stamp` was modified within the racy window (or in the future)."""
+    now = time.time_ns()
+    return any(entry[1] is not None and now - entry[1] < _RACY_NS for entry in stamp)
+
+
+def read_yaml(path: Path | str) -> Any:
+    """`yaml.safe_load` of the file's text, parsed once per (path, mtime_ns, size) per process. Every call returns its
+    own copy, so a caller that edits the result never changes what the next caller reads. Errors are not cached."""
+    p = Path(path)
+    st = p.stat()  # an absent file raises the OSError read_text would have
+    key = (str(p), st.st_mtime_ns, st.st_size, st.st_ino)
+    if key in _YAML_CACHE:
+        return clone_data(_YAML_CACHE[key])
+    data = yaml.safe_load(p.read_text(encoding="utf-8"))
+    if not recently_modified((key,)):
+        if len(_YAML_CACHE) >= _CACHE_LIMIT:
+            _YAML_CACHE.clear()
+        _YAML_CACHE[key] = clone_data(data)
+    return data
+
+
+_GIT_CACHE: dict[tuple, str] = {}
+# Environment that moves or rewrites the repository git sees; a query under any of it is never cached.
+_GIT_REDIRECTS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING", "GIT_DISCOVERY", "GIT_NAMESPACE",
+                  "GIT_OBJECT", "GIT_ALTERNATE", "GIT_REPLACE", "GIT_NO_REPLACE", "GIT_CONFIG", "GIT_INDEX")
+# rev-parse flags whose answer is the repository's layout, not its contents.
+_LAYOUT_FLAGS = frozenset({"--show-toplevel", "--path-format=absolute", "--git-common-dir", "--absolute-git-dir",
+                           "--git-dir", "--is-inside-work-tree"})
+
+
+def clear_caches() -> None:
+    """Forget every process-level read cache in this module (tests that rebuild repositories or files in place)."""
+    _YAML_CACHE.clear()
+    _GIT_CACHE.clear()
+
+
+def _git_dirs(cwd: str) -> tuple[Path, Path, Path] | None:
+    """(.git entry, this worktree's git dir, common git dir) found the way git walks up from `cwd`; None when
+    the layout is not the plain files-backend one this cache understands."""
+    start = Path(cwd)
+    if (start / "HEAD").is_file() and (start / "objects").is_dir():
+        return None  # cwd is itself a git dir (a bare repository): git does not walk up from it
+    for d in (start, *start.parents):
+        entry = d / ".git"
+        try:
+            if entry.is_dir():
+                gitdir = entry
+            elif entry.is_file():
+                text = entry.read_text(encoding="utf-8").strip()
+                if not text.startswith("gitdir:"):
+                    return None
+                gitdir = (d / text[len("gitdir:"):].strip()).resolve()
+            else:
+                continue
+            common = gitdir
+            pointer = gitdir / "commondir"
+            if pointer.is_file():
+                common = (gitdir / pointer.read_text(encoding="utf-8").strip()).resolve()
+            if (common / "reftable").exists():
+                return None
+            return entry, gitdir, common
+        except OSError:
+            return None
+    return None
+
+
+def _git_query_stamp(cwd: Path | str, args: tuple[str, ...], env: dict | None, input_text: str | None):
+    """A cache key for a read-only query whose answer is fixed by files this can stat cheaply, else None.
+
+    Only two queries are cached: `rev-parse` of layout flags alone (the path layout, keyed on the `.git` entry's
+    inode) and `rev-parse HEAD` (keyed on HEAD, the ref it names and packed-refs, which git replaces rather than
+    edits). Anything else, or a GIT_* environment that redirects git, always runs."""
+    if env is not None or input_text is not None or not args or args[0] != "rev-parse":
+        return None
+    layout = len(args) > 1 and all(a in _LAYOUT_FLAGS for a in args[1:])
+    if not (layout or args == ("rev-parse", "HEAD")):
+        return None
+    if any(k.startswith(_GIT_REDIRECTS) for k in os.environ):
+        return None
+    here = os.path.abspath(str(cwd))
+    found = _git_dirs(here)
+    if found is None:
+        return None
+    entry, gitdir, common = found
+    files = [common / "config"]
+    try:
+        if not layout:
+            head = (gitdir / "HEAD").read_text(encoding="utf-8").strip()
+            files += [gitdir / "HEAD", common / "packed-refs"]
+            if head.startswith("ref:"):
+                ref = head[len("ref:"):].strip()
+                for loose in (common / ref, gitdir / ref):
+                    if loose.is_file() and loose.read_text(encoding="utf-8").lstrip().startswith("ref:"):
+                        return None  # a symbolic ref chain: the next link is not stamped
+                    files.append(loose)
+        # A `.git` directory is told apart by inode (its mtime moves with every git operation); a `.git` pointer
+        # file is rewritten in place by `git worktree repair`, so its own stamp counts.
+        entry_stamp = file_stamp([entry]) if entry.is_file() else entry.stat().st_ino
+    except OSError:
+        return None
+    return (here, args, str(gitdir), str(common), entry_stamp, file_stamp(files))
+
+
 def git(cwd: Path | str, *args: str, check: bool = True, env: dict | None = None,
         input_text: str | None = None) -> str:
+    stamp = _git_query_stamp(cwd, args, env, input_text)
+    if stamp is not None and stamp in _GIT_CACHE:
+        return _GIT_CACHE[stamp]
     proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, encoding="utf-8",
                           env=env, input=input_text)
     if check and proc.returncode != 0:
         raise GitError(args, proc.returncode, proc.stderr.strip())
-    return proc.stdout.strip() if proc.returncode == 0 else ""
+    out = proc.stdout.strip() if proc.returncode == 0 else ""
+    if stamp is not None and proc.returncode == 0:
+        if len(_GIT_CACHE) >= _CACHE_LIMIT:
+            _GIT_CACHE.clear()
+        _GIT_CACHE[stamp] = out
+    return out
 
 
 FALLBACK_IDENTITY = ("Auto Office", "office@localhost")
