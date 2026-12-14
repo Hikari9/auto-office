@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.44.2
+
+- Docs: `office wait --help`, the primary help line and SKILL.md state that an orchestrator always runs `office wait` as a detached background command (Claude Code: Bash `run_in_background: true`), so incoming messages are not queued behind it. No behavior change.
+
 ## 3.44.1
 
 - Main test failures (#1629): a lane review gate whose job ended without settling it is left to reconcile's orphan settle (UNAVAILABLE, fallback applies) instead of being superseded by lane recomposition, and four test modules are listed in the retirement inventory. Two tests gain the setup they lacked (a task row, a stubbed cooldown release).
