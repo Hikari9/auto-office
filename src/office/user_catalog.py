@@ -32,15 +32,13 @@ def load(*, strict: bool = False) -> dict:
     raises OverlayUnreadable so a save never overwrites the user's rows."""
     target = path()
     try:
-        text = target.read_text(encoding="utf-8")
+        data = paths.read_yaml(target) or {}
     except FileNotFoundError:
         return {"models": [], "disabled": []}
     except OSError as e:
         if strict:
             raise OverlayUnreadable(f"{target}: {e}")
         return {"models": [], "disabled": []}
-    try:
-        data = yaml.safe_load(text) or {}
     except yaml.YAMLError as e:
         if strict:
             raise OverlayUnreadable(f"{target} is not valid YAML: {str(e).splitlines()[0]}")

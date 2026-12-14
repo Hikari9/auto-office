@@ -12,7 +12,7 @@ path passes (office.conformance).
 """
 from __future__ import annotations
 
-import copy
+import hashlib
 import json
 import os
 import re
@@ -30,6 +30,9 @@ PROFILE_KINDS = ("worker", "reviewer", "vision")
 _VERSION_TTL_SECONDS = 6 * 3600
 _RESOLVED_EXE: dict[tuple[str, str], tuple[str | None, float]] = {}
 _VERSION_MEMO: dict[tuple, tuple[str | None, float]] = {}
+# An executable this small is identified by its bytes, so identical fake harnesses at different paths share one
+# `--version` run; a larger one (a real binary) by its path, mtime and size.
+_CONTENT_IDENTITY_MAX_BYTES = 64 * 1024
 
 
 class AdapterError(RuntimeError):
@@ -54,7 +57,7 @@ def user_adapter_files() -> list[Path]:
 
 def _read(p: Path) -> dict | None:
     try:
-        data = yaml.safe_load(p.read_text(encoding="utf-8"))
+        data = paths.read_yaml(p)
     except (OSError, yaml.YAMLError):
         return None
     return data if isinstance(data, dict) else None
@@ -71,14 +74,7 @@ def _has_todo(node) -> bool:
 
 
 def _file_stamp(paths_: list[Path]) -> tuple:
-    out = []
-    for p in paths_:
-        try:
-            st = p.stat()
-            out.append((str(p), st.st_mtime_ns, st.st_size))
-        except OSError:
-            out.append((str(p), None, None))
-    return tuple(out)
+    return paths.file_stamp(paths_)
 
 
 def files_stamp() -> tuple:
@@ -104,7 +100,7 @@ def load_sources() -> dict[str, tuple[dict, str, Path]]:
         cached = _load_sources_uncached()
         _SOURCES_CACHE.clear()
         _SOURCES_CACHE[key] = cached
-    return copy.deepcopy(cached)
+    return {aid: (paths.clone_data(adapter), origin, path) for aid, (adapter, origin, path) in cached.items()}
 
 
 # Read-only reviewer flag sets Office has vetted, by harness executable. `reviewer_readonly_args` is
@@ -229,7 +225,7 @@ def _with_derived_reviewer(data: dict) -> dict:
 def _load_sources_uncached() -> dict[str, tuple[dict, str, Path]]:
     out: dict[str, tuple[dict, str, Path]] = {}
     for p in sorted(adapter_dir().glob("*.yaml")):
-        data = _with_derived_reviewer(yaml.safe_load(p.read_text(encoding="utf-8")) or {})
+        data = _with_derived_reviewer(paths.read_yaml(p) or {})
         out[data.get("id", p.stem)] = (data, "seed", p)
     for p in user_adapter_files():
         data = _read(p)
@@ -368,6 +364,17 @@ def installed(adapter: dict) -> bool:
     return bool(exe and shutil.which(exe))
 
 
+def _executable_identity(path: Path, st: os.stat_result) -> tuple:
+    """What a version result is keyed on: the executable's content and size when it is small (read each call, so
+    an in-place rewrite is seen even when size and mtime did not move), else its path, mtime and size."""
+    if st.st_size <= _CONTENT_IDENTITY_MAX_BYTES:
+        try:
+            return ("content", hashlib.sha256(path.read_bytes()).hexdigest(), st.st_size)
+        except OSError:
+            pass  # runnable but not readable: fall back to the file's stamp
+    return ("path", str(path), st.st_mtime_ns, st.st_size)
+
+
 def harness_version(adapter: dict) -> str | None:
     """`<harness> --version`, cached briefly so routing does not fork per call."""
     if not isinstance(adapter, dict):
@@ -392,13 +399,14 @@ def harness_version(adapter: dict) -> str | None:
         resolved_path = Path(raw_path).resolve()
         st = resolved_path.stat()
         mtime = st.st_mtime_ns
+        identity = _executable_identity(resolved_path, st)
     except OSError:
         _RESOLVED_EXE.pop((exe, path_env), None)
         return None
 
     cmd_list = (adapter.get("version_fingerprint") or {}).get("command") or [exe, "--version"]
     cmd_key = tuple(cmd_list)
-    memo_key = (str(resolved_path), mtime, cmd_key)
+    memo_key = (identity, cmd_key)
 
     cached_entry = _VERSION_MEMO.get(memo_key)
     if cached_entry and now - cached_entry[1] < _VERSION_TTL_SECONDS:
@@ -418,6 +426,7 @@ def harness_version(adapter: dict) -> str | None:
             and now - entry_at < _VERSION_TTL_SECONDS
             and entry.get("mtime_ns") == mtime
             and entry.get("path") == str(resolved_path)
+            and entry.get("identity", list(identity)) == list(identity)
             and entry.get("command") == cmd_list):
         version = entry.get("version")
         _VERSION_MEMO[memo_key] = (version, entry_at)
@@ -443,6 +452,7 @@ def harness_version(adapter: dict) -> str | None:
         "at": now,
         "mtime_ns": mtime,
         "path": str(resolved_path),
+        "identity": list(identity),
         "command": cmd_list,
     }
     try:

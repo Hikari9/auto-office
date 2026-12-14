@@ -99,7 +99,7 @@ def _rows(path: Path, header: tuple[str, ...]) -> list[tuple[int, dict[str, str]
 
 def _yaml(path: Path) -> dict:
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = paths.read_yaml(path)
     except yaml.YAMLError as exc:
         raise CatalogError(f"{path}: invalid YAML: {exc}") from exc
     if not isinstance(data, dict):
@@ -141,7 +141,22 @@ def load(root: Path | None = None) -> dict[str, Any]:
     return _load_directory(base / "catalog")
 
 
+_LOAD_CACHE: dict[tuple, dict[str, Any]] = {}
+
+
 def _load_directory(directory: Path) -> dict[str, Any]:
+    """The catalog in `directory`, built once per process for the files' (path, mtime_ns, size); each caller
+    gets its own copy, so a caller that edits the rows never changes what the next one reads."""
+    key = paths.file_stamp(directory / name for name in FILES)
+    cached = _LOAD_CACHE.get(key)
+    if cached is None:
+        cached = _load_directory_uncached(directory)
+        _LOAD_CACHE.clear()
+        _LOAD_CACHE[key] = cached
+    return paths.clone_data(cached)
+
+
+def _load_directory_uncached(directory: Path) -> dict[str, Any]:
     """Read one explicit catalog directory, preserving normalized seed hashes.
 
     Fail closed on malformed tables, broken joins, invalid scalar types, or
