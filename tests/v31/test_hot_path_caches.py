@@ -105,7 +105,7 @@ def test_process_key_forgets_on_clear_and_does_not_remember_a_failed_ps(monkeypa
     assert len(calls) == 2
 
 
-def test_session_keys_walk_the_process_table_once_and_not_when_the_environment_names_the_session(monkeypatch):
+def test_session_keys_walk_the_process_table_once_across_calls(monkeypatch):
     calls = _fake_ps(monkeypatch)
     for var in ("OFFICE_HARNESS", "OFFICE_SESSION", "HERDR_PANE_ID"):
         monkeypatch.delenv(var, raising=False)
@@ -114,16 +114,22 @@ def test_session_keys_walk_the_process_table_once_and_not_when_the_environment_n
     assert discovery.session_keys() == keys
     assert len(calls) == 1
 
-    discovery.clear_process_key_cache()
-    calls.clear()
+
+def test_session_keys_keep_the_proc_key_when_the_environment_names_the_session(monkeypatch):
+    """The key set is what it always was: env identity and pane first, the proc key last."""
+    calls = _fake_ps(monkeypatch)
     monkeypatch.setenv("OFFICE_HARNESS", "claude")
     monkeypatch.setenv("OFFICE_SESSION", "s-1")
-    assert discovery.session_keys() == [("claude", "s-1")]
+    monkeypatch.setenv("HERDR_PANE_ID", "pane-9")
+    proc = f"fakeh:{os.getppid()}:Mon-Dec-14-17:00:00-2026"
+    expected = [("claude", "s-1"), ("herdr", "pane-9"), ("proc", proc)]
+    assert discovery.session_keys() == expected
+    assert discovery.session_keys("codex", "explicit") == [("codex", "explicit"), *expected]
+    assert len(calls) == 1  # still one ps for the process, however many calls
     monkeypatch.delenv("OFFICE_HARNESS")
     monkeypatch.delenv("OFFICE_SESSION")
-    monkeypatch.setenv("HERDR_PANE_ID", "pane-9")
-    assert discovery.session_keys() == [("herdr", "pane-9")]
-    assert calls == []
+    assert discovery.session_keys() == [("herdr", "pane-9"), ("proc", proc)]
+    assert len(calls) == 1
 
 
 def test_session_keys_still_ask_ps_when_only_half_the_office_identity_is_set(monkeypatch):

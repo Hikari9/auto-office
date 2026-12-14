@@ -43,8 +43,6 @@ def session_keys(harness: str | None = None, session: str | None = None) -> list
     pane = os.environ.get("HERDR_PANE_ID")
     if pane:
         keys.append(("herdr", pane))
-    if (env_h and env_s) or pane:
-        return keys  # the environment already names the session: no need to walk the process table
     proc = process_key()
     if proc:
         keys.append(("proc", proc))
