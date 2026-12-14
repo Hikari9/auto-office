@@ -21,6 +21,7 @@ def tiered_repo(tmp_path):
     (root / "tests" / "conftest.py").write_text('''
 def pytest_addoption(parser):
     parser.addoption("--all", action="store_true")
+    parser.addoption("--slow", action="store_true")
 def pytest_collection_modifyitems(config, items):
     # integration, legacy and slow are deselected unless --all
     if config.getoption("--all"):
@@ -351,6 +352,7 @@ def test_scoped_gate_real_execution_attests_composed_commit_without_full_suite(e
     (tests / "conftest.py").write_text('''
 def pytest_addoption(parser):
     parser.addoption("--all", action="store_true")
+    parser.addoption("--slow", action="store_true")
 def pytest_collection_modifyitems(config, items):
     if config.getoption("--all"):
         return
@@ -426,6 +428,7 @@ def test_pinned_gate_executes_for_composed_commit(env, monkeypatch):
     (tests / "conftest.py").write_text('''
 def pytest_addoption(parser):
     parser.addoption("--all", action="store_true")
+    parser.addoption("--slow", action="store_true")
 def pytest_collection_modifyitems(config, items):
     if config.getoption("--all"):
         return
