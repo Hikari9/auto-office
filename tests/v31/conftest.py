@@ -28,6 +28,9 @@ from office import portable
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src"
 FAKE = Path(__file__).resolve().parent / "fake_agent.py"
+# Every test writes its own copy of the same fake harnesses. They carry one fixed mtime so `adapters.harness_version`,
+# which keys a small executable on its content, mtime and size, sees one executable and runs `--version` once per process.
+FAKE_HARNESS_MTIME_NS = 1_700_000_000 * 10**9
 
 
 def _use_source():
@@ -200,6 +203,9 @@ class Env:
             self.fakes[self.bin / name] = (f"#!{sys.executable}\nimport os, runpy\nos.environ['FAKE_HARNESS'] = '{name}'\n"
                                            f"runpy.run_path({str(FAKE)!r}, run_name='__main__')\n")
             write_launcher(self.bin / name, self.fakes[self.bin / name])
+            for launcher in (self.bin / name, (self.bin / name).with_suffix(".exe")):  # the .exe is Windows' launcher
+                if launcher.exists():
+                    os.utime(launcher, ns=(FAKE_HARNESS_MTIME_NS, FAKE_HARNESS_MTIME_NS))
         env_drop = [k for k in os.environ if k.startswith(("OFFICE_", "HERDR_", "AUTO_OFFICE_"))]
         for k in env_drop:
             monkeypatch.delenv(k, raising=False)

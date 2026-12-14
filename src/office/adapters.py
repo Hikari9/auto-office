@@ -30,8 +30,8 @@ PROFILE_KINDS = ("worker", "reviewer", "vision")
 _VERSION_TTL_SECONDS = 6 * 3600
 _RESOLVED_EXE: dict[tuple[str, str], tuple[str | None, float]] = {}
 _VERSION_MEMO: dict[tuple, tuple[str | None, float]] = {}
-# An executable this small is identified by its bytes, so identical fake harnesses at different paths share one
-# `--version` run; a larger one (a real binary) by its path, mtime and size.
+# An executable this small is identified by its bytes (with its mtime and size), so identical fake harnesses at
+# different paths share one `--version` run; a larger one (a real binary) by its path, mtime and size.
 _CONTENT_IDENTITY_MAX_BYTES = 64 * 1024
 
 
@@ -365,11 +365,12 @@ def installed(adapter: dict) -> bool:
 
 
 def _executable_identity(path: Path, st: os.stat_result) -> tuple:
-    """What a version result is keyed on: the executable's content and size when it is small (read each call, so
-    an in-place rewrite is seen even when size and mtime did not move), else its path, mtime and size."""
+    """What a version result is keyed on: a small executable's content, mtime and size (the content is read each call,
+    so an in-place rewrite is seen even when size and mtime did not move), else its path, mtime and size. An
+    executable whose output depends on state outside the file is told apart by its mtime, as it always was."""
     if st.st_size <= _CONTENT_IDENTITY_MAX_BYTES:
         try:
-            return ("content", hashlib.sha256(path.read_bytes()).hexdigest(), st.st_size)
+            return ("content", hashlib.sha256(path.read_bytes()).hexdigest(), st.st_mtime_ns, st.st_size)
         except OSError:
             pass  # runnable but not readable: fall back to the file's stamp
     return ("path", str(path), st.st_mtime_ns, st.st_size)

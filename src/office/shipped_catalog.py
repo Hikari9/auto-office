@@ -152,7 +152,8 @@ def _load_directory(directory: Path) -> dict[str, Any]:
     if cached is None:
         cached = _load_directory_uncached(directory)
         _LOAD_CACHE.clear()
-        _LOAD_CACHE[key] = cached
+        if not paths.recently_modified(key):
+            _LOAD_CACHE[key] = cached
     return paths.clone_data(cached)
 
 

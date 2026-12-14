@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -81,12 +82,24 @@ def runs_db() -> Path:
     return data_home() / "runs.db"
 
 
-def clone_data(node: Any) -> Any:
-    """An independent copy of parsed YAML/JSON data: containers are copied, scalars shared (they are immutable)."""
-    if isinstance(node, dict):
-        return {k: clone_data(v) for k, v in node.items()}
-    if isinstance(node, list):
-        return [clone_data(v) for v in node]
+def clone_data(node: Any, _memo: dict | None = None) -> Any:
+    """An independent copy of parsed YAML/JSON data: containers are copied, scalars shared (they are immutable).
+    A node the document reaches twice (a YAML alias, even a cyclic one) stays one node in the copy, as in deepcopy."""
+    if isinstance(node, (dict, list)):
+        memo = {} if _memo is None else _memo
+        done = memo.get(id(node))
+        if done is not None:
+            return done
+        if isinstance(node, dict):
+            out: Any = {}
+            memo[id(node)] = out
+            for k, v in node.items():
+                out[k] = clone_data(v, memo)
+        else:
+            out = []
+            memo[id(node)] = out
+            out.extend(clone_data(v, memo) for v in node)
+        return out
     if isinstance(node, (set, bytearray)):
         return type(node)(node)
     return node
@@ -107,6 +120,15 @@ def file_stamp(files) -> tuple:
 
 _CACHE_LIMIT = 512
 _YAML_CACHE: dict[tuple, Any] = {}
+# A file written this recently may be written again within the same filesystem timestamp tick and keep its size and
+# inode, so it is read each time instead of cached (git's "racily clean" rule).
+_RACY_NS = 2_000_000_000
+
+
+def recently_modified(stamp: tuple) -> bool:
+    """Whether any file in a `file_stamp` was modified within the racy window (or in the future)."""
+    now = time.time_ns()
+    return any(entry[1] is not None and now - entry[1] < _RACY_NS for entry in stamp)
 
 
 def read_yaml(path: Path | str) -> Any:
@@ -118,9 +140,10 @@ def read_yaml(path: Path | str) -> Any:
     if key in _YAML_CACHE:
         return clone_data(_YAML_CACHE[key])
     data = yaml.safe_load(p.read_text(encoding="utf-8"))
-    if len(_YAML_CACHE) >= _CACHE_LIMIT:
-        _YAML_CACHE.clear()
-    _YAML_CACHE[key] = clone_data(data)
+    if not recently_modified((key,)):
+        if len(_YAML_CACHE) >= _CACHE_LIMIT:
+            _YAML_CACHE.clear()
+        _YAML_CACHE[key] = clone_data(data)
     return data
 
 
@@ -142,7 +165,10 @@ def clear_caches() -> None:
 def _git_dirs(cwd: str) -> tuple[Path, Path, Path] | None:
     """(.git entry, this worktree's git dir, common git dir) found the way git walks up from `cwd`; None when
     the layout is not the plain files-backend one this cache understands."""
-    for d in (Path(cwd), *Path(cwd).parents):
+    start = Path(cwd)
+    if (start / "HEAD").is_file() and (start / "objects").is_dir():
+        return None  # cwd is itself a git dir (a bare repository): git does not walk up from it
+    for d in (start, *start.parents):
         entry = d / ".git"
         try:
             if entry.is_dir():
@@ -184,21 +210,23 @@ def _git_query_stamp(cwd: Path | str, args: tuple[str, ...], env: dict | None, i
     if found is None:
         return None
     entry, gitdir, common = found
-    files = []
-    if not layout:
-        try:
-            head = (gitdir / "HEAD").read_text(encoding="utf-8").strip()
-        except OSError:
-            return None
-        files = [gitdir / "HEAD", common / "packed-refs"]
-        if head.startswith("ref:"):
-            ref = head[len("ref:"):].strip()
-            files += [common / ref, gitdir / ref]
+    files = [common / "config"]
     try:
-        entry_id = entry.stat().st_ino
+        if not layout:
+            head = (gitdir / "HEAD").read_text(encoding="utf-8").strip()
+            files += [gitdir / "HEAD", common / "packed-refs"]
+            if head.startswith("ref:"):
+                ref = head[len("ref:"):].strip()
+                for loose in (common / ref, gitdir / ref):
+                    if loose.is_file() and loose.read_text(encoding="utf-8").lstrip().startswith("ref:"):
+                        return None  # a symbolic ref chain: the next link is not stamped
+                    files.append(loose)
+        # A `.git` directory is told apart by inode (its mtime moves with every git operation); a `.git` pointer
+        # file is rewritten in place by `git worktree repair`, so its own stamp counts.
+        entry_stamp = file_stamp([entry]) if entry.is_file() else entry.stat().st_ino
     except OSError:
         return None
-    return (here, args, str(gitdir), str(common), entry_id, file_stamp(files))
+    return (here, args, str(gitdir), str(common), entry_stamp, file_stamp(files))
 
 
 def git(cwd: Path | str, *args: str, check: bool = True, env: dict | None = None,
