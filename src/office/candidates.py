@@ -1399,6 +1399,11 @@ def route_role(con: sqlite3.Connection, config: dict, run: dict, role: str, *,
     if seed and role == "executor" and _uses_size_slate(policy_cfg, run, effective_task_size, role, executor_policy):
         # AA v5: a frontend-heavy task tries its size's agy gemini-* rung first. Same routes, same gates.
         seed = executor_slates.frontend_bias(seed, descriptor_for_route, (task_for_route or {}).get("scope")) or seed
+        # Rico 2026-12-14: Opus medium at L only for UI or risky tasks (frontend, integration_risk high, migration).
+        plan_task = next((t for t in ((state.current_plan(con, run["id"]) or {}).get("tasks") or [])
+                          if t.get("id") == task_id), None) if task_id and run.get("id") else None
+        seed = executor_slates.escalate(seed, effective_task_size, executor_slates.escalation_reason(
+            descriptor_for_route, (task_for_route or {}).get("scope"), plan_task), executor_policy) or seed
     # A role allow, or an exact entry of the role's preferred list, makes a route dispatchable (#845).
     allow_policies = [route_policy.preferred_seed_policy(role, policy_cfg.get("preferred_seed") if seed else None),
                       *live]

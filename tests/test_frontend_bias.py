@@ -56,7 +56,7 @@ def test_bias_lifts_only_neon_medium_at_l_and_adds_no_route():
     seed = slates.ideal_seed("L")
     biased = slates.frontend_bias(seed, {"domain": "ui"}, [])
     assert [(r["harness"], r["model_id"], r["effort"], r["rung"]) for r in biased] == [
-        ("agy", "gemini-4-neon", "medium", 1), ("claude", "claude-opus-5-5", "medium", 2),
+        ("agy", "gemini-4-neon", "medium", 1), ("claude", "claude-sonnet-5-5", "high", 2),
         ("codex", "gpt-6.2-sol", "medium", 2)]
     assert biased[0]["frontend_bias"] == "descriptor domain is ui"
     assert {(r["harness"], r["model_id"], r["effort"]) for r in biased} == {
@@ -145,13 +145,17 @@ def _first(request):
 
 
 def test_route_role_biases_a_frontend_heavy_task_and_leaves_a_backend_task_on_the_plain_slate(monkeypatch, tmp_path):
-    # #1555 keeps Neon medium at rung 2 for L, so the existing bias lifts it to rung 1.
+    # Neon medium is rung 2 for L, so the bias lifts it; a frontend-heavy L task then also earns the Opus
+    # escalation row, which takes rung 1 and leaves Neon second (2026-12-14, Opus for UI/risky L only).
     heavy = _route_request(monkeypatch, tmp_path, ["web/a.tsx", "web/b.css", "src/office/m.py"], size="L")
-    assert _first(heavy) == ("agy", "gemini-4-neon", "2 of 3 declared file paths are frontend files")
+    assert _first(heavy) == ("claude", "claude-opus-5-5", None)
+    assert heavy["preferred_seed"][0]["escalation_reason"].startswith("frontend-heavy")
+    assert (heavy["preferred_seed"][1]["model_id"], heavy["preferred_seed"][1]["frontend_bias"]) == (
+        "gemini-4-neon", "2 of 3 declared file paths are frontend files")
     plain = _route_request(monkeypatch, tmp_path, ["web/a.tsx", "src/office/m.py", "src/office/n.py"], size="L")
-    assert _first(plain) == ("claude", "claude-opus-5-5", None)
+    assert _first(plain) == ("claude", "claude-sonnet-5-5", None)
     assert [r["model_id"] for r in plain["preferred_seed"]] == [
-        "claude-opus-5-5", "gemini-4-neon", "gpt-6.2-sol"], (
+        "claude-sonnet-5-5", "gemini-4-neon", "gpt-6.2-sol"], (
         "the plain slate keeps the table order")
 
 

@@ -79,7 +79,7 @@ def test_atomic_booking_requires_writer_transaction(database):
 
 def test_seed_peers_are_equal_weight_and_arrows_remain_distinct():
     # #1555 (Rico 2026-12-10): XS, M and XL are three-way rung 1 peers (conditional Hydrogen at XS/M); S is
-    # Terra medium = Haiku xhigh, then Hydrogen at rung 2; L is Opus medium, then Neon medium = Sol medium.
+    # Terra medium = Haiku xhigh, then Hydrogen at rung 2; L is Sonnet high, then Neon medium = Sol medium (Opus medium is an escalation row, not in the seed).
     expected = {"XS": [1, 1, 1], "S": [1, 1, 2], "M": [1, 1, 1], "L": [1, 2, 2], "XL": [1, 1, 1]}
     for size, rungs in expected.items():
         seed = executor_slates.ideal_seed(size)
@@ -90,7 +90,7 @@ def test_seed_peers_are_equal_weight_and_arrows_remain_distinct():
             assert routing.preferred_rank(c, seed) == entry["rung"] - 1
             assert adaptive._preference_component(c, seed)[0] == 1 / entry["rung"]
     assert [(x["model_id"], x["harness"]) for x in executor_slates.ideal_seed("L")] == [
-        ("claude-opus-5-5", "claude"), ("gemini-4-neon", "agy"), ("gpt-6.2-sol", "codex")]
+        ("claude-sonnet-5-5", "claude"), ("gemini-4-neon", "agy"), ("gpt-6.2-sol", "codex")]
     assert not any("flash" in x["model_id"] for s in expected for x in executor_slates.ideal_seed(s))
     assert executor_slates.POLICY["benchmark_index"] == "Artificial Analysis Engineering Index (2026-11)"
 

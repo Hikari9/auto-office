@@ -48,7 +48,7 @@ def test_shipped_policy_is_resolved_against_catalog_facts():
             assert all(facts[key].get("dispatchable") is not False for key in entry["_dispatchable_routes"])
         assert slates.ideal_seed(size) == [
             {key: value for key, value in row.items() if key in ("model_id", "effort", "harness", "rung") and value is not None}
-            for row in entries
+            for row in entries if not row.get("escalation")
         ]
     for rule in slates.POLICY["floor_exceptions"]:
         assert rule["_resolved_routes"]

@@ -154,6 +154,8 @@ def _slate_entry(row: dict, role: str) -> str:
     """One slate or seed rung as harness/model@effort, with what a conditional rung needs to dispatch."""
     harness = row.get("harness") or "*"
     route = f"{harness}/{row['model_id']}" + (f"@{row['effort']}" if row.get("effort") else "")
+    if row.get("escalation"):
+        return f"{route} (escalation: only for frontend-heavy, integration_risk high or migration tasks)"
     if not row.get("conditional"):
         return route
     if hydrogen_trials.MODEL in route:
