@@ -84,6 +84,7 @@ def test_partial_coverage_is_reported_not_credited_as_complete(tiered_repo, comm
     ["uv run pytest tests/ --all"],
     [".venv/bin/python -m pytest tests/ -q -n 2 --all"],
     ["env CI=1 python3 -m pytest --all"],
+    [".venv/bin/python -m pytest tests/ -q -n 8 --dist worksteal --all --slow"],
 ])
 def test_full_suite_commands_are_recognized_and_landable(tiered_repo, commands):
     root, sha = tiered_repo
@@ -225,6 +226,9 @@ def test_repositories_own_validation_script_runs_all_tiers():
     assert any(vc._complete_pytest_command(line) for line in script.splitlines()
                if line.strip().startswith("python3 -m pytest")), "validate.sh must run --all without tier filters"
     assert "unset PYTEST_ADDOPTS PYTEST_PLUGINS" in script
+    # The full run is spelled twice (with and without --slow); both must stay credited as an unfiltered --all run.
+    full_lines = [line for line in script.splitlines() if line.strip().startswith("python3 -m pytest tests/ ")]
+    assert len(full_lines) == 2 and all(vc._complete_pytest_command(line) for line in full_lines), full_lines
 
 
 def test_land_cli_refuses_incomplete_tiered_integration_before_any_merge(env, monkeypatch):

@@ -34,7 +34,7 @@ def _show(repo: Path, commit: str, path: str) -> str | None:
 # validation script over guessing the meaning of an unfamiliar pytest option.
 _SAFE_SWITCHES = frozenset({
     "-q", "-qq", "-v", "-vv", "-vvv", "-s", "-x", "-ra", "-rA",
-    "--disable-warnings", "--strict-markers", "--strict-config",
+    "--slow", "--disable-warnings", "--strict-markers", "--strict-config",
     "--no-header", "--no-summary", "--color=yes", "--color=no",
 })
 _SAFE_VALUES = frozenset({"-n", "--numprocesses", "--tb", "--maxfail", "--durations", "--dist"})
@@ -127,11 +127,11 @@ def is_full_suite(command: str) -> bool:
 
 
 _SCOPED_GATE_SHA256 = {
-    "scripts/validate.sh": "0aab876cc701a45192c3b5fd66ffe097398648e2a5e5028530363c51aaddbbaf",
+    "scripts/validate.sh": "d12067789fc42b9fbacdb8ad6a57f46a296f778f04c121f4c53c81b2ca32e5e6",
     "scripts/select_pr_tests.py": "28fd092f3f170cfba4eaf80806e495a94e570aefbd769065be0e40b5421df7ae",
-    "tests/test_pr_test_selection.py": "aa0c8d73971ec4a0e7c25ea05a3bb03b6a3affd9609a87d9e6105940da34cd0d",
+    "tests/test_pr_test_selection.py": "774f32dd4845f77d4294164989066b69cd28a90202e7bc7ec4f8331b193a316a",
     "tests/test_version_single_source.py": "fe6547051a4444ae0bc39575afcbc36fbfe613ad693cf4a2a78e7783c8fe35e3",
-    "tests/v31/test_verification_coverage.py": "5fae8eceb4c9326239949437beb6540e1aa797ecf1a689efa2d306b2e71d384f",
+    "tests/v31/test_verification_coverage.py": "6549f74c1d804f96ceaa622b97b827d9a08deb2e0b1ae5c58e57166b7ba04039",
     "tests/v31/test_issue_563_artifact_integrity.py": "5829d9ae9bce96cade8dab0b8ec7c239d48d4a214d26773f3ab1eb2526525c8b",
     ".githooks/pre-push": "56374f2e62e8bf67242b8ec91eace602e55bf880cce06751022de50124502072",
     "tests/contracts/test_executor_policy.py": "d7cc21405afac33d7737ce323e6c6902c4ad05a7d8974841229820387692219e",
