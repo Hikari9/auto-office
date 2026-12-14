@@ -291,9 +291,9 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_convergence_contract.py` | keep |  |
 | `tests/v31/test_convergence_reviewed_commit.py` | keep |  |
 | `tests/v31/test_ctx_alert.py` | keep |  |
-| `tests/v31/test_declared_route_426.py` | keep |  |
-| `tests/v31/test_defect_criteria.py` | keep |  |
-| `tests/v31/test_defect_redirect.py` | keep |  |
+| `tests/v31/test_declared_route_426.py` | retire | ran only runs from before run gears, built with `strip_gear_model` or `unmarked=True` (#1632) |
+| `tests/v31/test_defect_criteria.py` | retire | ran only runs pinned to the retired v3.1 review contract (#1632) |
+| `tests/v31/test_defect_redirect.py` | retire | ran only runs pinned to the retired v3.1 review contract (#1632) |
 | `tests/v31/test_delegation_shadow.py` | keep |  |
 | `tests/v31/test_dependency_readiness.py` | keep |  |
 | `tests/v31/test_deploy_env_files.py` | keep |  |
@@ -310,12 +310,12 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_executor_binding_config_drift.py` | keep |  |
 | `tests/v31/test_executor_context.py` | keep |  |
 | `tests/v31/test_executor_seed_1555.py` | keep |  |
-| `tests/v31/test_external_visual.py` | keep |  |
+| `tests/v31/test_external_visual.py` | retire | ran only runs pinned to the retired v3.1 review contract (#1632) |
 | `tests/v31/test_fable_5_2_registration.py` | keep |  |
 | `tests/v31/test_fable_5_2_role_boundary.py` | keep |  |
 | `tests/v31/test_finding_identity.py` | keep |  |
 | `tests/v31/test_fixture_source_path.py` | keep |  |
-| `tests/v31/test_gates.py` | keep |  |
+| `tests/v31/test_gates.py` | retire | ran only runs pinned to the retired v3.1 review contract (#1632) |
 | `tests/v31/test_haiku_5_5.py` | retire | pinned Haiku catalog scores, prices and dates, which are catalog facts owned by the TSV files; structure and gates covered by retained catalog, alias and floor tests |
 | `tests/v31/test_harness_model_cli.py` | keep |  |
 | `tests/v31/test_harness_version_memo.py` | keep |  |
@@ -407,7 +407,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_704_repository_root.py` | keep |  |
 | `tests/v31/test_issue_705_squash_close.py` | keep |  |
 | `tests/v31/test_issue_707_route_authority.py` | keep |  |
-| `tests/v31/test_issue_709_invocation_guidance.py` | keep |  |
+| `tests/v31/test_issue_709_invocation_guidance.py` | retire | ran only runs from before run gears, built with `strip_gear_model` or `unmarked=True` (#1632) |
 | `tests/v31/test_issue_711_deploy_commands.py` | keep |  |
 | `tests/v31/test_issue_712_deploy_artifacts.py` | keep |  |
 | `tests/v31/test_issue_714_topological_restack.py` | keep |  |
@@ -418,7 +418,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_740_recovery.py` | keep |  |
 | `tests/v31/test_issue_740_review_correctness.py` | keep |  |
 | `tests/v31/test_issue_753_reused_pane_text.py` | keep |  |
-| `tests/v31/test_issue_755_apply_verification.py` | keep |  |
+| `tests/v31/test_issue_755_apply_verification.py` | retire | ran only runs from before run gears, built with `strip_gear_model` or `unmarked=True` (#1632) |
 | `tests/v31/test_issue_758_deploy_amend_applied.py` | keep |  |
 | `tests/v31/test_issue_773_stacked_inplace_edit.py` | keep |  |
 | `tests/v31/test_issue_783_cleanup.py` | keep |  |
@@ -434,7 +434,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_856_stale_accepted_restack.py` | keep |  |
 | `tests/v31/test_issue_860_quota_pool_reroute.py` | keep |  |
 | `tests/v31/test_issue_894_verdict_line.py` | keep |  |
-| `tests/v31/test_issue_895_false_stalls.py` | keep | added on main after the inventory base; untouched by this change |
+| `tests/v31/test_issue_895_false_stalls.py` | retire | ran only runs from before run gears, built with `strip_gear_model` or `unmarked=True` (#1632) |
 | `tests/v31/test_issue_896_amend_contract_route.py` | keep | added on main after the inventory base; untouched by this change |
 | `tests/v31/test_issue_897_full_suite_timeout.py` | keep | added on main after the inventory base; untouched by this change |
 | `tests/v31/test_issue_899_policy_view.py` | keep |  |
@@ -496,17 +496,17 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_refused_submit_scope.py` | keep |  |
 | `tests/v31/test_request_scope_paths.py` | keep |  |
 | `tests/v31/test_rerun.py` | keep |  |
-| `tests/v31/test_retired_mimo_catalog.py` | keep |  |
+| `tests/v31/test_retired_mimo_catalog.py` | retire | pinned the archived MiMo catalog rows and the retired-model catalog invariants (#786), which no run reads (#1632) |
 | `tests/v31/test_review_fallback_job.py` | keep |  |
 | `tests/v31/test_review_reroute.py` | keep |  |
-| `tests/v31/test_review_stopping_rule.py` | keep |  |
+| `tests/v31/test_review_stopping_rule.py` | retire | ran only runs pinned to the retired v3.1 review contract (#1632) |
 | `tests/v31/test_review_submit_transport.py` | keep |  |
 | `tests/v31/test_reviewer_async_launch.py` | keep |  |
-| `tests/v31/test_reviewer_files.py` | keep |  |
+| `tests/v31/test_reviewer_files.py` | retire | ran only runs pinned to the retired v3.1 review contract (#1632) |
 | `tests/v31/test_reviewer_launch_parity.py` | keep |  |
 | `tests/v31/test_reviewer_outcome.py` | keep |  |
 | `tests/v31/test_reviewer_pane_quota_wall.py` | keep |  |
-| `tests/v31/test_reviewer_pin.py` | keep |  |
+| `tests/v31/test_reviewer_pin.py` | retire | ran only runs pinned to the retired v3.1 review contract (#1632) |
 | `tests/v31/test_reviewer_read_scope.py` | keep |  |
 | `tests/v31/test_reviewer_routes_from_current_pin.py` | keep |  |
 | `tests/v31/test_reviewer_worktree_guard.py` | keep |  |
@@ -514,14 +514,14 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_revoke_stops.py` | keep |  |
 | `tests/v31/test_risk_floor_lightweight.py` | keep |  |
 | `tests/v31/test_role_override_837.py` | keep |  |
-| `tests/v31/test_role_override_dispatch_837.py` | keep |  |
+| `tests/v31/test_role_override_dispatch_837.py` | retire | ran only runs from before run gears, built with `strip_gear_model` or `unmarked=True` (#1632) |
 | `tests/v31/test_role_policy_837.py` | keep |  |
 | `tests/v31/test_role_policy_cli_837.py` | keep |  |
 | `tests/v31/test_role_seed_routing.py` | consolidate | 13 of 22 nodes re-listed the shipped allow/deny matrix per model; user-rule, CLI and scoped-allow nodes stay |
-| `tests/v31/test_rolling_review.py` | keep |  |
+| `tests/v31/test_rolling_review.py` | retire | ran only runs pinned to the retired v3.1 review contract (#1632) |
 | `tests/v31/test_root_wake_723.py` | keep |  |
 | `tests/v31/test_round_cap_stop.py` | keep |  |
-| `tests/v31/test_route_change.py` | keep |  |
+| `tests/v31/test_route_change.py` | retire | ran only runs from before run gears, built with `strip_gear_model` or `unmarked=True` (#1632) |
 | `tests/v31/test_route_discovery_consumer_contract.py` | keep |  |
 | `tests/v31/test_route_discovery_routing.py` | keep |  |
 | `tests/v31/test_route_learning_discovery.py` | keep |  |
@@ -548,7 +548,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_self_review_receipt.py` | keep |  |
 | `tests/v31/test_session_capture.py` | keep |  |
 | `tests/v31/test_sonnet_5_5.py` | consolidate | 3 of 4 nodes pinned Sonnet catalog rows; the trust-baseline node stays |
-| `tests/v31/test_stacked_restack.py` | keep |  |
+| `tests/v31/test_stacked_restack.py` | retire | ran only runs pinned to the retired v3.1 review contract (#1632) |
 | `tests/v31/test_start_trust.py` | keep |  |
 | `tests/v31/test_startup_prompts.py` | keep |  |
 | `tests/v31/test_startup_trust_short_pane.py` | keep |  |
@@ -559,7 +559,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_trust_major.py` | keep |  |
 | `tests/v31/test_upstream_reaccept.py` | keep |  |
 | `tests/v31/test_verification_coverage.py` | keep |  |
-| `tests/v31/test_visual.py` | keep |  |
+| `tests/v31/test_visual.py` | retire | ran only runs pinned to the retired v3.1 review contract (#1632) |
 | `tests/v31/test_visual_port_conflict.py` | keep |  |
 | `tests/v31/test_visual_preflight.py` | keep |  |
 | `tests/v31/test_visual_session.py` | keep |  |
@@ -619,8 +619,8 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1439_xl_opus_medium.py` | keep |  |
 | `tests/v31/test_routing_floor_audit.py` | keep |  |
 | `tests/v31/test_issue_752_recheck_next_requalifies.py` | keep |  |
-| `tests/v31/test_issue_814_amend_records_on_route_refusal.py` | keep |  |
-| `tests/v31/test_issue_858_quoted_amend_route.py` | keep |  |
+| `tests/v31/test_issue_814_amend_records_on_route_refusal.py` | retire | ran only runs from before run gears, built with `strip_gear_model` or `unmarked=True` (#1632) |
+| `tests/v31/test_issue_858_quoted_amend_route.py` | retire | ran only runs from before run gears, built with `strip_gear_model` or `unmarked=True` (#1632) |
 | `tests/test_s_slate_haiku_xhigh_1454.py` | keep |  |
 | `tests/v31/test_route_fall_through_1454.py` | keep |  |
 | `tests/v31/test_plan_requires_task_size.py` | keep |  |
@@ -642,8 +642,8 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1552_prs_blast_radius.py` | keep |  |
 | `tests/v31/test_issue_1553_raise_text.py` | keep |  |
 | `tests/v31/test_issue_1556_scope_amendment_demotion.py` | keep |  |
-| `tests/v31/test_issue_1560_status_route_running.py` | keep |  |
-| `tests/v31/test_issue_1562_quota_repin.py` | keep |  |
+| `tests/v31/test_issue_1560_status_route_running.py` | retire | ran only runs from before run gears, built with `strip_gear_model` or `unmarked=True` (#1632) |
+| `tests/v31/test_issue_1562_quota_repin.py` | retire | ran only runs from before run gears, built with `strip_gear_model` or `unmarked=True` (#1632) |
 | `tests/v31/test_issue_1563_root_wake_busy_hold.py` | keep |  |
 | `tests/v31/test_issue_1599_canary_window.py` | keep |  |
 | `tests/v31/test_issue_1606_silent_quota_wall.py` | keep |  |
@@ -653,7 +653,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1500_visual_startup.py` | keep |  |
 | `tests/v31/test_visual_capture_options.py` | keep |  |
 
-Totals: {'keep': 428, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 407, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 
@@ -661,3 +661,93 @@ Totals: {'keep': 428, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 
 - `tests/v31/test_issue809_real_routes.py::test_real_sonnet_harness_self_fallback_and_unavailable_first_route`: `adaptive.py` hard-codes the Sonnet claude-to-agy hoist, so this is its only guard.
 - `tests/v31/test_issue809_real_routes.py::test_issue861_unconfirmed_haiku_uses_real_terra_then_sonnet_fallback`: it is the only test of the `Temporary Sonnet Medium M fallback` disclosure.
 - `tests/test_alias_resolution.py` and `tests/v31/test_intelligence_floor.py` still pin some shipped model names. They are `SPECIAL` modules for `catalog/` and `config/` changes, so they stay.
+
+## Suite speed phase 1 (#1632): retired runs
+
+Base `13cf06b8`. Tests that ran only retired behaviour are deleted: runs pinned to the v3.1 review contract (marker `review_contract("v3.1")` or an Env with `contract="v3.1"`), runs from before run gears (built with `strip_gear_model` or `approved_run(unmarked=True)`), and the archived MiMo catalog module. A test that covers retired and live behaviour keeps its live cases (a `v3.1` parameter is dropped, the other parameters stay). `tests/contracts/` is untouched.
+
+`strip_gear_model` and the `unmarked` parameter of `start_inline` and `approved_run` in `tests/v31/conftest.py` now exist only for the seven kilo launch tests in `tests/v31/test_kilo_registration.py`. They stay on purpose: they cover the live kilo adapter, and they cannot run on a gear-model run because the archived MiMo row has no Engineering Index score for the size floor. Removing those tests is the only step left to delete the helpers.
+
+`tests/v31/test_verification_coverage.py` keeps its three v3.1-pinned tests: its digest is pinned in `src/office/verification_coverage.py` (`_SCOPED_GATE_SHA256`), outside this task's scope. Delete them together with a digest update.
+
+Nodes cited in the table "Full suite" above that this phase deleted stay named there as the record of that measurement. The "skip required independent review after checks are waived" fault in [contract-suite.md](contract-suite.md) lost its detecting test with `tests/v31/test_gates.py`.
+
+| Measure (`pytest --all --collect-only -q tests`) | Before | After |
+|---|---:|---:|
+| Test modules with collected nodes | 460 | 439 |
+| Collected nodes | 10,320 | 9,804 |
+
+Deleted modules (21, 175 test functions, 186 nodes):
+
+| Module | Test functions | Nodes | Reason |
+|---|---:|---:|---|
+| `tests/v31/test_declared_route_426.py` | 18 | 18 | ran only runs from before run gears, built with `strip_gear_model` or `unmarked=True` |
+| `tests/v31/test_defect_criteria.py` | 4 | 4 | ran only runs pinned to the retired v3.1 review contract |
+| `tests/v31/test_defect_redirect.py` | 8 | 8 | ran only runs pinned to the retired v3.1 review contract |
+| `tests/v31/test_external_visual.py` | 3 | 3 | ran only runs pinned to the retired v3.1 review contract |
+| `tests/v31/test_gates.py` | 31 | 31 | ran only runs pinned to the retired v3.1 review contract |
+| `tests/v31/test_issue_1560_status_route_running.py` | 2 | 2 | ran only runs from before run gears, built with `strip_gear_model` or `unmarked=True` |
+| `tests/v31/test_issue_1562_quota_repin.py` | 7 | 8 | ran only runs from before run gears, built with `strip_gear_model` or `unmarked=True` |
+| `tests/v31/test_issue_709_invocation_guidance.py` | 2 | 2 | ran only runs from before run gears, built with `strip_gear_model` or `unmarked=True` |
+| `tests/v31/test_issue_755_apply_verification.py` | 4 | 4 | ran only runs from before run gears, built with `strip_gear_model` or `unmarked=True` |
+| `tests/v31/test_issue_814_amend_records_on_route_refusal.py` | 1 | 1 | ran only runs from before run gears, built with `strip_gear_model` or `unmarked=True` |
+| `tests/v31/test_issue_858_quoted_amend_route.py` | 3 | 3 | ran only runs from before run gears, built with `strip_gear_model` or `unmarked=True` |
+| `tests/v31/test_issue_895_false_stalls.py` | 20 | 22 | ran only runs from before run gears, built with `strip_gear_model` or `unmarked=True` |
+| `tests/v31/test_retired_mimo_catalog.py` | 3 | 3 | pinned the archived MiMo catalog rows and the retired-model catalog invariants (#786), which no run reads |
+| `tests/v31/test_review_stopping_rule.py` | 6 | 6 | ran only runs pinned to the retired v3.1 review contract |
+| `tests/v31/test_reviewer_files.py` | 8 | 8 | ran only runs pinned to the retired v3.1 review contract |
+| `tests/v31/test_reviewer_pin.py` | 7 | 10 | ran only runs pinned to the retired v3.1 review contract |
+| `tests/v31/test_role_override_dispatch_837.py` | 1 | 1 | ran only runs from before run gears, built with `strip_gear_model` or `unmarked=True` |
+| `tests/v31/test_rolling_review.py` | 16 | 16 | ran only runs pinned to the retired v3.1 review contract |
+| `tests/v31/test_route_change.py` | 8 | 13 | ran only runs from before run gears, built with `strip_gear_model` or `unmarked=True` |
+| `tests/v31/test_stacked_restack.py` | 5 | 5 | ran only runs pinned to the retired v3.1 review contract |
+| `tests/v31/test_visual.py` | 18 | 18 | ran only runs pinned to the retired v3.1 review contract |
+
+Tests deleted from modules that stay (44 modules, 257 test functions, 330 nodes, counting parameter nodes removed):
+
+| Module | Test functions | Nodes |
+|---|---:|---:|
+| `tests/test_amend_checks_only.py` | 0 | 2 |
+| `tests/test_amend_contract_edits.py` | 0 | 2 |
+| `tests/v31/test_adaptive_dispatch.py` | 4 | 4 |
+| `tests/v31/test_commit_identity.py` | 1 | 1 |
+| `tests/v31/test_dormant_lease.py` | 7 | 7 |
+| `tests/v31/test_executor_binding_config_drift.py` | 1 | 1 |
+| `tests/v31/test_finding_identity.py` | 2 | 2 |
+| `tests/v31/test_issue1125_plan_review_labels.py` | 1 | 1 |
+| `tests/v31/test_issue_1083_qualified_route_policy.py` | 1 | 4 |
+| `tests/v31/test_issue_1085_amend_after_revoke.py` | 9 | 9 |
+| `tests/v31/test_issue_1106_denied_route_repick.py` | 17 | 17 |
+| `tests/v31/test_issue_1130_blocked_hint.py` | 1 | 2 |
+| `tests/v31/test_issue_1363_dispatch_size.py` | 1 | 1 |
+| `tests/v31/test_issue_494_scenarios.py` | 1 | 1 |
+| `tests/v31/test_issue_705_squash_close.py` | 1 | 1 |
+| `tests/v31/test_issue_707_route_authority.py` | 12 | 15 |
+| `tests/v31/test_issue_721_accepted_route.py` | 1 | 1 |
+| `tests/v31/test_issue_740_recovery.py` | 3 | 3 |
+| `tests/v31/test_issue_740_review_correctness.py` | 0 | 4 |
+| `tests/v31/test_issue_817_effort_ceiling.py` | 9 | 11 |
+| `tests/v31/test_issue_856_stale_accepted_restack.py` | 0 | 1 |
+| `tests/v31/test_issue_860_quota_pool_reroute.py` | 7 | 7 |
+| `tests/v31/test_issue_896_amend_contract_route.py` | 7 | 38 |
+| `tests/v31/test_issue_921_route_recovered.py` | 1 | 1 |
+| `tests/v31/test_issue_922_919_wake_default.py` | 37 | 37 |
+| `tests/v31/test_issue_958_pinned_review_quota.py` | 5 | 6 |
+| `tests/v31/test_job_ownership.py` | 1 | 1 |
+| `tests/v31/test_preexisting_checks.py` | 12 | 12 |
+| `tests/v31/test_preflight.py` | 3 | 3 |
+| `tests/v31/test_quota_reserve_by_role.py` | 1 | 1 |
+| `tests/v31/test_rerun.py` | 36 | 38 |
+| `tests/v31/test_review_reroute.py` | 27 | 34 |
+| `tests/v31/test_reviewer_async_launch.py` | 1 | 1 |
+| `tests/v31/test_revoke_accepted.py` | 1 | 1 |
+| `tests/v31/test_route_fall_through_1454.py` | 1 | 1 |
+| `tests/v31/test_route_override_partial_1378.py` | 3 | 4 |
+| `tests/v31/test_routing_evidence_convergence.py` | 1 | 1 |
+| `tests/v31/test_routing_evidence_dispatch.py` | 7 | 10 |
+| `tests/v31/test_run_routing_optin.py` | 9 | 11 |
+| `tests/v31/test_self_review_ledger.py` | 1 | 1 |
+| `tests/v31/test_self_review_receipt.py` | 2 | 2 |
+| `tests/v31/test_upstream_reaccept.py` | 0 | 7 |
+| `tests/v31/test_visual_session.py` | 3 | 3 |
+| `tests/v31/test_wait.py` | 19 | 20 |

@@ -594,27 +594,6 @@ def test_a_retried_settle_keeps_the_guard_verdict_of_the_snapshot_an_earlier_one
 
 # ------------------------------------------------------------------ every origin kind launches once and settles without a rebuild
 
-@pytest.mark.review_contract("v3.1")
-def test_a_task_gate_review_launches_once_and_its_supervise_job_settles_it_without_a_second_launch(env, monkeypatch):
-    from conftest import GOOD_ADD, approved_run
-    calls = []
-    real = gates.run_reviewer
-
-    def spy(con, run, gate, role, brief, **kw):
-        calls.append(role)
-        return real(con, run, gate, role, brief, **kw)
-
-    monkeypatch.setattr(gates, "run_reviewer", spy)
-    approved_run(env, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}],
-                 code_reviewer=[{"reply": "VERDICT: PASS"}])
-    env.office("dispatch", "T1", check=0)
-    review = _q(env, "SELECT * FROM gates WHERE kind='code_review'")[-1]
-    assert review["verdict"] == "PASS", review
-    assert calls == ["code_reviewer"], "the settling job did not run the review again"
-    (job,) = [j for j in _supervise_jobs(env) if j["payload"]["origin"]["kind"] == "review"]
-    assert job["status"] == "done" and job["payload"]["gate_id"] == review["id"]
-    assert not (paths.run_dir(review["run_id"]) / "checkouts" / f"review-{review['id']}").exists()
-
 
 def test_an_integration_review_launches_once_then_settles_and_accepts_without_a_second_launch(env, monkeypatch):
     from office import integration

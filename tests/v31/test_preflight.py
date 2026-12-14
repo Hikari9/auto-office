@@ -134,39 +134,6 @@ def _signals(env):
     return [dict(r) for r in env.con().execute("SELECT * FROM events WHERE kind='worker.signal' ORDER BY seq")]
 
 
-@pytest.mark.review_contract("v3.1")
-def test_contract_conflict_and_round_cap_stops_signal_the_orchestrator(env):
-    from test_self_review_ledger import ledger_text
-    wenv, wt, d = _dispatched(env)
-    head = env.git("rev-parse", "HEAD", cwd=wt).strip()
-    write_ledger(wt, ledger_text(head, findings=["FINDING high edge-cases calc.py:2 | add must reject ints | contract-conflict accept=1"]))
-    code, out = env.office("preflight", cwd=wt, env=wenv)
-    assert code == 4 and "contract-conflict" in out, out
-    write_ledger(wt, ledger_text(head, rnd=3, findings=["FINDING medium edge-cases calc.py:9 | add skips zero | open"]))
-    code, out = env.office("preflight", cwd=wt, env=wenv)
-    assert code == 4 and "round 3 ended with a finding still open" in out, out
-    events = _signals(env)
-    assert len(events) == 2 and all(e["audience"] == "orchestrator" and e["dispatch_id"] == d["id"] for e in events), events
-    assert "contract-conflict" in events[0]["summary"] and "round 3" in events[1]["summary"], events
-    assert "office amend T1 --contract" in json.loads(events[0]["payload_json"])["next"]
-    next_step = json.loads(events[1]["payload_json"])["next"]
-    assert "fixed <test> mutation=failed" in next_step, next_step
-    assert "office prompt" in next_step and "office preflight" in next_step and "office submit" in next_step, next_step
-
-
-@pytest.mark.review_contract("v3.1")
-def test_a_fix_signals_only_after_the_round_cap(env):
-    from test_self_review_ledger import ledger_text
-    wenv, wt, d = _dispatched(env)
-    head = env.git("rev-parse", "HEAD", cwd=wt).strip()
-    write_ledger(wt, ledger_text(head, rnd=2, findings=["FINDING low edge-cases calc.py:9 | nit | open"]))
-    code, out = env.office("preflight", cwd=wt, env=wenv)
-    assert code == 1 and _signals(env) == [], out
-    write_ledger(wt, ledger_text(head, rnd=3, findings=["FINDING low edge-cases calc.py:9 | nit | open"]))
-    code, out = env.office("preflight", cwd=wt, env=wenv)
-    assert code == 1 and len(_signals(env)) == 1 and "round cap spent" in _signals(env)[0]["summary"], out
-
-
 @pytest.mark.approved
 @pytest.mark.parametrize("path", ["stop", "fix-after-cap"])
 def test_preflight_changes_nothing_in_the_worktree_and_only_adds_the_event(env, path):
@@ -281,21 +248,6 @@ def test_preflight_outside_a_task_worktree_stops(env):
     _dispatched(env)
     code, out = env.office("preflight", cwd=env.repo, env=EXTERNAL)
     assert code == 4 and "no executor dispatch owns this directory" in out, out
-
-
-@pytest.mark.review_contract("v3.1")
-@pytest.mark.integration
-def test_executor_brief_carries_self_review_preflight_and_status_line(env):
-    _, _, d = _dispatched(env)
-    from office import paths
-    brief = (paths.run_dir(d["run_id"]) / "dispatches" / d["id"] / "brief.md").read_text()
-    for lens in ("(a) security", "(b) edge cases", "(c) platform and build", "(d) test strength"):
-        assert lens in brief, lens
-    assert f"git diff {d['base_commit']}" in brief
-    assert "office preflight" in brief and "lease-lost, superseded-dispatch, or task-paused is terminal" in brief
-    last = brief.rstrip().splitlines()[-1].strip()
-    assert last.startswith("TASK=<id> COMMIT=<sha> PUSHED=") and "SUBMIT=<accepted Rn | refused: exact reason" in last
-
 
 
 def _tail_order(brief: str) -> tuple[int, int, int]:

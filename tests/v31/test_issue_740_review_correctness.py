@@ -14,7 +14,7 @@ def _brief(env, gate):
     return (paths.run_dir(_run_row(env)["id"]) / "dispatches" / gate["reviewer_dispatch_id"] / "brief.md").read_text()
 
 
-@pytest.mark.parametrize("contract, verdict", [("v3.1", "PASS"), ("convergence-v1", "APPROVED")])
+@pytest.mark.parametrize("contract, verdict", [("convergence-v1", "APPROVED")])
 @pytest.mark.parametrize("bad_status", ["UNKNOWN", "123", "COMPARABLE123", ""])
 def test_invalid_visual_evidence_status_names_every_allowed_value(contract, verdict, bad_status):
     from office import review_parse

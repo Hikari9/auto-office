@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import GOOD_ADD, PLAN_ONE, approved_run, task_row
+from conftest import GOOD_ADD, PLAN_ONE, approved_run
 from office import state
 from test_route_learning_discovery import con, seed, outcome as learning_outcome  # noqa: F401 - fixtures
 
@@ -147,21 +147,6 @@ def test_unsized_task_records_unsized_and_context_shows_it(env):
     assert "sizes: T1 unsized" in out, out
     code, out = env.office("context")
     assert "  T1 running [unsized]: Implement add" in out, out
-
-
-@pytest.mark.review_contract("v3.1")
-@pytest.mark.approved
-def test_task_code_reviewer_records_the_reviewed_task_size(env):
-    approved_run(env, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}],
-                 code_reviewer=[{"reply": "VERDICT: PASS"}])
-    env.office("dispatch", "T1", check=0)
-    size = state.task_size(task_row(env) | {"descriptor": json.loads(task_row(env)["descriptor_json"] or "{}")})
-    reviewers = _rows(env, "code_reviewer")
-    assert reviewers
-    for r in reviewers:
-        assert r["size_class"] == size
-        rp = _packet(env, r["id"])
-        assert rp["task_size"] == size and rp["task_sizes"] == {"T1": size} and rp["run_gear"] == "S", rp
 
 
 def test_conformance_probe_dispatch_records_unsized(tmp_path, monkeypatch, request):

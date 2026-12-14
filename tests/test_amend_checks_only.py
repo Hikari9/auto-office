@@ -30,7 +30,7 @@ def _v31_conftest():
 
 @pytest.fixture
 def cenv(request, tmp_path, monkeypatch):
-    """An isolated Env; `@pytest.mark.parametrize("cenv", ["v3.1"], indirect=True)` pins the review contract."""
+    """An isolated Env; `@pytest.mark.parametrize("cenv", ["<contract>"], indirect=True)` pins the review contract."""
     v = _v31_conftest()
     e = v.Env(tmp_path, monkeypatch, contract=getattr(request, "param", None))
     e.trust_snapshots = {}
@@ -80,7 +80,7 @@ def _amend(env, plan: str, *scope):
     return env.office("amend", *(scope or ("plan",)), "--", "change T1's check", env=EXTERNAL)
 
 
-@pytest.mark.parametrize("cenv", [None, "v3.1"], indirect=True)
+@pytest.mark.parametrize("cenv", [None], indirect=True)
 def test_a_checks_only_amendment_reruns_the_checks_on_the_same_revision_without_a_relaunch(cenv):
     before = _accepted(cenv)
     dispatches = _dispatches(cenv)
@@ -101,7 +101,7 @@ def test_a_checks_only_amendment_reruns_the_checks_on_the_same_revision_without_
     assert gates[1]["status"] == "done" and gates[1]["verdict"] in ("PASS", "APPROVED"), gates
 
 
-@pytest.mark.parametrize("cenv", [None, "v3.1"], indirect=True)
+@pytest.mark.parametrize("cenv", [None], indirect=True)
 def test_a_failing_amended_check_reopens_the_task_and_names_the_check(cenv):
     before = _accepted(cenv)
     dispatches = _dispatches(cenv)

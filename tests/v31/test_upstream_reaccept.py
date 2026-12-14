@@ -31,8 +31,7 @@ task_size: M
 task_size_rationale: fixture task sized M so the plan passes the unsized-task refusal
 """
 GOOD_SUB = "def sub(a, b):\n    return a - b\n"
-CONTRACTS = [pytest.param("v3.1", marks=pytest.mark.review_contract("v3.1"), id="v3.1"),
-             pytest.param("convergence", id="convergence")]
+CONTRACTS = [pytest.param("convergence", id="convergence")]
 
 
 def _run_id(env) -> str:

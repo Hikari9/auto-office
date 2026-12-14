@@ -207,45 +207,6 @@ def _dispatched(env):
     return row[0], json.loads(row[1])
 
 
-@pytest.mark.parametrize("size, effort", [("S", "medium"), ("L", "high")])
-def test_as_without_effort_takes_the_size_effort_and_records_it_was_inferred(env, size, effort):
-    _approve(env, plan=_sized_plan(size))
-    code, out = env.office("dispatch", "T1", "--as", "codex/gpt-6.1-terra", env=_quota(env))
-    assert code == 0, out
-    triple, route = _dispatched(env)
-    assert triple.endswith(f"gpt-6.1-terra@{effort}") and route["candidate"]["effort"] == effort
-    assert route["effort_inferred"] == f"size {size}"
-    assert route["route_authority"]["effort_inferred"] == f"size {size}"
-    assert f"effort inferred from size {size}" in route["selection_reason"]
-
-
-def test_as_with_an_effort_is_not_inferred(env):
-    _approve(env, plan=_sized_plan("S"))
-    code, out = env.office("dispatch", "T1", "--as", "codex/gpt-6.1-terra@high", env=_quota(env))
-    assert code == 0, out
-    triple, route = _dispatched(env)
-    assert triple.endswith("gpt-6.1-terra@high") and "effort_inferred" not in route
-
-
-def test_a_partial_receipt_lifts_the_deny_only_at_the_inferred_effort(env):
-    _approve(env, plan=_sized_plan("S"))
-    routecmd.change("deny", role="executor", route="codex/gpt-6.1-terra@medium")
-    routecmd.change("deny", role="executor", route="codex/gpt-6.1-terra@high")
-    code, out = env.office("dispatch", "T1", "--as", "codex/gpt-6.1-terra", env=_quota(env))
-    assert code != 0 and "denied" in out.lower(), out
-    con = env.con()
-    run_id = con.execute("SELECT id FROM runs").fetchone()[0]
-    receipt = route_override.issue(con, run_id=run_id, role="executor", route="codex/gpt-6.1-terra",
-                                   reason="Rico asked for terra", ttl_s=600, quote=QUOTE, quoted_at=manila())
-    code, out = env.office("dispatch", "T1", "--as", "codex/gpt-6.1-terra@high", env=_quota(env))
-    assert code != 0, out  # the receipt never covers an effort the size did not pick
-    code, out = env.office("dispatch", "T1", "--as", "codex/gpt-6.1-terra", env=_quota(env))
-    assert code == 0, out
-    triple, route = _dispatched(env)
-    assert triple.endswith("gpt-6.1-terra@medium") and route["effort_inferred"] == "size S"
-    assert receipt["id"] in json.dumps(route)
-
-
 def _probe_pass(env, spec):
     """A fresh exact conformance pass for this Hydrogen route, as `office doctor --probe-route` records it."""
     from office import route_probe

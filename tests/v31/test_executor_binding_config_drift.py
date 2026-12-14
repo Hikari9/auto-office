@@ -110,33 +110,6 @@ def _write_reserve(path: Path, percent: int) -> None:
     path.write_text(f"quota:\n  reserve_percent: {percent}\n")
 
 
-def _blocked_reviewer_routing(monkeypatch):
-    real = candidates.route_role
-
-    def route(con, config, run, role, **kw):
-        if role == "code_reviewer" and not kw.get("exact"):
-            return {"status": "protected_quota_would_be_consumed", "rejected": [], "skipped": []}
-        return real(con, config, run, role, **kw)
-
-    monkeypatch.setattr(candidates, "route_role", route)
-
-
-@pytest.mark.review_contract("v3.1")  # a per-task code review gate exists only under v3.1 (no shared snapshot)
-def test_protected_quota_gate_names_review_as_and_the_pinned_reserve(env, monkeypatch):
-    d, wt = _dispatch_external(env)
-    _blocked_reviewer_routing(monkeypatch)
-    (wt / "calc.py").write_text(GOOD_ADD)
-    wenv = {"OFFICE_RUN_ID": d["run_id"], "OFFICE_DISPATCH_ID": d["id"], "OFFICE_TASK_ID": "T1", "OFFICE_ROLE": "executor"}
-    env.office("submit", cwd=wt, env=wenv, check=0)
-    t = task_row(env)
-    assert t["status"] == "blocked", t
-    reason = t["pause_reason"]
-    assert "protected_quota_would_be_consumed" in reason, reason
-    assert "office dispatch T1 --review-as <harness>/<model>[@effort]" in reason, reason
-    pinned = json.loads(env.con().execute("SELECT policy_json FROM runs").fetchone()[0])["quota"]["reserve_percent"]
-    assert f"pinned at {float(pinned):g}%" in reason and "config edits do not apply" in reason, reason
-
-
 def test_route_next_for_protected_quota_names_the_remedy():
     run = {"policy": {"quota": {"reserve_percent": 9}}}
     text = dispatch._route_next({"status": "protected_quota_would_be_consumed"}, "T4", run)

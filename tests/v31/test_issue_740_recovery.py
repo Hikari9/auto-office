@@ -8,7 +8,6 @@ import pytest
 from conftest import GOOD_ADD, GOOD_MUL, PLAN_ONE, task_row
 from test_convergence_contract import APPROVED, PLAN_GEAR, PLAN_SHARED, _gates, _run_row, _scope, _start, finding, recheck
 from test_rerun import NO_RESUME, RESUMABLE
-from test_stacked_restack import _commit, _rev_commit, _t2_on_superseded_t1
 from test_wait import EXTERNAL, _go
 
 
@@ -90,43 +89,6 @@ def test_699_rerun_guidance_uses_actual_adapter_resume_capability(monkeypatch, a
     assert convergence._rerun_modes(None, {}, "T4") == expected
 
 
-@pytest.mark.review_contract("v3.1")
-def test_699_stale_status_wait_and_resume_refusal_offer_only_fresh(env, monkeypatch):
-    import copy
-    from office import adapters
-    _, _, w2, wt = _t2_on_superseded_t1(env)
-    _commit(env, wt, {"mul.py": GOOD_MUL}, "dependent awaiting restack")
-    env.office("submit", cwd=wt, env=w2, check=0)
-    con = env.con()
-    con.execute("UPDATE dispatches SET status='exited', ended_at=started_at, session_id='stored-but-not-resumable', "
-                "adapter_id='claude' WHERE id=?", (w2["OFFICE_DISPATCH_ID"],))
-    con.commit()
-    current = copy.deepcopy(adapters.load_all())
-    current["claude"]["office_profiles"]["worker"]["interactive"].pop("resume_argv", None)
-    monkeypatch.setattr(adapters, "load_all", lambda: current)
-    for args in (("status",), ("wait", "--timeout", "0")):
-        _, out = env.office(*args)
-        assert "office rerun T2 --fresh" in out and "--resume" not in out, out
-    code, out = env.office("rerun", "T2", "--resume", env=EXTERNAL)
-    assert code == 4 and "resume-impossible" in out, out
-    assert out.splitlines()[-1] == "next: office rerun T2 --fresh", out
-
-
-@pytest.mark.review_contract("v3.1")
-def test_709_stale_recorded_base_is_never_presented_as_actual_ancestry(env):
-    old, accepted, w2, wt = _t2_on_superseded_t1(env)
-    _commit(env, wt, {"mul.py": "def mul(a, b): return a * b\n"}, "dependent")
-    env.office("submit", cwd=wt, env=w2, check=0)
-    con = env.con()
-    con.execute("UPDATE revisions SET base_commit=? WHERE id=?", (_rev_commit(env, accepted), task_row(env, "T2")["current_revision_id"]))
-    con.commit()
-    code, out = env.office("status")
-    assert code == 0
-    assert f"built on T1 {accepted}, but T1 was accepted on {accepted}" not in out, out
-    assert _rev_commit(env, old)[:7] in out, out
-    assert _rev_commit(env, accepted)[:7] in out, out
-
-
 @pytest.mark.approved
 def test_709_quota_blocked_route_is_not_repeated_in_recovery_guidance(env, monkeypatch):
     from office import guide, rerun, state
@@ -144,28 +106,6 @@ def test_709_quota_blocked_route_is_not_repeated_in_recovery_guidance(env, monke
     # and that rerun falls through to the next allowed rung (#1454).
     assert "office rerun T1 --resume" not in hint, hint
     assert "office rerun T1 --fresh" in hint and "falls through to the next allowed rung" in hint, hint
-
-
-def test_recovery_hint_ignores_legacy_trust_rows_and_never_commits_the_callers_changes(env):
-    from office import db, rerun, state
-    from test_issue_707_route_authority import FB1, _approve, _ended, _latest, _quota
-    _approve(env)
-    env.office("dispatch", "T1", "--as", FB1, env=_quota(env), check=0)
-    _ended(env)
-    con = env.con()
-    parent = state.get_dispatch(con, _latest(env)["id"])
-    run = state.get_run(con, parent["run_id"])
-    before = con.execute("SELECT COUNT(*) FROM adapter_trust_acts WHERE triple LIKE 'codex@%'").fetchone()[0]
-    assert before > 0
-    with pytest.raises(RuntimeError, match="roll back the caller"):
-        with db.transaction(con):
-            con.execute("DELETE FROM adapter_trust_acts WHERE triple LIKE 'codex@%'")
-            hint = rerun.recovery_hint(con, run, "T1")
-            assert "trust" not in hint.lower(), hint  # #837: trust history never gates a recovery
-            assert con.in_transaction
-            raise RuntimeError("roll back the caller")
-    assert con.execute("SELECT COUNT(*) FROM adapter_trust_acts WHERE triple LIKE 'codex@%'").fetchone()[0] == before
-    assert not con.in_transaction
 
 
 def test_recovery_hint_rechecks_a_changed_future_pin_before_offering_fresh(env):

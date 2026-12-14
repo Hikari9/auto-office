@@ -7,7 +7,6 @@ import json
 import sqlite3
 import sys
 
-import pytest
 
 from conftest import GOOD_ADD, GOOD_MUL, SRC, approved_run, task_row
 
@@ -285,18 +284,3 @@ def test_convergence_v1_run_records_membership_and_attribution(env):
     assert _findings(env, "F1")[0]["attribution_basis"] == "reviewer-declared"
 
 
-@pytest.mark.review_contract("v3.1")
-def test_a_pinned_v31_run_has_no_convergence_membership_or_attribution(env):
-    """A v3.1 run keeps rolling task review: no lane or shared-scope gate, so nothing is frozen and its
-    findings carry no attribution."""
-    finding_reply = "VERDICT: CHANGES_REQUIRED\nFINDING F1 | material | calc.py:2 | add ignores overflow | clamp the result"
-    approved_run(env, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True},
-                                {"write": {"calc.py": GOOD_ADD2}, "submit": True}],
-                 code_reviewer=[{"reply": finding_reply}, {"reply": "VERDICT: PASS"}])
-    env.office("dispatch", "T1", check=0)
-    assert _run_row(env)["gates"]["review_contract"] == "v3.1"
-    assert _q(env, "SELECT COUNT(*) AS n FROM gates WHERE kind='convergence_review' OR scope IS NOT NULL")[0]["n"] == 0
-    assert _q(env, "SELECT COUNT(*) AS n FROM gates WHERE members_json IS NOT NULL")[0]["n"] == 0
-    rows = _q(env, "SELECT * FROM findings WHERE code='F1'")
-    assert rows, "the v3.1 review recorded its finding"
-    assert all(r["attribution_basis"] is None and r["attributed_task"] is None and r["clone_of"] is None for r in rows)

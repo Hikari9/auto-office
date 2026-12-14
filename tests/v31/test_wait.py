@@ -11,8 +11,7 @@ import time
 import pytest
 from pathlib import Path
 
-from conftest import GOOD_ADD, approved_run, self_reviewed
-from host_tools import write_launcher  # noqa: E402
+from conftest import GOOD_ADD, approved_run
 
 EXTERNAL = {"OFFICE_WORKER_LAUNCHER": "external"}
 
@@ -47,7 +46,7 @@ def virtual_wait_clock(monkeypatch):
 
 
 def _go(env):
-    approved_run(env, unmarked=True, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": False}], code_reviewer=[{"reply": "VERDICT: PASS"}])
+    approved_run(env, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": False}], code_reviewer=[{"reply": "VERDICT: PASS"}])
     env.office("dispatch", "T1", env=EXTERNAL, check=0)
     env.office("status", check=0)  # consume the dispatch events
 
@@ -398,159 +397,9 @@ def test_signal_text_is_one_printable_line_and_bounded(env):
 
 # ---- an executor whose agent stopped without submitting
 
-FAKE_HERDR = r'''#!{python}
-import json, os, sys
-d = os.environ["FAKE_HERDR_DIR"]
-def get(name, default=""):
-    p = os.path.join(d, name)
-    return open(p).read().strip() if os.path.exists(p) else default
-args = sys.argv[1:]
-if args[:2] == ["agent", "get"]:
-    mode = get("mode", "ok")
-    if mode == "gone":
-        print(json.dumps({{"error": {{"code": "not_found"}}}}))
-        sys.exit(1)
-    if mode == "unreachable":
-        sys.stderr.write("connection refused")
-        sys.exit(1)
-    print(json.dumps({{"result": {{"agent": {{"status": get("status", "idle")}}}}}}))
-elif args[:2] == ["agent", "read"]:
-    if get("mode", "ok") == "unreachable":
-        sys.exit(1)
-    if get("changing"):
-        n = int(get("counter", "0")) + 1
-        open(os.path.join(d, "counter"), "w").write(str(n))
-        print(get("pane", "") + " tick %d" % n)
-    else:
-        print(get("pane", ""))
-else:
-    print("{{}}")
-'''
-
-
-def _herdr(env, **files) -> dict:
-    """A fake herdr driven by files in a directory; `files` sets the agent's state."""
-    import sys
-    herdr = env.bin / "herdr"
-    write_launcher(herdr, FAKE_HERDR.format(python=sys.executable))
-    state = env.tmp / "herdr-fake"
-    state.mkdir(exist_ok=True)
-    for name, text in files.items():
-        (state / name).write_text(text)
-    return {**EXTERNAL, "FAKE_HERDR_DIR": str(state), "OFFICE_EXECUTOR_IDLE_STALL_S": "0"}
-
-
-def _as_herdr(env, harness: str | None = None) -> dict:
-    """Make T1's dispatch a running pane-hosted one, as if herdr had launched it.
-
-    `harness` pins the dispatch's harness. A test that relies on herdr's `working` status passes a non-codex
-    harness: Office ignores `working` on codex panes (herdr keeps reporting it after the turn ends), and the
-    automatic route can land on codex (#1313 moved it there, and the harness pick varies by run)."""
-    con = env.con()
-    con.execute("UPDATE dispatches SET launcher='herdr', pane_id='w1:p1', status='running' WHERE task_id='T1' AND role='executor'")
-    if harness:
-        con.execute("UPDATE dispatches SET harness=?, adapter_id=? WHERE task_id='T1' AND role='executor'", (harness, harness))
-    con.commit()
-    return dict(con.execute("SELECT * FROM dispatches WHERE task_id='T1' AND role='executor'").fetchone())
-
 
 def _wait(env, e, timeout="1"):
     return env.office("wait", "--timeout", timeout, "--poll", "0.2", env=e)
-
-
-def test_a_working_agent_is_not_a_stall(env, virtual_wait_clock):
-    _go(env)
-    e = _herdr(env, status="working", pane="thinking")
-    _as_herdr(env, harness="claude")
-    code, out = _wait(env, e)
-    assert code == 124 and not re.search(r"\bstall", out), out
-
-
-def test_an_agent_idle_past_the_threshold_without_submitting_is_a_stall(env):
-    _go(env)
-    e = _herdr(env, status="idle", pane="> waiting for input")
-    d = _as_herdr(env)
-    code, out = _wait(env, e, timeout="3")
-    assert code == 3 and "stall:" in out and d["id"] in out and "idle" in out, out
-    assert "office prompt D" in out and "office rerun T1" in out and "office revoke T1" in out, out
-    tail = Path(paths_run_dir(env)) / "dispatches" / d["id"] / "pane-tail.txt"
-    assert "waiting for input" in tail.read_text()
-
-
-def paths_run_dir(env) -> str:
-    from office import paths
-    con = env.con()
-    return str(paths.run_dir(con.execute("SELECT id FROM runs").fetchone()[0]))
-
-
-def test_the_idle_threshold_holds_across_wait_invocations(env, virtual_wait_clock):
-    _go(env)
-    e = _herdr(env, status="idle", pane="> waiting")
-    e["OFFICE_EXECUTOR_IDLE_STALL_S"] = "1800"
-    d = _as_herdr(env)
-    code, out = _wait(env, e)
-    assert code == 124, out
-    con = env.con()
-    assert con.execute("SELECT idle_since FROM dispatches WHERE id=?", (d["id"],)).fetchone()[0]
-    con.execute("UPDATE dispatches SET idle_since='2020-01-01T00:00:00.000000+00:00' WHERE id=?", (d["id"],))
-    con.commit()
-    code, out = _wait(env, e, timeout="3")
-    assert code == 3 and d["id"] in out, out
-
-
-def test_an_agent_idle_after_an_accepted_submit_is_not_a_stall(env):
-    _go(env)
-    e = _herdr(env, status="idle", pane="> done")
-    d = _as_herdr(env)
-    (Path(d["worktree"]) / "calc.py").write_text(GOOD_ADD)
-    self_reviewed(d["worktree"], "calc.py")
-    code, out = env.office("submit", cwd=d["worktree"], env={**e, "OFFICE_DISPATCH_ID": d["id"], "OFFICE_ROLE": "executor"})
-    assert code == 0, out
-    code, out = _wait(env, e)
-    assert not re.search(r"\bstall", out), out
-
-
-def test_agy_reporting_idle_while_its_pane_changes_is_not_a_stall(env, virtual_wait_clock):
-    _go(env)
-    e = _herdr(env, status="idle", pane="esc to cancel", changing="1")
-    _as_herdr(env)
-    code, out = _wait(env, e)
-    assert code == 124 and not re.search(r"\bstall", out), out
-
-
-def test_herdr_unreachable_is_never_a_stall(env, virtual_wait_clock):
-    _go(env)
-    e = _herdr(env, mode="unreachable")
-    _as_herdr(env)
-    code, out = _wait(env, e)
-    assert code == 124 and not re.search(r"\bstall", out), out
-
-
-def test_a_dead_headless_process_is_a_stall(env):
-    import subprocess
-    import sys
-    _go(env)
-    gone = subprocess.Popen([sys.executable, "-c", "pass"])
-    gone.wait()
-    con = env.con()
-    con.execute("UPDATE dispatches SET launcher='process', pid=?, status='running' WHERE task_id='T1' AND role='executor'",
-                (gone.pid,))
-    con.commit()
-    from office import guide, state
-    did = con.execute("SELECT id FROM dispatches WHERE task_id='T1' AND role='executor'").fetchone()[0]
-    lines = guide.stalls(con, state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0]))
-    assert len(lines) == 1 and did in lines[0] and "gone" in lines[0], lines
-
-
-def test_the_stall_line_cites_a_refused_submit(env):
-    _go(env)
-    e = _herdr(env, status="idle", pane="> stuck")
-    d = _as_herdr(env)
-    # Submitting from outside the task worktree is refused.
-    code, out = env.office("submit", cwd=env.repo, env={**e, "OFFICE_DISPATCH_ID": d["id"], "OFFICE_ROLE": "executor"})
-    assert code == 4 and "wrong-worktree" in out, out
-    code, out = _wait(env, e, timeout="3")
-    assert code == 3 and "last submit was refused" in out and "wrong-worktree" in out, out
 
 
 def test_the_idle_threshold_defaults_to_60_seconds(monkeypatch):
@@ -627,27 +476,6 @@ def test_only_the_last_pane_lines_count():
     assert dispatch._usage_limit(old) is None
 
 
-def test_a_session_limit_is_a_usage_limit_stall_despite_busy_markers(env):
-    _go(env)
-    e = _herdr(env, status="working", pane=MANILA_LIMIT)
-    e["OFFICE_EXECUTOR_IDLE_STALL_S"] = "1800"
-    d = _as_herdr(env)
-    code, out = _wait(env, e, timeout="3")
-    assert code == 3 and "usage_limit" in out and f"office prompt {d['id']} -- continue" in out, out
-    assert "(Asia/Manila 21:30)" in out and "resets 20" in out, out
-    row = env.con().execute("SELECT stall_kind, resets_at FROM dispatches WHERE id=?", (d["id"],)).fetchone()
-    assert row[0] == "usage_limit" and row[1], tuple(row)
-    assert "session limit" in (Path(paths_run_dir(env)) / "dispatches" / d["id"] / "pane-tail.txt").read_text()
-
-
-def test_a_weekly_warning_pane_is_not_a_usage_limit_stall(env, virtual_wait_clock):
-    _go(env)
-    e = _herdr(env, status="working", pane="You've used 95% of your weekly limit")
-    _as_herdr(env, harness="claude")
-    code, out = _wait(env, e)
-    assert code == 124 and not re.search(r"\bstall", out), out
-
-
 REAL_LIMIT = """\
 ● Edited src/office/guide.py (+12 -3)
 
@@ -692,24 +520,6 @@ def test_an_unresolvable_explicit_zone_gives_no_guessed_time():
     assert got["resets_at"] is None and got["label"] == "9:30pm (Mars/Olympus)" and got["tz"] is None, got
 
 
-def test_a_limit_stall_with_an_unresolvable_zone_shows_the_raw_label(env):
-    _go(env)
-    e = _herdr(env, status="idle", pane="Usage limit reached · resets 9:30pm (Mars/Olympus)")
-    d = _as_herdr(env)
-    code, out = _wait(env, e, timeout="3")
-    assert code == 3 and "9:30pm (Mars/Olympus)" in out and "time not resolved" in out, out
-    assert f"office prompt {d['id']} -- continue" in out, out
-
-
-def test_a_stale_limit_line_with_later_activity_is_not_a_stall(env, virtual_wait_clock):
-    _go(env)
-    e = _herdr(env, status="idle", pane=REAL_LIMIT + "> continue\n● Picking the task back up\n")
-    e["OFFICE_EXECUTOR_IDLE_STALL_S"] = "1800"
-    _as_herdr(env)
-    code, out = _wait(env, e)
-    assert code == 124 and "usage_limit" not in out, out
-
-
 # ---- one limit episode is one fingerprint of the screen above the limit line
 
 def test_the_same_label_after_new_context_is_a_new_episode():
@@ -735,65 +545,6 @@ def test_only_the_15_lines_above_the_limit_identify_it():
     a = dispatch._usage_limit("● older output A\n" + context + REAL_LIMIT)
     b = dispatch._usage_limit("● older output B\n" + context + REAL_LIMIT)
     assert a["fingerprint"] == b["fingerprint"]
-
-
-def _limit_row(env, d):
-    return dict(env.con().execute("SELECT stall_kind, resets_at, limit_label, limit_fingerprint FROM dispatches "
-                                  "WHERE id=?", (d["id"],)).fetchone())
-
-
-def _store_episode(env, d, **cols):
-    con = env.con()
-    con.execute("UPDATE dispatches SET stall_kind='usage_limit', resets_at=?, limit_label=?, limit_fingerprint=? "
-                "WHERE id=?", (cols["resets_at"], cols["limit_label"], cols["limit_fingerprint"], d["id"]))
-    con.commit()
-
-
-def test_a_repeated_limit_screen_after_its_reset_shows_the_new_reset(env):
-    from office import dispatch
-    _go(env)
-    e = _herdr(env, status="idle", pane=MANILA_LIMIT)
-    d = _as_herdr(env)
-    code, out = _wait(env, e, timeout="3")
-    assert code == 3 and "usage_limit" in out and "now past" not in out, out
-    first = _limit_row(env, d)
-    assert first["limit_fingerprint"] == dispatch._usage_limit(MANILA_LIMIT)["fingerprint"], first
-    # A later `office wait` process sees the same screen and label after the
-    # stored reset passed: either the old limit is still shown or the same work
-    # hit the same limit again. The newly parsed reset is stored and shown, and
-    # the passed one is named as a possibility, never as the reset.
-    _store_episode(env, d, **{**first, "resets_at": "2026-01-01T13:30:00+00:00"})
-    code, out = _wait(env, e, timeout="3")
-    assert code == 3 and "resets 2026-01-01" not in out and "(Asia/Manila 21:30)" in out, out
-    assert "stored with reset 2026-01-01T13:30Z, now past" in out and "-- continue" in out, out
-    row = _limit_row(env, d)
-    assert row["resets_at"] != "2026-01-01T13:30:00+00:00" and row["resets_at"] > "2026-01-02", row
-
-
-def test_a_new_limit_with_the_same_label_stores_its_own_reset(env):
-    _go(env)
-    pane = REAL_LIMIT.replace("limit resets 9:30pm", "resets 9:30pm (Asia/Manila)")
-    e = _herdr(env, status="idle", pane=pane)
-    d = _as_herdr(env)
-    # An earlier wait stored the previous episode; the operator sent `continue`
-    # and the agent hit a new limit with the same displayed reset.
-    _store_episode(env, d, resets_at="2026-01-01T13:30:00+00:00", limit_label="9:30pm (Asia/Manila)",
-                   limit_fingerprint="0" * 64)
-    code, out = _wait(env, e, timeout="3")
-    assert code == 3 and "usage_limit" in out and "2026-01-01" not in out, out
-    row = _limit_row(env, d)
-    assert row["resets_at"] != "2026-01-01T13:30:00+00:00" and row["limit_fingerprint"] != "0" * 64, row
-
-
-def test_a_resolved_limit_clears_the_stored_episode(env, virtual_wait_clock):
-    _go(env)
-    e = _herdr(env, status="idle", pane=REAL_LIMIT + "> continue\n● Picking the task back up\n")
-    e["OFFICE_EXECUTOR_IDLE_STALL_S"] = "1800"
-    d = _as_herdr(env)
-    _store_episode(env, d, resets_at="2026-01-01T13:30:00+00:00", limit_label="9:30pm", limit_fingerprint="0" * 64)
-    code, out = _wait(env, e)
-    assert code == 124 and "usage_limit" not in out, out
-    assert _limit_row(env, d) == {"stall_kind": None, "resets_at": None, "limit_label": None, "limit_fingerprint": None}
 
 
 # ---- a reset rolled to tomorrow follows tomorrow's DST offset
@@ -832,17 +583,6 @@ def test_a_local_reset_later_today_is_today(new_york):
     assert got["resets_at"] == _utc(2026, 7, 2, 1, 30) and got["local"] == "21:30" and got["tz"] == "EDT", got
 
 
-def test_a_codex_pane_herdr_calls_working_but_idle_times_out_to_a_stall(env):
-    # herdr keeps reporting a codex pane `working` after its turn ended (G3).
-    _go(env)
-    e = _herdr(env, status="working", pane="> waiting for input")
-    d = _as_herdr(env)
-    con = env.con()
-    con.execute("UPDATE dispatches SET harness='codex', adapter_id='codex' WHERE id=?", (d["id"],))
-    con.commit()
-    code, out = _wait(env, e, timeout="3")
-    assert code == 3 and "stall:" in out and d["id"] in out and "idle" in out, out
-
 @pytest.mark.approved
 def test_the_same_pending_action_wakes_only_once_across_wait_invocations(env, virtual_wait_clock):
     """#561: unchanged blocked/rerun guidance is not a new event every second."""
@@ -852,22 +592,6 @@ def test_the_same_pending_action_wakes_only_once_across_wait_invocations(env, vi
     assert code == 0 and "blocker:" in out, out
     code, out = _wait(env, EXTERNAL)
     assert code == 124 and "nothing new" in out, out
-
-
-def test_idle_terminal_refused_submit_overrides_a_stale_busy_spinner(env):
-    """#671: the terminal executor status line wins over old pane busy markers."""
-    _go(env)
-    e = _herdr(env, status="idle", pane=(
-        "esc to cancel\n"
-        "TASK=T1 SUBMIT=refused: stop after self-review round cap "
-        "NEXT=orchestrator must resolve the remaining review issue\n"
-    ))
-    e["OFFICE_EXECUTOR_IDLE_STALL_S"] = "1800"
-    d = _as_herdr(env)
-    from office import dispatch
-    assert dispatch._pane_busy("esc to cancel"), "must reproduce the stale busy marker"
-    code, out = _wait(env, e, timeout="3")
-    assert code == 3 and "SUBMIT=refused" in out and "stall:" in out, out
 
 
 @pytest.mark.approved
@@ -901,52 +625,6 @@ def test_723_reported_pending_action_does_not_suppress_new_other_stalls(env, vir
     assert code == 3 and "G-watch" in out, out
     code, out = _wait(env, EXTERNAL, timeout="1")
     assert code == 124, out  # unchanged stall is not sent again every second
-
-
-def test_723_busy_spinner_hangs_only_without_actual_progress(env, monkeypatch):
-    from office import watchdog, state
-    _go(env)
-    d = _as_herdr(env)
-    con = env.con()
-    run = state.get_run(con, d["run_id"])
-    monkeypatch.setenv("OFFICE_EXECUTOR_PROGRESS_STALL_S", "2")
-    act = {"alive": True, "busy": True, "status": "working", "text": "Reading file... (2m 10s)"}
-    assert watchdog.check(con, run, d, role="executor", activity=act) is None
-    con.execute("UPDATE dispatches SET watchdog_progress_since='2000-01-01T00:00:00+00:00' WHERE id=?", (d["id"],))
-    con.commit()
-    d = state.get_dispatch(con, d["id"])
-    act["text"] = "Reading file... (30m 1s)"  # cosmetic time advances, no evidence of work
-    stalled = watchdog.check(con, run, d, role="executor", activity=act)
-    assert stalled and "no pane, worktree or log progress" in stalled and d["id"] in stalled
-    # A real file update is progress, even while the spinner keeps spinning.
-    from pathlib import Path
-    (Path(d["worktree"]) / "calc.py").write_text("# real progress\n")
-    d = state.get_dispatch(con, d["id"])
-    assert watchdog.check(con, run, d, role="executor", activity=act) is None
-
-
-@pytest.mark.parametrize("reviewer_role", ["code_reviewer", "integration_reviewer"])
-def test_723_running_reviewer_with_no_output_surfaces_stall_without_minting_a_verdict(env, monkeypatch, reviewer_role):
-    from office import watchdog, state, rerun, guide
-    _go(env)
-    d = _as_herdr(env)
-    con = env.con()
-    con.execute("UPDATE dispatches SET role=?, task_id='T1', status='running' WHERE id=?", (reviewer_role, d["id"]))
-    con.commit()
-    d = state.get_dispatch(con, d["id"])
-    run = state.get_run(con, d["run_id"])
-    monkeypatch.setenv("OFFICE_REVIEW_NO_PROGRESS_S", "2")
-    monkeypatch.setenv("OFFICE_REVIEW_WALL_S", "3600")
-    act = {"alive": True, "busy": True, "status": "working", "text": "Reviewing... (2m 30s)"}
-    monkeypatch.setattr(rerun, "agent_activity", lambda _d: act)
-    assert watchdog.reviewer_stalls(con, run) == []
-    con.execute("UPDATE dispatches SET watchdog_progress_since='2000-01-01T00:00:00+00:00' WHERE id=?", (d["id"],))
-    con.commit()
-    reports = watchdog.reviewer_stalls(con, run)
-    assert len(reports) == 1 and "reviewer" in reports[0] and "no output" in reports[0]
-    status = guide.status(con, run, probe_panes=True)
-    assert any("blocker:" in ln and "reviewer" in ln for ln in status.lines)
-    assert con.execute("SELECT COUNT(*) FROM gates WHERE verdict IS NOT NULL").fetchone()[0] == 0
 
 
 def test_wall_budget_stall_signature_ignores_the_growing_elapsed_age(env):
