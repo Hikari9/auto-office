@@ -65,10 +65,10 @@ The earlier default-tier measurement (2026-10-29, `pytest -n 2`: 3,840 collected
 
 ## Full-run measurement without the slow tier
 
-On 2026-12-14, `scripts/validate.sh --full` ran once on the integrated T1, T2 and T3 tree (the default `-n 8 --dist worksteal --all`) on a Mac with 18 cores while other Office work was running: the 1-minute load average was 19 when it started and 30 when it ended.
+On 2026-12-14, `scripts/validate.sh --full` ran once on the integrated T1, T2 and T3 tree (the default `-n 8 --dist worksteal --all`) on a Mac with 18 cores while other Office work was running: the 1-minute load average was 22 when it started and 26 when it ended.
 
 | Collected | Selected by `--all` | Passed | Failed | Skipped | Wall time |
 | --- | --- | --- | --- | --- | --- |
-| 9,851 | 7,068 | 6,887 | 2 | 177 | 146 s (pytest 144.1 s) |
+| 9,851 | 7,068 | 6,887 | 2 | 177 | 131 s (pytest 126.8 s) |
 
 The run also reported 3 xfailed and 130 subtests passed. The same tree with `--all --slow` selects all 9,851. The two failures are `test_routing_floor_audit.py::test_every_cited_function_and_proving_test_exists` (it cites the deleted `tests/v31/test_reviewer_pin.py`) and `test_test_retirement_inventory.py::test_the_inventory_lists_exactly_the_test_modules_that_exist_plus_the_retired_ones` (the retirement inventory has no row for `tests/v31/test_hot_path_caches.py`). Neither touches a file this change edits: both come from the base tree. The first full run with the threshold at 1.0 s took 188 s, so 0.7 s is the value that leaves a margin under 180 s. A one-off `pytest tests/ -n 8 --dist worksteal --all` before the exclusion took 1,788 s on the same host (9,650 passed, 4 failed, 179 skipped); two of those four failures were the digest pins this change updates.
