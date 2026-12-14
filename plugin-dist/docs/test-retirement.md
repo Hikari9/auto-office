@@ -221,6 +221,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_issue_1282_hydrogen_gate.py` | keep |  |
 | `tests/test_issue_1414_gemini_reviewers_stale_probes.py` | keep |  |
 | `tests/test_issue_927_onboarding_wording.py` | keep |  |
+| `tests/test_l_escalation.py` | keep |  |
 | `tests/test_landings.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
 | `tests/test_monitor.py` | historical-diagnostic | exercises `scripts/office_monitor.py` and the pane-closer gate it feeds; kept because `scripts/hooks/close_finished_panes.mjs` trusts the events that script writes |
 | `tests/test_onboarding_harness_preference.py` | keep |  |
@@ -648,7 +649,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1500_visual_startup.py` | keep |  |
 | `tests/v31/test_visual_capture_options.py` | keep |  |
 
-Totals: {'keep': 423, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 424, 'retire': 19, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

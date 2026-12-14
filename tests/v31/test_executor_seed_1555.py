@@ -277,10 +277,11 @@ def test_xl_high_peers_share_one_rung_and_each_can_survive_the_others_quota_exha
         assert result["qualifying"] == [routing.candidate_id(survivor)]
 
 
-def test_l_seed_is_advisory_and_keeps_qualified_sonnet_available_off_slate():
-    sonnet = candidate("claude", "claude-sonnet-5-5", "high", 46.2)
-    assert all(row["model_id"] != sonnet["model_id"] for row in executor_slates.ideal_seed("L"))
-    assert decision("L", [sonnet])["selected"] == routing.candidate_id(sonnet)
+def test_l_seed_is_advisory_and_keeps_qualified_opus_available_off_slate():
+    # 2026-12-14: Sonnet high is the L default; Opus medium is an escalation row, so it is off the default seed.
+    opus = candidate("claude", "claude-opus-5-5", "medium", 46.2)
+    assert all(row["model_id"] != opus["model_id"] for row in executor_slates.ideal_seed("L"))
+    assert decision("L", [opus])["selected"] == routing.candidate_id(opus)
 
 
 @pytest.mark.parametrize("role", ["code_reviewer", "plan_reviewer"])

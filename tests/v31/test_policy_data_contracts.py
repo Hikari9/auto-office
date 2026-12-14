@@ -128,7 +128,8 @@ def test_the_router_follows_the_preferred_slate_order_and_falls_through_it(size)
 
 @pytest.mark.parametrize("size", SIZES)
 def test_the_preference_summary_reports_each_slate_route_once(size):
-    rows = _seed_routes(POLICY["executor_preferred"][size])
+    # An escalation row (L Opus, 2026-12-14) is not part of the ideal seed, so the summary does not list it.
+    rows = _seed_routes([row for row in POLICY["executor_preferred"][size] if not row.get("escalation")])
     seed = slates.ideal_seed(size)
     lead = _route(*rows[0][:2], rows[0][2], CLEAR)
     selected = _decide([lead], size, seed=seed)
