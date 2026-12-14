@@ -25,7 +25,7 @@ Auto Office {ver}
   office resume --wake-off          turn off root wake-up; wake is on by default when bound in a Claude Herdr pane
   office status                     what matters now, ending with the next legal action
   office wait [--timeout S]         block until something needs you (exit 0), a stall (3), an agent's
-                                    question (5), or timeout (124); orchestrators: run it in the background
+                                    question (5), or timeout (124); orchestrators: run in background where supported
   office dispatch <task>... [--parallel]
                                     launch tasks (routing, worktrees, leases are automatic)
   office preflight                  executor: read-only checks before submit (ready|fix|wait|stop)
