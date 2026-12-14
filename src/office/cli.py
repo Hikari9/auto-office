@@ -25,7 +25,7 @@ Auto Office {ver}
   office resume --wake-off          turn off root wake-up; wake is on by default when bound in a Claude Herdr pane
   office status                     what matters now, ending with the next legal action
   office wait [--timeout S]         block until something needs you (exit 0), a stall (3), an agent's
-                                    question (5), or timeout (124)
+                                    question (5), or timeout (124); orchestrators: run it as a background command
   office dispatch <task>... [--parallel]
                                     launch tasks (routing, worktrees, leases are automatic)
   office preflight                  executor: read-only checks before submit (ready|fix|wait|stop)
@@ -321,7 +321,10 @@ def _parser() -> argparse.ArgumentParser:
                       help="accepted for compatibility; root wake is armed by default (see --wake-off)")
     wake.add_argument("--wake-off", action="store_true", help="turn off autonomous root wake-up for this run")
     sp.add_parser("status", parents=[common])
-    s = sp.add_parser("wait", parents=[common])
+    s = sp.add_parser("wait", parents=[common],
+                      description="Block until something needs the orchestrator. As an orchestrator, run it as a detached "
+                                  "background command (in Claude Code, Bash run_in_background: true) so incoming messages "
+                                  "are not queued behind it; Office's wake pings you when it finishes.")
     s.add_argument("--timeout", type=float, default=1500.0, help="seconds before exit 124 (default 1500)")
     s.add_argument("--poll", type=float, default=10.0, help=argparse.SUPPRESS)
     s = sp.add_parser("dispatch", parents=[common])
