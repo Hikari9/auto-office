@@ -133,7 +133,7 @@ def check(root: Path = ROOT) -> list[str]:
             return [f"plugin-dist: symlinks are not allowed in the generated package: {link}" for link in links]
     actual = {
         p.relative_to(dist).as_posix(): p.read_bytes()
-        for p in dist.rglob("*") if p.is_file()
+        for p in dist.rglob("*") if p.is_file() and p.name != ".DS_Store"
     } if dist.is_dir() else {}
     errors = [f"plugin-dist: missing {p}" for p in sorted(expected.keys() - actual.keys())]
     errors += [f"plugin-dist: unexpected {p}" for p in sorted(actual.keys() - expected.keys())]
