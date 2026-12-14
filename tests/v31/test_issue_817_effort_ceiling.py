@@ -108,6 +108,7 @@ def test_reroute_selecting_the_same_model_above_the_ceiling_is_refused(monkeypat
         "candidate": {"model_id": "gpt-6-astra", "effort": "low"},
         "override_ceiling": {"model": "gpt-6-astra", "effort": "low", "quote": QUOTE}})}
     monkeypatch.setattr(state, "pinned_config", lambda run: {})
+    monkeypatch.setattr(dispatch, "release_recovered_cooldowns", lambda con: [])  # no db here; the probe is not under test
     pick = {"status": "selected", "selected": "codex@1/gpt-6-astra@high",
             "candidate": {"model_id": "gpt-6-astra", "effort": "high"}}
     monkeypatch.setattr(candidates, "route_role", lambda *a, **k: dict(pick))

@@ -58,6 +58,14 @@ class World:
     def run(self) -> dict:
         return self.state.get_run(self.con, self.run_id)
 
+    def ensure_task(self) -> None:
+        """The lane's task row: visual applicability reads it."""
+        if not self.con.execute("SELECT 1 FROM tasks WHERE run_id=? AND id='T1'", (self.run_id,)).fetchone():
+            self.con.execute("INSERT INTO tasks(run_id, id, title, role, scope_json, depends_json, accept_json, checks_json, status, "
+                             "introduced_plan_version, contract_version, acceptance_version, created_at, updated_at) "
+                             "VALUES(?, 'T1', 't', 'executor', '[]', '[]', '[]', '[]', 'submitted', 1, 1, 1, 'n', 'n')",
+                             (self.run_id,))
+
     def gate(self, kind: str = "convergence_review") -> dict:
         self.n += 1
         gid = f"G{self.n}-{self.run_id}"
@@ -86,6 +94,7 @@ def f(code, summary="add is wrong", where="calc.py:1", blocking=False, level="me
 def lane_round(w: World, *findings, resolved=(), retracted=(), kind: str = "convergence_review") -> dict:
     """What convergence.ingest does for one lane review, minus the scope bookkeeping."""
     from office import convergence, gates
+    w.ensure_task()
     gate = w.gate(kind)
     where, params = "run_id=? AND scope=? AND gate_kind=?", (w.run_id, w.SCOPE["id"], gate["kind"])
     with _tx(w.con):
@@ -442,10 +451,7 @@ def _task_gate_reply(w: World, reply: str, *, current: bool = True):
     from office import gates, review_parse
     gid = f"C{uuid.uuid4().hex[:8]}"
     w.n += 1
-    if not w.con.execute("SELECT 1 FROM tasks WHERE run_id=? AND id='T1'", (w.run_id,)).fetchone():
-        w.con.execute("INSERT INTO tasks(run_id, id, title, role, scope_json, depends_json, accept_json, checks_json, status, "
-                      "introduced_plan_version, contract_version, acceptance_version, created_at, updated_at) "
-                      "VALUES(?, 'T1', 't', 'executor', '[]', '[]', '[]', '[]', 'submitted', 1, 1, 1, 'n', 'n')", (w.run_id,))
+    w.ensure_task()
     w.con.execute("UPDATE tasks SET current_revision_id=? WHERE run_id=? AND id='T1'", ("REV-OLD" if not current else "REV1", w.run_id))
     w.con.execute("INSERT INTO gates(id, run_id, subject, task_id, revision_id, kind, input_key, status, created_at, round, plan_version) "
                   "VALUES(?,?,'task','T1','REV1','code_review',?, 'running', ?, ?, 1)",

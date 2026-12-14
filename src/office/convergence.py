@@ -629,6 +629,11 @@ def stall(con, run: dict, scope: dict) -> dict | None:
         return {"kind": "unlaunched", "gates": unlaunched,
                 "detail": f"round {st.get('round') or 1} review queued but no job was created for "
                           + ", ".join(f"{g['kind'].replace('_', ' ')} gate {g['id']}" for g in unlaunched)}
+    # A gate whose job ended without settling it is orphaned_gates' (#1022): reconcile settles it UNAVAILABLE so the
+    # scope's fallback applies. Recomposing here first would supersede it and skip that.
+    orphaned = {g["id"] for g, _ in gates.orphaned_gates(con, run)}
+    if any(g["id"] in orphaned for g in latest.values()):
+        return None
     dropped = dropped_gates(con, run, scope["id"])
     if dropped:
         return {"kind": "dropped", "gates": dropped, "detail": "its current review closed stale without a verdict"}
