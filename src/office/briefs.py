@@ -523,10 +523,18 @@ def executor_brief(con, run: dict, packet: dict, setup: dict | None = None, carr
             "requirement, authority, and irreversible or external ones it takes to the user. An answer never changes "
             "your contract: a scope-request needs a contract amendment. Do not guess past a scope or requirement "
             "doubt, and do not poll for the answer."]
+    convergence = contract.is_convergence(run)
     base = packet.get("base_commit") or "HEAD"
     out += simplify_lines(base) + self_review_lines(base, run_self_review_tier(run), subagents=subagents,
                                                     fan_out=in_session_fan_out(run))
     out += runtime_review_lines(run)
+    if convergence:
+        out += ["OUT-OF-SCOPE DEFECT (required before preflight and submit): for each actionable defect you found "
+                "outside your file scope, including one already described in a ledger or deliverable, run:",
+                '    office raise --kind out-of-scope-defect --path <file> -- "<actual vs expected and evidence>"',
+                "    Include a path relative to the repo. Do not edit the file. Record each returned defect:<id> "
+                "in the FINAL REPORT. Prose alone does not record a defect. Continue the in-scope work without "
+                "waiting: only lane convergence waits for the orchestrator's disposition."]
     out += ["WHEN DONE run: office preflight   (from this worktree; read-only). It prints one verdict:",
             "    ready: run the submit line it prints (with `. <agent.env> &&` when shown: env does not persist",
             "           between shell calls, so source and submit in one command). Then stop; results are delivered.",
@@ -535,7 +543,9 @@ def executor_brief(con, run: dict, packet: dict, setup: dict | None = None, carr
             "           until ready, then submit once. Key on its exit code (0 ready, 1 fix, 75 wait, 4 stop).",
             "    stop:  terminal for you. Do not submit, retry, or investigate.",
             "A submit refused as lease-lost, superseded-dispatch, or task-paused is terminal too: never retry it.",
-            "FINAL REPORT in your last message: any SIMPLIFY opportunity outside SCOPE, unedited; each self-review "
+            ("FINAL REPORT in your last message: "
+             + ("each recorded out-of-scope defect:<id>; " if convergence else "")
+             + "any SIMPLIFY opportunity outside SCOPE, unedited; each self-review "),
             "finding and what you did with it; each check you "
             "ran with its pass/fail counts; the mutation you made to prove a new test fails without the fix (and "
             "that it failed); any file outside SCOPE you needed, with the reason. A refused submit is quoted. End "
@@ -699,7 +709,8 @@ def focused_review_lines(base: str, *, subagents: bool = True, fan_out: bool = F
         "    Fix every medium or higher finding inside SCOPE and name the test that proves it. Office runs that test",
         "    alone on a copy of the change with its source reverted, and it must fail there (a test failure; a collection",
         "    error or a missing command does not count) and pass on the unreverted change. You do not revert anything.",
-        "    A finding outside SCOPE goes in your report, unfixed.",
+        "    A defect outside SCOPE stays unfixed in this task. Use the required OUT-OF-SCOPE DEFECT command below "
+        "before preflight; the ledger does not replace that report.",
         f"    LEDGER write {LEDGER_FILE} in this worktree root, untracked, after your last commit: it names HEAD.",
         "    Office consumes (deletes) it at each submit. One line each, blank lines allowed:",
         "        COMMIT <full sha of HEAD>",
@@ -823,13 +834,41 @@ def self_review_subagent_brief(run: dict, task: dict, revision: dict, commit: st
     return "\n".join(out) + "\n"
 
 
+def lane_decision_lines(requirements: dict | None, *, version=None, quote: str | None = None,
+                        earlier_quotes: list[dict] | None = None, dismissed: list[dict] | None = None) -> list[str]:
+    """Recorded authority is context, not permission to ignore materially different evidence."""
+    out = []
+    if requirements is not None:
+        out.append(f"REQUIREMENTS r{version or '?'} (current user-owned requirements)")
+        out += _lines("REQUIREMENTS done criteria:", requirements.get("done_criteria"))
+        out += _lines("non-goals:", requirements.get("non_goals"))
+        if requirements.get("user_changes"):
+            out += _lines("USER REQUIREMENTS AMENDMENTS (later clarifications govern earlier wording):",
+                          requirements["user_changes"])
+        for prior in earlier_quotes or []:
+            out.append(f"Earlier requirements authority quote r{prior['version']}: {prior['quote']!r}")
+        if quote:
+            out.append(f"Latest requirements authority quote: {quote!r}")
+    if dismissed:
+        out.append("DISMISSED FINDINGS (settled for the recorded rationale; do not repeat the same finding under a new "
+                   "ID. If new evidence materially changes it, explain that difference):")
+        for f in dismissed:
+            origin = f" [{f['gate_kind']}]" if f.get("gate_kind") else ""
+            out.append(f"- {f['code']}{origin} {f.get('location') or ''} {f['summary']} | dismissed by "
+                       f"{f.get('disposition_by') or 'orchestrator'} | rationale: {f.get('disposition_note')!r}")
+            if f.get("authority_quote"):
+                out.append(f"  User authority quote: {f['authority_quote']!r}")
+    return out
+
+
 def convergence_review_brief(run: dict, scope: dict, tasks: list[dict], revision: dict, diff: str,
                              checks_summary: str, carried: list[dict], checkout: str, round_no: int,
                              requirements: dict | None = None, evidence: dict | None = None,
                              max_rounds: int | None = None, used_codes: list[str] | None = None,
                              self_reviews: dict | None = None, plan: dict | None = None,
                              dismissed: list[dict] | None = None, requirements_quote: str | None = None,
-                             task_commits: dict | None = None, artifacts: dict | None = None) -> str:
+                             task_commits: dict | None = None, artifacts: dict | None = None,
+                             earlier_requirements_quotes: list[dict] | None = None) -> str:
     """One independent convergence review of a composed lane or shared scope (#337).
 
     task_commits maps a task id to {"sha", "message"} of its accepted revision (#360).
@@ -841,15 +880,8 @@ def convergence_review_brief(run: dict, scope: dict, tasks: list[dict], revision
         + (f" (shared boundary of lanes {', '.join(scope.get('lanes') or [])}: {scope.get('why')})" if scope.get("shared") else ""),
         f"ROUND {round_no} of {max_rounds or contract.MAX_ROUNDS} substantive rounds",
     ]
-    if requirements:
-        out.append(f"REQUIREMENTS r{run.get('requirements_version', '?')} (current user-owned requirements)")
-        out += _lines("REQUIREMENTS done criteria:", requirements.get("done_criteria"))
-        out += _lines("non-goals:", requirements.get("non_goals"))
-        if requirements.get("user_changes"):
-            out += _lines("USER REQUIREMENTS AMENDMENTS (later clarifications govern earlier wording):",
-                          requirements["user_changes"])
-        if requirements_quote:
-            out.append(f"Latest requirements authority quote: {requirements_quote!r}")
+    out += lane_decision_lines(requirements, version=run.get("requirements_version"), quote=requirements_quote,
+                               earlier_quotes=earlier_requirements_quotes, dismissed=dismissed)
     for t in tasks:
         out.append(f"TASK {t['id']} {t['title']} | envelope {', '.join(t.get('scope') or []) or 'none'}"
                    + (f" | depends {', '.join(t['depends'])}" if t.get("depends") else "")
@@ -886,14 +918,6 @@ def convergence_review_brief(run: dict, scope: dict, tasks: list[dict], revision
         for f in carried:
             out.append(f"- {f['code']} [{f.get('level') or f.get('severity')}, "
                        f"{'blocking' if f.get('blocking') else 'non-blocking'}] {f.get('location') or ''} {f['summary']}")
-    if dismissed:
-        out.append("DISMISSED FINDINGS (settled for the recorded rationale; do not repeat the same finding under a new "
-                   "ID. If new evidence materially changes it, explain that difference):")
-        for f in dismissed:
-            out.append(f"- {f['code']} {f.get('location') or ''} {f['summary']} | dismissed by "
-                       f"{f.get('disposition_by') or 'orchestrator'} | rationale: {f.get('disposition_note')!r}")
-            if f.get("authority_quote"):
-                out.append(f"  User authority quote: {f['authority_quote']!r}")
     if plan:
         out += ["", f"CURRENT PLAN p{plan['version']} (implementation context; the user requirements above retain authority):",
                 plan["body"]]

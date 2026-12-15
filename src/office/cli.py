@@ -30,7 +30,7 @@ Auto Office {ver}
                                     launch tasks (routing, worktrees, leases are automatic)
   office preflight                  executor: read-only checks before submit (ready|fix|wait|stop)
   office submit                     planner/executor: submit your plan or your work
-  office raise [--kind question|blocker|scope-request] [--path P ...] -- "<text>"
+  office raise [--kind question|blocker|scope-request|out-of-scope-defect] [--path P ...] -- "<text>"
                                     executor: stop for a decision or a blocker without submitting (office raise --help)
   office amend <scope> -- "<delta>" change the plan (scope: plan, T2, or T2,T3)
   office amend options --prs|--no-prs --quote "<user approval>" --confirm
@@ -138,7 +138,7 @@ Principles: MANIFESTO.md. Operating contract: SKILL.md and docs/review-convergen
 """
 
 RAISE_HELP = """\
-office raise [--kind question|blocker|scope-request] [--path P ...] -- "<text>"
+office raise [--kind question|blocker|scope-request|out-of-scope-defect] [--path P ...] -- "<text>"
 
 Executor (inside your task worktree): stop on something only the orchestrator resolves, without submitting.
 It needs no commit and records a durable event for this run, task, dispatch and session. Your task is
@@ -148,11 +148,15 @@ listed. Use it instead of `office submit` when you cannot finish: submit takes f
   question       you need a decision (ambiguous spec, a choice between approaches)
   blocker        something outside your control stops you (a missing prerequisite, a broken environment)
   scope-request  finishing needs a file outside your SCOPE: add --path <repo-relative path> for each
+  out-of-scope-defect  you found a separate defect outside SCOPE: add --path <repo-relative path> for each.
+                      Keep working in your own scope; the report holds convergence until dispositioned.
 
 The same text from this session again records nothing new. The answer arrives as a message in this session
 (a prompt in a pane, your next office command if headless); if the session had ended it is in the next
 session's brief. An answer never changes your contract: a scope-request is granted only by a contract
 amendment, which also unblocks you. Then continue and run `office submit` when the work is done.
+Only the orchestrator dispositions an out-of-scope defect, with `office answer defect:<id> -- "fixed: <evidence>"`,
+`follow-up: <issue>` or `dismissed: <reason>`. A report does not widen task scope or waive reviewer gates.
 """
 
 SUBMIT_HELP = """\
@@ -368,9 +372,9 @@ def _parser() -> argparse.ArgumentParser:
     s = sp.add_parser("raise", parents=[common], add_help=False)
     s.add_argument("-h", "--help", action="store_true")
     s.add_argument("--kind", default="question", metavar="KIND",
-                   help="question (default), blocker or scope-request")
+                   help="question (default), blocker, scope-request or out-of-scope-defect")
     s.add_argument("--path", action="append", default=[], metavar="P",
-                   help="a repo-relative path the raise is about (required for scope-request)")
+                   help="a repo-relative path the raise is about (required for scope-request and out-of-scope-defect)")
     s.add_argument("text", nargs="*", help=argparse.SUPPRESS)
     s = sp.add_parser("amend", parents=[common])
     s.add_argument("scope")

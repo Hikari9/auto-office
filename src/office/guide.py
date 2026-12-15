@@ -169,6 +169,10 @@ def _next_action(con, run: dict) -> str:
     for e in run.get("envelope") or []:
         if e.get("needs_authorization"):
             return f'new authority entry {e["id"]} ({e["action"]}) needs authorization: ask the user (native question tool), then office approve {e["id"]} --quote "<words>"'
+    from office import raising
+    if defects := raising.open_defects(con, run):
+        report = defects[0]
+        return f"disposition reported defect:{report['seq']} before convergence: " + raising.defect_next(report)
     tasks = state.tasks(con, run["id"])
     c = _counts(tasks)
     stranded = _stranded_amendments(con, run)
@@ -1313,7 +1317,7 @@ def worker_status(con, run: dict, dispatch_id: str) -> Result:
         res.next = "fix the findings, then office submit"
     elif task["status"] in ("submitted",):
         res.next = "no action; verification is running"
-    elif raising.open_raises(con, run, dispatch_id=dispatch_id):
+    elif any(r["kind"] != raising.DEFECT for r in raising.open_raises(con, run, dispatch_id=dispatch_id)):
         res.next = ("stop and wait; you raised it and the orchestrator answers: the answer arrives as a message in "
                     "this session. Do not submit unfinished work")
     elif task["status"] in ("paused", "blocked"):

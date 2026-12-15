@@ -59,7 +59,7 @@ Each reviewer (subagent or your own pass) returns only a JSON array:
 
 Fix every `medium` or `high` finding inside SCOPE. For each fix, write or strengthen a test, then prove it.
 Revert the fix, run the test, and confirm it fails. Then restore the fix and confirm the test passes.
-Record that mutation for the report. A finding outside SCOPE goes in the report unfixed.
+Record that mutation for the report. Leave defects outside SCOPE unfixed; on convergence-v1 register them in step 5, or on v3.1 include them in your final report.
 
 Record every finding in the ledger `OFFICE_SELF_REVIEW.md` (worktree root, untracked; format in the brief's `LEDGER` line:
 `COMMIT <full sha of HEAD>`, `ROUND <1-3>`, a `LENS` line per lens, `FINDING <severity> <lens> <file:line> | <summary> | <disposition>`).
@@ -81,7 +81,8 @@ Run the brief's `CHECKS` lines. Check `uptime` first. When the load average is a
 
 Commit in-scope files only. When the brief has a `GIT` line, push to that branch, and never force-push. Never touch files another tool stamped outside SCOPE (`git checkout <base> -- <file>` restores them). Write or update the step 2 ledger after the final commit: its `COMMIT` must be HEAD, and each round needs a fresh file.
 
-## 5. Preflight
+## 5. Record out-of-scope defects, then run preflight
+On convergence-v1, report each actionable defect outside SCOPE before preflight: `office raise --kind out-of-scope-defect --path <repo-relative-file> -- "<actual vs expected and evidence>"`. Keep the returned `defect:<id>` for your final report. Do not edit the reported file. Ledger, artifact, or final-message prose alone does not record it. In-scope work can continue; convergence waits for disposition. Use step 6's blocking raise if you cannot finish in scope.
 
 Run `office preflight; echo "rc=$?"`. Verdicts: `ready` (0): run the `next:` line exactly as printed (`. <agent.env> && office submit`).
 `fix` (1): apply each `fix:` line, then preflight again. `wait` (75): the task is held by a plan finding (RECHECK or INTAKE_GAP; v3.1: a
@@ -105,10 +106,9 @@ Use the exact line from `next:`, sourcing `agent.env` and running `office submit
 
 ## 7. Report
 
-The brief's `FINAL REPORT` items come first. Then end the message with exactly one line:
+The brief's `FINAL REPORT` items come first, including recorded `defect:<id>` references. Then end with exactly one line:
 
 ```
 TASK=<id> COMMIT=<sha> PUSHED=<yes|no> CHECKS=<pass|fail + counts> SUBMIT=<accepted Rn | refused: exact reason | not attempted> NEXT=<what the orchestrator must do>
 ```
-
 Then stop.

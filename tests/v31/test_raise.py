@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 from pathlib import Path
 
 import pytest
@@ -341,3 +342,64 @@ def test_the_undelivered_amendment_notice_names_answer_when_the_scope_covers_the
     dispatch._amendment_undelivered(Con(), {"id": "r"}, {"task_id": "T1", "block_id": "B1", "amendment_id": "A6"},
                                     {"id": "D1"})
     assert emitted and emitted[0].count("office answer T1") == 1 and "A6 added the requested paths" in emitted[0], emitted
+
+
+def test_outside_defect_survives_submit_without_expanding_scope_and_holds_convergence(env):
+    from test_convergence_contract import APPROVED, _gates, _run_row, _scope, _start
+    from office import paths, raising
+
+    _start(env, convergence_reviewer=[{"reply": APPROVED}])
+    env.office("dispatch", "T1", env=EXTERNAL, check=0)
+    wenv, wt = _worker(env)
+    brief = (paths.run_dir(wenv["OFFICE_RUN_ID"]) / "dispatches"
+             / wenv["OFFICE_DISPATCH_ID"] / "brief.md").read_text()
+    assert brief.index("SELF-REVIEW before submitting") < brief.index("OUT-OF-SCOPE DEFECT (required")
+    assert brief.index("OUT-OF-SCOPE DEFECT (required") < brief.index("WHEN DONE run: office preflight")
+    assert "Prose alone does not record a defect." in brief
+    assert "FINAL REPORT in your last message: each recorded out-of-scope defect:<id>" in brief
+    command = next(line for line in brief.splitlines() if line.strip().startswith("office raise --kind out-of-scope-defect"))
+    args = shlex.split(command.replace("<file>", "README.md")
+                      .replace("<actual vs expected and evidence>", "the README documents the wrong default"))[1:]
+    code, out = env.office(*args, cwd=wt, env=wenv)
+    assert code == 0 and "before convergence" in out
+    [raised] = _events(env, "task.raised")
+    name = f"defect:{raised['seq']}"
+    assert name in out and task_row(env)["status"] == "running"
+    assert env.office(*args, cwd=wt, env=wenv)[0] == 0
+    assert len(_events(env, "task.raised")) == 1
+    code, out = env.office("raise", "--kind", raising.DEFECT, "--path", "calc.py", "--", "wrong import",
+                           cwd=wt, env=wenv)
+    assert code == 2 and "outside this task" in out
+    assert env.office("answer", name, "--", "dismissed: nothing needed", cwd=wt, env=wenv)[0] == 4
+    (wt / "calc.py").write_text(GOOD_ADD)
+    self_reviewed(wt, "calc.py")
+    env.office("submit", cwd=wt, env=wenv, check=0)
+    code, out = env.office("wait", "--timeout", "3", "--poll", "0.2", env=EXTERNAL)
+    assert code == 5 and name in out, out
+    code, out = env.office("status", env=EXTERNAL)
+    assert name in out and "before convergence" in out and "disposition required" in out, out
+    assert not _gates(env, "convergence_review")
+    [report] = raising.open_defects(env.con(), _run_row(env))
+    assert report["files"] == ["README.md"]
+    assert env.office("answer", name, "--", "Not sure", env=EXTERNAL)[0] == 2
+    env.office("answer", name, "--", "follow-up: issue #42 owns the incorrect docs", check=0)
+    assert not raising.open_defects(env.con(), _run_row(env))
+    assert _gates(env, "convergence_review")[-1]["verdict"] == "APPROVED"
+    assert _scope(env, "L-T1")["status"] == "approved"
+    assert json.loads(task_row(env)["scope_json"]) == ["calc.py"]
+
+
+def test_outside_defect_stays_open_after_reporter_is_revoked(env):
+    from test_convergence_contract import _run_row, _start
+    from office import raising
+
+    _start(env)
+    env.office("dispatch", "T1", env=EXTERNAL, check=0)
+    wenv, wt = _worker(env)
+    env.office("raise", "--kind", raising.DEFECT, "--path", "README.md", "--", "wrong default",
+               cwd=wt, env=wenv, check=0)
+    [raised] = _events(env, "task.raised")
+    env.office("revoke", "T1", env=EXTERNAL, check=0)
+    assert [r["seq"] for r in raising.open_defects(env.con(), _run_row(env))] == [raised["seq"]]
+    env.office("answer", f"defect:{raised['seq']}", "--", "fixed: checked by independent owner", env=EXTERNAL, check=0)
+    assert not raising.open_defects(env.con(), _run_row(env))

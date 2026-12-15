@@ -74,7 +74,10 @@ def status(con, run: dict) -> dict:
     if tasks is None:
         return {"required": True, "status": "waiting", "detail": "tasks not all accepted"}
     if contract.is_convergence(run):
-        from office import convergence
+        from office import convergence, raising
+        if defects := raising.open_defects(con, run):
+            return {"required": True, "status": "converging",
+                    "detail": "await disposition of " + ", ".join(f"defect:{r['seq']}" for r in defects)}
         open_scopes = [s for s in convergence.summary(con, run) if s["status"] not in convergence.CONVERGED]
         if open_scopes:
             return {"required": True, "status": "converging",

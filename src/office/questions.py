@@ -465,6 +465,11 @@ def answer(con, run: dict, target: str | None, text: str, *, keys: str | None = 
     if not target or not (text.strip() or startup_answer):
         raise Usage("answer-usage", "name the task or dispatch and the answer",
                     next_step='office answer <task|dispatch> <option> | office answer <task|dispatch> -- "<text>"')
+    if target.startswith("defect:") and not startup_answer:
+        seq = target.removeprefix("defect:")
+        if not seq.isascii() or not seq.isdecimal() or len(seq) > 18:
+            raise Usage("defect-id", "name a recorded defect:<id>; see office status")
+        return raising.resolve_defect(con, run, int(seq), text)
     d = prompting._resolve(con, run, target)
     who = d.get("task_id") or d["id"]
     from office import startup

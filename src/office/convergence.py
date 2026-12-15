@@ -351,9 +351,15 @@ def rebase_code_review(con, run: dict, task_ids) -> None:
             _set_scope(con, run, scope["id"], **fields)
 
 
+def _defect_reports(con, run: dict, scope: dict) -> list[dict]:
+    from office import raising
+    return raising.open_defects(con, run, scope["tasks"])
+
+
 def converged(con, run: dict, scope: dict) -> bool:
     st = scope_state(state.get_run(con, run["id"]), scope["id"])
-    return st.get("status") in CONVERGED and st.get("key") == _key(con, run, scope)
+    return (st.get("status") in CONVERGED and st.get("key") == _key(con, run, scope)
+            and not _defect_reports(con, run, scope))
 
 
 def review_required(run: dict) -> bool:
@@ -400,7 +406,7 @@ def on_task_accepted(con, run: dict, task_id: str) -> None:
 def _consider(con, run: dict, scope: dict) -> None:
     run = state.get_run(con, run["id"])
     key = _key(con, run, scope)
-    if key is None:
+    if key is None or _defect_reports(con, run, scope):
         return
     st = scope_state(run, scope["id"])
     if st.get("status") in HELD:
@@ -459,6 +465,7 @@ def progress(con, run: dict) -> None:
     scope converged. Caller holds the tx."""
     _record_integrated(con, run)
     run = state.get_run(con, run["id"])
+    from office import raising
     lane_list = lanes(con, run)
     for s in shared_scopes(con, run, lane_list):
         if all(converged(con, run, lane) for lane in lane_list if lane["id"] in s["lanes"]):
@@ -466,7 +473,7 @@ def progress(con, run: dict) -> None:
     from office import integration
     if integration.accepted_set(con, run) is None:
         return
-    if all(converged(con, run, s) for s in all_scopes(con, run)):
+    if not raising.open_defects(con, run) and all(converged(con, run, s) for s in all_scopes(con, run)):
         run = state.get_run(con, run["id"])
         integration.maybe_queue(con, run)
         busy = con.execute("SELECT 1 FROM outbox WHERE run_id=? AND kind='integrate' AND status IN ('queued','claimed')",
@@ -799,6 +806,9 @@ def job_converge(con, run: dict, job: dict) -> dict:
         scope = find_scope(con, run, job["payload"]["scope"])
         if scope is None or _key(con, run, scope) != job["payload"]["key"]:
             return {"skipped": "scope changed while composing"}
+        if _defect_reports(con, run, scope):
+            _set_scope(con, run, scope["id"], status="pending", key=None, detail="executor defect disposition pending")
+            return {"skipped": "executor defect disposition pending"}
         if composed["status"] != "composed":
             _set_scope(con, run, scope["id"], status=composed["status"], detail=composed["detail"])
             state.emit(con, run, f"convergence.{composed['status']}", f"{scope['id']} {composed['status'].upper()}: "
@@ -1045,15 +1055,60 @@ def _carried(con, run: dict, scope_id: str, kind: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def _dismissed(con, run: dict, scope_id: str, kind: str) -> list[dict]:
-    rows = con.execute("SELECT code, location, summary, disposition_by, disposition_note, "
-                       "(SELECT quote FROM authorizations a WHERE a.run_id=findings.run_id AND a.kind='dismissal' "
-                       "AND a.target=findings.scope || ':' || findings.code AND a.revoked_at IS NULL "
-                       "ORDER BY a.created_at DESC LIMIT 1) AS authority_quote FROM findings "
-                       "WHERE run_id=? AND scope=? AND gate_kind=? AND disposition='dismissed' "
-                       "GROUP BY code, fingerprint ORDER BY MIN(disposition_at)",
-                       (run["id"], scope_id, kind)).fetchall()
+# The finding code is a display key, not an authorization identity: the same code and
+# approximate fingerprint can describe different evidence in different rounds.
+_BOUND_DISMISSAL = ("a.run_id=f.run_id AND a.target=f.scope || ':' || f.code "
+                    "AND a.kind='dismissal' AND a.authorized_by='user' AND a.revoked_at IS NULL "
+                    "AND EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(a.envelope_json) "
+                    "THEN a.envelope_json ELSE '{}' END, '$.finding_ids') WHERE value=f.id)")
+_DISMISSAL_QUOTE = ("(SELECT a.quote FROM authorizations a WHERE " + _BOUND_DISMISSAL
+                    + " ORDER BY a.rowid DESC LIMIT 1)")
+
+
+def _dismissed(con, run: dict, scope_id: str) -> list[dict]:
+    rows = con.execute(f"SELECT DISTINCT f.code, f.location, f.summary, f.gate_kind, f.disposition_by, "
+                       f"f.disposition_note, {_DISMISSAL_QUOTE} AS authority_quote FROM findings f "
+                       "WHERE f.run_id=? AND f.scope=? AND f.disposition='dismissed' ORDER BY f.disposition_at",
+                       (run["id"], scope_id)).fetchall()
     return [dict(r) for r in rows]
+
+
+def _earlier_requirements_quotes(con, run: dict, version: int) -> list[dict]:
+    return [dict(r) for r in con.execute("SELECT version, quote FROM requirements WHERE run_id=? AND version<? "
+                                         "AND source='user' AND quote IS NOT NULL ORDER BY version",
+                                         (run["id"], version))]
+
+
+def _duplicate_user_dismissal(con, run: dict, gate: dict, finding: dict) -> dict | None:
+    """Carry only a verbatim re-raise on the same code-review inputs and active user authority.
+
+    A fingerprint ignores wording details, line numbers and order. It is a lookup key, not sufficient
+    authority to suppress a blocking finding. Do not apply on a different tree, requirements, plan,
+    task membership or visual evidence, even if the reviewer reused the same code or SHA fingerprint.
+    """
+    if gate["kind"] != "convergence_review" or not finding.get("blocking"):
+        return None
+    for row in con.execute(
+        "SELECT f.code, f.disposition_note, f.disposition_at, a.id AS authority, a.quote, g.input_key "
+        "FROM findings f JOIN gates g ON g.id=f.gate_id "
+        f"JOIN authorizations a ON {_BOUND_DISMISSAL} "
+        "WHERE f.run_id=? AND f.scope=? AND f.gate_kind=? AND g.id!=? "
+        "AND g.plan_version=? AND g.members_json IS ? "
+        "AND f.disposition='dismissed' AND f.disposition_by='user' AND f.blocking=1 "
+        "AND f.fingerprint=? AND f.summary=? AND f.location IS ? AND f.severity IS ? "
+        "AND f.action IS ? AND f.seam IS ? AND f.root_cause IS ? "
+        "AND a.requirements_version=? ORDER BY a.rowid DESC LIMIT 10",
+        (run["id"], gate["scope"], gate["kind"], gate["id"], gate["plan_version"],
+         gate.get("members_json"), gates._fingerprint(finding), finding["summary"], finding.get("location"),
+         finding.get("severity"), finding.get("action"), finding.get("seam"), finding.get("root_cause"),
+         run["requirements_version"]),
+    ):
+        if row["input_key"] == gate["input_key"]:
+            return dict(row)
+        if (repo := _repo(run)) and _same_tree(repo, row["input_key"].partition(":")[2],
+                                             gate["input_key"].partition(":")[2]):
+            return dict(row)
+    return None
 
 
 MIN_REVIEWED_HEX = 7
@@ -1191,7 +1246,8 @@ def job_convergence_review(con, run: dict, job: dict) -> dict:
             evidence=evidence, self_reviews=self_reviews, max_rounds=contract.round_cap(run),
             task_commits=task_commits, artifacts=artifacts, plan=state.current_plan(con, run["id"]),
             requirements_quote=requirements.get("quote"),
-            dismissed=_dismissed(con, run, scope["id"], "convergence_review"),
+            dismissed=_dismissed(con, run, scope["id"]),
+            earlier_requirements_quotes=_earlier_requirements_quotes(con, run, requirements["version"]),
             used_codes=gates.finding_codes(con, "run_id=? AND scope=?", (run["id"], scope["id"])))
         if sensitive_lane(con, run, scope):
             brief += ("\nSECURITY: this lane changes a security-sensitive path and the executors did not review security. "
@@ -1424,10 +1480,14 @@ def job_lane_visual(con, run: dict, job: dict) -> dict:
                 images.append(p)
                 lines.append(f"{tid} executor-captured (from {briefs.ARTIFACTS_DIR}/, producer evidence): {p.name}")
     measurements = [m for f in frames for m in (f.get("measurements") or [])]
+    requirements = state.current_requirements(con, run["id"])
     brief = "\n".join([
         "ROLE independent visual reviewer (read-only). You did not build this UI.",
         f"SCOPE lane {scope['id']} composed {st['commit'][:12]} | ROUND {gate['round']} of {contract.round_cap(run)}",
         *[line for t, _ in targets for line in ([f"TASK {t['id']} {t['title']}"] + [f"- accept: {a}" for a in t["accept"]])],
+        *briefs.lane_decision_lines(requirements["frozen"], version=requirements["version"],
+                                    quote=requirements.get("quote"), dismissed=_dismissed(con, run, scope["id"]),
+                                    earlier_quotes=_earlier_requirements_quotes(con, run, requirements["version"])),
         "REFERENCES " + ("; ".join(f"{r['name']} v{r['version']}" for r in references if r)
                          or "none — fidelity is unmeasured; judge behaviour and usability only"),
         "IMAGES:", *lines,
@@ -1611,7 +1671,7 @@ def _attribution(con, run: dict, members: list[str] | None, f: dict, owned: dict
     return UNASSIGNED, None
 
 
-def _record_finding(con, run: dict, scope: dict, gate: dict, f: dict, reviewer: str | None, owned: dict) -> None:
+def _record_finding(con, run: dict, scope: dict, gate: dict, f: dict, reviewer: str | None, owned: dict) -> dict | None:
     owners = _owners(con, run, scope, f, visual=gate["kind"] == "visual")
     basis, attributed = _attribution(con, run, gate_members(gate), f, owned)
     state_ = "open" if f.get("blocking") else "nonblocking"
@@ -1619,6 +1679,7 @@ def _record_finding(con, run: dict, scope: dict, gate: dict, f: dict, reviewer: 
                 "AND state IN ('open','nonblocking') AND disposition IS NULL",
                 (now_iso(), run["id"], scope["id"], gate["kind"], f["code"]))
     fp = gates._fingerprint(f)
+    carried = _duplicate_user_dismissal(con, run, gate, f)
     first = None
     for tid in owners or [None]:
         t = (state.get_task(con, run["id"], tid) or {}) if tid else {}
@@ -1636,10 +1697,16 @@ def _record_finding(con, run: dict, scope: dict, gate: dict, f: dict, reviewer: 
                      dumps(f.get("measurement")) if f.get("measurement") else None, state_, gate["id"], now_iso(),
                      f.get("level") or f.get("severity"), contract.CONVERGENCE, scope["id"], int(bool(f.get("blocking"))),
                      f.get("seam"), f.get("root_cause"), dumps(owners), basis, attributed, first))
-        if not f.get("blocking"):
+        if carried:
+            con.execute("UPDATE findings SET state='nonblocking', disposition='dismissed', disposition_by='user', "
+                        "disposition_note=?, disposition_at=? WHERE id=?",
+                        (f"Exact repeat of {carried['code']}: {carried['disposition_note'] or carried['quote']}",
+                         carried["disposition_at"], fid))
+        elif not f.get("blocking"):
             gates.carry_disposition(con, "run_id=? AND scope=? AND gate_kind=?", (run["id"], scope["id"], gate["kind"]),
                                     fid, fp)
         first = first or fid  # the other repair-owner rows are clones of this one: a report counts it once
+    return carried
 
 
 def ingest(con, run: dict, gate_id: str, outcome: dict, *, independence: str = contract.INDEPENDENT) -> None:
@@ -1682,8 +1749,24 @@ def ingest(con, run: dict, gate_id: str, outcome: dict, *, independence: str = c
                     "UPDATE findings SET state='resolved', updated_at=? WHERE run_id=? AND scope=? AND gate_kind=? "
                     "AND state='open'", (now_iso(), run["id"], scope["id"], gate["kind"], *sorted(restated)))
         owned: dict = {}
+        repeated, blocking = [], 0
         for f in parsed.findings:
-            _record_finding(con, run, scope, gate, f, outcome.get("dispatch_id"), owned)
+            blocking += bool(f.get("blocking"))
+            carried = _record_finding(con, run, scope, gate, f, outcome.get("dispatch_id"), owned)
+            if carried:
+                repeated.append((f["code"], carried))
+        if repeated:
+            state.emit(con, run, "finding.dismissal_carried", f"{scope['id']}: previous user dismissal retained for "
+                       + ", ".join(f"{code} (matches {prior['code']})" for code, prior in repeated),
+                       audience="orchestrator")
+            if verdict == "RECHECK" and blocking == len(repeated):
+                sources = {prior["authority"]: prior["quote"] for _, prior in repeated}
+                # Preserve the reviewer's actual verdict; there is no newly invented approval.
+                _record_waiver(con, run, scope, gate["kind"], gate, st["commit"], actor="user",
+                               basis="previous user dismissal of exact repeats",
+                               why="all blocking findings exactly matched active dismissals on this tree",
+                               quote="; ".join(sources.values()), underlying="RECHECK",
+                               extra={"dismissal_sources": sorted(sources), "dismissal_gate": gate["id"]})
     label = "visual" if gate["kind"] == "visual" else "convergence"
     if status != contract.COMPLETED:
         state.emit(con, run, "convergence.unavailable", f"{scope['id']} {label} review {status}{' (revoked by the orchestrator, not a reviewer failure)' if status == contract.REVOKED else ''} (runtime/evidence status, "
@@ -1714,7 +1797,7 @@ def settle(con, run: dict, scope: dict) -> None:
     run = state.get_run(con, run["id"])
     st = scope_state(run, scope["id"])
     commit = st.get("commit")
-    if not commit:
+    if not commit or _defect_reports(con, run, scope):
         return
     latest = _latest(con, run, scope["id"], commit)
     if not latest or any(g["status"] != "done" for g in latest.values()):
@@ -1909,10 +1992,14 @@ def summary(con, run: dict) -> list[dict]:
             status = "waiting"
         elif key is not None and st.get("key") != key and status in CONVERGED:
             status = "pending"
+        detail = st.get("detail")
+        if defects := _defect_reports(con, run, s):
+            status = "defect_reported"
+            detail = "await disposition of " + ", ".join(f"defect:{r['seq']}" for r in defects)
         out.append({"id": s["id"], "tasks": s["tasks"], "shared": s.get("shared", False), "why": s.get("why"),
                     "triggers": s.get("triggers") or [], "covered_by": st.get("covered_by"),
                     "status": status, "round": st.get("round") or 1, "cycle": st.get("cycle") or 1,
-                    "detail": st.get("detail"), "commit": st.get("commit"), "escalation": st.get("escalation"),
+                    "detail": detail, "commit": st.get("commit"), "escalation": st.get("escalation"),
                     "intake_gap": st.get("intake_gap"), "fallback_available": fallback_gate(con, run, s["id"]) is not None})
     return out
 
@@ -1962,7 +2049,8 @@ def undispositioned(con, run: dict) -> list[dict]:
 
 
 def close_blockers(con, run: dict) -> list[str]:
-    out = []
+    from office import raising
+    out = [f"executor defect:{r['seq']} awaits disposition" for r in raising.open_defects(con, run)]
     pr = (state.get_run(con, run["id"]).get("plan_review") or {})
     if pr.get("status") in ("recheck", "intake_gap") and not pr.get("ended"):
         out.append(f"plan review is {pr['status']}")
@@ -2194,7 +2282,18 @@ def waiver_for(con, run: dict, scope_id: str, kind: str, commit: str, *, tree: s
     prefix = f"{scope_id}:{kind}@"
     for row in con.execute("SELECT * FROM authorizations WHERE run_id=? AND kind='waiver' AND substr(target, 1, ?)=? "
                            "AND revoked_at IS NULL ORDER BY created_at DESC", (run["id"], len(prefix), prefix)):
-        bound = json.loads(row["envelope_json"] or "{}").get("tree") if (row["envelope_json"] or "").startswith("{") else None
+        envelope = json.loads(row["envelope_json"] or "{}") if (row["envelope_json"] or "").startswith("{") else {}
+        bound = envelope.get("tree")
+        if ids := envelope.get("dismissal_sources"):
+            # A prior dismissal never waives another re-review against the same tree.
+            latest = _latest(con, run, scope_id, commit).get(kind)
+            if not latest or latest["id"] != envelope.get("dismissal_gate") \
+                    or row["requirements_version"] != run["requirements_version"] or row["target"] != prefix + commit:
+                continue
+            live = con.execute(f"SELECT COUNT(*) FROM authorizations WHERE id IN ({','.join('?' for _ in ids)}) "
+                               "AND revoked_at IS NULL", ids).fetchone()[0]
+            if live != len(ids):
+                continue
         if (bound and bound == tree) or (not bound and row["target"] == prefix + commit):
             return dict(row)
     return None
@@ -3050,10 +3149,11 @@ def disposition(con, run: dict, spec: str, how: str, note: str, *, quote: str | 
         if blocking and not coowner_fix:
             dismissed = sorted({r["code"] for r in blocking})
             for code in dismissed:
-                con.execute("INSERT INTO authorizations(id, run_id, kind, target, requirements_version, authorized_by, "
-                            "quote, created_at) VALUES(?,?,?,?,?,?,?,?)", ("Z" + uuid.uuid4().hex[:8], run["id"], "dismissal",
-                                                                         f"{scope_id}:{code}", run["requirements_version"],
-                                                                         "user", quote, now_iso()))
+                finding_ids = sorted(r["id"] for r in blocking if r["code"] == code)
+                con.execute("INSERT INTO authorizations(id, run_id, kind, target, requirements_version, envelope_json, "
+                            "authorized_by, quote, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                            ("Z" + uuid.uuid4().hex[:8], run["id"], "dismissal", f"{scope_id}:{code}",
+                             run["requirements_version"], dumps({"finding_ids": finding_ids}), "user", quote, now_iso()))
             settled = _settle_dismissed(con, run, scope_id, dismissed, note=note, quote=quote)
         state.emit(con, run, "finding.disposition", f"{scope_id}:{','.join(codes)} {how}"
                    + (f" by the user ({quote[:100]})" if blocking else (f" ({note[:100]})" if note else "")),
@@ -3200,15 +3300,12 @@ def receipt(con, run: dict) -> dict:
                         "landing_authority": False if meta.get("cap_waiver") else None,
                         **({"reviewer_launch": meta["reviewer_launch"]} if meta.get("reviewer_launch") else {})})
     dispositions = [dict(r) for r in con.execute(
-        "SELECT scope, code, gate_kind, level, disposition, disposition_note, disposition_by, MAX(blocking) AS blocking "
-        "FROM findings WHERE run_id=? AND contract=? AND disposition IS NOT NULL GROUP BY scope, code "
-        "ORDER BY MIN(created_at)", (run["id"], contract.CONVERGENCE))]
-    quotes = {r["target"]: r["quote"] for r in con.execute(
-        "SELECT target, quote FROM authorizations WHERE run_id=? AND kind='dismissal' AND revoked_at IS NULL "
-        "ORDER BY created_at", (run["id"],))}
+        f"SELECT DISTINCT f.scope, f.code, f.gate_kind, f.level, f.disposition, f.disposition_note, f.disposition_by, "
+        f"f.blocking, {_DISMISSAL_QUOTE} AS authority_quote FROM findings f "
+        "WHERE f.run_id=? AND f.contract=? AND f.disposition IS NOT NULL ORDER BY f.created_at",
+        (run["id"], contract.CONVERGENCE))]
     for d in dispositions:
         d["blocking"] = bool(d["blocking"])
-        d["authority_quote"] = quotes.get(f"{d['scope']}:{d['code']}") if d["disposition_by"] == "user" else None
     return {"review_contract": contract.of(run), "risk": risk_mod.summary(run), "scopes": scopes, "waivers": waivers,
             "dispositions": dispositions, "integrated_review": integrated_review(con, run),
             "degraded": [f"{s['id']}:{r['kind']}" for s in scopes for r in s["reviews"]
