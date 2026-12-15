@@ -588,44 +588,23 @@ def retired_mimo_rows(harness: str) -> list[dict]:
 def enable_decommissioned_mimo(harness: str, model_id: str, effort: str = "low") -> None:
     """Make a dispatchable user-catalog copy of an archived MiMo row at another effort (#786).
 
-    The MiMo rows are retired from the shipped seed, but the pi and kilo launch tests exercise the
+    The MiMo rows are retired from the shipped seed, but the pi launch tests exercise the
     harness (preflight, timeout, conformance), not the model, and still need one routable row."""
     from office import user_catalog
     row = next(r for r in retired_mimo_rows(harness) if r["model_id"] == model_id)
     user_catalog.save({"models": [{**row, "effort": effort, "dispatchable": True}]})
 
 
-def strip_gear_model(env, resubmit_plan=None):
-    """Put a started run in the state of one that predates run gears: no pinned gear and none of the gear-model keys
-    in its gates. Routing then takes the flat-seed path these route and rerun mechanics were written against.
-    The runtime still reads that state defensively; no new run can be in it."""
-    con = env.con()
-    try:
-        for row in con.execute("SELECT id, gates_json FROM runs").fetchall():
-            gates = {k: v for k, v in json.loads(row["gates_json"] or "{}").items()
-                     if k not in ("gear_model_version", "run_gear", "run_gear_rationale")}
-            con.execute("UPDATE runs SET gear=NULL, gates_json=? WHERE id=?", (json.dumps(gates), row["id"]))
-        con.commit()
-    finally:
-        con.close()
-    if resubmit_plan is not None:  # a plan already submitted keeps the sizes it was routed with: submit it again
-        env.write_plan(resubmit_plan)
-        env.office("submit", check=0)
-        env.office("approve", "plan", "--quote", "approved", check=0)
-
-
-def start_inline(env, plan=PLAN_ONE, gear="S", extra=(), unmarked=False):
+def start_inline(env, plan=PLAN_ONE, gear="S", extra=()):
     code, out = env.office("start", "fixture goal", "--gear", gear, "--planner", "inline", *extra)
     assert code == 0, out
-    if unmarked:
-        strip_gear_model(env)
     env.write_plan(plan)
     code, out = env.office("submit")
     assert code == 0, out
     return out
 
 
-def approved_run(env, plan=PLAN_ONE, gear="S", unmarked=False, **script):
+def approved_run(env, plan=PLAN_ONE, gear="S", **script):
     """Trust the fake routes, script the harnesses by role, start an inline run and approve its plan.
 
     An Env from a test marked `approved` already holds that state for the default
@@ -637,7 +616,7 @@ def approved_run(env, plan=PLAN_ONE, gear="S", unmarked=False, **script):
         return
     env.trust()
     env.script(**script)
-    start_inline(env, plan=plan, gear=gear, unmarked=unmarked)
+    start_inline(env, plan=plan, gear=gear)
     env.office("approve", "plan", "--quote", "approved", check=0)
 
 
