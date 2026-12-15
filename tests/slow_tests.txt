@@ -1869,14 +1869,7 @@ slow 4.3 tests/v31/test_job_ownership.py::test_a_stale_revision_result_is_not_a_
 slow 3.5 tests/v31/test_job_ownership.py::test_an_attempt_that_lost_its_claim_writes_nothing
 slow 4.4 tests/v31/test_job_ownership.py::test_reclaim_leaves_an_unknown_owner_alone
 slow 3.0 tests/v31/test_job_ownership.py::test_resume_settles_a_gate_an_older_runtime_left_running_after_its_job_failed
-slow 2.0 tests/v31/test_kilo_registration.py::test_builder_only_kilo_is_refused_as_reviewer_at_dispatch
-slow 2.5 tests/v31/test_kilo_registration.py::test_exit_zero_without_output_is_flagged_and_not_accepted
 slow 0.7 tests/v31/test_kilo_registration.py::test_kilo_auth_list_missing_reasons_are_pairwise_distinct
-slow 2.7 tests/v31/test_kilo_registration.py::test_missing_model_fails_preflight_before_fake_run
-slow 2.7 tests/v31/test_kilo_registration.py::test_nonzero_exit_keeps_harness_message
-slow 2.9 tests/v31/test_kilo_registration.py::test_supported_row_launches_pinned_slug_and_appends_prompt_as_one_argument
-slow 12.2 tests/v31/test_kilo_registration.py::test_wall_cap_classifies_timeout
-slow 2.4 tests/v31/test_kilo_registration.py::test_wrong_model_output_does_not_promote_adapter_trust
 slow 13.6 tests/v31/test_land.py::test_a_rate_limited_checks_lookup_is_unavailable_not_failed
 slow 20.8 tests/v31/test_land.py::test_ask_mode_lists_prs_then_merges_on_the_users_words
 slow 21.6 tests/v31/test_land.py::test_e2e_merges_bottom_up_deploys_verifies_and_closes
@@ -2692,11 +2685,8 @@ slow 3.2 tests/v31/test_upstream_reaccept.py::test_convergence_queues_no_lane_re
 slow 4.4 tests/v31/test_upstream_reaccept.py::test_every_transitive_dependent_that_lacks_the_new_revision_is_reopened[convergence]
 slow 4.4 tests/v31/test_upstream_reaccept.py::test_integration_refuses_a_stale_composition_naming_the_task_and_dependency[convergence]
 slow 3.7 tests/v31/test_upstream_reaccept.py::test_status_surfaces_a_stale_dependency_of_an_accepted_task[convergence]
-e2e 14.6 tests/v31/test_verification_coverage.py::test_issue_563_full_suite_proof_survives_independent_integration_review
 slow 29.2 tests/v31/test_verification_coverage.py::test_land_cli_refuses_incomplete_tiered_integration_before_any_merge
-e2e 15.1 tests/v31/test_verification_coverage.py::test_pinned_gate_executes_for_composed_commit
 slow 2.3 tests/v31/test_verification_coverage.py::test_pr_script_scope_is_not_full_suite_and_does_not_enqueue_full_duplicate
-e2e 28.4 tests/v31/test_verification_coverage.py::test_scoped_gate_real_execution_attests_composed_commit_without_full_suite
 slow 1.0 tests/v31/test_verification_coverage.py::test_scoped_gate_rejects_changed_blob[.githooks/pre-push]
 slow 1.2 tests/v31/test_verification_coverage.py::test_scoped_gate_rejects_changed_blob[tests/contracts/core/test_cli_smokes.py]
 slow 1.2 tests/v31/test_verification_coverage.py::test_scoped_gate_rejects_changed_blob[tests/contracts/core/test_configuration_integrity.py]
