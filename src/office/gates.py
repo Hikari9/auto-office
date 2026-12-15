@@ -551,8 +551,22 @@ def job_run_checks(con, run: dict, job: dict) -> dict:
                           (now_iso(), gate["id"]))
         if cur.rowcount == 0:
             return {"skipped": "gate already decided"}
-    outcome = run_commands(con, run, task["checks"], Path(d["worktree"]), rev, gate)
-    if outcome["verdict"] == "CHANGES_REQUIRED":
+    restack = bool(json.loads(rev.get("refs_json") or "{}").get("clean_restack_from"))
+    if restack:
+        # The immutable restack never modifies the original executor's checkout.
+        path = None
+        try:
+            path = detached_checkout(run, rev["commit_sha"], f"restack-check-{gate['id']}",
+                                     purpose="check", require_setup=True)
+            outcome = run_commands(con, run, task["checks"], path, rev, gate)
+        except (paths.GitError, state.Refused, OSError) as exc:
+            outcome = {"verdict": "UNAVAILABLE", "summary": f"clean restack checks could not run: {exc}"}
+        finally:
+            if path:
+                remove_checkout(run, path)
+    else:
+        outcome = run_commands(con, run, task["checks"], Path(d["worktree"]), rev, gate)
+    if outcome["verdict"] == "CHANGES_REQUIRED" and not restack:
         try:
             newer = frozenset()
             if ":amend:" in (gate.get("input_key") or ""):
@@ -2864,7 +2878,7 @@ def _finish_review_job(con, run: dict, gate: dict, outcome: dict) -> dict:
     return {"verdict": outcome["verdict"]}
 
 
-def detached_checkout(run: dict, commit: str, name: str, *, purpose: str) -> Path:
+def detached_checkout(run: dict, commit: str, name: str, *, purpose: str, require_setup: bool = False) -> Path:
     """A detached worktree at `commit`. `purpose` is required: only "check" runs worktree.setup;
     review, deploy, rebase-trial, and other checkouts stay exactly at the commit."""
     path = paths.run_dir(run["id"]) / "checkouts" / name
@@ -2872,18 +2886,26 @@ def detached_checkout(run: dict, commit: str, name: str, *, purpose: str) -> Pat
         remove_checkout(run, path)
     path.parent.mkdir(parents=True, exist_ok=True)
     paths.git(Path(run["repo_root"]), "worktree", "add", "--detach", str(path), commit)
-    if purpose == "check":
-        worktree_setup.prepare(run, path, "check", paths.run_dir(run["id"]) / "setup" / f"{name}.log", created=True)
-    plans = Path(run["repo_root"]) / ".office" / "plans"
-    if plans.is_dir():
-        dest = path / ".office" / "plans"
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if not dest.exists():
-            try:
-                dest.symlink_to(plans, target_is_directory=True)
-            except OSError:
-                shutil.copytree(plans, dest)
-    return path
+    try:
+        if purpose == "check":
+            setup = worktree_setup.prepare(run, path, "check", paths.run_dir(run["id"]) / "setup" / f"{name}.log",
+                                           created=True)
+            if require_setup and setup is not None and setup["exit"] != 0:
+                raise Refused("worktree-setup-failed", worktree_setup.failure_text(setup))
+        plans = Path(run["repo_root"]) / ".office" / "plans"
+        if plans.is_dir():
+            dest = path / ".office" / "plans"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if not dest.exists():
+                try:
+                    dest.symlink_to(plans, target_is_directory=True)
+                except OSError:
+                    shutil.copytree(plans, dest)
+        return path
+    except BaseException:
+        if require_setup:
+            remove_checkout(run, path)
+        raise
 
 
 def remove_checkout(run: dict, path: Path) -> None:
@@ -3599,6 +3621,13 @@ def reopen_stale_dependents(con, run: dict, task_id: str, rev) -> None:
         state.update_task(con, run["id"], t["id"], status="changes_required", pause_reason=reason)
         state.emit(con, run, "task.restack_needed", f"{t['id']} {t['accepted_revision_id']} {reason}; reopened: "
                    f"office rerun {t['id']} --resume merges it into the worktree first", task_id=t["id"])
+    if contract.is_convergence(run):
+        from office import clean_restack
+        # After reopening all descendants, only ready leaves of the dependency
+        # frontier can compose. Re-acceptance of those tasks wakes the next level.
+        for t in tasks:
+            if t["id"] != task_id and t["id"] in downstream:
+                clean_restack.queue(con, run, t["id"])
 
 
 def reevaluate_submitted(con, run: dict) -> list[str]:

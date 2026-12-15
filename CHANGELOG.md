@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.49.0
+
+- Automatically restack eligible unchanged dependencies with fresh checks and preserve prior lane approval only for the same composed tree.
+
 ## 3.48.0
 
 - Run explicitly authorized Next.js builds before lane review and retain verified Office-owned image references for visual recapture.

@@ -350,6 +350,16 @@ contract get it. Runs pinned to `v3.1` are unchanged.
 
 ## 8. The repair cycle and round accounting
 
+After a producer repair, a downstream task built on its superseded revision
+may restack without an executor. Office waits for the task's direct dependencies
+to be accepted, then compares the complete old and new task patches, including
+blob contents and file modes. Only a clean, exact match gets a new immutable
+revision with fresh task checks. The old accepted revision remains in the
+record; the new one goes through normal acceptance and lane review. Prior
+approval can carry only when recomposition proves the same tree. Conflicts,
+ambiguous patches and tasks without checks stay on the manual restack path;
+new check failures require a producer fix.
+
 On `RECHECK`:
 
 1. Office routes the whole batch of open blocking findings at once to every task named in their

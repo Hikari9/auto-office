@@ -69,11 +69,12 @@ LOCK_WAIT_SECONDS = 2.0
 
 
 def _handlers():
-    from office import (board_card, convergence, dispatch, executor_context, gates, plans, prs, visual, integration,
+    from office import (board_card, clean_restack, convergence, dispatch, executor_context, gates, plans, prs, visual, integration,
                         land, landing_recovery)
     return {
         "card_publish": board_card.job_publish,
         "converge": convergence.job_converge,
+        "clean_restack": clean_restack.job_restack,
         "convergence_review": convergence.job_convergence_review,
         "lane_visual": convergence.job_lane_visual,
         "pr_sync": prs.job_pr_sync,
