@@ -22,9 +22,8 @@ MODULE = f"{REPO}/src/office/mod.py"
 STRAIGHT = [(-1, 1), (1, 2), (2, -1)]
 OTHER_BRANCH = [(-1, 1), (1, 3), (3, -1)]
 CONTEXT_REFERENCE = "${COVCMP_CONTEXT-}"
-# What an autouse fixture records in every test of a worker process. The slow runs below carry it, and three tests that run
-# nothing else, so the tool has a process baseline to subtract. The default tier does not cover it, so a test that counted
-# it would look unique.
+# What an autouse fixture records in every test of a worker process. Every run below carries it, as the real suite does, and
+# slow runs add three tests that run nothing else so the tool has a process baseline to tell it from a footprint.
 FIXTURE = [(-1, 90), (90, -1)]
 
 
@@ -37,8 +36,6 @@ def make_run(data_dir, name, tier, tests, *, baseline=(), head="h1", damaged=Fal
     """
     if tier == "slow" and fixture:
         tests = {**{f"tests/fill.py::fill{i}": {"arcs": None} for i in range(3)}, **tests}
-    else:
-        fixture = False
     run = Path(data_dir) / "runs" / name
     (run / "ledger").mkdir(parents=True)
     data = coverage.CoverageData(basename=str(run / "coverage.db"))
@@ -51,7 +48,7 @@ def make_run(data_dir, name, tier, tests, *, baseline=(), head="h1", damaged=Fal
                 data.add_lines({spec.get("path", path): [1, 2]})
             else:
                 data.add_arcs({spec.get("path", path): spec["arcs"]})
-        if fixture and spec.get("fixture", True):
+        if fixture and spec.get("fixture", True) and not lines_only:
             data.add_arcs({f"{repo}/src/office/fixture.py": FIXTURE})
         records.append({"nodeid": nodeid, "tier": tier, "outcome": spec.get("outcome", "passed"), "reasons": [],
                         "uncovered_spawns": spec.get("spawns", 0), "spawn_sample": ["git"] * bool(spec.get("spawns")), "pid": spec.get("pid", 1),
@@ -175,8 +172,18 @@ def test_arcs_that_are_a_baseline_in_one_process_still_count_in_another(tmp_path
         "tests/a.py::p_real": STRAIGHT, "tests/a.py::p_other": STRAIGHT + other})
     found = {name.split("::")[-1]: v for name, v in verdicts(tmp_path).items() if "fill" not in name}
     assert {name: v.status for name, v in found.items()} == {
-        "q_other0": "unmeasured", "q_other1": "unmeasured", "q_other2": "unmeasured", "q_other3": "unmeasured",
+        "q_other0": "unique", "q_other1": "unique", "q_other2": "unique", "q_other3": "unique",
         "q_real": "duplicate", "p_real": "duplicate", "p_other": "unique"}
+
+
+def test_an_uncovered_arc_that_is_process_baseline_still_makes_each_test_that_records_it_unique(tmp_path):
+    shared = [(-1, 60), (60, -1)]  # the default tier never covers it, and all five tests of the process record it
+    make_run(tmp_path, "d", "default", {"tests/a.py::default": STRAIGHT})
+    make_run(tmp_path, "s", "slow", {
+        **{f"tests/a.py::t{i}": {"arcs": shared} for i in range(1, 5)}, "tests/a.py::t0": {"arcs": STRAIGHT + shared}}, fixture=False)
+    found = verdicts(tmp_path)
+    assert found["tests/a.py::t0"].status == "unique"
+    assert {found[f"tests/a.py::t{i}"].status for i in range(1, 5)} == {"unique"}
 
 
 def test_a_process_with_too_few_tests_to_tell_fixture_arcs_from_footprints_is_unmeasured(tmp_path):

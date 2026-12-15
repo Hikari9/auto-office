@@ -520,11 +520,10 @@ def compare(data_dir: Path, *, allow_mixed_revisions: bool = False, scrub_sites=
             if target in sites.get(key, ()):
                 scrubbed.setdefault(name, f"{key}:{target}")
                 seen.add(name)
-            if (key, source, target) in baseline[pid]:
-                continue
-            seen.add(name)
-            if pid in thin_pids:
-                thin.add(name)
+            if (key, source, target) not in baseline[pid]:
+                seen.add(name)
+                if pid in thin_pids:
+                    thin.add(name)
             if (key, source, target) not in covered:
                 new_arcs[name] += 1
                 if len(samples[name]) < 5:
@@ -533,7 +532,7 @@ def compare(data_dir: Path, *, allow_mixed_revisions: bool = False, scrub_sites=
     verdicts = []
     for nodeid in sorted(problems):
         reason = problems[nodeid] or ("no-data: no arc beyond the ones every test of its process records (shared fixtures)"
-                                      if nodeid not in seen else
+                                      if nodeid not in seen and not new_arcs[nodeid] else
                                       "foreign-source: it ran office code from another checkout" if nodeid in foreign else
                                       f"env-scrubbed-process: it ran {scrubbed[nodeid]}, which starts processes that record no coverage"
                                       if nodeid in scrubbed else
