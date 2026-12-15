@@ -1917,6 +1917,42 @@ def summary(con, run: dict) -> list[dict]:
     return out
 
 
+def takeover_advice(con, run: dict) -> str | None:
+    """Advisory only: count actual lane dispatches, not descendant reopen events."""
+    for scope in all_scopes(con, run):
+        if scope.get("shared"):
+            continue
+        sid = scope["id"]
+        st = scope_state(run, sid)
+        if st.get("status") not in {"recheck", "escalated", "queued", "reviewing"}:
+            continue
+        cycle = int(st.get("cycle") or 1)
+        verdicts = [g for g in scope_gates(con, run, sid)
+                    if int(g.get("cycle") or 1) == cycle and g["verdict"] == "RECHECK"
+                    and g["status"] == "done" and g.get("finished_at")]
+        if not verdicts:
+            continue
+        # Parallel code and visual reviewers can both RECHECK one round. The
+        # newer of those receipts anchors the current round's repair window.
+        rounds = len({g["round"] for g in verdicts})
+        start = max(g["finished_at"] for g in verdicts)
+        by_kind = {"task.restacked": set(), "task.rerun": set()}
+        for kind, task, dispatch in con.execute(
+            "SELECT kind, task_id, dispatch_id FROM events WHERE run_id=? AND created_at>=? "
+            "AND kind IN ('task.restacked','task.rerun') AND dispatch_id IS NOT NULL",
+            (run["id"], start),
+        ):
+            if task in scope["tasks"]:
+                by_kind[kind].add(dispatch)
+        restacks = len(by_kind["task.restacked"])
+        fixes = len(by_kind["task.rerun"] - by_kind["task.restacked"])
+        if rounds >= 2 or restacks >= 2 * max(1, fixes):
+            return (f"consider /auto-takeover for {sid} ({rounds} RECHECK round(s) this cycle; "
+                    f"{restacks} restack dispatch(es) vs {fixes} other rerun dispatch(es) since the latest RECHECK). "
+                    "Advisory only; existing review and landing gates still apply")
+    return None
+
+
 def undispositioned(con, run: dict) -> list[dict]:
     rows = con.execute("SELECT scope, code, MIN(level) AS level, MIN(summary) AS summary, MIN(gate_kind) AS gate_kind, "
                        "MIN(disposition) AS disposition FROM findings WHERE run_id=? AND contract=? AND "
@@ -2026,6 +2062,9 @@ def next_action(con, run: dict, *, dispositions: bool = False) -> str | None:
             return (f"{sid}: amend the plan visual: block (office amend <task> -- \"<fix the visual: block>\"), then office "
                     f"resume re-runs the capture; the capture reported: {(spec_gate.get('summary') or '')[:300]}; or waive "
                     "with landing authority (the degraded fallback review does not apply to a plan defect)")
+        if s["status"] == "unavailable" and _open_gates(con, run, sid, (contract.DEFERRED,)):
+            return (f"{sid}: specialist review deferred under high host load; no round spent. "
+                    "Run office resume when the host has capacity again.")
         fb = fallback_gate(con, run, sid)  # the predicate `office review --report` applies
         if fb:
             kind = "visual" if fb["kind"] == "visual" else "convergence"
@@ -2055,14 +2094,23 @@ def next_action(con, run: dict, *, dispositions: bool = False) -> str | None:
                         f"lane {sid} shows the failing step; a waiver needs landing authority")
             install = (visual.missing_browser_install(capture.get("summary") or "")
                        if capture.get("evidence_status") == "CAPTURE_BLOCKED" else None)
+            manual_walk = (
+                f"walk the UI yourself on composed commit {s['commit']} in an authorized test environment; "
+                "capture the planned states and viewports, including required comparisons, and route any defects you "
+                "confirm. Keep these as diagnostic evidence: the visual gate stays blocked until Office has admissible "
+                "evidence"
+            )
             if install:
-                return (f"{sid} evidence_blocked: {install}, then office resume re-captures. "
+                return (f"{sid} evidence_blocked: the Office capture browser is missing; {manual_walk}. "
+                        f"For the required capture, {install}, then office resume re-captures. "
                         "office doctor verifies the browser can launch; the required screenshots are still missing, "
                         f"so a review fallback cannot approve this evidence{launch_note}")
             # No valid visual evidence means a review fallback cannot inspect
             # the required screenshots. Retrying the same deterministic capture
             # will loop; the orchestrator must correct the visual contract (#573).
-            return (f"{sid} evidence_blocked: {s['detail']}; correct the visual: capture contract "
+            return (f"{sid} evidence_blocked: {s['detail']}; if you confirm Office's capture failed rather than "
+                    f"the product or visual specification, {manual_walk}. Otherwise, diagnose the failure. "
+                    "To restore a valid capture, correct the visual: capture contract "
                     f"(for example its start: command or missing assets) via office amend <task> --contract -- "
                     f"\"<capture setup correction>\", then office resume re-captures. "
                     f"The degraded fallback is not available without inspectable evidence{launch_note}; a waiver needs landing authority")
@@ -2577,7 +2625,8 @@ def revoke_lane_gate(con, run: dict, spec: str, reason: str) -> Result:
                   f"{scope['id']}:{m.group(2).lower()} --report <file> reviews it yourself; a waiver needs landing authority)")
 
 
-FALLBACK_STATUSES = (*contract.NO_ANSWER, contract.INVALID_RESULT)
+# Local host deferral has not exhausted specialist routes, so allow retry but never substitute a report.
+FALLBACK_STATUSES = (contract.UNAVAILABLE, contract.REVOKED, contract.INVALID_RESULT)
 SPEC_DEFECT = "SPEC_DEFECT"  # a visual gate's evidence state: the plan's visual block cannot be captured (#454)
 # Scope states in which the current composition's review is the one in play (not held, repairing or recomposing).
 FALLBACK_SCOPE_STATUSES = ("reviewing", "unavailable", "attention", "evidence_blocked")
@@ -2670,7 +2719,7 @@ def _review_only_targets(con, run_id: str, spec: str, pin: dict | None) -> dict:
     dropped_list = dropped_gates(con, run, scope["id"])  # stale gates: never in _unreviewed_gates (done only)
     dropped = {g["id"] for g in dropped_list}
     blocked = [g for g in [*_unreviewed_gates(con, run, scope["id"]), *_reviewer_blocked_gates(con, run, scope["id"]),
-                           *dropped_list]
+                           *_open_gates(con, run, scope["id"], (contract.DEFERRED,)), *dropped_list]
                if (kind is None or g["kind"] == kind) and g.get("evidence_status") != SPEC_DEFECT]
     st = scope_state(run, scope["id"])
     if not blocked and lane_idle(con, run, scope):

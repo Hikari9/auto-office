@@ -549,7 +549,25 @@ A waiver:
 Under `convergence-v1`, `office approve waive T2:code_review|visual` and `office approve visual` are
 refused: code and visual review are lane gates. Task `checks` waivers are unchanged.
 
+**Takeover advice.** During active lane repair or review, `office status` can suggest
+`/auto-takeover` when the lane has two distinct RECHECK rounds in the current cycle,
+or its dispatches since the latest RECHECK include at least two restacks for each
+other rerun (at least two restacks even when there are no other reruns). It reports
+counts for that lane and does not revoke work, start takeover, waive evidence, or
+grant landing authority.
+
 ## 12. Degraded fallback review
+
+On the first Office-side capture failure, walk the UI yourself at the exact composed commit in
+an authorized test environment. Capture the planned states, viewports and comparisons and route
+confirmed defects. This is diagnostic evidence, not a substitute for the visual gate's capture
+receipt. Do not file a manual walk as an approving report or waive a required gate on its strength.
+
+On Codex, a measured load greater than 0.85 per CPU gives the adaptive first-ack window at least 15% more time,
+within the existing cap. If the host is still busy when that window times out and there is no provider quota or
+auth evidence, a convergence review records `DEFERRED`. It does not cool that route, choose another model,
+or accept an orchestrator report in place of review. Use `office resume` when the host has capacity again.
+Fixed first-ack overrides still behave as specified. Pinned v3.1 runs keep their existing route fallback behavior.
 
 When every specialist convergence reviewer route failed (`UNAVAILABLE`), the orchestrator may review
 the gate itself:

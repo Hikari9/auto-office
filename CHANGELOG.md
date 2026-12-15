@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.46.0
+
+- Surface costly convergence and visual recovery guidance, and defer overloaded reviewer launches without switching models.
+
 ## 3.45.0
 
 - Warn before resuming large cold sessions and document how takeover review and landing are recorded.

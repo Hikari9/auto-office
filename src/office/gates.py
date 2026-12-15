@@ -1018,11 +1018,12 @@ def _failed_pin(run: dict, pinned: dict, role: str, history: list[dict]) -> tupl
 def reviewer_outcome(convergence: bool, kind: str, *, summary: str, parsed=None, route: str | None = None,
                      dispatch_id: str | None = None, producer_route: str | None = None,
                      env_failures: int | None = None) -> dict:
-    """The one result shape of `run_reviewer`. `kind` is completed | evidence_blocked | invalid | unavailable | revoked.
+    """The one result shape of `run_reviewer`. `kind` is completed | evidence_blocked | invalid | unavailable | revoked | deferred.
     A convergence run reads `status` (only COMPLETED carries a verdict); a v3.1 run reads `verdict`
     (`ATTENTION` for an unreadable reply, `UNAVAILABLE` for an exhausted chain, `REVOKED` for a stopped reviewer)."""
     status = {"completed": contract.COMPLETED, "evidence_blocked": contract.EVIDENCE_BLOCKED,
-              "invalid": contract.INVALID_RESULT, "unavailable": contract.UNAVAILABLE, "revoked": contract.REVOKED}[kind]
+              "invalid": contract.INVALID_RESULT, "unavailable": contract.UNAVAILABLE, "revoked": contract.REVOKED,
+              "deferred": contract.DEFERRED}[kind]
     legacy = {"invalid": "ATTENTION", "unavailable": "UNAVAILABLE", "revoked": "REVOKED"}
     answered = kind in ("completed", "evidence_blocked")
     verdict = parsed.verdict if answered and parsed and (kind == "completed" or not convergence) else None
@@ -1743,6 +1744,24 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
         # The reviewer never acknowledged its brief (#1516): it never started, so the route failed to launch and the
         # next one runs at once, after the one same-route retry a held brief pointer gets. Nothing is re-prompted.
         dispatch_mod.reclaim_pane(run, dispatch_id)
+        sample = _canary_sample(ddir)
+        if convergence and sample.get("busy_at_timeout") is True:
+            # Independent review is still required. Do not spend another route just because the host was busy.
+            # Affirmative provider quota/auth evidence still wins over the local load observation.
+            auth = _auth_signature(log_text) or _auth_signature(_saved_tail(ddir))
+            if auth:
+                return failed("wall", canary + " [auth]", harness_wide=True)
+            quota, evidence = _record_quota_wall(con, run, dispatch_id, ddir,
+                                                 known=bool(pane_wall) or _quota_signature(log_text))
+            if quota:
+                return failed("wall", canary + _quota_tag(quota, evidence), harness_wide=True)
+            summary = (f"{canary}; no route cooldown or fallback; run office resume once load drops to retry the "
+                       "independent review")
+            with db.transaction(con):
+                state.emit(con, run, "review.canary_deferred", summary, task_id=gate.get("task_id"),
+                           dispatch_id=dispatch_id, payload={"route": triple, "gate": gate["id"], **sample})
+            return reviewer_outcome(convergence, "deferred", summary=summary, route=triple,
+                                    dispatch_id=dispatch_id, env_failures=len(failures) if convergence else None), None
         if (retried := pointer_retry()):
             return retried
         # A reviewer that never started on a harness whose quota is OUT hit the wall silently (#1606).
@@ -2097,6 +2116,42 @@ def review_route_lines(con, run_id: str, *, skip_task: str | None = None, limit:
 REPLY_FILE_RULE = ("Office reads your review only from that file; text you print in the terminal is not read.")
 
 
+_CODEX_CANARY_BUSY_LOAD = 0.85
+_CODEX_CANARY_BUSY_WINDOW_FACTOR = 1.15
+
+
+def _canary_cpu_load(load: float | None, cpu_count: int | None) -> float | None:
+    if (isinstance(load, (int, float)) and not isinstance(load, bool) and math.isfinite(load) and load >= 0
+            and isinstance(cpu_count, int) and not isinstance(cpu_count, bool) and cpu_count > 0):
+        return load / cpu_count
+    return None
+
+
+def _canary_fixed_window(run: dict) -> float | None:
+    raw = os.environ.get("OFFICE_REVIEW_CANARY_SECONDS")
+    if raw is None:
+        raw = (run.get("gates") or {}).get("review_canary_seconds")
+    try:
+        fixed = float(raw)
+        return max(0.0, fixed) if math.isfinite(fixed) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _busy_codex_canary(run: dict, dispatch: dict, per_cpu: float | None) -> bool:
+    harness = dispatch.get("adapter_id") or dispatch.get("harness") or ""
+    return (harness == "codex" and per_cpu is not None and per_cpu > _CODEX_CANARY_BUSY_LOAD
+            and _canary_fixed_window(run) is None)
+
+
+def _canary_host_load() -> float | None:
+    try:
+        load = portable.loadavg()
+        return load[0] if load else None
+    except (OSError, AttributeError, IndexError, TypeError):
+        return None
+
+
 def canary_window(run: dict, dispatch: dict, load: float | None, cpu_count: int | None) -> tuple[float, float | None, float]:
     """Compute base, sampled load per CPU, and first-ack window for one launch."""
     from office import config
@@ -2104,21 +2159,12 @@ def canary_window(run: dict, dispatch: dict, load: float | None, cpu_count: int 
     settings = config.review_canary_settings(review.get("canary") if isinstance(review, dict) else None)
     harness = dispatch.get("adapter_id") or dispatch.get("harness") or ""
     base = float(settings["base_seconds_by_harness"].get(harness, settings["base_seconds"]))
-    per_cpu = None
-    if (isinstance(load, (int, float)) and not isinstance(load, bool) and math.isfinite(load) and load >= 0
-            and isinstance(cpu_count, int) and not isinstance(cpu_count, bool) and cpu_count > 0):
-        per_cpu = load / cpu_count
-    raw = os.environ.get("OFFICE_REVIEW_CANARY_SECONDS")
-    if raw is None:
-        raw = (run.get("gates") or {}).get("review_canary_seconds")
-    if raw is not None:
-        try:
-            fixed = float(raw)
-            if math.isfinite(fixed):
-                return base, per_cpu, max(0.0, fixed)
-        except (TypeError, ValueError):
-            pass
-    return base, per_cpu, min(float(settings["max_seconds"]), base * max(1.0, per_cpu or 0.0))
+    per_cpu = _canary_cpu_load(load, cpu_count)
+    fixed = _canary_fixed_window(run)
+    if fixed is not None:
+        return base, per_cpu, fixed
+    floor = _CODEX_CANARY_BUSY_WINDOW_FACTOR if _busy_codex_canary(run, dispatch, per_cpu) else 1.0
+    return base, per_cpu, min(float(settings["max_seconds"]), base * max(floor, per_cpu or 0.0))
 
 
 def review_canary_seconds(run: dict) -> float:
@@ -2296,7 +2342,7 @@ def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
     it acknowledged, when the canary is off, or when the session ended first (the settle reads what it left: a reply,
     a wall, or an empty reply, itself a failed launch). Else the window closed on a live session that never
     acknowledged: the dispatch is stopped, its pane closed, CANARY_FAILED left for the settle (which records the
-    route failure, so the next route runs with no re-prompt) and the reason returned."""
+    failure or defers the review without fallback for a busy host) and the reason returned."""
     from office import dispatch as dispatch_mod
     failed_file = ddir / CANARY_FAILED
     if (earlier := _canary_failure(ddir)):  # a supervise job that retries keeps the first verdict
@@ -2304,12 +2350,8 @@ def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
     rec = _launch_spec_file(ddir / CANARY_RECORD)
     nonce = rec.get("nonce")
     d = state.get_dispatch(con, dispatch_id)
-    try:
-        load = portable.loadavg()
-        load = load[0] if load else None
-    except (OSError, AttributeError, IndexError, TypeError):
-        load = None
-    base, load_per_cpu, first_ack_window = canary_window(run, d or {}, load, os.cpu_count())
+    cpu_count = os.cpu_count()
+    base, load_per_cpu, first_ack_window = canary_window(run, d or {}, _canary_host_load(), cpu_count)
     window = canary_deadline_seconds(run, d, ddir, window=first_ack_window) if nonce and d else 0
     if not window:
         return None
@@ -2334,6 +2376,12 @@ def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
     reason = (f"{d.get('triple')}: canary: reviewer never acknowledged its brief (no nonce in {CANARY_ACK} or its "
               f"output within {window:g}s of {'its recorded start' if d.get('launcher') == 'external' else 'launch'})")
     reason += " " + _canary_sample_text(sample)
+    timeout_load = _canary_cpu_load(_canary_host_load(), cpu_count)
+    busy = _busy_codex_canary(run, d, timeout_load)
+    if busy:
+        sample = {**sample, "busy_at_timeout": True, "timeout_load_per_cpu": timeout_load}
+        atomic_write_json(ddir / CANARY_RECORD, {**rec, "sample": sample})
+        reason += f"; host still busy at timeout (load_per_cpu={timeout_load:.2f})"
     failed_file.write_text(reason, encoding="utf-8")
     tail = _persist_canary_tail(d, ddir)  # before the pane is stopped and reclaimed
     with contextlib.suppress(Exception):  # a failed stop still records the end below
@@ -2343,8 +2391,9 @@ def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
     with contextlib.suppress(Exception):
         dispatch_mod.reclaim_pane(run, dispatch_id, explicit=True)
     with db.transaction(con):
-        state.emit(con, run, "review.canary_failed", f"{d.get('task_id') or 'plan'} {d['role']} {dispatch_id}: {reason}; "
-                   "the next reviewer route runs", task_id=d.get("task_id"), dispatch_id=dispatch_id,
+        state.emit(con, run, "review.canary_failed", f"{d.get('task_id') or 'plan'} {d['role']} {dispatch_id}: {reason}; " +
+                   ("checking provider evidence before attributing this timeout" if busy else
+                    "the next reviewer route runs"), task_id=d.get("task_id"), dispatch_id=dispatch_id,
                    payload={"route": d.get("triple"), "gate": d.get("gate_id"), **sample, **_tail_payload(tail)})
     return reason
 

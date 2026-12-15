@@ -106,6 +106,16 @@ def _planner_revises(con, run: dict) -> bool:
 
 def next_action(con, run: dict) -> str:
     run = state.get_run(con, run["id"])
+    action = _next_action(con, run)
+    if contract.is_convergence(run) and not state.is_terminal(run) and run["plan_version"]:
+        from office import convergence
+        advice = convergence.takeover_advice(con, run)
+        if advice:
+            action = f"{action}; {advice}"
+    return action
+
+
+def _next_action(con, run: dict) -> str:
     if state.is_terminal(run):
         return "none; the run is " + run["phase"]
     if run["plan_version"] and not _planner_revises(con, run):

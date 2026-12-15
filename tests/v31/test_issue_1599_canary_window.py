@@ -18,6 +18,10 @@ def run_config(canary):
 
 @pytest.mark.parametrize("dispatch,load,cores,expected", [
     ({"harness": "codex"}, 21, 18, (300, 21 / 18, 350)),
+    ({"harness": "codex"}, 85, 100, (300, 0.85, 300)),
+    ({"harness": "codex"}, 86, 100, (300, 0.86, 345)),
+    ({"harness": "codex"}, 110, 100, (300, 1.10, 345)),
+    ({"harness": "claude"}, 86, 100, (180, 0.86, 180)),
     ({"harness": "pi"}, 1, 18, (180, 1 / 18, 180)),
     ({"harness": "claude"}, 0, 18, (180, 0, 180)),
     ({"harness": "codex"}, 100, 1, (300, 100, 900)),
@@ -117,6 +121,35 @@ def test_failure_records_sample_and_window_without_sleep(scratch, monkeypatch):
     assert payload["base"] == 300
     assert payload["load_per_cpu"] == pytest.approx(21 / 18)
     assert payload["first_ack_window"] == payload["window"] == pytest.approx(350)
+
+
+@pytest.mark.parametrize("expiry_load,override,deferred", [(86, None, True), (40, None, False), (86, "60", False)])
+def test_busy_canary_attribution_uses_expiry_load(scratch, monkeypatch, expiry_load, override, deferred):
+    import json
+    from office import dispatch, portable
+    from test_issue_1516_reviewer_canary import _dispatch
+
+    con, run, tmp = scratch
+    ddir = tmp / "D-busy"
+    ddir.mkdir()
+    (ddir / gates.CANARY_RECORD).write_text(json.dumps({"nonce": "secret", "launched_at": 1}))
+    _dispatch(con, "D-busy", harness="codex", launcher="process", ddir=ddir)
+    samples = iter([86, expiry_load])
+    monkeypatch.setattr(portable, "loadavg", lambda: (next(samples), 0, 0))
+    monkeypatch.setattr(gates.os, "cpu_count", lambda: 100)
+    monkeypatch.setattr(gates.time, "time", lambda: 1000)
+    monkeypatch.setattr(gates.time, "sleep", lambda _: pytest.fail("must not sleep"))
+    monkeypatch.setattr(dispatch, "stop_dispatch", lambda *_: True)
+    monkeypatch.setattr(dispatch, "reclaim_pane", lambda *_, **__: "closed")
+    if override:
+        monkeypatch.setenv("OFFICE_REVIEW_CANARY_SECONDS", override)
+    assert gates.await_canary(con, run, "D-busy", ddir)
+    sample = gates._canary_sample(ddir)
+    assert sample.get("busy_at_timeout", False) is deferred
+    assert sample["load_per_cpu"] == 0.86
+    assert sample["window"] == pytest.approx(60 if override else 345)
+    if deferred:
+        assert sample["timeout_load_per_cpu"] == pytest.approx(expiry_load / 100)
 
 
 def test_ended_canary_uses_harness_base_and_saved_sample(scratch, monkeypatch):
