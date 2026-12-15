@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.45.0
+
+- Warn before resuming large cold sessions and document how takeover review and landing are recorded.
+
 ## 3.44.2
 
 - Docs: `office wait --help`, the primary help line and SKILL.md state that an orchestrator always runs `office wait` as a detached background command (Claude Code: Bash `run_in_background: true`), so incoming messages are not queued behind it. No behavior change.

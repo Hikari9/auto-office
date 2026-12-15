@@ -133,6 +133,52 @@ def test_resume_as_the_same_model_resumes_and_a_model_switch_is_refused(env):
     assert code == 4 and "keeps its model and effort" in out and "--fresh --as" in out, out
 
 
+def test_old_large_resume_warns_without_changing_dispatch(env, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    _setup(env, monkeypatch, launcher="external")
+    con = env.con()
+    con.execute("UPDATE dispatches SET ended_at=? WHERE task_id='T1'",
+                ((datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(),))
+    con.commit()
+    # Fake the old harness transcript; no actual executor/harness is needed.
+    project = env.home / ".claude" / "projects" / "sample"
+    project.mkdir(parents=True, exist_ok=True)
+    (project / "sess-123.jsonl").write_text(json.dumps({
+        "type": "assistant", "message": {"usage": {"input_tokens": 1, "cache_read_input_tokens": 179999}}
+    }) + "\n")
+    code, out = env.office("rerun", "T1", "--resume", env={"CLAUDE_CONFIG_DIR": str(env.home / ".claude")})
+    assert code == 0 and "resuming" in out, out
+    assert "180,000 tokens" in out and ">300s" in out and ">120,000" in out, out
+    assert "office rerun T1 --fresh" in out and "file:line evidence" in out, out
+    did, _ = _latest(env)
+    payload = json.loads(con.execute("SELECT payload_json FROM outbox WHERE dedup_key=?", (f"launch:{did}",)).fetchone()[0])
+    assert payload["resume"]["session_id"] == "sess-123"
+
+
+def test_cold_resume_notice_requires_old_and_large_observed_context(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from office import executor_context, rerun
+
+    now = datetime.now(timezone.utc)
+    measured = []
+    def tokens(parent):
+        measured.append(parent["session_id"])
+        return 120_000
+
+    monkeypatch.setattr(executor_context, "session_tokens", tokens)
+    assert rerun._cold_resume_notice("T1", {}, "S") is None
+    assert rerun._cold_resume_notice("T1", {"ended_at": "not a timestamp"}, "S") is None
+    assert rerun._cold_resume_notice("T1", {"ended_at": now.isoformat()}, "S") is None
+    assert measured == []
+    old = {"ended_at": (now - timedelta(minutes=6)).isoformat()}
+    assert rerun._cold_resume_notice("T1", old, "S") is None
+    assert measured == ["S"]
+    monkeypatch.setattr(executor_context, "session_tokens", lambda _: None)
+    assert rerun._cold_resume_notice("T1", old, "S") is None
+
+
 def test_rerun_follows_a_route_declared_between_rounds_and_resume_refuses_it(env):
     _planned_executor_ended(env)
     code, out = env.office("amend", "route", "T1", "--as", FB1, "--quote", "astra next round", env=_quota(env))
