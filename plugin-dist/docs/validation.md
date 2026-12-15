@@ -10,7 +10,7 @@ Scoped validation is a change-relevant check, not a full-suite pass. The pre-pus
 
 ## Full validation
 
-Run `scripts/validate.sh --full` for release validation, test infrastructure changes, deleted or renamed tests, or when a task explicitly requires the full regression suite. The full command runs the tests under `tests/` with `--all`, which leaves out the `slow` and `e2e` tests (see [Excluded by default](#excluded-by-default)); `VALIDATE_SLOW=1 scripts/validate.sh --full` runs those too. It records a full-suite result only when the checked tree remains unchanged. The landing attestation (`verification_coverage.py`) credits a `pytest --all` run as the complete selection and does not distinguish whether `--slow` was also given.
+Run `scripts/validate.sh --full` for release validation, test infrastructure changes, deleted or renamed tests, or when a task explicitly requires the full regression suite. Releases use `scripts/validate.sh --full` without `VALIDATE_SLOW=1`: each PR already ran its gate, which covers the slow and e2e tests that the change selects. The full command runs the tests under `tests/` with `--all`, which leaves out the `slow` and `e2e` tests (see [Excluded by default](#excluded-by-default)); `VALIDATE_SLOW=1 scripts/validate.sh --full` runs those too. It records a full-suite result only when the checked tree remains unchanged. The landing attestation (`verification_coverage.py`) credits a `pytest --all` run as the complete selection and does not distinguish whether `--slow` was also given.
 
 Office runs the full suite under `verification.full_suite_timeout_seconds` (default 7200) or `check_timeout_seconds`, whichever is larger. The full suite is exactly `scripts/validate.sh` or `./scripts/validate.sh`, alone or with `--full`. Shell launchers (`bash`, `sh`), `env`, chains, and redirections are not recognized, so they keep `check_timeout_seconds` (default 1800), as does a `--pr` check. A timed-out check names the limit it hit and the setting to raise. Office does not re-run it automatically: a timeout under host load blocks the task until `office resume`. A full-suite check holds a host-wide check slot (`check_concurrency`) for up to `full_suite_timeout_seconds`, so a hung full suite can hold a slot for two hours by default.
 
@@ -27,22 +27,26 @@ Workers: `VALIDATE_WORKERS` accepts 1 to 8. `--pr` defaults to 2 and `--full` de
 - `slow`: long or wall-clock-sensitive tests. The perf budgets in `tests/web/test_perf.py` and the frame budget in `tests/web/browser/test_issues.py` carry this marker in source, because they fail under host load.
 - `e2e`: tests that drive a full lifecycle (start through dispatch, review or land) through the CLI.
 
-Every other member of the tail is listed in `tests/slow_tests.txt` (one line per test: marker, measured seconds, node id), which `tests/conftest.py` applies at collection. A listed test is any test that took at least 0.7 s (setup, call and teardown) in one `pytest tests/ -n 8 --dist worksteal --all` run on the T1 and T2 tree: 2,779 of 9,836 timed tests, holding 13,307 of the 13,972 s of test time. `scripts/slow_test_manifest.py` rewrites the file from a junit XML (`--check` reports a stale file) and picks `e2e` over `slow` when the test's source both starts a run and takes it to dispatch, rerun, review, submit or land. That rule reads source text, so it is a heuristic: a wrong label moves a test between the two excluded markers and never back into the default run. Time differs between hosts and loads, so a test near the 0.7 s edge can move; regenerate the file after a large change to the suite.
+Every other member of the tail is listed in `tests/slow_tests.txt` (one line per test: marker, measured seconds, node id), which `tests/conftest.py` applies at collection. A listed test is any test that took at least 0.7 s (setup, call and teardown) in one `pytest tests/ -n 8 --dist worksteal --all` run on the T1 and T2 tree: 2,779 of 9,836 timed tests, holding 13,307 of the 13,972 s of test time. After the prune in [slow-test-coverage.md](slow-test-coverage.md), the file lists 2,540 tests (2,248 `slow`, 292 `e2e`), holding 12,904 s. `scripts/slow_test_manifest.py` rewrites the file from a junit XML (`--check` reports a stale file) and picks `e2e` over `slow` when the test's source both starts a run and takes it to dispatch, rerun, review, submit or land. That rule reads source text, so it is a heuristic: a wrong label moves a test between the two excluded markers and never back into the default run. Time differs between hosts and loads, so a test near the 0.7 s edge can move; regenerate the file after a large change to the suite.
 
 | Group | Tests | Of which e2e | Measured time |
 | --- | --- | --- | --- |
-| Web UI performance budgets and server | 23 | 2 | 53 s |
+| Web UI performance budgets and server | 17 | 2 | 44 s |
 | Plugin and CLI contract smokes | 4 | 0 | 10 s |
-| Amendments, revokes and re-acceptance | 136 | 16 | 1,219 s |
-| Landing, closeout, deploy and cleanup | 322 | 38 | 3,572 s |
-| Convergence and review gates | 590 | 63 | 3,532 s |
-| Dispatch, routing and route discovery | 946 | 62 | 2,344 s |
-| Other lifecycle and CLI tests | 758 | 124 | 2,577 s |
-| Total | 2,779 | 305 | 13,307 s |
+| Amendments, revokes and re-acceptance | 135 | 16 | 1,151 s |
+| Landing, closeout, deploy and cleanup | 302 | 36 | 3,522 s |
+| Convergence and review gates | 565 | 54 | 3,595 s |
+| Dispatch, routing and route discovery | 801 | 58 | 2,271 s |
+| Other lifecycle and CLI tests | 716 | 126 | 2,310 s |
+| Total | 2,540 | 292 | 12,904 s |
 
-The groups are by module name: for example `tests/v31/test_convergence_contract.py` and `test_issue_1554_lane_stall.py` fall under review gates, and `test_land_recovery.py` and `test_issue_1393_worktree_lifecycle.py` under landing and cleanup. Measured time is the sum of per-test times in the 8-worker run, so it is CPU-seconds under load and not wall time: the whole run took 1,788 s. Four more tests carry the `slow` marker in source and run under 0.7 s, so they are not in the file: `test_large_fixture_is_virtualized_and_scrolls_smoothly` and three in `tests/web/test_perf.py`.
+The per-group rows of [slow-test-coverage.md](slow-test-coverage.md#deleted-per-group) use a narrower name pattern than the groups above, so the two tables are not comparable row by row.
 
-`--pr` always passes `--slow`, so the contract suite, the safety-smoke set and the affected tests run in full, including the excluded ones that belong to them. The safety-smoke modules `tests/v31/test_verification_coverage.py` and `tests/test_pr_test_selection.py` hold 35 of the listed tests (the gate-execution and blob-rejection cases), so a bare `pytest --all` on those two files skips them.
+The groups are assigned by first match in table order: directory `tests/web/`, then directory `tests/contracts/`, then keywords matched case-insensitively against the file name amend, revoke, reaccept or restack; land, closeout, deploy, cleanup, worktree, squash, prune, close_external, task_prs, already_merged, pr_title or _gc; convergence, review, gate, lane, finding, round_cap, verification, preflight, self_review, checks, integrated or reroute; dispatch, rout, harness, executor, launch, herdr, pane, catalog, adapter, agy, kilo, pi_, opencode, codex, quota, probe, wake, wait, job, scheduler, supervisor, orphan, headless, hc_, registration, model, agent or worker; the rest are other lifecycle tests. For example `tests/v31/test_convergence_contract.py` and `test_issue_1554_lane_stall.py` fall under review gates, and `test_land_recovery.py` and `test_issue_1393_worktree_lifecycle.py` under landing and cleanup. Measured time is the sum of per-test times in the 8-worker run, so it is CPU-seconds under load and not wall time: the whole run took 1,788 s. Three more tests carry the `slow` marker in source and are not in the file, so only their marker excludes them: `tests/web/browser/test_issues.py::test_large_fixture_is_virtualized_and_scrolls_smoothly` and two in `tests/web/test_perf.py` (`test_host_share_scales_time_and_still_fails_a_slowdown`, `test_sampler_exits_when_its_parent_is_gone`).
+
+`--pr` always passes `--slow`, so the contract suite, the safety-smoke set and the affected tests run in full, including the excluded ones that belong to them. The safety-smoke modules `tests/v31/test_verification_coverage.py` and `tests/test_pr_test_selection.py` hold 32 of the listed tests (the gate-execution and blob-rejection cases), so a bare `pytest --all` on those two files skips them.
+
+The prune of duplicate slow-tier tests, and the coverage comparison that classed them, are described in [slow-test-coverage.md](slow-test-coverage.md) and [coverage-compare.md](coverage-compare.md).
 
 ## Visual review diagnostics (#942)
 

@@ -180,7 +180,7 @@ Node counts are collected pytest nodes at base for that function.
 
 ## Module inventory
 
-Every test module under `tests/` except `tests/contracts/`: the base commit's modules, the nine modules main added after the inventory base, the modules main added after that, including `test_issue_1002_unknown_is_unlimited.py`, `test_issue_1030_submit_grant.py`, `test_issue_656_model_verify.py` and `test_issue_755_apply_verification.py` added after `9f809b6c` (rows labelled `keep`, added on main after the inventory base), the eight modules main added after that (`keep`, no change), the eleven modules listed last in the table (`keep`, no change), and the three modules this change adds: `tests/v31/test_policy_data_contracts.py` and `tests/test_test_retirement_inventory.py` came with the first task, and `tests/test_test_retirement_record.py` with this one. `keep` means no change; the reason column is filled for every other disposition. `historical-diagnostic` is a classification only: nothing was moved, marked or skipped.
+Every test module under `tests/` except `tests/contracts/`: the base commit's modules, the nine modules main added after the inventory base, the modules main added after that, including `test_issue_1002_unknown_is_unlimited.py`, `test_issue_1030_submit_grant.py`, `test_issue_656_model_verify.py` and `test_issue_755_apply_verification.py` added after `9f809b6c` (rows labelled `keep`, added on main after the inventory base), the eight modules main added after that (`keep`, no change), the thirteen modules listed last in the table (`keep`, no change), and the three modules this change adds: `tests/v31/test_policy_data_contracts.py` and `tests/test_test_retirement_inventory.py` came with the first task, and `tests/test_test_retirement_record.py` with this one. `keep` means no change; the reason column is filled for every other disposition. `historical-diagnostic` is a classification only: nothing was moved, marked or skipped.
 
 | Module | Disposition | Reason |
 |---|---|---|
@@ -654,8 +654,10 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue1222_plan_continuations.py` | keep |  |
 | `tests/v31/test_issue_1500_visual_startup.py` | keep |  |
 | `tests/v31/test_visual_capture_options.py` | keep |  |
+| `tests/v31/test_issue_1644_visual_capture_recovery.py` | keep |  |
+| `tests/v31/test_takeover_advice_1643.py` | keep |  |
 
-Totals: {'keep': 409, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 411, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 
