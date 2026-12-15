@@ -795,12 +795,110 @@ def _rev(scope_id: str, commit: str) -> dict:
     return {"id": f"{scope_id}@{commit[:10]}", "commit_sha": commit, "base_commit": None, "dispatch_id": None}
 
 
+def _production_build_manager(repo: Path, commit: str) -> str | None:
+    """Recognize a root Next.js package with a declared production build."""
+    try:
+        package = json.loads(paths.git(repo, "show", f"{commit}:package.json", check=False))
+    except ValueError:
+        return None
+    if not isinstance(package, dict):
+        return None
+    if not any(isinstance(package.get(key), dict) and "next" in package[key]
+               for key in ("dependencies", "devDependencies", "peerDependencies")):
+        return None
+    scripts = package.get("scripts")
+    if not isinstance(scripts, dict) or not isinstance(scripts.get("build"), str) or not scripts["build"].strip():
+        return None
+    configured = package.get("packageManager")
+    if isinstance(configured, str) and configured:
+        manager = configured.split("@", 1)[0]
+        if manager not in ("pnpm", "npm", "yarn", "bun"):
+            raise ValueError("unsupported packageManager for the declared Next.js build")
+    else:
+        locks = paths.git(repo, "ls-tree", "--name-only", commit, "--", "pnpm-lock.yaml",
+                          "package-lock.json", "yarn.lock", "bun.lock", "bun.lockb").splitlines()
+        managers = {{"pnpm-lock.yaml": "pnpm", "package-lock.json": "npm", "yarn.lock": "yarn",
+                     "bun.lock": "bun", "bun.lockb": "bun"}[lock] for lock in locks}
+        if len(managers) > 1:
+            raise ValueError("ambiguous Next.js lockfiles; declare packageManager in package.json")
+        manager = next(iter(managers), "npm")
+    return manager
+
+
+def _approved_build_checks(run: dict) -> set[str]:
+    return {c.strip() for c in ((run.get("landing") or {}).get("run_checks") or [])}
+
+
+def _build_authority(run: dict, repo: Path, commit: str) -> str | None:
+    manager = _production_build_manager(repo, commit)
+    if not manager:
+        if _production_build_manager(repo, run["base_sha"]):
+            raise ValueError("the composed tree removed its declared Next.js build")
+        return None
+    command = f"{manager} run build"
+    approved = _approved_build_checks(run)
+    # Only exact, already authorized run-level commands qualify; never extract a command from shell text.
+    for form in (command, f"{manager} build") if manager in ("pnpm", "yarn") else (command,):
+        if form in approved:
+            return form
+    # Even the same package.json script can run different code through wrappers, manager config, or dependencies.
+    # Neither the candidate nor a matching manifest on main is authority to launch a new check.
+    raise ValueError(f"authorize `{command}` explicitly in the plan's run-level checks before running the "
+                     "composed Next.js build, then office resume")
+
+
+def _isolated_build_environment(home: Path) -> dict[str, str]:
+    # Keep host executables and platform runtime configuration, not credentials or user package-manager config.
+    keys = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "SystemRoot", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT")
+    return {**{key: os.environ[key] for key in keys if key in os.environ},
+            **dict.fromkeys(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+                             "XDG_DATA_HOME", "TMPDIR", "TEMP", "TMP"), str(home))}
+
+
+def _check_production_build(con, run: dict, scope: dict, composed: dict, job_id: str) -> dict:
+    """Run a known build outside the DB transaction, in a disposable exact-head checkout."""
+    from tempfile import TemporaryDirectory
+    from office import worktree_setup
+
+    try:
+        repo = Path(run["repo_root"])
+        command = _build_authority(run, repo, composed["commit"])
+        if command is None:
+            return composed
+        receipt = scope_state(run, scope["id"]).get("production_build") or {}
+        if receipt.get("tree") == composed["tree"] and receipt.get("command") == command:
+            return {**composed, "production_build": receipt}
+        name = f"lane-build-{job_id}"
+        checkout = _checkout(run, composed["commit"], name, purpose="build")
+    except (ValueError, paths.GitError) as exc:
+        return {"status": "blocked", "detail": f"could not prepare the composed Next.js build: {exc}"}
+    try:
+        with TemporaryDirectory(prefix="office-build-") as home:
+            environment = _isolated_build_environment(Path(home))
+            setup = worktree_setup.prepare(run, checkout, "check", paths.run_dir(run["id"]) / "setup" / f"{name}.log",
+                                          created=True, environment=environment)
+            if setup and setup["exit"] != 0:
+                return {"status": "blocked", "detail": worktree_setup.failure_text(setup)}
+            rev = _rev(scope["id"], composed["commit"])
+            outcome = gates.run_commands(con, run, [command], checkout, rev, {"id": None}, environment=environment)
+        logs = [r["log"] for r in outcome.get("results", []) if r.get("log")]
+        if outcome["verdict"] != "PASS":
+            detail = f"composed Next.js build: {outcome['summary']}" + (f"; log {logs[0]}" if logs else "")
+            return {"status": "blocked", "detail": detail}
+        return {**composed, "production_build": {"tree": composed["tree"], "command": command,
+                                                "log": logs[0] if logs else None}}
+    finally:
+        gates.remove_checkout(run, checkout)
+
+
 def job_converge(con, run: dict, job: dict) -> dict:
     run = state.get_run(con, run["id"])
     scope = find_scope(con, run, job["payload"]["scope"])
     if scope is None or _key(con, run, scope) != job["payload"]["key"]:
         return {"skipped": "scope changed"}
     composed = _compose(con, run, scope)
+    if composed["status"] == "composed":
+        composed = _check_production_build(con, run, scope, composed, job["id"])
     with db.transaction(con):
         run = state.get_run(con, run["id"])
         scope = find_scope(con, run, job["payload"]["scope"])
@@ -809,11 +907,20 @@ def job_converge(con, run: dict, job: dict) -> dict:
         if _defect_reports(con, run, scope):
             _set_scope(con, run, scope["id"], status="pending", key=None, detail="executor defect disposition pending")
             return {"skipped": "executor defect disposition pending"}
+        receipt = composed.get("production_build")
+        if receipt and receipt["command"] not in _approved_build_checks(run):
+            composed = {"status": "blocked", "detail": "the approved Next.js build check was removed while composing; "
+                        "authorize it in the plan's run-level checks, then office resume"}
         if composed["status"] != "composed":
             _set_scope(con, run, scope["id"], status=composed["status"], detail=composed["detail"])
             state.emit(con, run, f"convergence.{composed['status']}", f"{scope['id']} {composed['status'].upper()}: "
                        f"{composed['detail']}")
             return composed
+        if receipt:
+            _set_scope(con, run, scope["id"], production_build=receipt)
+            state.emit(con, run, "convergence.build_passed",
+                       f"{scope['id']} composed tree {composed['tree'][:10]}: {receipt['command']} passed",
+                       payload=receipt, audience="runtime")
         st = scope_state(run, scope["id"])
         if scope.get("shared") and review_required(run) and contract.has_integrated_review(run):
             covering = _covered_by(con, run, scope, composed)
@@ -1204,7 +1311,9 @@ def job_convergence_review(con, run: dict, job: dict) -> dict:
     outcome, waiting = None, False
     try:
         diff = gates.cap_diff(paths.git(Path(run["repo_root"]), "diff", _base(run), commit))
-        checks = []
+        build = st.get("production_build") or {}
+        checks = ([f"{build['command']} PASS on composed tree"]
+                  if build.get("command") and build.get("tree") == st.get("tree") else [])
         for t in tasks:
             g = con.execute("SELECT verdict FROM gates WHERE revision_id=? AND kind='checks' AND status='done' "
                             "ORDER BY created_at DESC LIMIT 1", (t["accepted_revision_id"],)).fetchone()
@@ -2190,14 +2299,17 @@ def next_action(con, run: dict, *, dispositions: bool = False) -> str | None:
             )
             if install:
                 return (f"{sid} evidence_blocked: the Office capture browser is missing; {manual_walk}. "
-                        f"For the required capture, {install}, then office resume re-captures. "
+                        f"For the required capture, {install}, then office review {sid}:visual re-captures the same composition "
+                        "before normal independent review. "
                         "office doctor verifies the browser can launch; the required screenshots are still missing, "
                         f"so a review fallback cannot approve this evidence{launch_note}")
             # No valid visual evidence means a review fallback cannot inspect
             # the required screenshots. Retrying the same deterministic capture
             # will loop; the orchestrator must correct the visual contract (#573).
             return (f"{sid} evidence_blocked: {s['detail']}; if you confirm Office's capture failed rather than "
-                    f"the product or visual specification, {manual_walk}. Otherwise, diagnose the failure. "
+                    f"the product or visual specification, {manual_walk}. After repairing Office's capture, "
+                    f"office review {sid}:visual re-captures the same composition before normal independent review. "
+                    "Otherwise, diagnose the failure. "
                     "To restore a valid capture, correct the visual: capture contract "
                     f"(for example its start: command or missing assets) via office amend <task> --contract -- "
                     f"\"<capture setup correction>\", then office resume re-captures. "

@@ -180,7 +180,7 @@ def reference_path(run: dict, task: dict, worktree: Path | None = None) -> Path 
     return None
 
 
-def register_reference(con, run: dict, task: dict, path: Path) -> dict:
+def register_reference(con, run: dict, task: dict, path: Path, *, durable: bool = False) -> dict:
     """Bind evidence to the exact reference bytes. A changed file is a new
     version, which invalidates earlier visual evidence against it."""
     digest = sha256_file(path)
@@ -188,6 +188,11 @@ def register_reference(con, run: dict, task: dict, path: Path) -> dict:
     row = con.execute("SELECT * FROM visual_refs WHERE run_id=? AND name=? ORDER BY version DESC LIMIT 1",
                       (run["id"], name)).fetchone()
     if row and row["sha256"] == digest:
+        # Replace a deleted checkout path with a verified copy of the same
+        # reference bytes, without manufacturing a new reference version.
+        if durable and not Path(row["path"]).is_file():
+            con.execute("UPDATE visual_refs SET path=? WHERE id=?", (str(path), row["id"]))
+            return {**dict(row), "path": str(path)}
         return dict(row)
     version = (row["version"] + 1) if row else 1
     ref_id = "V" + uuid.uuid4().hex[:8]
@@ -960,10 +965,21 @@ def capture_all(con, run: dict, task: dict, rev: dict, gate: dict, worktree: Pat
                 capture_block = missing
             else:
                 ref = reference_path(run, task, worktree)
+                image = ref is not None and ref.suffix.lower() not in (".html", ".htm")
+                render_ref = ref
+                if image:
+                    # The lane deletes its exact-commit checkout before the
+                    # specialist runs. Persist static references alongside
+                    # candidate PNGs, where the receipt and review can read
+                    # the very same bytes even after checkout cleanup.
+                    render_ref = evdir / f"{task['id']}-reference{ref.suffix}"
+                    render_ref.write_bytes(ref.read_bytes())
+                    os.chmod(render_ref, 0o600)
                 with db.transaction(con):
-                    ref_row = register_reference(con, run, task, ref) if ref else None
+                    ref_row = register_reference(con, run, task, render_ref, durable=image) if render_ref else None
                 try:
-                    result, attempts = capture_with_retry(lambda: _playwright_capture(url, spec, evdir, ref), settings)
+                    result, attempts = capture_with_retry(lambda: _playwright_capture(url, spec, evdir, render_ref),
+                                                         settings)
                 except StorageStateError as exc:
                     capture_block = str(exc)
                 except Exception as exc:
@@ -972,8 +988,11 @@ def capture_all(con, run: dict, task: dict, rev: dict, gate: dict, worktree: Pat
                         raise
                     reason = (str(exc).splitlines() or [type(exc).__name__])[0][:240]
                     capture_block = f"Chromium headless shell missing ({reason}); {install}"
-                if ref is not None and sha256_file(ref) != (ref_row or {}).get("sha256"):
-                    capture_invalid = "reference changed during capture (stale reference)"
+                if ref is not None:
+                    digest = (ref_row or {}).get("sha256")
+                    if (not ref.is_file() or sha256_file(ref) != digest
+                            or not render_ref.is_file() or sha256_file(render_ref) != digest):
+                        capture_invalid = "reference changed during capture (stale reference)"
     finally:
         if server is not None:
             try:

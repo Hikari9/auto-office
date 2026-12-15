@@ -70,6 +70,18 @@ office start ──> plan ──> initial plan review ────────�
          undispositioned APPROVED findings block ──> office land ──> office close
 ```
 
+For a root Next.js package with a declared `build` script, Office checks the production build on
+the exact composed tree before it queues the lane reviewers. It uses the declared package manager,
+or the root lockfile when no manager is declared (npm when there is no lockfile). Before starting the
+build, Office requires the plan to authorize that exact command as a run-level check (for example
+`checks: pnpm run build`). A manifest, even one already present on the pinned base, is not command
+authorization; the underlying source, scripts, and package-manager settings can change.
+The build and check-worktree setup run in a fresh checkout with a temporary home and without
+inheriting credentials from the environment. A failed build or setup blocks the lane and
+leaves a log; fix the cause and use `office resume` to retry. A passing build is reused for the
+same tree in that scope, and does not change per-task or final integration checks. Nested apps
+and other custom build layouts should keep their explicit run-level checks.
+
 ## 3. Verdicts, severity, and status
 
 Plan review, convergence review and visual review all answer with one of three verdicts.
@@ -562,6 +574,11 @@ On the first Office-side capture failure, walk the UI yourself at the exact comp
 an authorized test environment. Capture the planned states, viewports and comparisons and route
 confirmed defects. This is diagnostic evidence, not a substitute for the visual gate's capture
 receipt. Do not file a manual walk as an approving report or waive a required gate on its strength.
+After repairing Office's capture environment, run `office review <scope>:visual`. It captures
+the same composed commit with the planned states and viewports, and starts normal independent
+review without spending a round or relaunching an executor. Static image references are copied
+to the Office evidence directory and hashed so the reviewer can still open the exact reference
+after Office removes its capture checkout.
 
 On Codex, a measured load greater than 0.85 per CPU gives the adaptive first-ack window at least 15% more time,
 within the existing cap. If the host is still busy when that window times out and there is no provider quota or
