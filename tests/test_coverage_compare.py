@@ -1,0 +1,358 @@
+"""The coverage comparison tool classifies slow-tier tests against the default tier (scripts/coverage_compare.py).
+
+The classification tests build coverage data files and ledgers by hand. One end-to-end test drives the real tool on a
+small throwaway project, including a test whose work happens in a subprocess.
+"""
+import json
+import os
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import coverage
+import pytest
+
+import coverage_compare as cc
+
+ROOT = Path(__file__).resolve().parents[1]
+REPO = "/repo"
+MODULE = f"{REPO}/src/office/mod.py"
+# Arcs are (from, to) line transitions; -1 enters and exits the module. Line 1 is an `if` with branches to 2 and 3.
+STRAIGHT = [(-1, 1), (1, 2), (2, -1)]
+OTHER_BRANCH = [(-1, 1), (1, 3), (3, -1)]
+CONTEXT_REFERENCE = "${COVCMP_CONTEXT-}"
+
+
+def make_run(data_dir, name, tier, tests, *, baseline=(), head="h1", damaged=False, repo=REPO, path=MODULE, lines_only=False):
+    """Write one recorded run: a coverage.db with a context per test, a ledger, and meta.json."""
+    run = Path(data_dir) / "runs" / name
+    (run / "ledger").mkdir(parents=True)
+    data = coverage.CoverageData(basename=str(run / "coverage.db"))
+    records = []
+    for nodeid, spec in tests.items():
+        spec = {"arcs": spec} if isinstance(spec, list) else spec
+        if spec.get("arcs"):
+            data.set_context(nodeid)
+            if lines_only:
+                data.add_lines({spec.get("path", path): [1, 2]})
+            else:
+                data.add_arcs({spec.get("path", path): spec["arcs"]})
+        records.append({"nodeid": nodeid, "tier": tier, "outcome": spec.get("outcome", "passed"), "reasons": [],
+                        "uncovered_spawns": spec.get("spawns", 0), "spawn_sample": ["git"] * bool(spec.get("spawns")), "pid": 1})
+    if baseline:
+        data.set_context("")
+        data.add_arcs({path: list(baseline)})
+    data.write()
+    data.close()
+    (run / "ledger" / "1.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    meta = {"tier": tier, "repo_root": repo, "head": head, "diff": "d", "damaged": damaged}
+    (run / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+
+def verdicts(data_dir, **options):
+    found, _ = cc.compare(Path(data_dir), **options)
+    return {v.nodeid: v for v in found}
+
+
+# ---- classification ---------------------------------------------------------------------------
+
+
+def test_a_slow_test_covering_one_line_the_default_tier_misses_is_unique(tmp_path):
+    make_run(tmp_path, "d", "default", {"tests/a.py::default": STRAIGHT})
+    make_run(tmp_path, "s", "slow", {"tests/a.py::slow": [(-1, 1), (1, 2), (2, 3), (3, -1)]})
+    verdict = verdicts(tmp_path)["tests/a.py::slow"]
+    assert verdict.status == "unique"
+    assert verdict.new_arcs == 2
+    assert "src/office/mod.py:2->3" in verdict.sample
+
+
+def test_a_slow_test_covering_only_default_covered_lines_and_branches_is_a_duplicate(tmp_path):
+    make_run(tmp_path, "d", "default", {"tests/a.py::one": STRAIGHT, "tests/a.py::two": OTHER_BRANCH})
+    make_run(tmp_path, "s", "slow", {"tests/a.py::slow": STRAIGHT, "tests/a.py::slow2": OTHER_BRANCH})
+    found = verdicts(tmp_path)
+    assert found["tests/a.py::slow"].status == found["tests/a.py::slow2"].status == "duplicate"
+
+
+def test_a_branch_the_default_tier_misses_makes_a_test_unique_even_when_every_line_is_covered(tmp_path):
+    # Default covers lines 1, 2 and 3 but only the 1->2 side of the branch at line 1 (line 3 is reached from line 5).
+    make_run(tmp_path, "d", "default", {"tests/a.py::one": STRAIGHT, "tests/a.py::two": [(-1, 5), (5, 3), (3, -1)]})
+    make_run(tmp_path, "s", "slow", {"tests/a.py::slow": OTHER_BRANCH})
+    verdict = verdicts(tmp_path)["tests/a.py::slow"]
+    assert (verdict.status, verdict.sample) == ("unique", ["src/office/mod.py:1->3"])
+
+
+@pytest.mark.parametrize("spec, reason", [
+    ({"arcs": STRAIGHT, "outcome": "failed"}, "not-passed: failed"),
+    ({"arcs": STRAIGHT, "outcome": "skipped"}, "not-passed: skipped"),
+    ({"arcs": STRAIGHT, "spawns": 2}, "subprocess-without-coverage: 2 spawn(s), e.g. git"),
+    ({"arcs": None}, "no-data"),
+    ({"arcs": STRAIGHT, "path": "/elsewhere/src/office/mod.py"}, "foreign-source"),
+])
+def test_a_test_without_a_trustworthy_footprint_is_unmeasured_and_kept_even_when_its_arcs_look_duplicate(tmp_path, spec, reason):
+    make_run(tmp_path, "d", "default", {"tests/a.py::default": STRAIGHT})
+    make_run(tmp_path, "s", "slow", {"tests/a.py::slow": spec})
+    verdict = verdicts(tmp_path)["tests/a.py::slow"]
+    assert verdict.status == "unmeasured"
+    assert verdict.reason.startswith(reason)
+
+
+def test_a_slow_test_from_a_damaged_run_is_unmeasured(tmp_path):
+    make_run(tmp_path, "d", "default", {"tests/a.py::default": STRAIGHT})
+    make_run(tmp_path, "s", "slow", {"tests/a.py::slow": STRAIGHT}, damaged=True)
+    assert verdicts(tmp_path)["tests/a.py::slow"].reason.startswith("damaged-run")
+
+
+def test_a_failing_default_test_does_not_cover_anything(tmp_path):
+    make_run(tmp_path, "d", "default", {"tests/a.py::default": {"arcs": STRAIGHT, "outcome": "failed"}})
+    make_run(tmp_path, "s", "slow", {"tests/a.py::slow": STRAIGHT})
+    assert verdicts(tmp_path)["tests/a.py::slow"].status == "unique"
+
+
+def test_import_time_arcs_recorded_outside_any_default_test_count_as_default_coverage(tmp_path):
+    # The slow test's subprocess imports the module under its own context; the default tier imported it at collection.
+    make_run(tmp_path, "d", "default", {"tests/a.py::default": STRAIGHT}, baseline=[(-1, 7), (7, -1)])
+    make_run(tmp_path, "s", "slow", {"tests/a.py::slow": [(-1, 7), (7, -1)]}, baseline=[(-1, 9), (9, -1)])
+    assert verdicts(tmp_path)["tests/a.py::slow"].status == "duplicate"
+
+
+def test_the_slow_tiers_own_contextless_arcs_never_count_as_default_coverage(tmp_path):
+    make_run(tmp_path, "d", "default", {"tests/a.py::default": STRAIGHT})
+    make_run(tmp_path, "s", "slow", {"tests/a.py::slow": [(-1, 9), (9, -1)]}, baseline=[(-1, 9), (9, -1)])
+    assert verdicts(tmp_path)["tests/a.py::slow"].status == "unique"
+
+
+def test_chunked_runs_combine_and_a_test_rerun_with_a_failure_stays_unmeasured(tmp_path):
+    make_run(tmp_path, "d1", "default", {"tests/a.py::one": STRAIGHT})
+    make_run(tmp_path, "d2", "default", {"tests/b.py::two": OTHER_BRANCH})
+    make_run(tmp_path, "s1", "slow", {"tests/c.py::both": STRAIGHT + OTHER_BRANCH, "tests/c.py::flaky": STRAIGHT})
+    make_run(tmp_path, "s2", "slow", {"tests/c.py::flaky": {"arcs": STRAIGHT, "outcome": "failed"}})
+    found = verdicts(tmp_path)
+    assert found["tests/c.py::both"].status == "duplicate"
+    assert found["tests/c.py::flaky"].status == "unmeasured"
+
+
+def test_runs_recorded_on_different_trees_are_refused_unless_allowed(tmp_path):
+    make_run(tmp_path, "d", "default", {"tests/a.py::default": STRAIGHT}, head="aaaa1111")
+    make_run(tmp_path, "s", "slow", {"tests/a.py::slow": STRAIGHT}, head="bbbb2222")
+    with pytest.raises(cc.CompareError, match="different trees"):
+        cc.compare(tmp_path)
+    assert verdicts(tmp_path, allow_mixed_revisions=True)["tests/a.py::slow"].status == "duplicate"
+
+
+def test_data_recorded_without_branches_is_refused(tmp_path):
+    make_run(tmp_path, "d", "default", {"tests/a.py::default": STRAIGHT}, lines_only=True)
+    make_run(tmp_path, "s", "slow", {"tests/a.py::slow": STRAIGHT})
+    with pytest.raises(cc.CompareError, match="branch"):
+        cc.compare(tmp_path)
+
+
+def test_the_report_counts_manifest_tests_that_were_never_run_and_writes_every_verdict(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests" / "slow_tests.txt").write_text("# header\nslow 1.0 tests/a.py::slow\ne2e 2.0 tests/a.py::never ran[x y]\n", encoding="utf-8")
+    make_run(tmp_path, "d", "default", {"tests/a.py::default": STRAIGHT}, repo=str(repo), path=f"{repo}/src/office/mod.py")
+    make_run(tmp_path, "s", "slow", {"tests/a.py::slow": STRAIGHT}, repo=str(repo), path=f"{repo}/src/office/mod.py")
+    report = tmp_path / "report.json"
+    assert cc.main(["--data-dir", str(tmp_path), "report", "--show", "duplicate", "--json", str(report)]) == 0
+    out = capsys.readouterr().out
+    assert "1 duplicate" in out and "lists 1 more tests with no recorded run" in out and "tests/a.py::slow" in out
+    written = json.loads(report.read_text(encoding="utf-8"))
+    assert written["not_run"] == ["tests/a.py::never ran[x y]"]
+    assert [(t["nodeid"], t["status"]) for t in written["tests"]] == [("tests/a.py::slow", "duplicate")]
+
+
+def test_a_comparison_with_nothing_recorded_is_an_error(tmp_path):
+    with pytest.raises(cc.CompareError, match="no runs"):
+        cc.compare(tmp_path)
+
+
+# ---- setup ------------------------------------------------------------------------------------
+
+
+def test_the_repository_configures_branch_coverage_of_src_office_with_per_test_contexts():
+    import tomllib
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    run = project["tool"]["coverage"]["run"]
+    assert (run["branch"], run["source"], run["parallel"]) == (True, ["src/office"], True)
+    assert run["context"] == CONTEXT_REFERENCE
+    assert any(req.startswith("coverage") for req in project["project"]["optional-dependencies"]["test"])
+
+
+def test_the_rcfile_makes_source_and_data_paths_absolute_so_subprocesses_in_other_directories_record(tmp_path):
+    import tomllib
+    run = tomllib.loads(cc.build_rcfile(ROOT, tmp_path).read_text(encoding="utf-8"))["run"]
+    assert run["source"] == [str(ROOT / "src" / "office")]
+    assert run["source_pkgs"] == ["office"]
+    assert run["data_file"] == str(tmp_path / "parts" / ".coverage")
+    assert run["context"] == CONTEXT_REFERENCE
+
+
+def test_the_run_environment_starts_clean_of_xdist_and_earlier_coverage_state(tmp_path, monkeypatch):
+    for name in ("PYTEST_XDIST_WORKER", "COVERAGE_FILE", "COVCMP_CONTEXT", "PYTEST_CURRENT_TEST"):
+        monkeypatch.setenv(name, "x")
+    env = cc.tool_env(tmp_path / "rc.toml", tmp_path, "slow")
+    assert not [k for k in env if k.startswith(("PYTEST_XDIST_", "COVERAGE_FILE", "COVCMP_CONTEXT", "PYTEST_CURRENT"))]
+    assert (env["COVERAGE_PROCESS_START"], env["COVCMP_TIER"]) == (str(tmp_path / "rc.toml"), "slow")
+
+
+def test_the_probe_passes_with_the_run_environment_and_names_the_fix_without_it(tmp_path):
+    env = cc.tool_env(cc.build_rcfile(ROOT, tmp_path), tmp_path, "slow")
+    assert cc.probe_subprocess_recording(env, tmp_path) is None
+    assert not list((tmp_path / "parts").glob(".coverage.*"))  # the probe cleans up after itself
+    problem = cc.probe_subprocess_recording({k: v for k, v in env.items() if k != "COVERAGE_PROCESS_START"}, tmp_path)
+    assert problem and "recorded no coverage data" in problem
+
+
+def test_groups_are_a_stable_partition_of_the_test_files(tmp_path):
+    files = []
+    for number, size in enumerate([900, 500, 400, 300, 300, 200, 100]):
+        path = tmp_path / f"test_{number}.py"
+        path.write_text("#" * size, encoding="utf-8")
+        files.append(path)
+    groups = cc.partition(files, 3)
+    assert cc.partition(list(reversed(files)), 3) == groups
+    assert sorted(p for g in groups for p in g) == sorted(files)
+    sizes = [sum(p.stat().st_size for p in g) for g in groups]
+    assert max(sizes) - min(sizes) <= 300
+    assert cc.parse_group("2/3") == (2, 3)
+    for bad in ("0/3", "4/3", "2", "a/b"):
+        with pytest.raises(cc.CompareError):
+            cc.parse_group(bad)
+
+
+def test_a_group_is_whole_files_not_node_ids(tmp_path):
+    with pytest.raises(cc.CompareError, match="whole files"):
+        cc.collect_test_files(["tests/test_x.py::test_y"], tmp_path)
+
+
+# ---- recording --------------------------------------------------------------------------------
+
+
+def _pytest(args, cwd, env):
+    return subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", "-n", "0", *args],
+                          cwd=cwd, env=env, capture_output=True, text=True)
+
+
+def test_the_repository_conftest_registers_the_recorder_only_when_the_tool_asks(tmp_path):
+    base = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_XDIST_", "COVCMP_", "COVERAGE_"))}
+    target = ["--all", "tests/test_budget.py", "-k", "test_hub_over_budget_fails"]
+    inert = _pytest(target, ROOT, base)
+    assert inert.returncode == 0, inert.stdout
+    assert not (tmp_path / "ledger").exists()
+    recorded = _pytest(target, ROOT, {**base, "COVCMP_LEDGER": str(tmp_path / "ledger"), "COVCMP_TIER": "slow"})
+    assert recorded.returncode == 0, recorded.stdout
+    lines = [json.loads(line) for f in (tmp_path / "ledger").glob("*.jsonl") for line in f.read_text(encoding="utf-8").splitlines()]
+    assert [(r["nodeid"], r["outcome"], r["tier"]) for r in lines] == [
+        ("tests/test_budget.py::TestSkillBudgets::test_hub_over_budget_fails", "passed", "slow")]
+    assert lines[0]["reasons"] == ["no-coverage-recorder"]  # no coverage was started, so the test is not vouched for
+
+
+PROJECT_CONFTEST = """
+import os, sys
+sys.path.insert(0, {scripts!r})
+
+def pytest_addoption(parser):
+    parser.addoption("--all", action="store_true")
+    parser.addoption("--slow", action="store_true")
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "slow: slow")
+    config.addinivalue_line("markers", "e2e: e2e")
+    if os.environ.get("COVCMP_LEDGER"):
+        import coverage_compare
+        config.pluginmanager.register(coverage_compare.PytestRecorder(), "coverage-compare")
+"""
+PROJECT_PYPROJECT = """
+[tool.pytest.ini_options]
+pythonpath = ["."]
+[tool.coverage.run]
+branch = true
+source = ["pkg"]
+parallel = true
+sigterm = true
+core = "ctrace"
+context = "%%{COVCMP_CONTEXT-}"
+""".replace("%%{", chr(36) + "{")
+PROJECT_PKG = """
+def shared(flag):
+    if flag:
+        return "yes"
+    return "no"
+
+def only_slow():
+    return "slow"
+
+def sub_only():
+    return "sub"
+"""
+SLOW_TESTS = """
+import os, subprocess, sys
+from pathlib import Path
+import pytest
+import pkg
+
+pytestmark = pytest.mark.slow
+PROJECT = Path(__file__).resolve().parents[1]
+
+def run_child(env=None):
+    subprocess.run([sys.executable, "-c", "import pkg; pkg.sub_only()"], cwd=PROJECT, env=env, check=True)
+
+def test_duplicate():
+    assert (pkg.shared(1), pkg.shared(0)) == ("yes", "no")
+
+def test_unique_in_process():
+    assert pkg.only_slow() == "slow"
+
+def test_unique_only_through_a_subprocess():
+    run_child()
+
+def test_failing():
+    pkg.only_slow()
+    assert False
+
+def test_skipped():
+    pytest.skip("not today")
+
+def test_touches_no_project_code():
+    assert 1 + 1 == 2
+
+def test_spawns_a_child_that_cannot_record():
+    run_child({"PATH": os.environ["PATH"], "PYTHONPATH": str(PROJECT)})
+"""
+
+
+def test_the_tool_records_chunked_runs_including_subprocesses_and_classifies_the_slow_tests(tmp_path):
+    project = tmp_path / "project"
+    files = {"conftest.py": PROJECT_CONFTEST.format(scripts=str(ROOT / "scripts")), "pyproject.toml": PROJECT_PYPROJECT,
+             "pkg/__init__.py": PROJECT_PKG, "slow/test_slow.py": SLOW_TESTS,
+             "default/test_a.py": "import pkg\n\ndef test_yes():\n    assert pkg.shared(1) == 'yes'\n",
+             "default/test_b.py": "import pkg\n\ndef test_no():\n    assert pkg.shared(0) == 'no'\n"}
+    for relative, text in files.items():
+        (project / relative).parent.mkdir(parents=True, exist_ok=True)
+        (project / relative).write_text(textwrap.dedent(text).lstrip(), encoding="utf-8")
+    data = tmp_path / "data"
+    base = ["--repo", str(project), "--data-dir", str(data), "run", "-n", "0"]
+    # The default tier in two chunks: neither chunk alone covers both sides of shared().
+    assert cc.main([*base, "--tier", "default", "--group", "1/2", "default"]) == 0
+    assert cc.main([*base, "--tier", "default", "--group", "2/2", "default"]) == 0
+    assert cc.main([*base, "--tier", "slow", "slow"]) == 0   # failing and skipped tests are recorded, not fatal
+    metas = [json.loads(p.read_text(encoding="utf-8")) for p in sorted((data / "runs").glob("*/meta.json"))]
+    assert sorted(m["label"] for m in metas) == ["default-g1of2", "default-g2of2", "slow"]
+    # One file for the pytest process and one for the child that inherited the environment; the child that did not records none.
+    assert next(m for m in metas if m["tier"] == "slow")["parts"] == 2
+
+    by_name = {nodeid.split("::")[-1]: v for nodeid, v in verdicts(data).items()}
+    assert {name: v.status for name, v in by_name.items()} == {
+        "test_duplicate": "duplicate",
+        "test_unique_in_process": "unique",
+        "test_unique_only_through_a_subprocess": "unique",
+        "test_failing": "unmeasured",
+        "test_skipped": "unmeasured",
+        "test_touches_no_project_code": "unmeasured",
+        "test_spawns_a_child_that_cannot_record": "unmeasured",
+    }
+    assert any("pkg/__init__.py:" in s for s in by_name["test_unique_only_through_a_subprocess"].sample)
+    assert by_name["test_failing"].reason == "not-passed: failed"
+    assert by_name["test_touches_no_project_code"].reason.startswith("no-data")
+    assert by_name["test_spawns_a_child_that_cannot_record"].reason.startswith("subprocess-without-coverage")
