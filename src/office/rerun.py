@@ -15,16 +15,48 @@ import subprocess
 import tempfile
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from office import adapters, candidates, contract, db, dispatch, gates, jobs, paths, portable, routing, state
 from office.result import Result
 from office.state import Refused, Usage
-from office.util import pid_alive, sha256_obj
+from office.util import parse_iso, pid_alive, sha256_obj
 
 
 def _fresh_cmd(tid: str) -> str:
     return f"office rerun {tid} --fresh"
+
+
+_COLD_RESUME_IDLE_SECONDS = 300
+_COLD_RESUME_CONTEXT_TOKENS = 120_000
+
+
+def _cold_resume_notice(tid: str, parent: dict, session: str) -> str | None:
+    """Advise, never change an explicit resume or guess at missing measurements."""
+    from office import executor_context
+
+    ended_at = parent.get("ended_at")
+    if not isinstance(ended_at, str):
+        return None
+    try:
+        idle = (datetime.now(timezone.utc) - parse_iso(ended_at)).total_seconds()
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if idle <= _COLD_RESUME_IDLE_SECONDS:
+        return None
+    # Transcript telemetry must not prevent a resume, even if records are malformed.
+    try:
+        tokens = executor_context.session_tokens({**parent, "session_id": session})
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+    if tokens is None or tokens <= _COLD_RESUME_CONTEXT_TOKENS:
+        return None
+    return (f"{tid}: last Office dispatch ended {int(idle):,}s ago "
+            f"(>{_COLD_RESUME_IDLE_SECONDS}s); last measured context was about {int(tokens):,} tokens "
+            f"(>{_COLD_RESUME_CONTEXT_TOKENS:,}). Resuming may rebuild the prompt cache. "
+            f"Next time, consider `{_fresh_cmd(tid)}` after saving a short handoff: "
+            "open findings with file:line evidence, current head SHA, and settled decisions.")
 
 
 def _last_ended_executor(con, run: dict, tid: str) -> dict | None:
@@ -694,6 +726,7 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
                       next_step=f"{_fresh_cmd(tid)} --as <harness>/<model>[@effort]")
     decision = _route_decision(con, run, task, parent, as_model=as_model, quote=quote, reroute=reroute, resume=resume)
     extra = None
+    resume_notice = None
     if resume:
         why = None
         # An id never seen live (herdr reported none, the banner scrolled away)
@@ -720,6 +753,7 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
         if why:
             raise Refused("resume-impossible", f"cannot resume {tid}: {why}", scope=tid, preserved="the task worktree",
                           next_step=_fresh_cmd(tid))
+        resume_notice = _cold_resume_notice(tid, parent, session)
         found = _findings_text(con, run, tid)
         extra = {"resume": {"parent": parent["id"], "session_id": session, "argv": argv[0], "herdr_kind": argv[1],
                             "findings": found}}
@@ -797,6 +831,8 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
                  + ([f"{tid} {restack['line']}"] if restack else []))
     res.lines.extend(f"  {line}" for line in dispatch.launch_instructions(run, state.get_dispatch(con, did)))
     res.notices.extend(pin_lines)
+    if resume_notice:
+        res.notices.append(resume_notice)
     res.next = "exceptions only; office status"
     return res
 
