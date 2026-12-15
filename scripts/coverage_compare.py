@@ -26,6 +26,7 @@ import inspect
 import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -45,7 +46,14 @@ ENV_LEDGER = "COVCMP_LEDGER"      # directory the recorder writes one JSON line 
 ENV_TIER = "COVCMP_TIER"
 ENV_CONTEXT = "COVCMP_CONTEXT"    # the running test's node id; the coverage rcfile reads it as the static context
 ENV_RC = "COVERAGE_PROCESS_START"  # coverage's own switch: every Python process that sees it records data
+ENV_REPO = "COVCMP_REPO"          # the checkout under test; the recorder flags tests that run its non-Python scripts
 SPAWN_SAMPLE = 3
+# Shared autouse fixtures record src/office arcs in every test of a worker process (tests/conftest.py clears a cache in
+# office.discovery before each test), so those arcs say nothing about what a test exercises. An arc that at least this share
+# of the tests of one process record is fixture baseline, and a process needs this many tests that recorded arcs for the
+# baseline to be told apart from a test's own footprint.
+BASELINE_SHARE = 0.8
+BASELINE_MIN_TESTS = 3
 
 
 # Source statements that start a process with a scrubbed environment, as (file inside the repo, regex for its line).
@@ -82,9 +90,11 @@ class PytestRecorder:
         self.ledger = Path(env[ENV_LEDGER])
         self.tier = env.get(ENV_TIER, "")
         self.rc = env.get(ENV_RC, "")
+        self.scripts = Path(env[ENV_REPO]).resolve() / "scripts" if env.get(ENV_REPO) else None
         self.context: str | None = None
         self.phases: dict[str, str] = {}
         self.uncovered_spawns: list[str] = []
+        self.script_spawns: list[str] = []
         self._handle = None
         self._original_init = None
 
@@ -109,7 +119,7 @@ class PytestRecorder:
         coverage_object = _current_coverage()
         if coverage_object is not None:
             coverage_object.switch_context(context)
-        self.context, self.phases, self.uncovered_spawns = context, {}, []
+        self.context, self.phases, self.uncovered_spawns, self.script_spawns = context, {}, [], []
         os.environ[ENV_CONTEXT] = context
         try:
             return (yield)
@@ -133,6 +143,7 @@ class PytestRecorder:
         reasons = [] if recorded else ["no-coverage-recorder"]
         record = {"nodeid": context, "tier": self.tier, "outcome": outcome, "reasons": reasons,
                   "uncovered_spawns": len(self.uncovered_spawns), "spawn_sample": self.uncovered_spawns[:SPAWN_SAMPLE],
+                  "script_spawns": len(self.script_spawns), "script_sample": self.script_spawns[:SPAWN_SAMPLE],
                   "pid": os.getpid()}
         self._handle.write(json.dumps(record) + "\n")
         self._handle.flush()
@@ -159,12 +170,36 @@ class PytestRecorder:
             env = bound.get("env")
             argv = bound.get("args")
         except TypeError:
-            env, argv = {}, None
+            bound, env, argv = {}, {}, None
+        script = self._repo_script(argv, bound.get("cwd"))
+        if script:
+            self.script_spawns.append(script)
         effective = os.environ if env is None else env
         if effective.get(ENV_RC) == self.rc and effective.get(ENV_CONTEXT) == self.context:
             return
         first = argv if isinstance(argv, (str, bytes, os.PathLike)) else (argv[0] if argv else "")
         self.uncovered_spawns.append(os.fsdecode(first) if first else "?")
+
+
+    def _repo_script(self, argv, cwd) -> str:
+        """The repo's non-Python script (shell, node) this command runs, as a path inside the repo, else ''.
+
+        Coverage measures Python only, so a test that exists to run such a script has no footprint on it.
+        """
+        if self.scripts is None or argv is None:
+            return ""
+        try:
+            parts = shlex.split(argv) if isinstance(argv, str) else list(argv)
+        except ValueError:
+            return ""
+        for part in parts:
+            try:
+                path = (Path(cwd or os.getcwd()) / os.fsdecode(part)).resolve()
+            except (TypeError, ValueError, OSError):
+                continue
+            if path.suffix != ".py" and path.is_relative_to(self.scripts) and path.is_file():
+                return str(path.relative_to(self.scripts.parent))
+        return ""
 
 
 def _current_coverage():
@@ -199,11 +234,11 @@ def build_rcfile(repo: Path, run_dir: Path) -> Path:
     return rc
 
 
-def tool_env(rc: Path, run_dir: Path, tier: str) -> dict[str, str]:
+def tool_env(rc: Path, run_dir: Path, tier: str, repo: Path | None = None) -> dict[str, str]:
     """The environment of the pytest run: the caller's, minus state that would leak between runs."""
     drop = ("PYTEST_XDIST_", "COVCMP_", "COVERAGE_")
     env = {k: v for k, v in os.environ.items() if not k.startswith(drop) and k != "PYTEST_CURRENT_TEST"}
-    env.update({ENV_RC: str(rc), ENV_LEDGER: str(run_dir / "ledger"), ENV_TIER: tier})
+    env.update({ENV_RC: str(rc), ENV_LEDGER: str(run_dir / "ledger"), ENV_TIER: tier, **({ENV_REPO: str(repo)} if repo else {})})
     return env
 
 
@@ -299,7 +334,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     run_dir = data_dir / "runs" / f"{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-{label}-{os.getpid()}"
     (run_dir / "ledger").mkdir(parents=True)
     rc = build_rcfile(repo, run_dir)
-    env = tool_env(rc, run_dir, args.tier)
+    env = tool_env(rc, run_dir, args.tier, repo)
     problem = probe_subprocess_recording(env, run_dir)
     if problem:
         raise CompareError(problem)
@@ -378,6 +413,8 @@ def record_problem(record: dict) -> str:
         return ", ".join(record["reasons"])
     if record["uncovered_spawns"]:
         return f"subprocess-without-coverage: {record['uncovered_spawns']} spawn(s), e.g. {', '.join(record['spawn_sample'])}"
+    if record.get("script_spawns"):
+        return f"runs-uncovered-script: {record['script_spawns']} spawn(s), e.g. {', '.join(record['script_sample'])}"
     return ""
 
 
@@ -424,6 +461,21 @@ def scrub_lines(repo_root: str, sites=SCRUB_SITES) -> dict[str, dict[int, str]]:
     return found
 
 
+def process_baselines(run: Run, pid_of: dict[str, object]) -> tuple[dict[object, set[tuple[str, int, int]]], set[object]]:
+    """Per pytest process of one slow run: the arcs most of its tests record, and the processes too small to tell.
+
+    The ledger gives each test's process; a test's subprocesses share its context, so this counts a test once.
+    """
+    members: dict[object, set[str]] = defaultdict(set)
+    counts: dict[object, dict[tuple[str, int, int], int]] = defaultdict(lambda: defaultdict(int))
+    for name, key, source, target in _arc_rows(run.db, run.meta["repo_root"], lambda name: name in pid_of):
+        if key is not None:
+            members[pid_of[name]].add(name)
+            counts[pid_of[name]][(key, source, target)] += 1
+    baseline = {pid: {arc for arc, seen in arcs.items() if seen >= BASELINE_SHARE * len(members[pid])} for pid, arcs in counts.items()}
+    return baseline, {pid for pid, names in members.items() if len(names) < BASELINE_MIN_TESTS}
+
+
 def compare(data_dir: Path, *, allow_mixed_revisions: bool = False, scrub_sites=SCRUB_SITES) -> tuple[list[Verdict], dict]:
     runs = load_runs(data_dir)
     stamps = {(run.meta.get("head"), run.meta.get("diff")) for run in runs}
@@ -454,15 +506,25 @@ def compare(data_dir: Path, *, allow_mixed_revisions: bool = False, scrub_sites=
     seen: set[str] = set()
     foreign: set[str] = set()
     scrubbed: dict[str, str] = {}  # node id -> the scrubbing statement it ran
+    thin: set[str] = set()  # node ids whose process ran too few tests to separate fixture arcs from its own
     for run in slow_runs:
         sites = scrub_lines(run.meta["repo_root"], scrub_sites)
-        for name, key, source, target in _arc_rows(run.db, run.meta["repo_root"], lambda name: name in problems):
-            seen.add(name)
+        pid_of = {rec["nodeid"]: rec.get("pid") for rec in run.records}
+        baseline, thin_pids = process_baselines(run, pid_of)
+        for name, key, source, target in _arc_rows(run.db, run.meta["repo_root"], lambda name: name in pid_of):
+            pid = pid_of[name]
             if key is None:
+                seen.add(name)
                 foreign.add(name)
                 continue
             if target in sites.get(key, ()):
                 scrubbed.setdefault(name, f"{key}:{target}")
+                seen.add(name)
+            if (key, source, target) in baseline[pid]:
+                continue
+            seen.add(name)
+            if pid in thin_pids:
+                thin.add(name)
             if (key, source, target) not in covered:
                 new_arcs[name] += 1
                 if len(samples[name]) < 5:
@@ -470,10 +532,13 @@ def compare(data_dir: Path, *, allow_mixed_revisions: bool = False, scrub_sites=
 
     verdicts = []
     for nodeid in sorted(problems):
-        reason = problems[nodeid] or ("no-data: no arc recorded for this test" if nodeid not in seen else
+        reason = problems[nodeid] or ("no-data: no arc beyond the ones every test of its process records (shared fixtures)"
+                                      if nodeid not in seen else
                                       "foreign-source: it ran office code from another checkout" if nodeid in foreign else
                                       f"env-scrubbed-process: it ran {scrubbed[nodeid]}, which starts processes that record no coverage"
-                                      if nodeid in scrubbed else "")
+                                      if nodeid in scrubbed else
+                                      f"too-few-tests: its process ran fewer than {BASELINE_MIN_TESTS} tests that recorded arcs, "
+                                      "so fixture arcs cannot be told from its own" if nodeid in thin else "")
         if reason:
             verdicts.append(Verdict(nodeid, "unmeasured", reason))
         elif new_arcs[nodeid]:

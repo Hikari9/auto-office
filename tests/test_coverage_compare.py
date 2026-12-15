@@ -22,24 +22,40 @@ MODULE = f"{REPO}/src/office/mod.py"
 STRAIGHT = [(-1, 1), (1, 2), (2, -1)]
 OTHER_BRANCH = [(-1, 1), (1, 3), (3, -1)]
 CONTEXT_REFERENCE = "${COVCMP_CONTEXT-}"
+# What an autouse fixture records in every test of a worker process. The slow runs below carry it, and three tests that run
+# nothing else, so the tool has a process baseline to subtract. The default tier does not cover it, so a test that counted
+# it would look unique.
+FIXTURE = [(-1, 90), (90, -1)]
 
 
-def make_run(data_dir, name, tier, tests, *, baseline=(), head="h1", damaged=False, repo=REPO, path=MODULE, lines_only=False):
-    """Write one recorded run: a coverage.db with a context per test, a ledger, and meta.json."""
+def make_run(data_dir, name, tier, tests, *, baseline=(), head="h1", damaged=False, repo=REPO, path=MODULE, lines_only=False,
+             fixture=True):
+    """Write one recorded run: a coverage.db with a context per test, a ledger, and meta.json.
+
+    Every test of a slow run also records the FIXTURE arcs, and three tests that record nothing else fill the process
+    (`fixture=False` leaves both out). A spec may set `fixture=False` for itself, and `pid`.
+    """
+    if tier == "slow" and fixture:
+        tests = {**{f"tests/fill.py::fill{i}": {"arcs": None} for i in range(3)}, **tests}
+    else:
+        fixture = False
     run = Path(data_dir) / "runs" / name
     (run / "ledger").mkdir(parents=True)
     data = coverage.CoverageData(basename=str(run / "coverage.db"))
     records = []
     for nodeid, spec in tests.items():
         spec = {"arcs": spec} if isinstance(spec, list) else spec
+        data.set_context(nodeid)
         if spec.get("arcs"):
-            data.set_context(nodeid)
             if lines_only:
                 data.add_lines({spec.get("path", path): [1, 2]})
             else:
                 data.add_arcs({spec.get("path", path): spec["arcs"]})
+        if fixture and spec.get("fixture", True):
+            data.add_arcs({f"{repo}/src/office/fixture.py": FIXTURE})
         records.append({"nodeid": nodeid, "tier": tier, "outcome": spec.get("outcome", "passed"), "reasons": [],
-                        "uncovered_spawns": spec.get("spawns", 0), "spawn_sample": ["git"] * bool(spec.get("spawns")), "pid": 1})
+                        "uncovered_spawns": spec.get("spawns", 0), "spawn_sample": ["git"] * bool(spec.get("spawns")), "pid": spec.get("pid", 1),
+                        "script_spawns": spec.get("scripts", 0), "script_sample": ["scripts/x.sh"] * bool(spec.get("scripts"))})
     if baseline:
         data.set_context("")
         data.add_arcs({path: list(baseline)})
@@ -87,6 +103,7 @@ def test_a_branch_the_default_tier_misses_makes_a_test_unique_even_when_every_li
     ({"arcs": STRAIGHT, "outcome": "failed"}, "not-passed: failed"),
     ({"arcs": STRAIGHT, "outcome": "skipped"}, "not-passed: skipped"),
     ({"arcs": STRAIGHT, "spawns": 2}, "subprocess-without-coverage: 2 spawn(s), e.g. git"),
+    ({"arcs": STRAIGHT, "scripts": 1}, "runs-uncovered-script: 1 spawn(s), e.g. scripts/x.sh"),
     ({"arcs": None}, "no-data"),
     ({"arcs": STRAIGHT, "path": "/elsewhere/src/office/mod.py"}, "foreign-source"),
 ])
@@ -112,10 +129,10 @@ def test_a_test_that_ran_the_statement_which_scrubs_a_process_environment_is_unm
     make_run(tmp_path, "d", "default", {"tests/a.py::default": {"arcs": [(-1, 1), (1, 2), (2, 3), (3, -1)], "path": path}}, repo=repo)
     make_run(tmp_path, "s", "slow", {"tests/a.py::scrubs": {"arcs": [(-1, 1), (1, 2), (2, 3), (3, -1)], "path": path},
                                       "tests/a.py::never_gets_there": {"arcs": [(-1, 1), (1, 2)], "path": path}}, repo=repo)
-    found, _ = cc.compare(tmp_path)  # the real SCRUB_SITES, against the synthetic dispatch.py
-    assert found[0].nodeid == "tests/a.py::never_gets_there" and found[0].status == "duplicate"
-    assert found[1].status == "unmeasured"
-    assert found[1].reason.startswith("env-scrubbed-process: it ran src/office/dispatch.py:3")
+    found = {v.nodeid: v for v in cc.compare(tmp_path)[0]}  # the real SCRUB_SITES, against the synthetic dispatch.py
+    assert found["tests/a.py::never_gets_there"].status == "duplicate"
+    assert found["tests/a.py::scrubs"].status == "unmeasured"
+    assert found["tests/a.py::scrubs"].reason.startswith("env-scrubbed-process: it ran src/office/dispatch.py:3")
 
 
 def test_a_scrubbing_site_that_matches_no_line_is_an_error_not_a_pass(tmp_path):
@@ -136,6 +153,38 @@ def test_a_slow_test_from_a_damaged_run_is_unmeasured(tmp_path):
     make_run(tmp_path, "d", "default", {"tests/a.py::default": STRAIGHT})
     make_run(tmp_path, "s", "slow", {"tests/a.py::slow": STRAIGHT}, damaged=True)
     assert verdicts(tmp_path)["tests/a.py::slow"].reason.startswith("damaged-run")
+
+
+def test_a_test_whose_only_arcs_come_from_a_shared_fixture_is_unmeasured_even_when_the_default_tier_covers_them(tmp_path):
+    fixture_path = f"{REPO}/src/office/fixture.py"
+    make_run(tmp_path, "d", "default", {"tests/a.py::default": STRAIGHT, "tests/a.py::fixture": {"arcs": FIXTURE, "path": fixture_path}})
+    # The first test of the process ran before the fixture's module was imported, so it lacks the fixture arcs.
+    make_run(tmp_path, "s", "slow", {"tests/a.py::runs_nothing": {"arcs": None}, "tests/a.py::real": STRAIGHT,
+                                      "tests/a.py::first": {"arcs": STRAIGHT, "fixture": False}})
+    found = verdicts(tmp_path)
+    assert found["tests/a.py::runs_nothing"].status == "unmeasured"
+    assert found["tests/a.py::runs_nothing"].reason.startswith("no-data")
+    assert found["tests/a.py::real"].status == found["tests/a.py::first"].status == "duplicate"
+
+
+def test_arcs_that_are_a_baseline_in_one_process_still_count_in_another(tmp_path):
+    other = [(-1, 60), (60, -1)]  # the default tier never covers it
+    make_run(tmp_path, "d", "default", {"tests/a.py::default": STRAIGHT})
+    make_run(tmp_path, "s", "slow", {
+        **{f"tests/a.py::q_other{i}": {"arcs": other, "pid": 2} for i in range(4)}, "tests/a.py::q_real": {"arcs": STRAIGHT, "pid": 2},
+        "tests/a.py::p_real": STRAIGHT, "tests/a.py::p_other": STRAIGHT + other})
+    found = {name.split("::")[-1]: v for name, v in verdicts(tmp_path).items() if "fill" not in name}
+    assert {name: v.status for name, v in found.items()} == {
+        "q_other0": "unmeasured", "q_other1": "unmeasured", "q_other2": "unmeasured", "q_other3": "unmeasured",
+        "q_real": "duplicate", "p_real": "duplicate", "p_other": "unique"}
+
+
+def test_a_process_with_too_few_tests_to_tell_fixture_arcs_from_footprints_is_unmeasured(tmp_path):
+    make_run(tmp_path, "d", "default", {"tests/a.py::default": STRAIGHT})
+    make_run(tmp_path, "s", "slow", {"tests/a.py::one": STRAIGHT, "tests/a.py::two": OTHER_BRANCH}, fixture=False)
+    found = verdicts(tmp_path)
+    assert [v.status for v in found.values()] == ["unmeasured", "unmeasured"]
+    assert all(v.reason.startswith("too-few-tests") for v in found.values())
 
 
 def test_a_failing_default_test_does_not_cover_anything(tmp_path):
@@ -196,7 +245,7 @@ def test_the_report_counts_manifest_tests_that_were_never_run_and_writes_every_v
     assert "1 duplicate" in out and "lists 1 more tests with no recorded run" in out and "tests/a.py::slow" in out
     written = json.loads(report.read_text(encoding="utf-8"))
     assert written["not_run"] == ["tests/a.py::never ran[x y]"]
-    assert [(t["nodeid"], t["status"]) for t in written["tests"]] == [("tests/a.py::slow", "duplicate")]
+    assert [(t["nodeid"], t["status"]) for t in written["tests"] if "fill" not in t["nodeid"]] == [("tests/a.py::slow", "duplicate")]
 
 
 def test_a_comparison_with_nothing_recorded_is_an_error(tmp_path):
@@ -223,6 +272,12 @@ def test_the_rcfile_makes_source_and_data_paths_absolute_so_subprocesses_in_othe
     assert run["source_pkgs"] == ["office"]
     assert run["data_file"] == str(tmp_path / "parts" / ".coverage")
     assert run["context"] == CONTEXT_REFERENCE
+
+
+def test_the_run_environment_names_the_checkout_only_when_given_one(tmp_path):
+    rc = tmp_path / "rc.toml"
+    assert "COVCMP_REPO" not in cc.tool_env(rc, tmp_path, "slow")
+    assert cc.tool_env(rc, tmp_path, "slow", tmp_path / "repo")["COVCMP_REPO"] == str(tmp_path / "repo")
 
 
 def test_the_run_environment_starts_clean_of_xdist_and_earlier_coverage_state(tmp_path, monkeypatch):
@@ -289,6 +344,14 @@ PROJECT_CONFTEST = """
 import os, sys
 sys.path.insert(0, {scripts!r})
 
+import pytest
+
+@pytest.fixture(autouse=True)
+def _shared_fixture():
+    import pkg
+    pkg.reset()  # a shared autouse fixture that calls the package, as tests/conftest.py does with office.discovery
+    yield
+
 def pytest_addoption(parser):
     parser.addoption("--all", action="store_true")
     parser.addoption("--slow", action="store_true")
@@ -312,6 +375,9 @@ core = "ctrace"
 context = "%%{COVCMP_CONTEXT-}"
 """.replace("%%{", chr(36) + "{")
 PROJECT_PKG = """
+def reset():
+    return None
+
 def shared(flag):
     if flag:
         return "yes"
@@ -363,6 +429,10 @@ def test_touches_no_project_code():
 def test_spawns_a_child_that_cannot_record():
     run_child({"PATH": os.environ["PATH"], "PYTHONPATH": str(PROJECT)})
 
+def test_runs_a_repo_shell_script_that_starts_python():
+    # The script's own logic has no Python coverage, so the python it starts cannot vouch for the test.
+    subprocess.run(["sh", "scripts/helper.sh", sys.executable], cwd=PROJECT, check=True)
+
 def test_a_recording_child_starts_a_grandchild_with_a_scrubbed_environment():
     subprocess.run([sys.executable, "-c", "import pkg; pkg.launch_scrubbed()"], cwd=PROJECT, check=True)
 """
@@ -372,7 +442,7 @@ def test_the_tool_records_chunked_runs_including_subprocesses_and_classifies_the
     project = tmp_path / "project"
     files = {"conftest.py": PROJECT_CONFTEST.format(scripts=str(ROOT / "scripts")), "pyproject.toml": PROJECT_PYPROJECT,
              "pkg/__init__.py": PROJECT_PKG, "slow/test_slow.py": SLOW_TESTS,
-             "default/test_a.py": "import pkg\n\ndef test_yes():\n    assert pkg.shared(1) == 'yes'\n",
+             "scripts/helper.sh": "#!/bin/sh\nexec \"$1\" -c 'import pkg; pkg.shared(1)'\n", "default/test_a.py": "import pkg\n\ndef test_yes():\n    assert pkg.shared(1) == 'yes'\n",
              "default/test_b.py": "import pkg\n\ndef test_no():\n    assert pkg.shared(0) == 'no'\n"}
     for relative, text in files.items():
         (project / relative).parent.mkdir(parents=True, exist_ok=True)
@@ -385,9 +455,9 @@ def test_the_tool_records_chunked_runs_including_subprocesses_and_classifies_the
     assert cc.main([*base, "--tier", "slow", "slow"]) == 0   # failing and skipped tests are recorded, not fatal
     metas = [json.loads(p.read_text(encoding="utf-8")) for p in sorted((data / "runs").glob("*/meta.json"))]
     assert sorted(m["label"] for m in metas) == ["default-g1of2", "default-g2of2", "slow"]
-    # The pytest process plus two children that inherited the environment. The child with its own environment and the
+    # The pytest process plus three children that inherited the environment (the shell script's python is one). The child with its own environment and the
     # grandchild with a scrubbed one record nothing.
-    assert next(m for m in metas if m["tier"] == "slow")["parts"] == 3
+    assert next(m for m in metas if m["tier"] == "slow")["parts"] == 4
 
     # The scrubbing site is the grandchild launch in pkg, which the recording child ran and the test process never saw.
     by_name = {nodeid.split("::")[-1]: v for nodeid, v in verdicts(data, scrub_sites=(("pkg/__init__.py", r"# scrubbed-env launch"),)).items()}
@@ -399,11 +469,13 @@ def test_the_tool_records_chunked_runs_including_subprocesses_and_classifies_the
         "test_skipped": "unmeasured",
         "test_touches_no_project_code": "unmeasured",
         "test_spawns_a_child_that_cannot_record": "unmeasured",
+        "test_runs_a_repo_shell_script_that_starts_python": "unmeasured",
         "test_a_recording_child_starts_a_grandchild_with_a_scrubbed_environment": "unmeasured",
     }
     assert any("pkg/__init__.py:" in s for s in by_name["test_unique_only_through_a_subprocess"].sample)
     assert by_name["test_failing"].reason == "not-passed: failed"
     assert by_name["test_touches_no_project_code"].reason.startswith("no-data")
     assert by_name["test_spawns_a_child_that_cannot_record"].reason.startswith("subprocess-without-coverage")
+    assert by_name["test_runs_a_repo_shell_script_that_starts_python"].reason == "runs-uncovered-script: 1 spawn(s), e.g. scripts/helper.sh"
     assert by_name["test_a_recording_child_starts_a_grandchild_with_a_scrubbed_environment"].reason.startswith(
         "env-scrubbed-process: it ran pkg/__init__.py:")

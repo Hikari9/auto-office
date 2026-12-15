@@ -17,11 +17,15 @@ The default tier's coverage is the union of its **passing** tests, plus the arcs
 A test is `unmeasured`, never `duplicate`, when any of these hold (the reason is printed):
 
 - `not-passed: failed|skipped`: it failed, was skipped or was an xfail, for example because coverage overhead broke a timing budget.
-- `no-data`: no arc was recorded under its context, including a test that touches no `src/office` code.
+- `no-data`: no arc was recorded under its context, or every arc it recorded is fixture baseline (see below). A test that touches no `src/office` code lands here even though a shared autouse fixture, such as `_clean_office_identity` calling `office.discovery.clear_process_key_cache()`, records arcs inside its context.
+- `too-few-tests`: its pytest process ran fewer than 3 tests that recorded arcs, so fixture arcs cannot be told from the test's own. Run a larger selection (a whole file, or a group) instead of one or two tests.
 - `subprocess-without-coverage`: it started a process with an explicit environment that lacks `COVERAGE_PROCESS_START` or `COVCMP_CONTEXT`, so that process recorded nothing. The check wraps `subprocess.Popen` inside the test process only.
 - `env-scrubbed-process`: it ran a statement listed in `SCRUB_SITES` (today `dispatch.write_agent_env`, which hands an agent only `OFFICE_*`, `AUTO_OFFICE_*`, `XDG_*`, `PATH` and `PYTHONPATH`). Whatever the agent then starts records no coverage, and the test process cannot see it when an `office` subprocess launched the agent. A sitecustomize directory on `PYTHONPATH` cannot capture it: `frontdoor.current_argv` resets `PYTHONPATH` to the office source, and the v31 test environment replaces it, so those tests are kept instead. `report` fails if a site's pattern matches no line, so a moved statement cannot silently re-admit these tests.
+- `runs-uncovered-script`: it ran a non-Python file under the checkout's `scripts/` (a shell or node script such as `scripts/hooks/install_hooks.sh` or `scripts/office_liveness.sh`). Coverage measures Python, so the script's own logic has no footprint, and the Python it starts says nothing about it. The check wraps `subprocess.Popen` inside the test process only, so a script started by an `office` subprocess is not seen; such a test is judged on its `src/office` arcs. Ledgers recorded before this rule lack the field and must be re-recorded for it to apply.
 - `foreign-source`: it ran `office` code from another checkout, whose lines do not match this tree.
 - `damaged-run`: some of that run's coverage data files could not be read.
+
+**Fixture baseline.** Setup and teardown run inside the test's context, so arcs from shared autouse fixtures look like a footprint. `report` removes them before it classifies: for each pytest process (the `pid` in the ledger) of a slow run, an arc that at least 80% of that process's tests record is baseline, and it counts for nothing. The baseline is per process because fixtures run in the worker. Two consequences keep this safe: a test whose arcs are all baseline is `no-data` (kept), and an arc nearly every test of a process runs for real, such as CLI start-up, is ignored too, which can only keep more tests. It needs no re-measuring: the ledger and data already recorded are enough.
 
 The report refuses to compare runs recorded on different trees (HEAD plus a digest of uncommitted changes; `--allow-mixed-revisions` overrides) and refuses data recorded without branches.
 
@@ -63,4 +67,5 @@ for i in 1 2 3 4 5 6 7 8; do $PY scripts/coverage_compare.py run --tier slow --g
 
 - Coverage lost to a process that is killed without a chance to write its data (SIGKILL) or that runs after the `run` finished is not detected and can make a test look smaller than it is.
 - A test whose coverage overhead breaks a wall-clock budget fails and is `unmeasured`.
+- The fixture baseline is inferred from the tests that ran, not measured: a process of fewer than 3 recording tests is `too-few-tests`, and a rare arc that 80% of a small process's tests share is dropped from every one of them.
 - The tool is exercised on macOS and Linux only.
