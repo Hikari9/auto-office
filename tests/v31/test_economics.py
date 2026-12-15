@@ -1,9 +1,12 @@
 """Orchestrator economics ledger (#502 PR 1): opt-in, idempotent, honest about unknowns."""
 from __future__ import annotations
 
+import ast
 import json
 import sqlite3
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -27,6 +30,14 @@ def _run_id(env) -> str:
 
 def _enable(env, on=True):
     env.office("config", "economics.collect", "true" if on else "false", check=0)
+
+
+def _table(env) -> bool:
+    con = env.con()
+    try:
+        return con.execute("SELECT 1 FROM sqlite_master WHERE name='usage_events'").fetchone() is not None
+    finally:
+        con.close()
 
 
 def _claude_entry(mid, *, req="req1", ts="2030-01-01T00:00:10Z", sid=SID, **usage):
@@ -196,6 +207,26 @@ def test_legacy_db_without_ledger_still_opens(tmp_path):
     cols = {r[1] for r in con.execute("PRAGMA table_info(usage_events)")}
     assert {"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "cost_kind"} <= cols
     con.close()
+
+
+def test_hook_hot_path_never_touches_the_ledger(env):
+    """Latency guard: hooks.py does not import the ledger, and a hook with collection on stays fast and writes nothing."""
+    tree = ast.parse((ROOT / "src" / "office" / "hooks.py").read_text())
+    names = {a.name for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+    mods = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
+    assert not ({"economics", "context_snapshot"} & names) and not any("economics" in m for m in mods)
+    _enable(env)
+    payload = json.dumps({"session_id": SID, "tool_name": "Read", "tool_input": {}})
+    best = None
+    for _ in range(3):
+        t = time.monotonic()
+        proc = subprocess.run([sys.executable, "-m", "office", "hook", "PreToolUse", "--harness", "claude",
+                               "--office-managed"], input=payload, capture_output=True, text=True, cwd=env.repo)
+        took = time.monotonic() - t
+        best = took if best is None else min(best, took)
+        assert proc.returncode == 0, proc.stderr
+    assert best < 2.0, f"hook took {best:.2f}s"
+    assert not _table(env)
 
 
 def test_resume_sharing_a_session_owns_only_its_window(env):

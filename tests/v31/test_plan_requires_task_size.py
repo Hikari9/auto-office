@@ -37,6 +37,11 @@ def _plan_rows(env) -> int:
         con.close()
 
 
+def _begin(env, gear="S"):
+    code, out = env.office("start", "fixture goal", "--gear", gear, "--planner", "inline")
+    assert code == 0, out
+
+
 def _submit(env, plan: str):
     env.write_plan(plan)
     return env.office("submit")

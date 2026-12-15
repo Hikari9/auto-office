@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 
 import pytest
 
@@ -171,6 +172,58 @@ def test_snapshot_is_stable_while_a_writer_commits(mini, make_observer):
     first, second = obs.read(read)
     assert first == second == 2
     assert len(obs.workspace()["runs"]) == 3
+
+
+def test_concurrent_writer_never_tears_a_projection(writer, make_observer):
+    path, con = writer
+    stop = threading.Event()
+    errors: list[BaseException] = []
+
+    def write():
+        wcon = db.connect(path)
+        try:
+            n = 0
+            while not stop.is_set() and n < 400:
+                with db.transaction(wcon):
+                    rid = f"W{n:04d}"
+                    synthetic.insert_run(wcon, rid, git_common_dir=f"/src/w{n % 4}/.git")
+                    for k in range(3):
+                        synthetic.insert_task(wcon, rid, f"T{k}", status="accepted" if k else "running")
+                        synthetic.insert_event(wcon, rid, "note", f"{rid} {k}")
+                    if n % 5 == 4:  # prune an earlier run in the same transition
+                        old = f"W{n - 4:04d}"
+                        wcon.execute("DELETE FROM tasks WHERE run_id=?", (old,))
+                        wcon.execute("DELETE FROM requirements WHERE run_id=?", (old,))
+                        wcon.execute("DELETE FROM runs WHERE id=?", (old,))
+                n += 1
+        except BaseException as exc:  # surfaced below
+            errors.append(exc)
+        finally:
+            wcon.close()
+
+    obs = make_observer(path)
+    thread = threading.Thread(target=write)
+    thread.start()
+    snapshots = 0
+    try:
+        while thread.is_alive() or snapshots < 5:
+            def check(snap):
+                runs = {r["id"] for r in snap.table("runs")}
+                orphans = [t for t in snap.table("tasks") if t["run_id"] not in runs]
+                return runs, orphans
+
+            runs, orphans = obs.read(check)
+            assert orphans == []
+            ws = obs.workspace()
+            for r in ws["runs"]:
+                assert len(r["tasks"]) == 3, r["run_id"]
+                assert r["progress"]["total_weight"] == 3
+            snapshots += 1
+    finally:
+        stop.set()
+        thread.join()
+    assert not errors
+    assert snapshots >= 5
 
 
 def test_read_snapshot_ends_its_transaction(mini):

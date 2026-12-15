@@ -39,6 +39,7 @@ slow 2.7 tests/test_amend_requirements_delivery.py::test_an_additive_change_is_r
 slow 2.9 tests/test_amend_requirements_delivery.py::test_naming_an_unknown_task_is_refused_without_recording_anything
 slow 3.2 tests/test_amend_requirements_delivery.py::test_naming_tasks_forces_an_additive_change_to_only_those
 slow 0.8 tests/test_checks_stale.py::test_any_other_edit_while_checks_run_is_stale
+slow 5.6 tests/test_db_connect.py::test_concurrent_first_opens_of_one_database_all_succeed_in_wal_mode
 slow 1.1 tests/test_harness_preference.py::test_executor_adaptive_pick_moves_the_chosen_route_to_the_slate_head
 slow 1.4 tests/test_harness_preference.py::test_same_run_and_task_always_pick_the_same_harness_regardless_of_candidate_order
 slow 6.6 tests/test_harness_preference.py::test_weighted_share_is_about_95_percent_and_deterministic
@@ -55,6 +56,7 @@ slow 1.2 tests/test_hook_bounded_lock_wait.py::test_hook_returns_within_budget_w
 slow 1.2 tests/test_hook_bounded_lock_wait.py::test_hook_returns_within_budget_while_another_process_holds_a_root_wake_flock[proc]
 slow 1.2 tests/test_hook_bounded_lock_wait.py::test_hook_returns_within_budget_while_another_process_holds_the_runs_db_write_lock
 slow 1.1 tests/test_hook_bounded_lock_wait.py::test_the_wall_clock_cap_exits_zero_when_a_call_on_the_hook_path_hangs
+slow 0.9 tests/test_hook_bounded_lock_wait.py::test_without_a_deadline_prompt_started_still_waits_for_the_lock
 slow 1.7 tests/test_onboarding_harness_preference.py::test_a_budget_above_the_cap_is_refused_and_nothing_is_written
 slow 1.9 tests/test_onboarding_harness_preference.py::test_a_new_overlapping_harness_reopens_the_round
 slow 2.3 tests/test_onboarding_harness_preference.py::test_a_newly_shared_model_for_an_already_recorded_pair_reopens_the_round
@@ -601,6 +603,7 @@ e2e 2.5 tests/v31/test_e2e_flow.py::test_refused_submit_blocks_instead_of_relaun
 e2e 4.6 tests/v31/test_e2e_flow.py::test_tool_cache_outside_scope_is_left_out_of_the_revision
 e2e 6.8 tests/v31/test_e2e_flow.py::test_untracked_file_outside_scope_is_left_out_with_a_warning
 e2e 1.6 tests/v31/test_e2e_flow.py::test_user_authorization_next_names_native_question_tool
+slow 1.5 tests/v31/test_economics.py::test_hook_hot_path_never_touches_the_ledger
 slow 2.7 tests/v31/test_economics_efficiency.py::test_default_off_inspect_has_no_collection_side_effect
 slow 2.8 tests/v31/test_economics_efficiency.py::test_non_object_shadow_event_payload_does_not_break_efficiency_inspect
 slow 2.4 tests/v31/test_economics_efficiency.py::test_partial_usage_keeps_unknown_and_excludes_outside
@@ -1146,10 +1149,17 @@ slow 4.5 tests/v31/test_issue_1460_supervisor.py::test_a_run_whose_loop_ends_ear
 slow 2.6 tests/v31/test_issue_1460_supervisor.py::test_armed_runs_serves_only_live_herdr_runs_of_its_runtime_and_herdr_server
 slow 3.1 tests/v31/test_issue_1460_supervisor.py::test_arming_and_ensuring_reuse_one_supervisor_that_does_the_runs_work
 slow 2.3 tests/v31/test_issue_1460_supervisor.py::test_serve_returns_while_another_holds_the_lock
+slow 0.8 tests/v31/test_issue_1500_visual_startup.py::test_delayed_healthy_preview_can_still_be_captured
 slow 1.1 tests/v31/test_issue_1500_visual_startup.py::test_dripped_response_cannot_pass_its_wall_clock_deadline
+slow 1.2 tests/v31/test_issue_1500_visual_startup.py::test_slow_owned_process_hits_configured_window
 slow 7.8 tests/v31/test_issue_1516_empty_reply_fallback.py::test_an_ended_reviewer_with_an_empty_reply_is_not_reprompted_and_the_next_route_runs
 slow 7.1 tests/v31/test_issue_1516_empty_reply_fallback.py::test_an_unparseable_reply_still_goes_to_the_reprompt_loop
 slow 1.1 tests/v31/test_issue_1516_reviewer_canary.py::TestCanaryWindow::test_a_canary_failure_whose_stop_raises_still_ends_the_dispatch_and_the_supervisor_wait_is_bounded
+slow 0.9 tests/v31/test_issue_1516_reviewer_canary.py::TestCanaryWindow::test_a_read_only_output_only_launch_still_working_past_180s_is_not_stopped[agy-headless]
+slow 0.9 tests/v31/test_issue_1516_reviewer_canary.py::TestCanaryWindow::test_a_read_only_output_only_launch_still_working_past_180s_is_not_stopped[agy-pane-supervisor]
+slow 0.9 tests/v31/test_issue_1516_reviewer_canary.py::TestCanaryWindow::test_a_read_only_output_only_launch_still_working_past_180s_is_not_stopped[agy-sync]
+slow 0.9 tests/v31/test_issue_1516_reviewer_canary.py::TestCanaryWindow::test_a_read_only_output_only_launch_still_working_past_180s_is_not_stopped[opencode-headless]
+slow 0.8 tests/v31/test_issue_1516_reviewer_canary.py::TestCanaryWindow::test_a_read_only_output_only_launch_still_working_past_180s_is_not_stopped[pi-headless]
 slow 6.0 tests/v31/test_issue_1516_reviewer_canary.py::test_a_reviewer_that_acknowledged_runs_on_with_no_canary_failure[external-file]
 slow 5.9 tests/v31/test_issue_1516_reviewer_canary.py::test_a_reviewer_that_acknowledged_runs_on_with_no_canary_failure[hc-output]
 slow 6.3 tests/v31/test_issue_1516_reviewer_canary.py::test_a_reviewer_that_acknowledged_runs_on_with_no_canary_failure[headless-output]
@@ -1351,6 +1361,7 @@ e2e 0.8 tests/v31/test_issue_662_manual_deploy.py::test_colonless_prose_is_rejec
 e2e 0.9 tests/v31/test_issue_662_manual_deploy.py::test_colonless_prose_is_rejected_during_plan_submit[manual handoff]
 e2e 0.9 tests/v31/test_issue_662_manual_deploy.py::test_manual_placeholder_is_rejected_during_plan_submit
 e2e 0.7 tests/v31/test_issue_662_manual_deploy.py::test_parenthetical_prose_is_rejected_during_plan_submit
+slow 1.4 tests/v31/test_issue_669_visual_readiness.py::test_real_local_server_boot_sequence_is_retried
 slow 1.1 tests/v31/test_issue_678_unsafe_run_base.py::test_both_default_candidates_without_origin_head_refuse_start
 slow 1.2 tests/v31/test_issue_678_unsafe_run_base.py::test_commits_already_contained_in_remote_main_are_allowed
 slow 0.9 tests/v31/test_issue_678_unsafe_run_base.py::test_explicit_feature_base_is_also_refused
@@ -2425,6 +2436,7 @@ slow 3.3 tests/v31/test_startup_prompts.py::test_status_does_not_list_a_prompt_w
 slow 1.8 tests/v31/test_startup_prompts.py::test_unanswered_prompt_expires_into_an_attributed_headless_fallback
 slow 4.2 tests/v31/test_startup_prompts.py::test_update_prompt_is_held_answered_with_esc_and_the_brief_lands_once
 slow 4.8 tests/v31/test_startup_trust_short_pane.py::test_a_short_pane_trust_dialog_is_labelled_snapshotted_and_answered_by_keys
+slow 2.7 tests/v31/test_state_core.py::test_concurrent_event_writers_neither_lose_nor_duplicate
 e2e 10.3 tests/v31/test_state_core.py::test_crash_after_commit_before_external_work_recovers_once
 e2e 9.8 tests/v31/test_state_core.py::test_every_run_and_packet_carries_office_version
 slow 2.3 tests/v31/test_state_core.py::test_job_with_foreign_office_version_never_executes
@@ -2509,6 +2521,7 @@ slow 0.9 tests/web/test_land_via_office.py::test_browser_start_records_the_end_s
 slow 0.8 tests/web/test_land_via_office.py::test_browser_start_records_the_end_state_through_office_start[merge]
 e2e 0.8 tests/web/test_land_via_office.py::test_land_before_acceptance_is_refused_whatever_the_end_state[e2e]
 e2e 0.9 tests/web/test_land_via_office.py::test_land_before_acceptance_is_refused_whatever_the_end_state[merge]
+slow 2.3 tests/web/test_observer.py::test_concurrent_writer_never_tears_a_projection
 slow 7.9 tests/web/test_perf.py::test_delta_latency
 slow 2.4 tests/web/test_perf.py::test_first_render_scroll_and_reconnect_in_chromium
 slow 9.0 tests/web/test_perf.py::test_snapshot_build_time_and_payload_size

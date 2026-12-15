@@ -35,6 +35,11 @@ def slug(row):
     return row.get("invocation_model_id") or row["model_id"]
 
 
+def argv_for(row):
+    adapter = adapters.load_all()[row["invocation_harness"]]
+    return adapters.build_argv(adapter, "worker", model=slug(row), effort=row["effort"], cwd=CWD)[0]
+
+
 @pytest.mark.parametrize("key", sorted(GOLDEN))
 def test_the_worker_command_is_pinned_per_harness(key):
     harness, model, effort = key

@@ -65,6 +65,11 @@ def test_v2_db_without_pane_columns_heals_on_open(env):
         con.close()
 
 
+def _every_shared_column():
+    db, _ = _db()
+    return [(t, c.split()[0]) for t, cols in db.SHARED_COLUMNS.items() for c in cols]
+
+
 def test_concurrent_opens_of_an_unhealed_db_all_succeed(env):
     db, paths = _db()
     path = paths.runs_db()

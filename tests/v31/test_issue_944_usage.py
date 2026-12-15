@@ -15,6 +15,7 @@ pytestmark = pytest.mark.approved
 SID = "11111111-2222-3333-4444-555555555555"
 SID2 = "22222222-2222-3333-4444-555555555555"
 CODEX_SID = "0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+UNKNOWN_OFF = "usage: unknown (cost collection is off"
 NO_RECORD = "usage: unknown (no usage recorded)"
 NO_TASK = "usage T1: unknown (no usage attributed to this task)"
 OFF_NOW = "usage: collection is off; figures are from when it was on"

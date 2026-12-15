@@ -336,6 +336,25 @@ class TestCanaryWindow:
     """The canary window (#1516 F2, F7, F10): a read-only launch is bounded by its review's hard timeout and never by
     180 s, a failed stop never leaves launch() blocked, and the ack line is the line the settle strips."""
 
+    @pytest.mark.parametrize("harness, form", [("agy", "headless"), ("agy", "pane-supervisor"), ("agy", "sync"),
+                                               ("pi", "headless"), ("opencode", "headless")])
+    def test_a_read_only_output_only_launch_still_working_past_180s_is_not_stopped(self, canary, harness, form,
+                                                                                  monkeypatch):
+        import time
+        con, run, ddir, brief, nonce, closed, stopped = canary
+        _form(con, ddir, form, harness)
+        d = dict(con.execute("SELECT * FROM dispatches WHERE id='D1'").fetchone())
+        assert not gates.acks_early(d, ddir)
+        bound = gates.canary_deadline_seconds(run, d, ddir)
+        assert bound >= 30 * 60, "bounded by the review's own hard timeout, never by the 180 s window"
+        # The session ends (its buffered output lands) while the canary still waits on it, well past 0.3 s.
+        import threading
+        threading.Timer(0.6, lambda: (ddir / "output.log").write_text(f"{nonce}\nVERDICT: APPROVED\n")).start()
+        assert gates.await_canary(con, run, "D1", ddir) is None
+        assert not stopped and not closed and not (ddir / gates.CANARY_FAILED).exists()
+        row = con.execute("SELECT status, ended_at FROM dispatches WHERE id='D1'").fetchone()
+        assert row["status"] == "running" and not row["ended_at"]
+
 
     def test_a_canary_failure_whose_stop_raises_still_ends_the_dispatch_and_the_supervisor_wait_is_bounded(
             self, canary, monkeypatch):

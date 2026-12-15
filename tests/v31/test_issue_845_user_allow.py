@@ -11,7 +11,7 @@ import yaml
 from test_discovery_dispatch import Cold, cold, launched  # noqa: F401 (cold is a fixture)
 from test_route_discovery_consumer_contract import SOL, World, world  # noqa: F401 (world is a fixture)
 
-from office import candidates, db, dispatch, jobs, paths, routing, state
+from office import candidates, db, dispatch, jobs, paths, routing, state, user_catalog
 from office.util import now_iso
 
 
@@ -34,6 +34,15 @@ def build(world_, role="executor", **kw):
 
 
 # ------------------------------------------------------------------ a legacy overlay no longer overrides an allow
+
+def disabled_luna(monkeypatch):
+    rows = candidates.catalog_rows()
+    overlay = {"models": [], "disabled": [{"harness": "codex", "model_id": "gpt-6-luna", "effort": "low"}]}
+    merged = user_catalog.apply(rows, overlay)
+    [row] = [r for r in merged if r.get("model_id") == "gpt-6-luna" and r.get("effort") == "low"
+             and r.get("invocation_harness") == "codex"]
+    assert row["dispatchable"] is False and row["user_disabled"] is True
+    monkeypatch.setattr(candidates, "catalog_rows", lambda: merged)
 
 
 # ------------------------------------------------------------------ a user allow is not held to a benchmark floor
@@ -131,5 +140,10 @@ def test_a_stale_fallback_job_failing_does_not_block_a_task_that_moved_on(plain)
 
 
 # ------------------------------------------------------------------ #850: shipped denies and size-scoped allows
+
+def _disable(monkeypatch, model, effort):
+    rows = candidates.catalog_rows()
+    merged = user_catalog.apply(rows, {"models": [], "disabled": [{"harness": "codex", "model_id": model, "effort": effort}]})
+    monkeypatch.setattr(candidates, "catalog_rows", lambda: merged)
 
 

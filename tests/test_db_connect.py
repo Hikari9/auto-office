@@ -6,7 +6,9 @@ is creating the file, so callers racing a first open used to crash instead of
 sharing the database.
 """
 import sqlite3
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,44 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from office import db  # noqa: E402
+
+
+_OPENER = """
+import sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from office import db
+while time.time() < float(sys.argv[3]):
+    pass
+try:
+    con = db.connect(Path(sys.argv[2]))
+except BaseException as exc:
+    print("ERR", repr(exc))
+    sys.exit(1)
+print(con.execute("PRAGMA journal_mode").fetchone()[0])
+"""
+
+
+def _race(path: Path, n: int) -> list[str]:
+    """`n` separate processes open the same not-yet-existing database at the same instant.
+    Processes, not threads: the lock is taken across processes, and threads of one
+    process did not reproduce it."""
+    go = time.time() + 1.5
+    procs = [subprocess.Popen([sys.executable, "-c", _OPENER, str(ROOT / "src"), str(path), str(go)],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for _ in range(n)]
+    return [p.communicate(timeout=120)[0].strip() for p in procs]
+
+
+def test_concurrent_first_opens_of_one_database_all_succeed_in_wal_mode(tmp_path):
+    for round_ in range(3):  # a fresh file each round: only a first open races the switch
+        path = tmp_path / f"round{round_}" / "runs.db"
+        outcomes = _race(path, 8)
+        assert outcomes == ["wal"] * 8, outcomes
+        con = db.connect(path)  # migration ran to one correct schema, triggers included
+        assert db._schema_version(con) == db.SCHEMA_VERSION and not db._drifted(con)
+        assert con.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' "
+                           "AND tbl_name='route_discovery_events'").fetchone()[0] == 3
+        con.close()
 
 
 class _FlakyConnection:

@@ -207,3 +207,24 @@ def test_first_render_scroll_and_reconnect_in_chromium(large, page):
     measure("reconnect to resync", time.perf_counter() - t0, RECONNECT_RESYNC_S, "s", (t0, time.perf_counter()))
 
 
+def test_host_share_scales_time_and_still_fails_a_slowdown(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "host_share", lambda start, end: 0.2)
+    measure("busy host", 2.5, 2.0, "s", (0.0, 1.0))  # 0.5 s on an idle host: within budget
+    with pytest.raises(AssertionError, match="idle-equivalent"):
+        measure("slow code", 12.0, 2.0, "s", (0.0, 1.0))  # 2.4 s on an idle host: over budget
+    measure("busy host waits", 2.5, 2.5, "s", (0.0, 1.0), waits=0.2)  # 0.2 + 2.3 * 0.2 = 0.66 s: within budget
+    with pytest.raises(AssertionError, match="idle-equivalent"):
+        measure("slow waits", 6.0, 2.5, "s", (0.0, 1.0), waits=2.0)  # 2.0 + 4.0 * 0.2 = 2.8 s: over budget
+
+
+def test_sampler_exits_when_its_parent_is_gone(tmp_path):
+    """A sampler whose pytest was killed must not keep spinning: it would load the host and skew later runs."""
+    proc = subprocess.Popen([sys.executable, "-c", SAMPLER, str(tmp_path / "share.log")], stdin=subprocess.PIPE)
+    proc.stdin.close()  # what the parent's death does to its end of the pipe
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pytest.fail("the sampler kept running after its parent closed the pipe")
+    finally:
+        proc.kill()
+        proc.wait()

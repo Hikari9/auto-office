@@ -245,6 +245,20 @@ def test_cursor_marker_never_moves_the_cursor_backwards(world):
     assert _cursor(world) == 5
 
 
+def test_without_a_deadline_prompt_started_still_waits_for_the_lock(world):
+    holder = _Holder(_HOLD_FLOCK, _flock_path("proc"))
+    done = threading.Event()
+    thread = threading.Thread(target=lambda: (root_wake.native_prompt_started({"session_id": SESSION}), done.set()),
+                              daemon=True)
+    thread.start()
+    try:
+        assert not done.wait(0.6)  # blocked, as every non-hook caller always was
+    finally:
+        holder.release()
+    assert done.wait(10)
+    assert _generation(world) == 2
+
+
 @pytest.mark.parametrize("exc", [root_wake.LockTimeout("busy"), __import__("sqlite3").OperationalError("database is locked")],
                          ids=["lock-timeout", "locked-runs-db"])
 def test_supervisor_tick_postpones_markers_when_apply_pending_cannot_get_a_lock(world, monkeypatch, exc):

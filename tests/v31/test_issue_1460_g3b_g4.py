@@ -19,6 +19,10 @@ from test_issue_1384_worktree_gc import _fake_bin
 
 # ---- G4: hook timeout ----
 
+def _managed_hooks(settings: Path) -> list[dict]:
+    data = json.loads(settings.read_text())
+    return [h for groups in data["hooks"].values() for g in groups for h in g["hooks"] if install.MARKER in h["command"]]
+
 
 def test_every_office_hook_entry_writes_a_20s_timeout():
     assert install.HOOK_TIMEOUT_S == 20

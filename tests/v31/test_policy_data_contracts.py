@@ -318,6 +318,25 @@ def test_size_scoped_shipped_rules_do_not_apply_when_the_size_is_unknown():
             assert _state(candidate, rule["role"], None) == expected, (rule, candidate["harness"])
 
 
+def _router_decision(candidate, role, size):
+    candidate = {**candidate, "capabilities": ["builder", "review"], "route_status": "available",
+                 "quota": {"status": "ok", "tightest_remaining_percent": 80},
+                 "cost": {"money_estimate": 1, "quota_burn": 1, "wall_clock_seconds": 1}}
+    request = {"role": role, "candidates": [candidate], "preferred_seed": None,
+               "user_policies": [], "runs_db": None,
+               "policy": {"floor": None, "strict_seed": False, "required_capabilities": []}}
+    if size:
+        request.update(run_gear=size, size_class=size)
+    return routing.route(request)
+
+
+def _compact_role_policy():
+    import yaml
+    from office import paths
+    path = paths.resources_root().joinpath(*route_policy.ROLE_POLICY_FILE)
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
 def test_built_executor_candidates_never_include_an_unscoped_shipped_deny(tmp_path, monkeypatch):
     from office import db
     monkeypatch.setenv("OFFICE_USER_CONFIG", str(tmp_path / "config.yaml"))

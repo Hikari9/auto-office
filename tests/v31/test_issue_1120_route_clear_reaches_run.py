@@ -3,12 +3,26 @@
 Routing reads the user and repo policy live; the run's pinned `routing.user_policy` is never merged in
 beside it. A rule cleared after `office start` therefore stops applying at the run's next decision,
 whether the rule was an allow or a deny. Unit tier: the World fixture's isolated home, a real runs.db."""
+import copy
 
 from test_route_discovery_consumer_contract import World, world  # noqa: F401 (world is a fixture)
 
-from office import candidates, route_policy, route_probe, routecmd
+from office import candidates, config as cfg, route_policy, route_probe, routecmd
 
+SOL_HIGH = "codex/gpt-6.1-sol@high"  # a shipped executor deny: only a user allow makes it dispatchable
 SOL_MEDIUM = "codex/gpt-6.1-sol@medium"  # neutral: only a user deny blocks it
+
+
+def _pin_with(world_, action, route=SOL_HIGH):
+    """A run pinned while the user's `action` rule for `route` was set, then the user clears it."""
+    routecmd.change(action, role="executor", route=route)
+    pinned = copy.deepcopy(world_.config)
+    live = cfg.resolve(world_.tmp / "repo")[0]
+    pinned["routing"]["user_policy"] = copy.deepcopy(live["routing"]["user_policy"])
+    assert pinned["routing"]["user_policy"]["role_rules"], "the pin carries the rule"
+    routecmd.change("clear", role="executor", route=route)
+    assert cfg.resolve(world_.tmp / "repo")[0]["routing"]["user_policy"]["role_rules"] == []
+    return pinned
 
 
 def _cand(spec):

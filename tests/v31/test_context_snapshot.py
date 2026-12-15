@@ -13,6 +13,16 @@ def _con_run(env):
     return con, con.execute("SELECT * FROM runs ORDER BY created_at DESC LIMIT 1").fetchone()
 
 
+def _total_changes(env) -> tuple:
+    con, run = _con_run(env)
+    try:
+        return (con.execute("SELECT COUNT(*) FROM events").fetchone()[0],
+                con.execute("SELECT COUNT(*) FROM cursors").fetchone()[0],
+                con.execute("SELECT MAX(last_seq) FROM cursors").fetchone()[0], run["updated_at"])
+    finally:
+        con.close()
+
+
 def test_since_lists_bounded_events_after_the_cursor(env):
     code, data = env.ojson("context", "--since", "0")
     events = data["data"]["events"]

@@ -234,6 +234,8 @@ def test_s03_a_changed_harness_version_adapter_or_launch_profile_invalidates_the
 
 # ====================================================================== S4 user denial
 
+DENIED_ROUTE = f"codex/{SOL}@high"
+
 
 def nothing_was_probed(w):
     return (w.cache() == [] and w.events() == []
