@@ -22,7 +22,7 @@ touches:
 ---
 
 ## Decided
-Plans whose run-level check is `scripts/validate.sh --full` cannot land: Office's landing audit (verification_coverage) only treats the bare `scripts/validate.sh` as a full-suite check and adds its own `pytest tests/ --all` attestation for it. On run 9cd94dc8 (2026-12-15) the rico-mode deputy picked switching the run-level check to bare `scripts/validate.sh` (same suite).
+Plans whose run-level check is `scripts/validate.sh --full` cannot land: Office's landing audit (verification_coverage) only treats the bare `scripts/validate.sh` as a full-suite check and adds its own `pytest tests/ --all` attestation for it. On run 9cd94dc8 (2026-12-14/15) the rico-mode deputy picked switching the run-level check to bare `scripts/validate.sh` (same suite).
 When office land merges some task PRs as merge commits and then refuses the rest with recovery-tree-mismatch (criss-cross merge bases), compose the rest by hand: a detached worktree outside the repo from origin/main, git merge --no-ff each remaining task head in dependency order, then diff against the run's local integration branch. If the only difference is commits main gained during the run, no resolution was written, so open one composed PR, run scripts/validate.sh on its head, and merge it pinned with --match-head-commit.
 
 ## Tried and ruled out
@@ -32,7 +32,7 @@ When office land merges some task PRs as merge commits and then refuses the rest
 - Merging the remaining task PR on GitHub: GitHub's merge reported it CONFLICTING (DIRTY), while local git merge was clean.
 
 ## Watch out
-Recording requirements r3 is not enough: the plan's `checks:` line under Requirements also has to change, then `office amend plan --contract` queues the integration re-check. Write plans with bare `scripts/validate.sh` until the audit accepts --full.
+Recording requirements r3 is not enough: the plan's `checks:` line under Requirements also has to change, then `office amend plan --contract` queues the integration re-check. When a run needs the full suite as its run-level check, write bare `scripts/validate.sh` until the audit accepts --full. Ordinary PR runs keep `scripts/validate.sh --pr`.
 
 In the code:
 - src/office/verification_coverage.py: _is_validate_script accepts only ["scripts/validate.sh"]; is_full_suite accepts --full (timeouts only)
