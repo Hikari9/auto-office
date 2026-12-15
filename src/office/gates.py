@@ -681,10 +681,11 @@ def _mark_unrunnable(outcome: dict, code_id: str, reason: str) -> None:
             f["summary"] = f"blocking, cannot be pre-existing ({reason}): {f['summary']}"
 
 
-def run_commands(con, run: dict, commands: list[str], cwd: Path, rev: dict, gate: dict, *, check_tree: bool = True) -> dict:
+def run_commands(con, run: dict, commands: list[str], cwd: Path, rev: dict, gate: dict, *,
+                 check_tree: bool = True, environment: dict[str, str] | None = None) -> dict:
     cfgv = state.pinned_config(run).get("verification") or {}
     with check_slot(check_concurrency(cfgv)):
-        return _run_commands(con, run, commands, cwd, rev, gate, cfgv, check_tree=check_tree)
+        return _run_commands(con, run, commands, cwd, rev, gate, cfgv, check_tree=check_tree, environment=environment)
 
 
 def check_concurrency(cfgv: dict) -> int:
@@ -773,7 +774,7 @@ def check_timeout(cfgv: dict, command: str) -> tuple[int, str]:
 
 
 def _run_commands(con, run: dict, commands: list[str], cwd: Path, rev: dict, gate: dict, cfgv: dict, *,
-                  check_tree: bool = True) -> dict:
+                  check_tree: bool = True, environment: dict[str, str] | None = None) -> dict:
     from office.submit import matches_revision
     evdir = paths.run_dir(run["id"]) / "evidence" / (gate.get("task_id") or "integration") / rev["id"]
     evdir.mkdir(parents=True, exist_ok=True)
@@ -783,10 +784,10 @@ def _run_commands(con, run: dict, commands: list[str], cwd: Path, rev: dict, gat
             return {"verdict": "STALE", "summary": "worktree changed after submit; checks cannot bind to the revision"}
         log = evdir / f"check-{i}.log"
         started = time.time()
-        environment = _check_env(run)
+        env = _check_env(run) if environment is None else {**environment, "PYTHONDONTWRITEBYTECODE": "1"}
         if verification_coverage._complete_pytest_command(command):
-            environment.pop("PYTEST_ADDOPTS", None)
-            environment.pop("PYTEST_PLUGINS", None)
+            env.pop("PYTEST_ADDOPTS", None)
+            env.pop("PYTEST_PLUGINS", None)
         from office import shell_safety
         if shell_safety.unsafe_manual_push(command):
             detail = "refusing unowned manual Git push in check command; use Office-owned task PR sync"
@@ -801,7 +802,7 @@ def _run_commands(con, run: dict, commands: list[str], cwd: Path, rev: dict, gat
         before_stats = _tracked_stat_snapshot(cwd)
         timeout, setting = check_timeout(cfgv, command)
         timed_out = f"timed out after {timeout}s; raise verification.{setting} to allow a longer run"
-        code, out = _run_check(command, cwd, timeout, environment)
+        code, out = _run_check(command, cwd, timeout, env)
         # Only Office's own kill is a timeout: a process that exits 124 itself is not.
         killed = isinstance(out, _TimedOut)
         # Office's own timeout (124) or a test runner's per-test timeout (exit 1)

@@ -456,10 +456,10 @@ def test_a_browser_that_rejects_the_storage_state_blocks_the_capture(monkeypatch
 # ------------------------------------------------------------------ reviewer-launch record
 
 @pytest.fixture
-def bare_con(monkeypatch, tmp_path):
-    monkeypatch.setenv("HOME", str(tmp_path))
+def bare_con(tmp_path):
     from office import db
-    con = db.connect()
+    # Test the recording logic, not host/config database discovery.
+    con = db.connect(tmp_path / "runs.db")
     yield con
     con.close()
 

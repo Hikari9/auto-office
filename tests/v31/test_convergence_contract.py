@@ -1294,3 +1294,92 @@ def test_a_denied_visual_route_is_recorded_as_why_no_reviewer_launched(env, monk
     record = _visual_launch_record(env, _gates(env, "visual")[0]["id"])
     assert record["launched"] is False and record["code"] == "route_denied", record
     assert "denied by user policy" in record["reason"]
+
+
+@pytest.mark.parametrize("build_exit", [0, 1])
+def test_nextjs_production_build_gates_composed_lane_review(env, monkeypatch, build_exit):
+    monkeypatch.setenv("FAKE_BUILD_SECRET", "do not inherit")
+    (env.repo / "package.json").write_text(
+        '{"dependencies":{"next":"^15.0.0"},"scripts":{"build":"next build"},"packageManager":"pnpm@10"}\n',
+        encoding="utf-8",
+    )
+    env.git("add", "package.json")
+    env.git("commit", "-m", "Declare Next.js package")
+    marker = env.bin / "build-ran"
+    tool = env.bin / "pnpm"
+    tool.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os, subprocess, sys\n"
+        "from pathlib import Path\n"
+        "assert sys.argv[1:] == ['run', 'build']\n"
+        # Integration retains its separate run-level check. Count exactly one earlier lane build.
+        "if not Path.cwd().name.startswith('lane-build-'): sys.exit(0)\n"
+        "assert 'FAKE_BUILD_SECRET' not in os.environ\n"
+        "assert Path(os.environ.get('HOME', '')).name.startswith('office-build-')\n"
+        "assert 'converge-' not in subprocess.check_output(['git', 'branch', '--show-current'], text=True)\n"
+        f"p = Path({str(marker)!r})\n"
+        "assert not p.exists(), 'build ran twice'\n"
+        "p.write_text(subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], text=True).strip())\n"
+        "print('production build fixture')\n"
+        f"raise SystemExit({build_exit})\n",
+        encoding="utf-8",
+    )
+    tool.chmod(0o755)
+    plan = PLAN_ONE.replace("## Tasks", "checks: pnpm run build\n\n## Tasks")
+    _start(env, plan=plan, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}],
+           convergence_reviewer=[{"reply": APPROVED}])
+    assert not marker.exists()
+    env.office("dispatch", "T1", check=0)
+    assert marker.exists()
+    scope = _scope(env, "L-T1")
+    if build_exit:
+        assert scope["status"] == "blocked"
+        assert "composed Next.js build" in scope["detail"]
+        assert not _gates(env, "convergence_review")
+    else:
+        assert scope["status"] == "approved"
+        assert scope["production_build"]["tree"] == marker.read_text()
+        assert len(_gates(env, "convergence_review")) == 1
+        assert _events(env, "convergence.build_passed")
+
+
+@pytest.mark.parametrize("prior_build, replacement, helper", [
+    (None, "next build --debug", "next build"),
+    ("next build", "next build", "next build"),
+    ("pnpm run compile", "pnpm run compile", "next build --debug"),
+])
+def test_candidate_cannot_grant_itself_build_authority(env, prior_build, replacement, helper):
+    def manifest(build, compile_script):
+        return json.dumps({"dependencies": {"next": "^15.0.0"},
+                           "scripts": {"build": build, "compile": compile_script},
+                           "packageManager": "pnpm@10"})
+
+    if prior_build:
+        (env.repo / "package.json").write_text(manifest(prior_build, "next build"), encoding="utf-8")
+        env.git("add", "package.json")
+        env.git("commit", "-m", "Trusted Next.js package")
+    marker = env.bin / "build-ran"
+    tool = env.bin / "pnpm"
+    tool.write_text("#!/usr/bin/env python3\nfrom pathlib import Path\n"
+                    f"Path({str(marker)!r}).touch()\n", encoding="utf-8")
+    tool.chmod(0o755)
+    plan = PLAN_ONE.replace("scope: calc.py", "scope: calc.py, package.json")
+    _start(env, plan=plan,
+           executor=[{"write": {"calc.py": GOOD_ADD, "package.json": manifest(replacement, helper)}, "submit": True}],
+           convergence_reviewer=[{"reply": APPROVED}])
+    env.office("dispatch", "T1", check=0)
+    scope = _scope(env, "L-T1")
+    assert scope["status"] == "blocked", scope
+    assert "authorize `pnpm run build` explicitly" in scope["detail"], scope
+    assert not marker.exists()
+    assert not _gates(env, "convergence_review")
+
+    # Exact run-level authority permits this build; a reference in arbitrary shell text does not.
+    from office import convergence
+    run = _run_row(env)
+    compose_head = env.git("rev-parse", f"office/{run['id'][:8]}/converge-L-T1").strip()
+    assert convergence._build_authority({**run, "landing": {"run_checks": ["pnpm build"]}},
+                                         env.repo, compose_head) == "pnpm build"
+    with pytest.raises(ValueError, match="authorize"):
+        convergence._build_authority({**run, "landing": {"run_checks": ["echo pnpm build"]}},
+                                      env.repo, compose_head)

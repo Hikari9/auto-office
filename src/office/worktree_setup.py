@@ -93,11 +93,12 @@ def tail(log: Path, lines: int = 5) -> str:
         return ""
 
 
-def execute(run: dict, wt: Path, log: Path, *, marker: bool = False) -> dict:
+def execute(run: dict, wt: Path, log: Path, *, marker: bool = False,
+            environment: dict[str, str] | None = None) -> dict:
     """Run the setup command in `wt`, output to `log`. Returns command, exit, seconds, timed_out, lock_hash, log."""
     cfg = settings(run)
     log.parent.mkdir(parents=True, exist_ok=True)
-    env = {k: v for k, v in os.environ.items()
+    env = {k: v for k, v in (os.environ if environment is None else environment).items()
            if not (k.startswith("OFFICE_") and k not in ("OFFICE_DATA_HOME", "OFFICE_STATE_HOME"))}
     started, timed_out = time.time(), False
     with log.open("w", encoding="utf-8") as fh:
@@ -166,10 +167,10 @@ def record(run: dict, kind: str, result: dict, *, task_id: str | None = None, di
 
 
 def prepare(run: dict, wt: Path, kind: str, log: Path, *, created: bool, task_id: str | None = None,
-            dispatch_id: str | None = None) -> dict | None:
+            dispatch_id: str | None = None, environment: dict[str, str] | None = None) -> dict | None:
     """Run setup when due and record it. Returns the result, or None when nothing ran."""
     if not should_run(run, wt, kind, created=created):
         return None
-    result = execute(run, wt, log, marker=kind == "task")
+    result = execute(run, wt, log, marker=kind == "task", environment=environment)
     record(run, kind, result, task_id=task_id, dispatch_id=dispatch_id)
     return result
