@@ -57,6 +57,12 @@ slow 1.2 tests/test_hook_bounded_lock_wait.py::test_hook_returns_within_budget_w
 slow 1.2 tests/test_hook_bounded_lock_wait.py::test_hook_returns_within_budget_while_another_process_holds_the_runs_db_write_lock
 slow 1.1 tests/test_hook_bounded_lock_wait.py::test_the_wall_clock_cap_exits_zero_when_a_call_on_the_hook_path_hangs
 slow 0.9 tests/test_hook_bounded_lock_wait.py::test_without_a_deadline_prompt_started_still_waits_for_the_lock
+slow 0.9 tests/test_hooks.py::TestHooks::test_install_and_uninstall_hooks
+slow 1.2 tests/test_hooks.py::TestHooks::test_pre_compact_and_advisor
+slow 2.7 tests/test_issue_927_onboarding_wording.py::test_probe_reports_empty_or_malformed_metadata_as_unclear
+slow 0.9 tests/test_monitor.py::ClosePanesHookTestCase::test_agy_false_done_fixture_hook_preserves_the_pane
+slow 0.7 tests/test_monitor.py::ClosePanesHookTestCase::test_closes_with_trusted_monitor_bridge_event
+slow 0.9 tests/test_monitor.py::OfficeLivenessTestCase::test_with_identity_flags_emits_durable_process_exit_event
 slow 1.7 tests/test_onboarding_harness_preference.py::test_a_budget_above_the_cap_is_refused_and_nothing_is_written
 slow 1.9 tests/test_onboarding_harness_preference.py::test_a_new_overlapping_harness_reopens_the_round
 slow 2.3 tests/test_onboarding_harness_preference.py::test_a_newly_shared_model_for_an_already_recorded_pair_reopens_the_round
@@ -785,6 +791,8 @@ e2e 7.8 tests/v31/test_herdr_review_capture.py::test_missing_command_on_the_comp
 slow 2.7 tests/v31/test_herdr_review_capture.py::test_pane_text_is_never_the_reply
 slow 2.8 tests/v31/test_herdr_review_capture.py::test_reviewer_result_is_never_taken_from_its_transcript[claude]
 slow 2.9 tests/v31/test_herdr_review_capture.py::test_reviewer_result_is_never_taken_from_its_transcript[codex]
+slow 0.8 tests/v31/test_hook_ledger.py::test_accepted_with_snapshot_closes_and_records
+slow 1.1 tests/v31/test_hook_ledger.py::test_accepted_without_snapshot_stays
 slow 2.9 tests/v31/test_idle_final_status.py::test_a_busy_agent_with_a_final_line_does_not_stall
 slow 2.8 tests/v31/test_idle_final_status.py::test_a_busy_marker_only_above_the_final_line_still_stalls
 slow 2.4 tests/v31/test_idle_final_status.py::test_a_final_line_scrolled_above_a_newer_turn_does_not_stall
