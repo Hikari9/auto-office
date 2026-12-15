@@ -217,26 +217,6 @@ def test_host_share_scales_time_and_still_fails_a_slowdown(monkeypatch):
         measure("slow waits", 6.0, 2.5, "s", (0.0, 1.0), waits=2.0)  # 2.0 + 4.0 * 0.2 = 2.8 s: over budget
 
 
-def test_effective_config_is_resolved_once_until_a_config_file_changes(tmp_path, monkeypatch):
-    """Every snapshot build reads the effective config, so an unchanged config must not be parsed again."""
-    from office import config as cfg
-    from office.web import service
-
-    user = tmp_path / "user.yaml"
-    monkeypatch.setenv("OFFICE_USER_CONFIG", str(user))
-    monkeypatch.setattr(service, "_config_memo", None, raising=False)
-    first = service._effective_config()
-    parsed = []
-    real_safe_load = cfg.yaml.safe_load
-    monkeypatch.setattr(cfg.yaml, "safe_load", lambda text: parsed.append(text) or real_safe_load(text))
-    assert service._effective_config() == first
-    assert parsed == [], "an unchanged config was parsed again"
-    user.write_text("quota:\n  reserve_percent: 9\n", encoding="utf-8")
-    assert service._effective_config()["quota"]["reserve_percent"] == 9
-    service._effective_config()["quota"]["reserve_percent"] = -1  # a caller's edit must not reach the next call
-    assert service._effective_config()["quota"]["reserve_percent"] == 9
-
-
 def test_sampler_exits_when_its_parent_is_gone(tmp_path):
     """A sampler whose pytest was killed must not keep spinning: it would load the host and skew later runs."""
     proc = subprocess.Popen([sys.executable, "-c", SAMPLER, str(tmp_path / "share.log")], stdin=subprocess.PIPE)

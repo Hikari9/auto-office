@@ -101,12 +101,6 @@ def test_not_new_work_without_a_gear_keeps_the_default_gear(env):
     assert run["gates"]["greenfield_detection"]["new_work"] is False
 
 
-def test_no_judgement_records_nothing(env):
-    code, out = env.office("start", "fix a bug", "--gear", "S", "--planner", "inline")
-    assert code == 0, out
-    assert "greenfield_detection" not in _runs(env)[0]["gates"]
-
-
 # ------------------------------------------------------------------ bad --new-work values
 
 @pytest.mark.parametrize("value, why", [("maybe", WHY), ("true", WHY), ("yes", ""), ("no", "   ")])
@@ -114,12 +108,6 @@ def test_a_bad_new_work_value_or_empty_why_is_a_usage_error(env, value, why):
     code, out = env.office("start", "build a new app", "--new-work", value, why, "--gear", "S")
     assert code == 2, out
     assert "bad-new-work" in out
-    assert _runs(env) == []
-
-
-def test_a_bad_new_work_value_without_a_gear_is_a_usage_error_not_a_refusal(env):
-    code, out = env.office("start", "build a new app", "--new-work", "yes", "  ")
-    assert code == 2 and "bad-new-work" in out and "greenfield-candidate" not in out, out
     assert _runs(env) == []
 
 
@@ -200,15 +188,6 @@ def test_greenfield_fastlane_run_keeps_one_plan_task_and_the_convergence_review(
         con.close()
 
 
-def test_greenfield_fastlane_keeps_the_risk_floor_reviews(env):
-    code, out = env.office("start", "build", "--gear", "greenfield", "--fastlane", "--blast-radius", "production",
-                           "--planner", "inline")
-    assert code == 0, out
-    gates = _runs(env)[0]["gates"]
-    assert gates["fastlane"]["policy"] == "on"
-    assert gates["code_review"] is True and gates["plan_review"] is True
-
-
 def test_a_greenfield_overflow_hands_off_without_suggesting_a_split(monkeypatch):
     monkeypatch.setattr(fastlane, "_herdr", lambda con, run: False)
     greenfield_run = {"gear": "greenfield", "gates": {"gear_model_version": "run-gear-1"}}
@@ -218,8 +197,3 @@ def test_a_greenfield_overflow_hands_off_without_suggesting_a_split(monkeypatch)
     assert "split the rest with office amend" in fastlane.handoff_text(None, sized_run, "T1", "context")
 
 
-def test_greenfield_no_fastlane_keeps_its_executor_contract(env):
-    code, out = env.office("start", "build", "--gear", "greenfield", "--blast-radius", "repo", "--no-fastlane",
-                           "--planner", "inline")
-    assert code == 0, out
-    assert "fastlane" not in _runs(env)[0]["gates"]

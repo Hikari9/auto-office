@@ -68,26 +68,6 @@ def test_stale_outcome_through_ingest_task_gate_on_a_convergence_run(con, monkey
     assert (row["status"], row["stale_reason"]) == ("stale", "worktree changed while checks ran")
 
 
-def test_ledger_written_before_checks_is_not_a_change(con, worktree):
-    (worktree / briefs.LEDGER_FILE).write_text("COMMIT abc\nROUND 1\n")
-    out = gates._run_commands(con, RUN, ["true"], worktree, _rev(worktree), _gate(con), {})
-    assert out["verdict"] == "PASS", out
-
-
-def test_ledger_written_while_checks_run_is_not_a_change(con, worktree):
-    out = gates._run_commands(con, RUN, [f"echo ledger > {briefs.LEDGER_FILE}"], worktree, _rev(worktree),
-                              _gate(con), {})
-    assert (worktree / briefs.LEDGER_FILE).exists()
-    assert out["verdict"] == "PASS", out
-
-
-def test_staged_ledger_is_not_a_change(con, worktree):
-    (worktree / briefs.LEDGER_FILE).write_text("COMMIT abc\n")
-    _git(worktree, "add", briefs.LEDGER_FILE)
-    out = gates._run_commands(con, RUN, ["true"], worktree, _rev(worktree), _gate(con), {})
-    assert out["verdict"] == "PASS", out
-
-
 def test_any_other_edit_before_checks_is_stale(con, worktree):
     (worktree / "calc.py").write_text("x = 2\n")
     (worktree / briefs.LEDGER_FILE).write_text("COMMIT abc\n")

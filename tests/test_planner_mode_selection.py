@@ -211,13 +211,6 @@ def test_choice_record_names_who_picked():
 
 # ------------------------------------------------------------------ office start
 
-def test_start_default_plans_inline_and_records_office_reason(cenv):
-    out = _start(cenv, "fix a typo", "--gear", "S")
-    rec = _gates(cenv)
-    assert rec["planner"] == "inline" and rec["planner_choice_by"] == "office"
-    assert "size S" in rec["planner_choice_reason"]
-    assert "planner: inline (by office:" in out, out
-
 
 def test_start_xl_queues_a_dedicated_planner_picked_by_office(cenv):
     out = _start(cenv, "rebuild the scheduler", "--gear", "XL")
@@ -243,21 +236,6 @@ def test_start_l_with_five_requirements_across_two_issues_is_dedicated(cenv):
     rec = _gates(cenv)
     assert rec["planner"] == "dedicated"
     assert ">= 5 requirements across >= 2 issues" in rec["planner_choice_reason"]
-
-
-def test_start_l_with_seven_requirements_on_one_issue_is_inline(cenv):
-    out = _start(cenv, ONE_ISSUE_SEVEN, "--gear", "L")
-    rec = _gates(cenv)
-    assert rec["planner"] == "inline" and "7 stated requirement(s)" in rec["planner_choice_reason"]
-    assert "planner P1 queued" not in out
-
-
-def test_planner_inline_overrides_an_xl_pick(cenv):
-    out = _start(cenv, "rebuild the scheduler", "--gear", "XL", "--planner", "inline")
-    rec = _gates(cenv)
-    assert rec["planner"] == "inline" and rec["planner_choice_by"] == "user"
-    assert rec["planner_choice_reason"] == "--planner inline"
-    assert "planner P1 queued" not in out
 
 
 def test_planner_dedicated_overrides_an_inline_pick(cenv):

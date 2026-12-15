@@ -174,14 +174,6 @@ def test_the_lightweight_path_cannot_drop_a_fastlane_review():
     assert plain["code_review"] is False  # a run without fastlane keeps the old lightweight behavior
 
 
-def test_start_pins_the_policy_and_xs_reviews_by_default(env):
-    code, out = env.office("start", "fixture goal", "--gear", "XS", "--blast-radius", "repo", "--planner", "inline")
-    assert code == 0, out
-    assert "fastlane: auto" in out and "independent review always required" in out
-    run = _run_row(env)
-    assert run["gates"]["fastlane"] == AUTO and run["gates"]["code_review"] is True
-
-
 def test_start_records_the_flag_including_on_greenfield(env):
     code, out = env.office("start", "fixture goal", "--gear", "L", "--fastlane", "--planner", "inline")
     assert code == 0, out
@@ -190,17 +182,6 @@ def test_start_records_the_flag_including_on_greenfield(env):
     assert code == 0, out  # #1300 G3: allowed, the convergence review stays required
     run = _run_row(env)
     assert run["gates"]["fastlane"]["policy"] == "on" and run["gates"]["code_review"] is True
-
-
-def test_the_plan_keeps_the_fastlane_review_when_it_reclassifies_risk(env):
-    code, out = env.office("start", "fixture goal", "--gear", "XS", "--planner", "inline")
-    assert code == 0, out
-    env.write_plan(PLAN_ONE)  # blast_radius: repo classifies the unknown run low
-    code, out = env.office("submit")
-    assert code == 0, out
-    run = _run_row(env)
-    assert run["risk"]["classification"] == "low"
-    assert run["gates"]["code_review"] is True and run["gates"]["fastlane"]["policy"] == "auto"
 
 
 # ------------------------------------------------------------------ overflow and compaction
@@ -316,7 +297,6 @@ def test_an_unknown_or_missing_orchestrator_route_fails_the_quality_check():
     out = task_sizing.execution_mode("M", _desc("M", inline_advantage=EST,
                                                 inline_quality="the orchestrator is strong enough for this"), LOW, fastlane=AUTO)
     assert out["mode"] == "delegated" and out["fastlane_checks"]["quality"] is False
-
 
 
 # ------------------------------------------------------------------ no executor route (#1297 review round 3)

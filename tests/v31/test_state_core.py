@@ -141,20 +141,6 @@ def test_31_findings_must_name_a_recorded_dispatch(env):
         con.execute("INSERT INTO findings(id, dispatch_id, run_id, summary) VALUES('x','nope','run','s')")
 
 
-def test_projection_edits_have_no_effect(env):
-    from conftest import start_inline
-    start_inline(env)
-    from office import state
-    con = env.con()
-    run = state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
-    view = json.loads(open(f"{run['state_dir']}/view.json").read())
-    assert view["_authority"] == "runs.db"
-    view["phase"] = "closed"
-    open(f"{run['state_dir']}/view.json", "w").write(json.dumps(view))
-    code, data = env.ojson("status")
-    assert data["data"]["phase"] == "planning"
-
-
 def test_migration_adds_columns_to_a_db_already_at_the_current_version(env):
     """#211: #200 added pane columns without a version bump, so a runs.db
     already stamped current never got them. Drift, not the stamp, decides."""

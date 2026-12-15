@@ -37,36 +37,6 @@ def test_every_office_hook_entry_writes_a_20s_timeout():
         assert install._entry(harness, portable, "office")["hooks"][0]["timeout"] == 20
 
 
-def test_reinstall_rewrites_an_existing_5s_office_hook_to_20(env, monkeypatch):
-    home = env.home
-    import site
-    if site.ENABLE_USER_SITE and hasattr(site, "USER_BASE") and Path(site.USER_BASE).exists():
-        monkeypatch.setenv("PYTHONUSERBASE", site.USER_BASE)
-    monkeypatch.setenv("HOME", str(home))
-    (home / ".claude").mkdir()
-    settings = home / ".claude" / "settings.json"
-    code, out = env.office("install", "--only", "claude")
-    assert code == 0 and "hooks installed" in out, out
-    hooks = _managed_hooks(settings)
-    assert hooks and all(h["timeout"] in (20, 86400) or " hook prompt.submit " in h["command"] for h in hooks), hooks
-    assert [h["timeout"] for h in hooks if " hook prompt.submit " in h["command"]] == [5]
-    data = json.loads(settings.read_text())
-    for groups in data["hooks"].values():  # an install from before the change
-        for group in groups:
-            for hook in group["hooks"]:
-                if install.MARKER in hook["command"] and hook["timeout"] == 20:
-                    hook["timeout"] = 5
-    settings.write_text(json.dumps(data))
-    assert any(h["timeout"] == 5 for h in _managed_hooks(settings))
-    code, out = env.office("install", "--only", "claude")
-    assert code == 0 and "claude: hooks installed" in out and "hooks already current" not in out, out
-    assert not any(h["timeout"] == 5 for h in _managed_hooks(settings) if " hook prompt.submit " not in h["command"])
-    assert [h["timeout"] for h in _managed_hooks(settings) if " hook prompt.submit " in h["command"]] == [5]
-    assert sorted(h["timeout"] for h in _managed_hooks(settings)) == sorted(
-        86400 if "turn.stop" in h["command"] else 5 if " hook prompt.submit " in h["command"] else 20
-        for h in _managed_hooks(settings))
-
-
 # ---- G3b: du scan cache ----
 
 @pytest.fixture

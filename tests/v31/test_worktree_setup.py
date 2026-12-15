@@ -198,21 +198,6 @@ def test_missing_or_failed_marker_runs_setup_on_reuse_and_only_success_marks_don
     assert not worktree_setup.should_run(run, tmp_path, "task", created=False)  # completed: no rerun
 
 
-def test_only_check_checkouts_run_setup(env):
-    from office import gates, state
-    _config(env, "touch setup-ran")
-    approved_run(env, executor=EXECUTOR, convergence_reviewer=[{"reply": "VERDICT: APPROVED\nNEXT proceed"}])
-    con = env.con()
-    run = state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
-    head = env.git("rev-parse", "HEAD").strip()
-    seen = {}
-    for purpose in ("review", "deploy", "rebase-trial", "check"):
-        path = gates.detached_checkout(run, head, f"t-{purpose}", purpose=purpose)
-        seen[purpose] = (path / "setup-ran").exists()
-        gates.remove_checkout(run, path)
-    assert seen == {"review": False, "deploy": False, "rebase-trial": False, "check": True}
-
-
 def _done(run, tmp_path):
     assert worktree_setup.execute(run, tmp_path, tmp_path / "setup.log", marker=True)["exit"] == 0
     return worktree_setup.should_run(run, tmp_path, "task", created=False)

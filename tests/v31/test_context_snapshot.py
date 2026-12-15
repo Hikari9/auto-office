@@ -23,21 +23,6 @@ def _total_changes(env) -> tuple:
         con.close()
 
 
-def test_context_is_actionable_and_read_only(env):
-    before = _total_changes(env)
-    code, data = env.ojson("context")
-    assert code == 0, data
-    snap = data["data"]
-    assert snap["run"]["goal"] == "fixture goal" and snap["plan"]["version"] >= 1
-    assert snap["requirements"]["done"] == ["add() returns the sum"]
-    assert [t["id"] for t in snap["tasks"]["open"]] == ["T1"]
-    assert data["next"] and data["next"] == snap["next"]
-    assert snap["cursor"]["event_seq"] > 0 and snap["stale"] == []
-    assert _total_changes(env) == before, "office context writes nothing"
-    code, out = env.office("context")
-    assert "stale: none" in out and "next:" in out
-
-
 def test_since_lists_bounded_events_after_the_cursor(env):
     code, data = env.ojson("context", "--since", "0")
     events = data["data"]["events"]

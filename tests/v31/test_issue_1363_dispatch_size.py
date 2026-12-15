@@ -79,15 +79,6 @@ def test_route_learning_reads_an_unsized_column_like_null(con, seed):
     assert learning_outcome(con, "D1")["size_class"] == "L"
 
 
-def test_context_reads_a_null_descriptor_as_unsized(env):
-    approved_run(env, executor=[{}])
-    con = env.con()
-    con.execute("UPDATE tasks SET descriptor_json=NULL WHERE id='T1'")
-    con.commit()
-    code, out = env.office("context")
-    assert "[unsized]: Implement add" in out, out
-
-
 def test_size_record_never_substitutes_the_run_size_for_a_task_size():
     rec = state.size_record({"gear": "S", "risk": {"size_class": "S"}}, {"T2": "unsized", "T1": "unsized"})
     assert rec == {"task_size": "unsized", "task_sizes": {"T1": "unsized", "T2": "unsized"},

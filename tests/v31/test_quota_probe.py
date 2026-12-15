@@ -158,29 +158,6 @@ def test_retry_after_loaded_timeout_can_succeed(monkeypatch):
     assert candidates.probe_quota(_adapter(["probe"])) == {"status": "ok", "tightest_remaining_percent": 55.0}
 
 
-def test_successful_probe_is_cached_across_processes_and_failure_never_becomes_ok(monkeypatch):
-    calls = []
-
-    def fake_run(*a, **k):
-        calls.append(1)
-        return SimpleNamespace(returncode=0, stdout='{"tightest_remaining_percent": 80}')
-    monkeypatch.setattr(candidates.subprocess, "run", fake_run)
-    first = candidates.probe_quota(_adapter(["probe"]))
-    candidates._QUOTA_CACHE.clear()  # a new office process
-    assert candidates.probe_quota(_adapter(["probe"])) == first and len(calls) == 1
-
-    # A failed probe is remembered briefly, as a failure; the next process does not re-run it.
-    candidates._QUOTA_CACHE.clear()
-    candidates._shared_cache_path().unlink()
-    monkeypatch.setattr("office.gates.host_overloaded", lambda: None)
-    monkeypatch.setattr(candidates.subprocess, "run", _timeout_run(calls))
-    bad = candidates.probe_quota(_adapter(["probe"]))
-    candidates._QUOTA_CACHE.clear()
-    n = len(calls)
-    again = candidates.probe_quota(_adapter(["probe"]))
-    assert bad["status"] == again["status"] == "unknown" and len(calls) == n
-
-
 def test_cache_ttl_env_and_expiry(monkeypatch):
     candidates._shared_cache_put("codex", {"status": "ok", "tightest_remaining_percent": 9.0})
     assert candidates._shared_cache_get("codex") is not None

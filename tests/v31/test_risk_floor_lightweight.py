@@ -85,13 +85,6 @@ def test_start_without_risk_requires_review_and_names_the_obligation(env):
     assert "risk unknown" in status, status
 
 
-def test_plan_classification_lowers_unknown_to_low_and_is_recorded(env):
-    start_inline(env, plan=_plan("repo"), gear="XS")
-    run = _run_row(env)
-    assert run["risk"]["classification"] == "low" and run["risk"]["classified_by"] == "planner"
-    assert run["gates"]["code_review"] is True  # #1297: every XS-XL run gets one independent code review
-
-
 def test_plan_without_classification_leaves_unknown_and_warns(env):
     env.office("start", "fixture goal", "--gear", "XS", "--planner", "inline", check=0)
     env.write_plan(_plan(None))

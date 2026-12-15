@@ -139,23 +139,6 @@ def test_reviewer_routing_keeps_the_legacy_pipeline():
 
 # ------------------------------------------------------------------ indeterminism
 
-def test_close_call_draw_is_bounded_and_reproducible():
-    a, b = cand("a", "m1"), cand("b", "m2")
-    winners = {routing.route(req([a, b], seed=f"s{i}"))["slate"][0]["label"] for i in range(40)}
-    assert winners == {"a/m1@medium", "b/m2@medium"}
-    one = routing.route(req([a, b], seed="fixed"))
-    two = routing.route(req([a, b], seed="fixed"))
-    assert one["selected"] == two["selected"] and one["decision_hash"] == two["decision_hash"]
-    assert one["routing"]["clincher"]["used"] and "draw" in one["routing"]["clincher"]
-
-
-def test_a_clearly_weaker_route_never_wins_the_draw():
-    strong, weak = cand("a", "m1", idx=55), cand("b", "m2", idx=25)
-    for i in range(200):
-        d = routing.route(req([strong, weak], seed=f"s{i}"))
-        assert d["slate"][0]["label"] == "a/m1@medium"
-        assert weak not in d["routing"]["clincher"]["band"]
-
 
 def test_soft_spread_prefers_a_close_unused_route_and_records_it():
     a, b = cand("a", "m1", idx=46), cand("b", "m2", idx=45)

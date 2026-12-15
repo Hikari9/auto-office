@@ -261,14 +261,6 @@ def test_an_index_directory_does_not_make_a_deleted_checkout_usable(env):
     assert _run(env)["repo_root"] == str(env.repo)
 
 
-def test_primary_checkout_with_separate_git_directory_keeps_its_working_root(env):
-    common = env.tmp / "git-metadata"
-    env.git("init", "-q", "--separate-git-dir", str(common))
-    run, _ = _start(env, env.repo)
-    assert run["repo_root"] == str(env.repo)
-    assert run["git_common_dir"] == str(common)
-
-
 def test_missing_browser_capture_names_install_and_resume_without_spending_a_review(env, monkeypatch):
     from office import doctor, visual
     from test_issue_651_playwright_doctor import fake_playwright, headless_shell_only

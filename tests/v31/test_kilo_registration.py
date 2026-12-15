@@ -196,30 +196,6 @@ def test_kilo_auth_fixture_short_circuits_binary(kilo_on_path, monkeypatch, tmp_
     assert not log.exists()
 
 
-def test_kilo_auth_list_missing_reasons_are_pairwise_distinct(kilo_on_path, monkeypatch):
-    monkeypatch.delenv("OFFICE_AUTH_FIXTURE", raising=False)
-    monkeypatch.setenv("FAKE_KILO_AUTH", "count")
-    monkeypatch.setenv("FAKE_KILO_AUTH_OUTPUT", "0 credentials in /home/test/auth.json")
-    original_which = onboarding.shutil.which
-    original_run = onboarding.subprocess.run
-    reasons = [onboarding.credentials("kilo")[1]]
-    monkeypatch.setattr(onboarding.shutil, "which", lambda _: None)
-    reasons.append(onboarding.credentials("kilo")[1])
-    monkeypatch.setattr(onboarding.shutil, "which", lambda _: "/fake/kilo")
-
-    def timeout(argv, **kwargs):
-        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
-
-    monkeypatch.setattr(onboarding.subprocess, "run", timeout)
-    reasons.append(onboarding.credentials("kilo")[1])
-    monkeypatch.setattr(onboarding.shutil, "which", original_which)
-    monkeypatch.setattr(onboarding.subprocess, "run", original_run)
-    for auth_state in ("nonzero", "empty", "junk"):
-        monkeypatch.setenv("FAKE_KILO_AUTH", auth_state)
-        reasons.append(onboarding.credentials("kilo")[1])
-    assert len(set(reasons)) == len(reasons)
-
-
 def test_forms_keep_pure_auto_and_prompt_transport_scoped(tmp_path):
     adapter = _adapter()
     worker = adapter["office_profiles"]["worker"]

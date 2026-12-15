@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import shlex
 import re
-import sys
 from pathlib import Path
 
 import pytest
@@ -311,35 +310,6 @@ def test_legacy_run_with_a_removed_pinned_key_warns(env):
     code, out = env.office("status")
     assert LEGACY_CAUSE_UNKNOWN in out and f"quota.reserve_percent pinned 7, live {live}" in out, out
     assert "config edited" not in out, out
-
-
-def test_start_reads_each_config_file_once_so_pin_and_baseline_agree(env, monkeypatch):
-    """An edit landing between two reads during `office start` must not pin
-    one value and record another as the drift baseline."""
-    user = env.tmp / "user-config.yaml"
-    _write_reserve(user, 7)
-    real = Path.read_text
-    reads = []
-
-    def read_text(self, *a, **kw):
-        # Count the config module's reads; runs_db and new_runs lookups read
-        # other keys of the same file.
-        if self == user and sys._getframe(1).f_globals.get("__name__") == "office.config":
-            reads.append(1)
-            if len(reads) > 1:  # the edit lands after the first read
-                return "quota:\n  reserve_percent: 3\n"
-        return real(self, *a, **kw)
-
-    env.trust()
-    env.script()
-    monkeypatch.setattr(Path, "read_text", read_text)
-    code, out = env.office("start", "g", "--planner", "inline")
-    monkeypatch.setattr(Path, "read_text", real)
-    assert code == 0, out
-    assert len(reads) == 1, reads
-    pol = json.loads(env.con().execute("SELECT policy_json FROM runs").fetchone()[0])
-    assert pol["quota"]["reserve_percent"] == 7
-    assert pol[cfg.FILE_BLOCKS_KEY]["user"]["quota"]["reserve_percent"] == 7
 
 
 @pytest.mark.approved

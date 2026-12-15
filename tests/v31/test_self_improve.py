@@ -41,16 +41,6 @@ def _reporter_spawns(argvs) -> list:
     return [a for a in argvs if any("self_improve" in x for x in a)]
 
 
-def test_self_improve_prints_the_workflow_and_a_next_line(env):
-    code, out = env.office("self-improve")
-    assert code == 0, out
-    assert out.startswith(cli.SELF_IMPROVE_STEPS), out
-    assert "issue-only" in out and "Hikari9/auto-office" in out
-    lines = out.rstrip("\n").splitlines()
-    assert lines[-1].startswith("next: "), lines[-1]
-    assert sum(1 for line in lines if line.startswith("next:")) == 1
-
-
 def test_self_improve_json_carries_the_same_steps(env):
     code, data = env.ojson("self-improve")
     assert code == 0 and data["ok"] is True

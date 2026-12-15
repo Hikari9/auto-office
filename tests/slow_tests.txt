@@ -39,16 +39,9 @@ slow 2.7 tests/test_amend_requirements_delivery.py::test_an_additive_change_is_r
 slow 2.9 tests/test_amend_requirements_delivery.py::test_naming_an_unknown_task_is_refused_without_recording_anything
 slow 3.2 tests/test_amend_requirements_delivery.py::test_naming_tasks_forces_an_additive_change_to_only_those
 slow 0.8 tests/test_checks_stale.py::test_any_other_edit_while_checks_run_is_stale
-slow 1.1 tests/test_checks_stale.py::test_ledger_written_before_checks_is_not_a_change
-slow 1.0 tests/test_checks_stale.py::test_ledger_written_while_checks_run_is_not_a_change
-slow 0.8 tests/test_checks_stale.py::test_staged_ledger_is_not_a_change
 slow 5.6 tests/test_db_connect.py::test_concurrent_first_opens_of_one_database_all_succeed_in_wal_mode
-slow 1.1 tests/test_frontend_bias.py::test_route_role_biases_a_frontend_heavy_task_and_leaves_a_backend_task_on_the_plain_slate
-slow 0.7 tests/test_h4_agy_hydrogen_reviewer.py::test_the_worktree_guard_stays_on_for_the_pane_reviewer
 slow 1.1 tests/test_harness_preference.py::test_executor_adaptive_pick_moves_the_chosen_route_to_the_slate_head
-slow 0.8 tests/test_harness_preference.py::test_per_model_override_beats_vendor_weights
 slow 1.4 tests/test_harness_preference.py::test_same_run_and_task_always_pick_the_same_harness_regardless_of_candidate_order
-slow 2.8 tests/test_harness_preference.py::test_weight_zero_is_never_first_but_is_the_fallback
 slow 6.6 tests/test_harness_preference.py::test_weighted_share_is_about_95_percent_and_deterministic
 slow 0.9 tests/test_hc_stale_env.py::test_cli_entry_drops_the_inherited_herdr_pane
 slow 0.9 tests/test_hc_stale_env.py::test_placement_adds_the_tab_the_window_shows_the_terminal_in
@@ -92,12 +85,9 @@ slow 1.2 tests/test_onboarding_harness_preference.py::test_status_lists_hermes_p
 slow 1.4 tests/test_onboarding_harness_preference.py::test_status_shows_the_reasoning_once_budgets_are_stored
 slow 1.5 tests/test_onboarding_harness_preference.py::test_the_round_does_not_move_the_schema_marker
 slow 1.3 tests/test_planner_mode_selection.py::test_planner_dedicated_overrides_an_inline_pick
-slow 1.5 tests/test_planner_mode_selection.py::test_planner_inline_overrides_an_xl_pick
 slow 1.7 tests/test_planner_mode_selection.py::test_reason_is_in_the_started_event_and_inspect
-slow 1.5 tests/test_planner_mode_selection.py::test_start_default_plans_inline_and_records_office_reason
 slow 1.6 tests/test_planner_mode_selection.py::test_start_l_with_five_issues_is_dedicated
 slow 1.5 tests/test_planner_mode_selection.py::test_start_l_with_five_requirements_across_two_issues_is_dedicated
-slow 1.3 tests/test_planner_mode_selection.py::test_start_l_with_seven_requirements_on_one_issue_is_inline
 slow 1.6 tests/test_planner_mode_selection.py::test_start_size_class_xl_overrides_a_smaller_gear
 slow 1.5 tests/test_planner_mode_selection.py::test_start_xl_queues_a_dedicated_planner_picked_by_office
 slow 3.8 tests/test_planner_resume.py::test_a_failed_last_planner_falls_back_to_fresh
@@ -210,8 +200,6 @@ slow 1.3 tests/test_route_probe_agy.py::test_the_reply_check_reads_the_result_ev
 slow 6.4 tests/v31/test_adaptive_dispatch.py::test_an_exhausted_slate_falls_through_to_the_next_allowed_rung_without_a_route_question
 slow 4.0 tests/v31/test_adaptive_dispatch.py::test_fresh_quota_forces_the_recorded_fallback_and_says_why
 slow 5.0 tests/v31/test_adaptive_dispatch.py::test_plan_shows_the_planner_slate_and_dispatch_follows_its_primary
-slow 10.6 tests/v31/test_adaptive_routing.py::test_a_clearly_weaker_route_never_wins_the_draw
-slow 3.5 tests/v31/test_adaptive_routing.py::test_close_call_draw_is_bounded_and_reproducible
 e2e 2.3 tests/v31/test_agent_questions.py::test_a_crashed_worker_whose_last_line_is_a_question_is_still_relaunched
 e2e 2.2 tests/v31/test_agent_questions.py::test_a_headless_worker_that_ended_on_a_question_is_a_question_not_a_relaunch
 slow 2.4 tests/v31/test_agent_questions.py::test_answer_number_presses_the_option_and_records_it
@@ -223,7 +211,6 @@ slow 5.2 tests/v31/test_agent_questions.py::test_wait_exits_5_with_a_question_li
 slow 1.7 tests/v31/test_agent_questions.py::test_wait_records_a_dialog_question_for_blocked_with_no_recognised_widget
 slow 1.1 tests/v31/test_agent_questions.py::test_wait_wakes_on_stalled_workflow_question_menu
 e2e 2.8 tests/v31/test_agy_catalog_626.py::test_amend_route_accepts_cataloged_agy_sonnet_through_isolated_home
-e2e 3.5 tests/v31/test_agy_catalog_626.py::test_approve_trust_is_a_deprecated_noop_that_names_the_agy_route_policy_command
 e2e 3.4 tests/v31/test_agy_catalog_626.py::test_unknown_model_refusal_lists_catalog_add_remediation
 e2e 1.1 tests/v31/test_amend_accepted.py::test_717_a_pending_amendment_ack_is_not_reported_as_findings
 slow 8.3 tests/v31/test_amend_accepted.py::test_a_fix_round_with_neither_findings_nor_an_amendment_still_stops
@@ -339,9 +326,6 @@ slow 2.6 tests/v31/test_board_card.py::test_own_card_whenever_the_board_is_insta
 slow 3.3 tests/v31/test_board_card.py::test_rico_mode_text_and_card_edits_are_kept
 slow 3.2 tests/v31/test_board_card.py::test_unchanged_state_sends_nothing_again
 e2e 5.4 tests/v31/test_bug_hint.py::test_a_real_missing_check_command_leaves_no_hint
-slow 2.3 tests/v31/test_bug_hint.py::test_a_refused_next_command_prints_one_hint_before_next
-slow 0.8 tests/v31/test_bug_hint.py::test_hints_do_not_change_the_exit_code
-slow 0.8 tests/v31/test_bug_hint.py::test_status_prints_hints_before_next_and_json_carries_a_list
 slow 3.3 tests/v31/test_classifier_denial_raise.py::test_a_classifier_denial_blocks_the_task_records_the_event_and_wakes_the_orchestrator
 slow 0.7 tests/v31/test_classifier_denial_raise.py::test_a_denial_while_the_orchestrator_holds_the_task_is_raised_once_it_is_released
 slow 0.8 tests/v31/test_classifier_denial_raise.py::test_a_denial_written_before_the_monitor_starts_is_raised_at_once
@@ -381,7 +365,6 @@ e2e 6.6 tests/v31/test_compat_hooks_install.py::test_dedicated_planner_flow_need
 slow 1.7 tests/v31/test_compat_hooks_install.py::test_install_is_idempotent_backs_up_and_uninstall_removes_only_managed
 e2e 2.4 tests/v31/test_compat_hooks_install.py::test_worker_write_outside_worktree_is_denied_on_claude
 slow 5.1 tests/v31/test_composer_held.py::test_pointer_held_at_the_end_is_reported_as_typed_not_relaunched
-slow 2.1 tests/v31/test_context_snapshot.py::test_context_is_actionable_and_read_only
 slow 16.4 tests/v31/test_convergence_cap_waiver.py::test_a_dispatched_role_marker_cannot_cap_waive
 slow 27.9 tests/v31/test_convergence_cap_waiver.py::test_a_pre_423_convergence_run_keeps_the_degraded_fallback_record
 slow 17.1 tests/v31/test_convergence_cap_waiver.py::test_a_waiver_is_not_landing_authority
@@ -389,7 +372,6 @@ slow 17.0 tests/v31/test_convergence_cap_waiver.py::test_at_the_cap_next_offers_
 slow 4.5 tests/v31/test_convergence_cap_waiver.py::test_cap_is_configurable_by_flag_and_config_and_validated
 slow 13.7 tests/v31/test_convergence_cap_waiver.py::test_cap_of_two_stops_after_two_rounds_and_survives_resume
 slow 16.7 tests/v31/test_convergence_cap_waiver.py::test_cap_waiver_is_unavailable_to_a_pre_423_run
-slow 3.4 tests/v31/test_convergence_cap_waiver.py::test_default_cap_is_three_and_pinned_in_the_run
 slow 15.7 tests/v31/test_convergence_cap_waiver.py::test_escalation_to_the_user_still_works_at_the_cap
 slow 16.8 tests/v31/test_convergence_cap_waiver.py::test_landing_authority_given_at_intake_is_kept_after_a_waiver
 slow 3.1 tests/v31/test_convergence_cap_waiver.py::test_lane_visual_cap_follows_the_configured_cap
@@ -458,7 +440,6 @@ slow 4.9 tests/v31/test_convergence_contract.py::test_unrunnable_check_is_status
 slow 5.1 tests/v31/test_convergence_contract.py::test_visual_applicability_is_runtime_guarded_and_evidence_is_not_a_verdict
 slow 19.7 tests/v31/test_convergence_contract.py::test_visual_fallback_cannot_approve_uninspected_evidence
 slow 15.3 tests/v31/test_convergence_contract.py::test_visual_review_is_a_lane_gate_with_its_own_round_cap
-slow 2.7 tests/v31/test_convergence_contract.py::test_wait_rechecks_action_readiness_without_a_task_snapshot_change
 slow 16.0 tests/v31/test_convergence_contract.py::test_waiver_needs_landing_authority_and_keeps_the_verdict
 slow 5.8 tests/v31/test_convergence_reviewed_commit.py::test_a_matching_commit_is_ingested_as_before
 slow 4.7 tests/v31/test_convergence_reviewed_commit.py::test_a_missing_line_that_never_appears_is_invalid_result
@@ -472,9 +453,6 @@ e2e 1.7 tests/v31/test_delegation_shadow.py::test_cohesive_shadow_advice_does_no
 e2e 1.7 tests/v31/test_delegation_shadow.py::test_parallel_dispatch_keeps_the_real_decision_and_records_advice
 e2e 2.4 tests/v31/test_delegation_shadow.py::test_shadow_event_rolls_back_if_dispatch_transaction_fails
 e2e 3.7 tests/v31/test_delegation_shadow.py::test_shadow_logging_on_or_off_keeps_dispatch_decisions_identical
-slow 2.0 tests/v31/test_dependency_readiness.py::test_a_stack_opens_one_acceptance_at_a_time
-slow 2.0 tests/v31/test_dependency_readiness.py::test_only_an_accepted_dependency_makes_its_dependent_ready[accepted]
-slow 2.1 tests/v31/test_dependency_readiness.py::test_only_an_accepted_dependency_makes_its_dependent_ready[submitted]
 e2e 5.8 tests/v31/test_dependency_readiness.py::test_status_resume_and_wait_agree_while_t1_checks_then_has_findings_then_is_accepted
 slow 10.8 tests/v31/test_deploy_env_files.py::test_an_env_file_outside_the_repo_refuses_the_land_before_deploying
 slow 9.2 tests/v31/test_deploy_env_files.py::test_land_reports_the_deploy_cwd_and_copies_env_files
@@ -485,7 +463,6 @@ slow 3.4 tests/v31/test_discovery_dispatch.py::test_a_blocked_recovery_leaves_th
 slow 5.0 tests/v31/test_discovery_dispatch.py::test_a_child_still_able_to_write_is_terminated_before_the_fallback_starts
 slow 4.1 tests/v31/test_discovery_dispatch.py::test_a_commit_or_a_changed_tracked_file_is_work
 slow 10.2 tests/v31/test_discovery_dispatch.py::test_a_dead_leaders_group_still_names_its_untagged_members
-slow 1.2 tests/v31/test_discovery_dispatch.py::test_a_declared_route_is_dispatched_as_asked_without_a_probe_or_a_trial
 slow 0.7 tests/v31/test_discovery_dispatch.py::test_a_declared_route_that_fails_surfaces_as_it_does_today
 slow 2.6 tests/v31/test_discovery_dispatch.py::test_a_denial_written_between_the_probe_and_the_dispatch_dispatches_the_fallback
 slow 4.3 tests/v31/test_discovery_dispatch.py::test_a_dispatch_that_never_launched_has_no_work_whatever_its_worktree_holds
@@ -549,7 +526,6 @@ slow 0.9 tests/v31/test_discovery_dispatch.py::test_an_external_or_stacked_dispa
 slow 3.6 tests/v31/test_discovery_dispatch.py::test_an_ignored_generated_file_alone_is_not_work
 slow 2.7 tests/v31/test_discovery_dispatch.py::test_an_unconfirmable_identity_or_process_table_blocks_the_fallback[identity]
 slow 2.7 tests/v31/test_discovery_dispatch.py::test_an_unconfirmable_identity_or_process_table_blocks_the_fallback[process-table]
-slow 1.2 tests/v31/test_discovery_dispatch.py::test_an_unquoted_cold_route_cannot_bypass_admission_as_a_user_declaration
 slow 2.9 tests/v31/test_discovery_dispatch.py::test_an_unreadable_holder_listing_is_not_an_empty_one[None]
 slow 3.7 tests/v31/test_discovery_dispatch.py::test_an_unreadable_holder_listing_is_not_an_empty_one[listing1]
 slow 5.0 tests/v31/test_discovery_dispatch.py::test_an_unreadable_policy_blocks_the_fallback_without_moving_the_lease
@@ -623,10 +599,7 @@ e2e 0.8 tests/v31/test_dispatch_override.py::test_external_dispatch_says_nothing
 e2e 0.8 tests/v31/test_dispatch_override.py::test_external_launches_nothing_and_says_how
 e2e 4.2 tests/v31/test_dispatch_override.py::test_pinned_same_model_reviewer_runs_as_a_fresh_dispatch
 e2e 0.7 tests/v31/test_dispatch_override.py::test_relaunch_keeps_the_override
-slow 1.1 tests/v31/test_dispatch_override.py::test_routed_review_does_not_exclude_the_producers_family[code_reviewer]
-slow 1.3 tests/v31/test_dispatch_override.py::test_routed_review_does_not_exclude_the_producers_family[plan_reviewer]
 e2e 3.0 tests/v31/test_dispatch_override.py::test_stacked_task_keeps_the_override_and_launch_form
-slow 1.6 tests/v31/test_dispatch_override.py::test_unresolvable_seed_entry_is_reported_not_skipped
 slow 1.4 tests/v31/test_doctor_repairs.py::test_doctor_fix_repairs_and_next_doctor_is_clean
 e2e 12.0 tests/v31/test_e2e_flow.py::test_code_review_failure_then_fix
 e2e 13.0 tests/v31/test_e2e_flow.py::test_dispatch_returns_while_the_worker_is_still_running
@@ -636,8 +609,6 @@ e2e 2.5 tests/v31/test_e2e_flow.py::test_refused_submit_blocks_instead_of_relaun
 e2e 4.6 tests/v31/test_e2e_flow.py::test_tool_cache_outside_scope_is_left_out_of_the_revision
 e2e 6.8 tests/v31/test_e2e_flow.py::test_untracked_file_outside_scope_is_left_out_with_a_warning
 e2e 1.6 tests/v31/test_e2e_flow.py::test_user_authorization_next_names_native_question_tool
-slow 2.0 tests/v31/test_economics.py::test_cost_merge_is_order_independent
-slow 2.6 tests/v31/test_economics.py::test_default_off_reads_and_writes_nothing
 slow 1.5 tests/v31/test_economics.py::test_hook_hot_path_never_touches_the_ledger
 slow 2.7 tests/v31/test_economics_efficiency.py::test_default_off_inspect_has_no_collection_side_effect
 slow 2.8 tests/v31/test_economics_efficiency.py::test_non_object_shadow_event_payload_does_not_break_efficiency_inspect
@@ -656,7 +627,6 @@ slow 1.1 tests/v31/test_executor_binding_config_drift.py::test_recovery_keeps_th
 slow 2.5 tests/v31/test_executor_binding_config_drift.py::test_session_id_collision_across_harnesses_is_not_an_executor
 slow 1.3 tests/v31/test_executor_binding_config_drift.py::test_stale_orchestrator_binding_of_an_executor_session_is_repaired_not_rebound
 slow 2.3 tests/v31/test_executor_binding_config_drift.py::test_start_overrides_are_not_drift_but_file_edits_are
-slow 1.7 tests/v31/test_executor_binding_config_drift.py::test_start_reads_each_config_file_once_so_pin_and_baseline_agree
 slow 6.9 tests/v31/test_executor_binding_config_drift.py::test_status_warns_when_quota_config_drifted_since_run_start[repo]
 slow 7.3 tests/v31/test_executor_binding_config_drift.py::test_status_warns_when_quota_config_drifted_since_run_start[user]
 slow 2.2 tests/v31/test_executor_binding_config_drift.py::test_unreadable_live_config_is_reported_not_treated_as_no_drift
@@ -673,8 +643,6 @@ slow 0.8 tests/v31/test_executor_context.py::test_skipped_rotation_is_not_left_p
 slow 0.9 tests/v31/test_executor_context.py::test_status_lines_show_the_pending_signal_through_guide_status
 slow 0.7 tests/v31/test_executor_context.py::test_stopped_old_writer_without_recorded_end_is_finished_as_context_cap
 slow 0.9 tests/v31/test_executor_context.py::test_unmeasured_executor_rotation_is_labelled_not_none
-slow 1.0 tests/v31/test_executor_context.py::test_working_tree_count_is_not_truncated_by_the_git_read_limit
-slow 0.8 tests/v31/test_executor_context.py::test_working_tree_summary_bounds_paths_and_labels_them_as_data
 slow 16.7 tests/v31/test_finding_identity.py::test_lane_re_review_carries_the_disposition_to_the_re_raised_finding
 slow 30.1 tests/v31/test_finding_identity.py::test_lane_retract_in_ingest_touches_only_the_current_finding
 slow 12.3 tests/v31/test_finding_identity.py::test_lane_review_records_a_reused_code_as_a_new_finding_and_the_brief_lists_used_codes
@@ -715,7 +683,6 @@ slow 1.2 tests/v31/test_harness_model_cli.py::test_smoke_records_launch_evidence
 slow 0.8 tests/v31/test_harness_model_cli.py::test_smoke_refuses_a_permission_flag_form_unless_allowed
 slow 1.8 tests/v31/test_harness_model_cli.py::test_smoke_timeout_kills_a_grandchild_holding_the_pipes
 slow 2.3 tests/v31/test_harness_model_cli.py::test_status_warns_and_model_commands_name_runs_whose_routing_inputs_drifted
-slow 0.9 tests/v31/test_harness_version_memo.py::test_harness_version_nonzero_exit_with_version_output
 slow 0.9 tests/v31/test_harness_version_memo.py::test_harness_version_swapped_fake_binary_different_path
 slow 1.2 tests/v31/test_hc_launcher.py::test_a_dead_hc_executor_is_ended_lost_and_blocks_its_task
 slow 1.4 tests/v31/test_hc_launcher.py::test_a_late_second_supervisor_refuses_to_run
@@ -732,8 +699,6 @@ slow 0.8 tests/v31/test_hc_launcher.py::test_cli_entry_drops_a_stale_herdr_pane
 slow 1.5 tests/v31/test_hc_launcher.py::test_cli_under_hc_stays_external_and_names_herdr
 e2e 1.0 tests/v31/test_hc_launcher.py::test_close_removes_only_terminals_labelled_for_the_run
 slow 1.0 tests/v31/test_hc_launcher.py::test_doctor_lines_report_version_core_and_a_minimal_core_path
-slow 1.4 tests/v31/test_hc_launcher.py::test_hc_line_drops_the_herdr_pane_identity_before_the_supervisor_starts
-slow 1.1 tests/v31/test_hc_launcher.py::test_hc_line_runs_the_supervisor_tails_its_log_and_exits_with_its_code
 slow 0.8 tests/v31/test_hc_launcher.py::test_hc_orchestrator_record_places_agents_in_its_space_and_tab
 slow 2.2 tests/v31/test_hc_launcher.py::test_hc_run_failure_falls_back_to_a_detached_process_with_a_notice
 slow 3.2 tests/v31/test_hc_launcher.py::test_herdr_is_preferred_when_herdr_env_is_set
@@ -746,7 +711,6 @@ slow 1.3 tests/v31/test_hc_launcher.py::test_launch_in_hc_joins_the_tab_the_wind
 slow 0.9 tests/v31/test_hc_launcher.py::test_launch_in_hc_keeps_the_orchestrators_own_tab_label
 slow 1.0 tests/v31/test_hc_launcher.py::test_launch_in_hc_with_no_window_uses_the_adopted_tab_id
 slow 1.1 tests/v31/test_hc_launcher.py::test_launch_in_hc_without_an_orchestrator_space_omits_the_label
-slow 1.4 tests/v31/test_hc_launcher.py::test_office_doctor_includes_the_hc_section_and_does_not_fail_on_it
 slow 0.9 tests/v31/test_hc_launcher.py::test_orchestrator_terminal_is_recorded_and_agents_follow_it_not_their_own
 slow 2.0 tests/v31/test_hc_launcher.py::test_supervise_claims_the_dispatch_before_preflight
 slow 2.1 tests/v31/test_hc_launcher.py::test_the_launcher_and_terminal_are_recorded_before_the_handshake_so_a_revoke_finds_them
@@ -816,15 +780,8 @@ slow 4.5 tests/v31/test_herdr_landing.py::test_wrapped_pointer_left_unsubmitted_
 slow 0.8 tests/v31/test_herdr_panes.py::test_a_gone_anchor_pane_is_replaced_by_the_callers_pane
 slow 2.7 tests/v31/test_herdr_panes.py::test_a_pane_picked_for_a_launching_dispatch_is_not_handed_to_a_parallel_launch
 slow 0.7 tests/v31/test_herdr_panes.py::test_an_own_tab_that_outlived_its_panes_is_still_closed_at_the_end
-slow 0.9 tests/v31/test_herdr_panes.py::test_busy_pane_stacks_down_and_idle_pane_is_reused
-slow 0.9 tests/v31/test_herdr_panes.py::test_close_closes_only_office_panes_not_the_callers_tab
-slow 0.9 tests/v31/test_herdr_panes.py::test_first_dispatch_splits_caller_pane_right_in_current_tab
-slow 0.7 tests/v31/test_herdr_panes.py::test_issue_579_live_herdr_registry_blocks_pane_even_when_pane_get_omits_agent
 slow 0.7 tests/v31/test_herdr_panes.py::test_no_caller_pane_falls_back_to_own_tab
 slow 0.9 tests/v31/test_herdr_panes.py::test_orphan_tabs_survive_when_the_current_tab_is_gone
-slow 1.1 tests/v31/test_herdr_panes.py::test_rename_failure_never_fails_pane_setup
-slow 0.9 tests/v31/test_herdr_panes.py::test_reused_pane_gets_the_new_dispatch_label
-slow 0.8 tests/v31/test_herdr_panes.py::test_reusing_a_pane_runs_no_herdr_command_under_the_lock
 slow 2.5 tests/v31/test_herdr_review_capture.py::test_contract_amendment_that_edits_another_task_names_it
 slow 2.9 tests/v31/test_herdr_review_capture.py::test_contract_amendment_with_the_task_edited_bumps_its_contract
 slow 2.6 tests/v31/test_herdr_review_capture.py::test_contract_amendment_without_a_plan_edit_is_refused
@@ -836,8 +793,6 @@ slow 2.8 tests/v31/test_herdr_review_capture.py::test_reviewer_result_is_never_t
 slow 2.9 tests/v31/test_herdr_review_capture.py::test_reviewer_result_is_never_taken_from_its_transcript[codex]
 slow 0.8 tests/v31/test_hook_ledger.py::test_accepted_with_snapshot_closes_and_records
 slow 1.1 tests/v31/test_hook_ledger.py::test_accepted_without_snapshot_stays
-slow 0.8 tests/v31/test_hot_path_caches.py::test_a_large_executable_is_identified_by_path_mtime_and_size
-slow 0.8 tests/v31/test_hot_path_caches.py::test_head_is_answered_once_and_follows_every_way_head_can_move
 slow 2.9 tests/v31/test_idle_final_status.py::test_a_busy_agent_with_a_final_line_does_not_stall
 slow 2.8 tests/v31/test_idle_final_status.py::test_a_busy_marker_only_above_the_final_line_still_stalls
 slow 2.4 tests/v31/test_idle_final_status.py::test_a_final_line_scrolled_above_a_newer_turn_does_not_stall
@@ -871,8 +826,6 @@ slow 1.5 tests/v31/test_inspect_route_discovery.py::test_a_real_preview_carries_
 slow 1.7 tests/v31/test_inspect_route_discovery.py::test_a_real_preview_marks_a_task_whose_dispatch_is_a_live_trial
 slow 2.4 tests/v31/test_inspect_route_discovery.py::test_a_real_preview_of_a_trial_decision_names_the_trial_and_its_fallback
 slow 1.0 tests/v31/test_inspect_route_discovery.py::test_a_recorded_rejection_reads_as_rejected
-slow 0.8 tests/v31/test_inspect_route_discovery.py::test_a_trial_with_no_dispatch_and_no_fallback_reads_none
-slow 0.8 tests/v31/test_inspect_route_discovery.py::test_a_trial_with_no_recorded_fallback_says_fallback_none
 slow 1.4 tests/v31/test_inspect_route_discovery.py::test_an_in_flight_probe_is_probe_pending
 slow 2.4 tests/v31/test_inspect_route_discovery.py::test_an_unbound_manual_probe_shows_dispatch_none
 slow 1.2 tests/v31/test_inspect_route_discovery.py::test_an_unreadable_policy_refuses_the_role_view_rather_than_listing_unfiltered_candidates[routing: 5\n]
@@ -885,14 +838,6 @@ slow 1.1 tests/v31/test_inspect_route_discovery.py::test_each_trial_state_reads_
 slow 0.7 tests/v31/test_inspect_route_discovery.py::test_each_trial_state_reads_as_its_own_outcome[launch-failed]
 slow 0.8 tests/v31/test_inspect_route_discovery.py::test_each_trial_state_reads_as_its_own_outcome[rejected]
 slow 1.3 tests/v31/test_inspect_route_discovery.py::test_inspecting_never_writes_an_event_or_a_trial_row
-slow 1.0 tests/v31/test_inspect_route_discovery.py::test_only_an_in_flight_trial_is_live[abandoned-False]
-slow 0.9 tests/v31/test_inspect_route_discovery.py::test_only_an_in_flight_trial_is_live[accepted-False]
-slow 1.2 tests/v31/test_inspect_route_discovery.py::test_only_an_in_flight_trial_is_live[fell-back-False]
-slow 0.9 tests/v31/test_inspect_route_discovery.py::test_only_an_in_flight_trial_is_live[launch-failed-False]
-slow 0.9 tests/v31/test_inspect_route_discovery.py::test_only_an_in_flight_trial_is_live[launched-True]
-slow 0.8 tests/v31/test_inspect_route_discovery.py::test_only_an_in_flight_trial_is_live[rejected-False]
-slow 0.8 tests/v31/test_inspect_route_discovery.py::test_only_an_in_flight_trial_is_live[reserved-True]
-slow 0.9 tests/v31/test_inspect_route_discovery.py::test_only_an_in_flight_trial_is_live[submitted-True]
 slow 1.2 tests/v31/test_inspect_route_discovery.py::test_the_learner_view_reads_trust_from_the_trust_state_not_a_default
 slow 0.8 tests/v31/test_inspect_route_discovery.py::test_the_learner_view_shows_trial_evidence_apart_from_trust
 e2e 3.3 tests/v31/test_inspect_route_discovery.py::test_the_next_line_and_routes_line_name_a_trial_through_the_cli
@@ -918,28 +863,20 @@ slow 7.7 tests/v31/test_integrated_review.py::test_high_risk_single_lane_is_cove
 slow 18.2 tests/v31/test_integrated_review.py::test_high_run_risk_marker_is_read
 slow 16.2 tests/v31/test_integrated_review.py::test_independent_lanes_get_no_integrated_review_and_a_recorded_reason
 slow 14.8 tests/v31/test_integrated_review.py::test_issue_575_convergence_inspect_exposes_full_finding_and_action
-slow 3.9 tests/v31/test_integrated_review.py::test_new_run_pins_integrated_review
 slow 17.8 tests/v31/test_integrated_review.py::test_shared_interface_lanes_get_one_integrated_review
 slow 14.3 tests/v31/test_integrated_review.py::test_unpinned_convergence_run_keeps_pre_422_scopes
 slow 15.2 tests/v31/test_integrated_review.py::test_xl_size_alone_is_not_integration_risk
 e2e 2.0 tests/v31/test_issue1125_plan_review_labels.py::test_convergence_submit_and_inspect_label_advisory_reviewer_routes
-slow 2.0 tests/v31/test_issue1222_plan_continuations.py::test_submit_persists_complete_task_acceptance_and_interface_bullets
 slow 6.5 tests/v31/test_issue1233_xl_only_task_audits.py::test_an_s_run_launches_no_per_task_audit_only_the_convergence_review
 e2e 3.2 tests/v31/test_issue1297_fastlane.py::test_fastlane_leads_on_the_orchestrator_route_when_no_executor_route_qualifies
 e2e 1.9 tests/v31/test_issue1297_fastlane.py::test_fastlane_without_any_recordable_route_refuses_and_says_why
-slow 1.1 tests/v31/test_issue1297_fastlane.py::test_start_pins_the_policy_and_xs_reviews_by_default
 slow 1.2 tests/v31/test_issue1297_fastlane.py::test_start_records_the_flag_including_on_greenfield
 slow 0.9 tests/v31/test_issue1297_fastlane.py::test_the_file_trigger_counts_files_outside_scope_and_past_twice_the_plan
-e2e 3.1 tests/v31/test_issue1297_fastlane.py::test_the_plan_keeps_the_fastlane_review_when_it_reclassifies_risk
-slow 0.7 tests/v31/test_issue1300_greenfield_detection.py::test_a_bad_new_work_value_without_a_gear_is_a_usage_error_not_a_refusal
 slow 0.9 tests/v31/test_issue1300_greenfield_detection.py::test_a_multiline_why_is_recorded_as_one_line
-slow 0.9 tests/v31/test_issue1300_greenfield_detection.py::test_greenfield_fastlane_keeps_the_risk_floor_reviews
 e2e 5.8 tests/v31/test_issue1300_greenfield_detection.py::test_greenfield_fastlane_run_keeps_one_plan_task_and_the_convergence_review
-slow 0.7 tests/v31/test_issue1300_greenfield_detection.py::test_greenfield_no_fastlane_keeps_its_executor_contract
 slow 1.0 tests/v31/test_issue1300_greenfield_detection.py::test_greenfield_on_work_judged_not_new_warns_records_and_starts
 slow 0.9 tests/v31/test_issue1300_greenfield_detection.py::test_new_work_with_the_invokers_gear_starts_and_records_the_judgement[S]
 slow 1.0 tests/v31/test_issue1300_greenfield_detection.py::test_new_work_with_the_invokers_gear_starts_and_records_the_judgement[greenfield]
-slow 1.0 tests/v31/test_issue1300_greenfield_detection.py::test_no_judgement_records_nothing
 slow 1.1 tests/v31/test_issue1300_greenfield_detection.py::test_not_new_work_on_a_sized_gear_records_without_the_greenfield_warning
 slow 0.9 tests/v31/test_issue1300_greenfield_detection.py::test_not_new_work_without_a_gear_keeps_the_default_gear
 slow 1.8 tests/v31/test_issue1350_auto_trust.py::test_a_claude_reviewer_launch_passes_no_add_dirs_to_trust
@@ -955,7 +892,6 @@ slow 1.8 tests/v31/test_issue1350_auto_trust.py::test_the_prompt_delivery_path_f
 slow 1.9 tests/v31/test_issue1350_auto_trust.py::test_the_prompt_delivery_path_follows_auto_trust[True]
 slow 1.0 tests/v31/test_issue1420_planner_eligibility.py::test_dedicated_planner_routing_fallback_records_inline_eligibility
 slow 1.0 tests/v31/test_issue1420_planner_eligibility.py::test_gear_preset_dedicated_planner_no_longer_queues_a_planner
-slow 0.8 tests/v31/test_issue1420_planner_eligibility.py::test_listed_claude_opus_orchestrator_behaves_as_before
 slow 1.6 tests/v31/test_issue1420_planner_eligibility.py::test_listed_hermes_opus_plans_inline_and_a_dedicated_planner_is_refused
 slow 1.0 tests/v31/test_issue1420_planner_eligibility.py::test_planner_role_allow_in_user_config_lists_the_orchestrator
 slow 1.2 tests/v31/test_issue1420_planner_eligibility.py::test_unlisted_model_is_a_consent_refusal_not_a_crash
@@ -971,14 +907,8 @@ slow 1.1 tests/v31/test_issue1425_herdr_anchor.py::test_mixed_panes_keep_bound_w
 slow 1.1 tests/v31/test_issue1425_herdr_anchor.py::test_office_herdr_anchor_overrides_preexisting_split_layout_and_retires_old_panes
 slow 1.2 tests/v31/test_issue1425_herdr_anchor.py::test_own_tab_fallback_carries_foreign_panes_and_closes_them
 slow 0.9 tests/v31/test_issue1425_herdr_anchor.py::test_own_tab_workspace_and_orchestrator_pane_come_from_bound_root
-slow 0.8 tests/v31/test_issue1425_herdr_anchor.py::test_run_without_binding_keeps_ambient_placement
 slow 1.0 tests/v31/test_issue1425_herdr_anchor.py::test_watcher_env_splits_beside_bound_root_and_keeps_launcher_record
 slow 3.0 tests/v31/test_issue809_inline_dispatch.py::test_a_multi_task_s_run_with_parallel_tasks_delegates_even_with_a_measured_estimate
-e2e 1.0 tests/v31/test_issue809_inline_dispatch.py::test_a_plan_whose_m_estimate_is_unmeasured_is_refused_and_never_runs_inline[cheaper than dedicated]
-e2e 1.0 tests/v31/test_issue809_inline_dispatch.py::test_a_plan_whose_m_estimate_is_unmeasured_is_refused_and_never_runs_inline[inline=-3 dedicated=22 minutes: negative]
-e2e 1.2 tests/v31/test_issue809_inline_dispatch.py::test_a_plan_whose_m_estimate_is_unmeasured_is_refused_and_never_runs_inline[inline=0 dedicated=22 minutes: free]
-e2e 1.0 tests/v31/test_issue809_inline_dispatch.py::test_a_plan_whose_m_estimate_is_unmeasured_is_refused_and_never_runs_inline[inline=14 dedicated=22 minutes: x]
-e2e 1.1 tests/v31/test_issue809_inline_dispatch.py::test_a_plan_whose_m_estimate_is_unmeasured_is_refused_and_never_runs_inline[inline=14 dedicated=22]
 slow 7.5 tests/v31/test_issue809_inline_dispatch.py::test_a_recheck_after_acceptance_re_lets_the_live_inline_session_so_its_fix_submits
 slow 4.1 tests/v31/test_issue809_inline_dispatch.py::test_a_recheck_that_cannot_re_let_the_lease_queues_findings_instead_of_prompting_a_fenced_session
 slow 2.0 tests/v31/test_issue809_inline_dispatch.py::test_a_relaunch_of_a_delegated_m_task_never_becomes_inline
@@ -999,24 +929,12 @@ slow 1.8 tests/v31/test_issue809_inline_dispatch.py::test_revoke_leaves_a_non_in
 slow 2.2 tests/v31/test_issue809_inline_dispatch.py::test_the_diagram_shows_owner_reason_and_outcome
 slow 2.1 tests/v31/test_issue809_inline_dispatch.py::test_xs_dispatch_prepares_a_fenced_inline_worker_and_persists_the_record
 slow 1.7 tests/v31/test_issue809_regression.py::test_a_contract_amendment_keeps_the_pinned_gear_and_task_size
-slow 1.6 tests/v31/test_issue809_run_gear.py::test_a_canonical_gear_prints_no_compatibility_notice[L]
-slow 1.4 tests/v31/test_issue809_run_gear.py::test_a_canonical_gear_prints_no_compatibility_notice[M]
-slow 1.4 tests/v31/test_issue809_run_gear.py::test_a_canonical_gear_prints_no_compatibility_notice[S]
-slow 1.4 tests/v31/test_issue809_run_gear.py::test_a_canonical_gear_prints_no_compatibility_notice[XL]
-slow 1.2 tests/v31/test_issue809_run_gear.py::test_a_canonical_gear_prints_no_compatibility_notice[XS]
 e2e 3.1 tests/v31/test_issue809_run_gear.py::test_a_low_risk_recommendation_at_the_intake_gear_is_accepted
 slow 1.5 tests/v31/test_issue809_run_gear.py::test_a_removed_gear_run_refuses_upgrade_repins_and_queued_jobs
 e2e 6.7 tests/v31/test_issue809_run_gear.py::test_a_revision_that_drops_the_run_gear_recommendation_clears_it
 e2e 1.6 tests/v31/test_issue809_run_gear.py::test_a_run_pinned_to_a_removed_gear_fails_with_gear_removed_and_can_still_be_abandoned
 e2e 5.2 tests/v31/test_issue809_run_gear.py::test_audit_wave_follows_the_stored_plan_layout
-slow 1.3 tests/v31/test_issue809_run_gear.py::test_cli_new_run_stores_independent_size_profile_and_gear_funding
 slow 4.9 tests/v31/test_issue809_run_gear.py::test_dispatch_prints_run_gear_funded_gates_size_profile_and_actual_route
-slow 1.2 tests/v31/test_issue809_run_gear.py::test_new_run_pins_the_requested_run_gear_with_why_and_funded_gates[L]
-slow 1.2 tests/v31/test_issue809_run_gear.py::test_new_run_pins_the_requested_run_gear_with_why_and_funded_gates[M]
-slow 1.1 tests/v31/test_issue809_run_gear.py::test_new_run_pins_the_requested_run_gear_with_why_and_funded_gates[S]
-slow 1.2 tests/v31/test_issue809_run_gear.py::test_new_run_pins_the_requested_run_gear_with_why_and_funded_gates[XL]
-slow 1.3 tests/v31/test_issue809_run_gear.py::test_new_run_pins_the_requested_run_gear_with_why_and_funded_gates[XS]
-slow 5.3 tests/v31/test_issue809_run_gear.py::test_plan_diagram_shows_run_gear_header_size_profile_and_every_fallback_rationale
 e2e 1.5 tests/v31/test_issue809_run_gear.py::test_recommendation_below_the_intake_gear_is_refused[L-M-True]
 e2e 2.2 tests/v31/test_issue809_run_gear.py::test_recommendation_below_the_intake_gear_is_refused[M-M-False]
 e2e 2.2 tests/v31/test_issue809_run_gear.py::test_recommendation_below_the_intake_gear_is_refused[S-XL-False]
@@ -1024,7 +942,6 @@ e2e 1.5 tests/v31/test_issue809_run_gear.py::test_recommendation_below_the_intak
 e2e 1.5 tests/v31/test_issue809_run_gear.py::test_recommendation_below_the_intake_gear_is_refused[XL-L-True]
 e2e 1.6 tests/v31/test_issue809_run_gear.py::test_recommendation_below_the_risk_floor_is_refused_even_at_the_intake_gear
 slow 6.4 tests/v31/test_issue809_run_gear.py::test_routing_audit_records_every_809_field
-slow 1.3 tests/v31/test_issue809_run_gear.py::test_unknown_size_is_conservative_m_and_never_guessed_xs
 slow 5.9 tests/v31/test_issue809_self_review_subagents.py::test_a_direct_report_naming_another_commit_is_blocked
 slow 6.7 tests/v31/test_issue809_self_review_subagents.py::test_a_failed_subagent_blocks_convergence_and_spends_no_round
 slow 6.2 tests/v31/test_issue809_self_review_subagents.py::test_a_new_commit_is_reviewed_again
@@ -1116,7 +1033,6 @@ slow 7.6 tests/v31/test_issue_1085_amend_after_revoke.py::test_rerun_carries_the
 e2e 7.2 tests/v31/test_issue_1087_land_push_refused.py::test_unrecorded_remote_tip_refusal_survives_through_status_and_land[False-False]
 e2e 9.2 tests/v31/test_issue_1087_land_push_refused.py::test_unrecorded_remote_tip_refusal_survives_through_status_and_land[False-True]
 e2e 7.6 tests/v31/test_issue_1087_land_push_refused.py::test_unrecorded_remote_tip_refusal_survives_through_status_and_land[True-False]
-slow 0.9 tests/v31/test_issue_1100_live_role_rules.py::test_a_user_allow_written_after_the_pin_reaches_the_run_at_its_next_routing_decision
 slow 1.0 tests/v31/test_issue_1100_live_role_rules.py::test_a_user_deny_written_after_the_pin_rejects_the_route_at_the_next_routing_decision
 e2e 3.2 tests/v31/test_issue_1106_denied_route_repick.py::test_a_size_scoped_deny_of_a_quoted_route_with_no_recorded_change_is_dropped_by_a_rerun
 slow 5.4 tests/v31/test_issue_1106_denied_route_repick.py::test_a_size_scoped_deny_of_the_reused_route_is_seen_by_status_and_the_rerun
@@ -1128,15 +1044,9 @@ slow 1.8 tests/v31/test_issue_1106_reprompt_submitted.py::test_reviewer_reprompt
 slow 6.8 tests/v31/test_issue_1113_combine_deterministic.py::test_attribution_agrees_between_preflight_and_submit
 slow 4.7 tests/v31/test_issue_1113_combine_deterministic.py::test_combine_pins_both_dates_to_the_newest_parent
 slow 5.6 tests/v31/test_issue_1113_combine_deterministic.py::test_inherited_base_is_the_same_sha_after_the_clock_moves
-slow 2.2 tests/v31/test_issue_1115_review_pin_actor.py::test_a_dispatch_review_pin_records_its_actor_and_a_repin_event[flags0-orchestrator]
 slow 21.5 tests/v31/test_issue_1115_review_pin_actor.py::test_a_lane_review_pin_records_its_actor_and_a_repin_event[flags0-orchestrator]
 slow 21.1 tests/v31/test_issue_1115_review_pin_actor.py::test_a_lane_review_pin_records_its_actor_and_a_repin_event[flags1-user]
 slow 1.8 tests/v31/test_issue_1116_reserve_display.py::test_a_run_shows_what_it_pinned_and_notes_a_later_live_change
-slow 0.7 tests/v31/test_issue_1120_route_clear_reaches_run.py::test_a_cleared_allow_no_longer_makes_a_route_dispatchable_for_a_pinned_run
-slow 1.5 tests/v31/test_issue_1120_route_clear_reaches_run.py::test_a_cleared_deny_does_not_refuse_the_probe_of_a_pinned_run
-slow 1.3 tests/v31/test_issue_1120_route_clear_reaches_run.py::test_a_cleared_deny_no_longer_blocks_a_route_for_a_pinned_run
-slow 1.6 tests/v31/test_issue_1127_ack_rerun.py::test_a_rerun_that_changed_its_own_patch_still_owes_a_ledger
-slow 1.3 tests/v31/test_issue_1127_ack_rerun.py::test_a_restacked_rerun_with_the_same_patch_owes_no_new_ledger
 slow 1.3 tests/v31/test_issue_1127_ack_rerun.py::test_a_whitespace_only_difference_is_still_a_different_patch
 e2e 1.8 tests/v31/test_issue_1138_empty_submit.py::test_an_acknowledged_no_change_is_recorded_and_not_accepted_on_checks_alone
 e2e 1.8 tests/v31/test_issue_1138_empty_submit.py::test_an_unreviewed_no_change_is_not_accepted_when_the_gate_is_missing
@@ -1183,7 +1093,6 @@ slow 2.0 tests/v31/test_issue_1325_pane_snapshot_retry.py::test_keep_panes_and_e
 slow 1.0 tests/v31/test_issue_1325_pane_snapshot_retry.py::test_non_accepted_automatic_caller_keeps_pane_on_empty_snapshot
 slow 1.7 tests/v31/test_issue_1325_pane_snapshot_retry.py::test_pane_herdr_cannot_close_is_still_kept_after_empty_snapshot
 slow 2.4 tests/v31/test_issue_1363_dispatch_size.py::test_conformance_probe_dispatch_records_unsized
-slow 1.9 tests/v31/test_issue_1363_dispatch_size.py::test_context_reads_a_null_descriptor_as_unsized
 e2e 6.1 tests/v31/test_issue_1363_dispatch_size.py::test_sized_executor_and_lane_reviewer_record_the_size
 e2e 2.0 tests/v31/test_issue_1363_dispatch_size.py::test_unsized_task_records_unsized_and_context_shows_it
 slow 2.6 tests/v31/test_issue_1373_proof_data_files.py::test_a_fix_in_a_data_file_is_proven
@@ -1241,7 +1150,6 @@ slow 2.2 tests/v31/test_issue_1438_inline_revision.py::test_run_started_with_the
 slow 2.4 tests/v31/test_issue_1438_inline_revision.py::test_undeclared_dedicated_run_still_plans_with_a_notice_that_eligibility_was_not_checked
 slow 2.5 tests/v31/test_issue_1438_inline_revision.py::test_undeclared_run_takes_the_orchestrator_at_amendment_time
 slow 0.8 tests/v31/test_issue_1460_g3b_g4.py::test_a_file_beside_the_run_directories_is_counted_without_a_block_count
-slow 2.0 tests/v31/test_issue_1460_g3b_g4.py::test_reinstall_rewrites_an_existing_5s_office_hook_to_20
 slow 0.7 tests/v31/test_issue_1460_supervisor.py::test_a_failing_scan_keeps_the_runs_it_serves
 slow 3.9 tests/v31/test_issue_1460_supervisor.py::test_a_killed_supervisor_is_replaced_by_the_next_ensure_and_the_run_is_served
 slow 2.8 tests/v31/test_issue_1460_supervisor.py::test_a_run_held_by_a_legacy_per_run_supervisor_is_not_ticked_twice
@@ -1255,8 +1163,6 @@ slow 1.2 tests/v31/test_issue_1500_visual_startup.py::test_slow_owned_process_hi
 slow 7.8 tests/v31/test_issue_1516_empty_reply_fallback.py::test_an_ended_reviewer_with_an_empty_reply_is_not_reprompted_and_the_next_route_runs
 slow 7.1 tests/v31/test_issue_1516_empty_reply_fallback.py::test_an_unparseable_reply_still_goes_to_the_reprompt_loop
 slow 1.1 tests/v31/test_issue_1516_reviewer_canary.py::TestCanaryWindow::test_a_canary_failure_whose_stop_raises_still_ends_the_dispatch_and_the_supervisor_wait_is_bounded
-slow 0.8 tests/v31/test_issue_1516_reviewer_canary.py::TestCanaryWindow::test_a_read_only_launch_past_its_bound_with_no_nonce_is_stopped[bound0]
-slow 0.8 tests/v31/test_issue_1516_reviewer_canary.py::TestCanaryWindow::test_a_read_only_launch_past_its_bound_with_no_nonce_is_stopped[bound1]
 slow 0.9 tests/v31/test_issue_1516_reviewer_canary.py::TestCanaryWindow::test_a_read_only_output_only_launch_still_working_past_180s_is_not_stopped[agy-headless]
 slow 0.9 tests/v31/test_issue_1516_reviewer_canary.py::TestCanaryWindow::test_a_read_only_output_only_launch_still_working_past_180s_is_not_stopped[agy-pane-supervisor]
 slow 0.9 tests/v31/test_issue_1516_reviewer_canary.py::TestCanaryWindow::test_a_read_only_output_only_launch_still_working_past_180s_is_not_stopped[agy-sync]
@@ -1278,7 +1184,6 @@ slow 6.4 tests/v31/test_issue_1516_reviewer_canary.py::test_an_ended_reviewer_wi
 slow 7.1 tests/v31/test_issue_1516_reviewer_canary.py::test_an_ended_reviewer_with_no_nonce_falls_back_with_no_reprompt_even_with_a_valid_verdict[looks fine to me]
 slow 0.9 tests/v31/test_issue_1516_reviewer_canary.py::test_an_output_that_only_echoes_the_brief_is_no_ack[hc]
 slow 8.3 tests/v31/test_issue_1544_executor_artifacts.py::test_executor_artifacts_reach_inspect_and_both_lane_reviewers
-slow 1.2 tests/v31/test_issue_1544_executor_artifacts.py::test_staged_committed_and_untracked_artifacts_never_enter_the_captured_tree
 slow 2.0 tests/v31/test_issue_1552_prs_blast_radius.py::test_github_refusal_keeps_github_next_line
 slow 1.8 tests/v31/test_issue_1552_prs_blast_radius.py::test_local_blast_refusal_names_blast_radius_not_github
 slow 2.6 tests/v31/test_issue_1552_prs_blast_radius.py::test_plan_raised_blast_radius_enables_prs
@@ -1377,7 +1282,6 @@ slow 1.6 tests/v31/test_issue_494_scenarios.py::test_s03_a_changed_harness_versi
 slow 2.2 tests/v31/test_issue_494_scenarios.py::test_s03_a_pass_qualifies_only_its_exact_fingerprint
 slow 1.2 tests/v31/test_issue_494_scenarios.py::test_s04_a_denial_in_either_config_tier_is_a_hard_exclusion[repo]
 slow 1.0 tests/v31/test_issue_494_scenarios.py::test_s04_a_denial_in_either_config_tier_is_a_hard_exclusion[user]
-slow 1.2 tests/v31/test_issue_494_scenarios.py::test_s04_a_denied_route_is_excluded_from_every_selection_path_and_never_probed
 e2e 2.9 tests/v31/test_issue_494_scenarios.py::test_s04_cli_every_manual_path_refuses_a_denied_route_and_nothing_is_probed
 slow 2.0 tests/v31/test_issue_494_scenarios.py::test_s04_only_an_explicit_policy_change_re_enables_a_denied_route
 slow 2.4 tests/v31/test_issue_494_scenarios.py::test_s05_overkill_skips_a_route_only_in_the_automatic_selection_its_scope_matches
@@ -1404,7 +1308,6 @@ slow 0.9 tests/v31/test_issue_494_scenarios.py::test_s08_the_rolling_cap_is_fift
 slow 1.6 tests/v31/test_issue_494_scenarios.py::test_s09_a_cold_start_probe_failure_dispatches_the_known_working_fallback_with_no_trial[auth]
 slow 1.8 tests/v31/test_issue_494_scenarios.py::test_s09_a_cold_start_probe_failure_dispatches_the_known_working_fallback_with_no_trial[transient]
 slow 3.2 tests/v31/test_issue_494_scenarios.py::test_s09_a_fallback_that_no_longer_qualifies_blocks_with_a_next_step_and_starts_nothing
-slow 0.8 tests/v31/test_issue_494_scenarios.py::test_s09_a_probe_that_cannot_run_dispatches_the_primary_and_costs_nothing
 slow 3.2 tests/v31/test_issue_494_scenarios.py::test_s09_a_trial_that_fails_before_any_work_releases_its_lease_and_session_and_runs_the_fallback
 slow 0.9 tests/v31/test_issue_494_scenarios.py::test_s09_a_user_pinned_route_is_never_switched_silently
 slow 4.1 tests/v31/test_issue_494_scenarios.py::test_s09_a_worker_that_could_still_write_is_stopped_before_the_fallback_starts
@@ -1414,7 +1317,6 @@ e2e 6.9 tests/v31/test_issue_494_scenarios.py::test_s10_cli_an_accepted_trial_re
 slow 3.3 tests/v31/test_issue_494_scenarios.py::test_s11_inspect_route_distinguishes_every_state_a_route_can_be_in
 slow 3.5 tests/v31/test_issue_494_scenarios.py::test_s11_repeated_probes_of_one_fingerprint_keep_separate_histories
 slow 1.9 tests/v31/test_issue_494_scenarios.py::test_s12_archived_rows_and_confirmed_unsupported_rows_never_return
-slow 1.0 tests/v31/test_issue_494_scenarios.py::test_s12_runs_pinned_before_this_change_keep_their_config_and_route_identically
 slow 6.9 tests/v31/test_issue_494_scenarios.py::test_s12_the_replay_script_reports_identical_decisions_for_discovery_off_and_pinned_runs
 slow 6.8 tests/v31/test_issue_530_stale_waiver.py::test_historical_waiver_reconciles_to_new_review_without_rebinding_old_receipt
 slow 1.9 tests/v31/test_issue_537_integrity.py::test_clean_header_rewrite_is_rejected
@@ -1456,9 +1358,6 @@ slow 2.1 tests/v31/test_issue_655_identical_new_file.py::test_declared_shared_di
 slow 1.4 tests/v31/test_issue_655_identical_new_file.py::test_declared_shared_identical_new_file_composes[2]
 slow 2.0 tests/v31/test_issue_655_identical_new_file.py::test_declared_shared_identical_new_file_composes[3]
 slow 2.5 tests/v31/test_issue_655_identical_new_file.py::test_declared_shared_identical_new_file_composes[4]
-slow 1.0 tests/v31/test_issue_655_identical_new_file.py::test_undeclared_identical_new_file_composes[2]
-slow 1.1 tests/v31/test_issue_655_identical_new_file.py::test_undeclared_identical_new_file_composes[3]
-slow 1.5 tests/v31/test_issue_655_identical_new_file.py::test_undeclared_identical_new_file_composes[4]
 slow 2.9 tests/v31/test_issue_656_model_verify.py::test_verify_promotes_only_the_cited_effort_to_local_evidence
 slow 1.6 tests/v31/test_issue_656_model_verify.py::test_verify_refuses_a_run_without_independent_review
 slow 1.9 tests/v31/test_issue_656_model_verify.py::test_verify_refuses_evidence_that_does_not_prove_the_route
@@ -1476,7 +1375,6 @@ slow 1.2 tests/v31/test_issue_678_unsafe_run_base.py::test_commits_already_conta
 slow 0.9 tests/v31/test_issue_678_unsafe_run_base.py::test_explicit_feature_base_is_also_refused
 slow 0.9 tests/v31/test_issue_678_unsafe_run_base.py::test_explicit_tracked_default_base_succeeds_from_feature_checkout
 slow 0.9 tests/v31/test_issue_678_unsafe_run_base.py::test_feature_head_is_refused_before_a_run_is_created
-slow 1.0 tests/v31/test_issue_678_unsafe_run_base.py::test_offline_repo_without_remote_remains_valid
 slow 1.2 tests/v31/test_issue_678_unsafe_run_base.py::test_origin_main_without_origin_head_still_protects_run
 slow 11.8 tests/v31/test_issue_696_amend_restack.py::test_amend_depends_relaunch_contains_accepted_off_base_parent
 slow 8.0 tests/v31/test_issue_696_amend_restack.py::test_contract_amend_relaunch_restacks_after_parent_was_reaccepted
@@ -1507,7 +1405,6 @@ slow 1.6 tests/v31/test_issue_704_repository_root.py::test_linked_start_anchors_
 slow 1.5 tests/v31/test_issue_704_repository_root.py::test_linked_start_anchors_repository_but_preserves_caller_base_and_config[caller-relative-base]
 e2e 5.7 tests/v31/test_issue_704_repository_root.py::test_missing_browser_capture_names_install_and_resume_without_spending_a_review
 slow 2.7 tests/v31/test_issue_704_repository_root.py::test_missing_legacy_root_reanchors_same_repository_once_without_repinning
-slow 1.2 tests/v31/test_issue_704_repository_root.py::test_primary_checkout_with_separate_git_directory_keeps_its_working_root
 slow 1.3 tests/v31/test_issue_704_repository_root.py::test_recovery_refuses_candidate_with_a_different_common_git_directory
 slow 8.4 tests/v31/test_issue_704_repository_root.py::test_removed_caller_does_not_break_task_pr_or_lane_worktree[separate-git-dir]
 slow 8.3 tests/v31/test_issue_704_repository_root.py::test_removed_caller_does_not_break_task_pr_or_lane_worktree[standard-git-dir]
@@ -1606,7 +1503,6 @@ slow 1.9 tests/v31/test_issue_740_review_correctness.py::test_visual_report_inva
 slow 5.6 tests/v31/test_issue_752_recheck_next_requalifies.py::test_the_repair_next_keeps_the_plain_rerun_when_the_route_still_qualifies
 slow 5.9 tests/v31/test_issue_752_recheck_next_requalifies.py::test_the_repair_next_says_the_rerun_falls_through_when_quota_would_refuse_the_route
 slow 2.3 tests/v31/test_issue_758_deploy_amend_applied.py::test_plan_matching_the_amended_deploy_no_longer_trips_requirements_change
-slow 1.7 tests/v31/test_issue_758_deploy_amend_applied.py::test_quoted_deploy_amendment_changes_the_command_land_uses
 slow 2.0 tests/v31/test_issue_773_stacked_inplace_edit.py::test_stacked_task_still_refused_when_composition_changed_the_file
 slow 1.7 tests/v31/test_issue_773_stacked_inplace_edit.py::test_stacked_task_with_in_place_edits_composes
 slow 0.8 tests/v31/test_issue_783_cleanup.py::test_active_run_never_removed_even_with_apply
@@ -1669,28 +1565,9 @@ slow 6.0 tests/v31/test_issue_836_close_cancels_jobs.py::test_closed_trial_job_w
 slow 5.1 tests/v31/test_issue_836_close_cancels_jobs.py::test_failure_after_close_is_stale_and_does_not_retry_or_mutate_gate
 slow 9.0 tests/v31/test_issue_836_close_cancels_jobs.py::test_landed_externally_close_cancels_a_claimed_check_job_and_never_restarts_it
 slow 7.5 tests/v31/test_issue_836_close_cancels_jobs.py::test_replayed_close_stops_claim_after_close_commit_was_interrupted
-slow 1.2 tests/v31/test_issue_845_invocation_table.py::test_every_catalog_route_has_a_well_formed_command_even_when_not_proven
 slow 1.5 tests/v31/test_issue_845_user_allow.py::test_a_clean_run_clears_the_demotion
-slow 1.2 tests/v31/test_issue_845_user_allow.py::test_a_declared_route_failure_is_logged_demoted_and_falls_through_with_a_notice
-slow 0.8 tests/v31/test_issue_845_user_allow.py::test_a_preferred_list_entry_makes_the_route_dispatchable_too
-slow 0.9 tests/v31/test_issue_845_user_allow.py::test_a_route_with_no_proof_is_not_a_candidate_until_the_user_allows_it
-slow 1.6 tests/v31/test_issue_845_user_allow.py::test_a_runtime_failure_is_logged_with_the_route_and_reason_then_falls_back
-slow 0.7 tests/v31/test_issue_845_user_allow.py::test_a_size_scoped_user_allow_makes_a_disabled_route_a_candidate
 slow 1.4 tests/v31/test_issue_845_user_allow.py::test_a_stale_fallback_job_failing_does_not_block_a_task_that_moved_on
-slow 0.8 tests/v31/test_issue_845_user_allow.py::test_a_user_allow_overrides_a_shipped_executor_deny_in_candidate_building
-slow 0.8 tests/v31/test_issue_845_user_allow.py::test_a_user_disabled_overlay_no_longer_silently_overrides_a_user_allow
-slow 1.5 tests/v31/test_issue_845_user_allow.py::test_an_allow_for_a_route_the_catalog_lacks_is_reported_not_dropped
-slow 1.0 tests/v31/test_issue_845_user_allow.py::test_an_allowed_route_is_selected_and_dispatched_without_a_probe
-slow 1.0 tests/v31/test_issue_845_user_allow.py::test_an_allowed_route_still_needs_the_adapter_to_have_a_launch_profile_for_the_role
-slow 1.3 tests/v31/test_issue_845_user_allow.py::test_an_authorization_failure_on_a_declared_route_still_blocks_the_task
-slow 1.1 tests/v31/test_issue_845_user_allow.py::test_declared_route_honors_harness_major_user_allow_and_deny
 slow 1.1 tests/v31/test_issue_845_user_allow.py::test_no_eligible_fallback_blocks_the_task_with_the_reasons
-slow 0.8 tests/v31/test_issue_845_user_allow.py::test_one_command_reshuffles_several_routes
-slow 0.8 tests/v31/test_issue_845_user_allow.py::test_the_allow_is_per_role_and_a_deny_still_wins
-slow 1.7 tests/v31/test_issue_845_user_allow.py::test_the_effective_view_counts_a_preferred_seed_allow_and_checks_the_role_launch_profile
-slow 1.3 tests/v31/test_issue_845_user_allow.py::test_the_effective_view_does_not_claim_an_uninstalled_harness_dispatches
-slow 1.4 tests/v31/test_issue_845_user_allow.py::test_the_effective_view_says_plainly_what_dispatches_and_why
-slow 1.6 tests/v31/test_issue_845_user_allow.py::test_the_failed_route_is_demoted_for_a_ttl_and_never_permanently
 e2e 17.0 tests/v31/test_issue_856_stale_accepted_restack.py::test_parallel_stale_reruns_cannot_restack_twice_or_launch_two_workers
 e2e 15.3 tests/v31/test_issue_856_stale_accepted_restack.py::test_stale_accepted_dependent_can_follow_status_restack_recommendation[convergence]
 slow 1.0 tests/v31/test_issue_897_full_suite_timeout.py::test_kill_takes_the_whole_process_group
@@ -1709,7 +1586,6 @@ slow 12.6 tests/v31/test_issue_899_policy_view.py::test_every_route_and_spelling
 slow 0.7 tests/v31/test_issue_908_low_fixed.py::test_code_task_rejects_independent_review[high]
 slow 0.8 tests/v31/test_issue_908_low_fixed.py::test_code_task_rejects_independent_review[medium]
 slow 0.9 tests/v31/test_issue_908_low_fixed.py::test_code_task_touching_both_code_and_docs_rejects_independent_review
-slow 0.9 tests/v31/test_issue_908_low_fixed.py::test_code_task_with_real_test_path_passes
 slow 0.9 tests/v31/test_issue_908_low_fixed.py::test_doc_only_task_allows_independent_review_for_medium_and_high[fixed  verified   by   independent   review-high]
 slow 0.8 tests/v31/test_issue_908_low_fixed.py::test_doc_only_task_allows_independent_review_for_medium_and_high[fixed  verified   by   independent   review-medium]
 slow 0.8 tests/v31/test_issue_908_low_fixed.py::test_doc_only_task_allows_independent_review_for_medium_and_high[fixed Verified by independent review-high]
@@ -1723,26 +1599,10 @@ slow 0.8 tests/v31/test_issue_908_low_fixed.py::test_doc_only_task_allows_indepe
 slow 0.8 tests/v31/test_issue_908_low_fixed.py::test_doc_only_task_finding_on_code_file_cannot_use_independent_review
 slow 0.8 tests/v31/test_issue_908_low_fixed.py::test_doc_only_task_with_readme_scope
 slow 0.9 tests/v31/test_issue_908_low_fixed.py::test_doc_only_task_without_independent_review_requires_test_or_review
-slow 0.9 tests/v31/test_issue_908_low_fixed.py::test_low_fixed_across_all_lenses[edge-cases]
-slow 0.9 tests/v31/test_issue_908_low_fixed.py::test_low_fixed_across_all_lenses[platform]
-slow 0.9 tests/v31/test_issue_908_low_fixed.py::test_low_fixed_across_all_lenses[security]
-slow 0.8 tests/v31/test_issue_908_low_fixed.py::test_low_fixed_across_all_lenses[test-strength]
-slow 0.8 tests/v31/test_issue_908_low_fixed.py::test_low_fixed_empty_passes
-slow 0.8 tests/v31/test_issue_908_low_fixed.py::test_low_fixed_mutation_failed_without_test_is_rejected
-slow 0.8 tests/v31/test_issue_908_low_fixed.py::test_low_fixed_mutation_passed_is_rejected
-slow 0.8 tests/v31/test_issue_908_low_fixed.py::test_low_fixed_with_note_passes_preflight[README.md]
-slow 0.8 tests/v31/test_issue_908_low_fixed.py::test_low_fixed_with_note_passes_preflight[clarified the docstring with more details]
-slow 0.7 tests/v31/test_issue_908_low_fixed.py::test_low_fixed_with_note_passes_preflight[fixed the comment indentation]
-slow 0.9 tests/v31/test_issue_908_low_fixed.py::test_low_fixed_with_note_passes_preflight[removed redundant helper]
-slow 0.9 tests/v31/test_issue_908_low_fixed.py::test_low_fixed_with_note_passes_preflight[renamed variable to count]
-slow 0.8 tests/v31/test_issue_908_low_fixed.py::test_low_fixed_with_note_passes_preflight[typo]
-slow 0.8 tests/v31/test_issue_908_low_fixed.py::test_low_fixed_with_test_path_and_mutation_passes
-slow 5.0 tests/v31/test_issue_910_vision_probe_pane.py::test_the_probe_pane_is_closed_after_its_reply_is_read
 slow 2.0 tests/v31/test_issue_913_next_live_worker.py::test_convergence_recheck_status_with_live_worker_names_prompt
 slow 5.2 tests/v31/test_issue_913_next_live_worker.py::test_disposition_fix_with_live_herdr_worker_names_prompt_never_rerun
 slow 1.8 tests/v31/test_issue_913_next_live_worker.py::test_status_with_live_worker_in_changes_required_names_prompt_never_rerun
 slow 2.6 tests/v31/test_issue_917_oversize.py::test_context_over_budget_prints_oversize_with_options_and_no_action
-slow 0.7 tests/v31/test_issue_917_oversize.py::test_no_measurement_is_not_oversize
 slow 0.9 tests/v31/test_issue_918_busy_reply_ingest.py::test_a_reply_still_changing_is_not_ingested_while_busy
 slow 3.1 tests/v31/test_issue_918_busy_reply_ingest.py::test_a_reply_that_settles_is_ingested_while_the_pane_reads_busy
 slow 3.2 tests/v31/test_issue_918_busy_reply_ingest.py::test_a_same_size_rewrite_of_a_complete_reply_is_not_ingested_while_busy
@@ -1775,32 +1635,19 @@ slow 1.0 tests/v31/test_issue_921_route_recovered.py::test_a_cooldown_with_no_ro
 slow 0.7 tests/v31/test_issue_921_route_recovered.py::test_a_declared_route_failure_is_never_recovered
 slow 1.0 tests/v31/test_issue_921_route_recovered.py::test_a_dispatch_between_the_lapse_and_the_first_sweep_clears_the_line
 slow 0.7 tests/v31/test_issue_921_route_recovered.py::test_a_fresh_failed_probe_after_the_recovery_hides_its_line
-slow 0.8 tests/v31/test_issue_921_route_recovered.py::test_a_fresh_failed_probe_keeps_a_lapsed_route_down_until_a_later_pass
 slow 0.8 tests/v31/test_issue_921_route_recovered.py::test_a_gate_on_the_recovered_route_clears_the_line
 slow 0.8 tests/v31/test_issue_921_route_recovered.py::test_a_later_recovery_of_the_same_route_shows_again_after_a_dispatch
 slow 0.9 tests/v31/test_issue_921_route_recovered.py::test_a_live_demotion_records_nothing_and_a_lapsed_one_records_once
-slow 0.7 tests/v31/test_issue_921_route_recovered.py::test_a_new_failure_after_a_recovery_is_a_new_episode
-slow 0.8 tests/v31/test_issue_921_route_recovered.py::test_a_pass_of_another_launch_profile_or_version_does_not_hide_the_exact_fresh_failure
 slow 0.8 tests/v31/test_issue_921_route_recovered.py::test_a_recovery_touches_no_in_flight_dispatch_task_or_route
 slow 0.7 tests/v31/test_issue_921_route_recovered.py::test_a_review_change_the_user_recorded_is_never_recovered_even_with_quota_auth_evidence
-slow 0.7 tests/v31/test_issue_921_route_recovered.py::test_a_review_route_recovers_only_on_a_pass_of_its_exact_fingerprint
-slow 0.7 tests/v31/test_issue_921_route_recovered.py::test_a_review_route_with_a_live_demotion_is_not_recovered_by_a_pass
-slow 0.9 tests/v31/test_issue_921_route_recovered.py::test_a_review_route_with_a_live_no_effort_cooldown_is_not_recovered_by_a_pass
-slow 0.7 tests/v31/test_issue_921_route_recovered.py::test_a_review_route_with_no_effort_recovers_on_a_pass_whose_probe_has_no_effort
 slow 0.8 tests/v31/test_issue_921_route_recovered.py::test_a_review_the_user_re_pinned_is_never_recovered
-slow 0.8 tests/v31/test_issue_921_route_recovered.py::test_a_run_gone_since_the_caller_read_it_records_nothing
-slow 0.7 tests/v31/test_issue_921_route_recovered.py::test_a_success_that_deletes_a_live_demotion_does_not_recover_it_before_its_deadline
-slow 0.9 tests/v31/test_issue_921_route_recovered.py::test_a_sweep_with_nothing_to_record_takes_no_writer_lock
 slow 0.9 tests/v31/test_issue_921_route_recovered.py::test_a_terminal_run_records_no_recovery
 slow 1.3 tests/v31/test_issue_921_route_recovered.py::test_an_in_flight_dispatch_that_fails_after_the_recovery_supersedes_its_line
 slow 1.3 tests/v31/test_issue_921_route_recovered.py::test_an_in_flight_timeout_after_the_recovery_hides_its_line_while_its_cooldown_is_live
-slow 0.8 tests/v31/test_issue_921_route_recovered.py::test_an_orphaned_pending_probe_of_another_profile_does_not_hide_a_fresh_failed_probe
 slow 0.8 tests/v31/test_issue_921_route_recovered.py::test_an_unrelated_dispatch_does_not_clear_the_line
 slow 0.7 tests/v31/test_issue_921_route_recovered.py::test_reconcile_wakes_the_root_for_a_recovery_before_any_status_call
-slow 0.7 tests/v31/test_issue_921_route_recovered.py::test_route_recovered_wakes_the_root
 slow 1.0 tests/v31/test_issue_921_route_recovered.py::test_status_and_context_name_the_recovered_route_the_same_way
 slow 1.1 tests/v31/test_issue_921_route_recovered.py::test_status_names_the_recovered_route_until_a_dispatch_uses_or_passes_over_it
-slow 0.8 tests/v31/test_issue_921_route_recovered.py::test_the_next_dispatch_considers_the_recovered_route_under_normal_ranking_without_an_amend
 slow 4.1 tests/v31/test_issue_937_run_options.py::test_confirmed_disable_pins_off_after_transient_github_failure
 e2e 9.7 tests/v31/test_issue_937_run_options.py::test_disable_after_pr_is_refused_and_atomic
 e2e 8.0 tests/v31/test_issue_937_run_options.py::test_disable_before_dispatch_stops_future_prs
@@ -1852,7 +1699,6 @@ slow 1.9 tests/v31/test_issue_940_non_herdr_wake.py::test_wake_off_and_binding_m
 slow 2.0 tests/v31/test_issue_940_non_herdr_wake.py::test_worker_completion_after_root_is_idle_wakes_without_a_user_nudge
 slow 1.6 tests/v31/test_issue_940_non_herdr_wake.py::test_wrong_proc_binding_does_not_pick_a_sole_active_run
 slow 3.8 tests/v31/test_issue_942_visual_disclosure.py::test_unlaunchable_chromium_is_a_doctor_failure_when_visual_review_is_enabled
-slow 2.3 tests/v31/test_issue_944_usage.py::test_collection_off_status_is_silent_by_default_and_unknown_when_verbose
 slow 1.5 tests/v31/test_issue_958_pinned_review_quota.py::test_a_fenced_integrate_job_is_a_stall_unless_its_integration_revoke_is_on_record
 slow 18.4 tests/v31/test_issue_958_pinned_review_quota.py::test_a_lane_review_with_a_cooled_pin_hands_the_review_to_another_route
 slow 17.4 tests/v31/test_issue_958_pinned_review_quota.py::test_a_revoked_lane_review_job_is_not_reported_as_a_stall
@@ -1869,7 +1715,6 @@ slow 4.3 tests/v31/test_job_ownership.py::test_a_stale_revision_result_is_not_a_
 slow 3.5 tests/v31/test_job_ownership.py::test_an_attempt_that_lost_its_claim_writes_nothing
 slow 4.4 tests/v31/test_job_ownership.py::test_reclaim_leaves_an_unknown_owner_alone
 slow 3.0 tests/v31/test_job_ownership.py::test_resume_settles_a_gate_an_older_runtime_left_running_after_its_job_failed
-slow 0.7 tests/v31/test_kilo_registration.py::test_kilo_auth_list_missing_reasons_are_pairwise_distinct
 slow 13.6 tests/v31/test_land.py::test_a_rate_limited_checks_lookup_is_unavailable_not_failed
 slow 20.8 tests/v31/test_land.py::test_ask_mode_lists_prs_then_merges_on_the_users_words
 slow 21.6 tests/v31/test_land.py::test_e2e_merges_bottom_up_deploys_verifies_and_closes
@@ -2050,7 +1895,6 @@ slow 17.1 tests/v31/test_orphaned_dispatch.py::test_a_legacy_deploy_inside_the_m
 slow 18.6 tests/v31/test_orphaned_dispatch.py::test_a_merge_only_land_does_not_count_as_a_prod_deploy
 slow 15.8 tests/v31/test_orphaned_dispatch.py::test_a_moved_integration_with_an_open_task_pr_is_landed
 slow 2.8 tests/v31/test_orphaned_dispatch.py::test_a_reused_pid_is_neither_alive_nor_signalled
-slow 4.2 tests/v31/test_orphaned_dispatch.py::test_a_reviewer_whose_process_and_agent_are_gone_is_reaped
 e2e 1.2 tests/v31/test_orphaned_dispatch.py::test_a_running_integrate_job_is_not_a_checks_stall
 slow 14.4 tests/v31/test_orphaned_dispatch.py::test_a_second_concurrent_land_refuses
 slow 26.7 tests/v31/test_orphaned_dispatch.py::test_a_second_land_skips_the_prod_deploy_of_the_same_tree
@@ -2089,11 +1933,9 @@ slow 3.9 tests/v31/test_pi_registration.py::test_launch_nonzero_is_classified_wi
 slow 12.3 tests/v31/test_pi_registration.py::test_launch_timeout_is_classified_and_stops_the_agent
 slow 3.0 tests/v31/test_pi_registration.py::test_missing_credentials_stop_the_launch_with_the_reason
 slow 3.0 tests/v31/test_pi_registration.py::test_missing_model_stops_the_launch_before_the_harness_runs
-slow 1.4 tests/v31/test_pi_registration.py::test_one_command_registers_pi_luna_high_as_code_and_plan_reviewer
 slow 7.9 tests/v31/test_pi_registration.py::test_supported_provider_model_launches_the_pinned_slug
 slow 0.8 tests/v31/test_pi_registration.py::test_worktree_guard_reports_head_diff_and_untracked_changes[<lambda>-HEAD]
 slow 0.7 tests/v31/test_pi_registration.py::test_worktree_guard_reports_head_diff_and_untracked_changes[<lambda>-tracked diff]
-slow 0.8 tests/v31/test_pi_registration.py::test_worktree_guard_still_sees_an_edit_to_a_tracked_pyc
 slow 0.7 tests/v31/test_pi_registration.py::test_worktree_guard_still_sees_files_that_only_look_like_caches[__pycache__/notes.txt]
 slow 3.7 tests/v31/test_pi_registration.py::test_wrong_model_output_is_not_recorded_as_conformance
 slow 3.5 tests/v31/test_plan_diagram.py::test_contract_amendment_shows_only_the_delta
@@ -2101,18 +1943,12 @@ slow 2.5 tests/v31/test_plan_diagram.py::test_depends_become_stacked_waves
 e2e 1.9 tests/v31/test_plan_diagram.py::test_dispatch_reports_drift_from_the_preview
 slow 2.5 tests/v31/test_plan_diagram.py::test_inspect_plan_refuses_run_id_and_preserves_version_lookup
 slow 3.0 tests/v31/test_plan_diagram.py::test_preview_pins_a_current_dispatch_route
-e2e 2.6 tests/v31/test_plan_diagram.py::test_submit_shows_parallel_lanes_routes_and_checkpoints
 e2e 2.3 tests/v31/test_plan_path.py::test_a_new_run_does_not_see_another_runs_draft
 slow 2.1 tests/v31/test_plan_path.py::test_legacy_plan_moves_to_the_run_it_matches
-slow 0.8 tests/v31/test_plan_path.py::test_start_names_the_run_draft
 slow 0.8 tests/v31/test_plan_path.py::test_unmatched_legacy_plan_moves_aside
 slow 0.8 tests/v31/test_plan_requires_task_size.py::test_a_legacy_unsized_task_survives_an_amendment_that_adds_a_sized_one
 slow 1.4 tests/v31/test_plan_requires_task_size.py::test_an_amendment_adding_a_sized_task_is_accepted
-slow 1.9 tests/v31/test_plan_requires_task_size.py::test_an_amendment_adding_an_unsized_task_is_refused
 slow 3.1 tests/v31/test_plan_requires_task_size.py::test_greenfield_keeps_its_own_rule_and_accepts_an_unsized_task
-slow 2.3 tests/v31/test_plan_requires_task_size.py::test_submit_accepts_a_sized_plan
-slow 0.9 tests/v31/test_plan_requires_task_size.py::test_submit_names_every_unsized_task_and_only_those
-slow 0.9 tests/v31/test_plan_requires_task_size.py::test_submit_refuses_an_unsized_task_and_stores_nothing
 slow 1.4 tests/v31/test_plan_review_lifecycle.py::TestRepinKeepsOnlyAcknowledgedVerdicts::test_review_plan_as_keeps_a_verdict_the_ended_reviewer_left_before_it_was_recorded[False]
 slow 1.3 tests/v31/test_plan_review_lifecycle.py::TestRepinKeepsOnlyAcknowledgedVerdicts::test_review_plan_as_keeps_a_verdict_the_ended_reviewer_left_before_it_was_recorded[True]
 slow 1.4 tests/v31/test_plan_review_lifecycle.py::TestRepinKeepsOnlyAcknowledgedVerdicts::test_review_plan_as_re_pins_past_a_verdict_its_reviewer_never_acknowledged[False]
@@ -2156,10 +1992,8 @@ slow 2.5 tests/v31/test_planner_amend_serial.py::test_no_follow_up_planner_on_a_
 slow 2.1 tests/v31/test_planner_amend_serial.py::test_planner_launch_guard_rejects_second_writer_even_outside_amend
 slow 2.3 tests/v31/test_planner_amend_serial.py::test_running_planner_nudge_does_not_claim_late_request_is_in_this_revision
 slow 2.4 tests/v31/test_planner_amend_serial.py::test_two_queued_contract_amendments_keep_one_planner_and_one_revision
-slow 3.7 tests/v31/test_policy_data_contracts.py::test_every_harness_alternative_of_the_compact_role_policy_is_enforced
 slow 1.4 tests/v31/test_policy_data_contracts.py::test_model_restrictions_bind_exactly_the_sizes_and_harnesses_in_data[claude-opus-5-5]
 slow 1.5 tests/v31/test_policy_data_contracts.py::test_model_restrictions_bind_exactly_the_sizes_and_harnesses_in_data[claude-sonnet-5-5]
-slow 3.6 tests/v31/test_policy_data_contracts.py::test_the_router_rejects_every_shipped_deny_in_its_role_and_scope
 slow 6.2 tests/v31/test_preexisting_checks.py::test_convergence_failure_introduced_by_the_task_still_loops_repair
 slow 7.2 tests/v31/test_preexisting_checks.py::test_convergence_mixed_failures_block_only_on_the_new_one
 slow 6.8 tests/v31/test_preexisting_checks.py::test_convergence_preexisting_failure_is_a_nonblocking_note_and_lane_review_runs
@@ -2174,10 +2008,8 @@ slow 1.5 tests/v31/test_preflight.py::test_dispatch_env_from_another_directory_i
 slow 2.0 tests/v31/test_preflight.py::test_every_dependency_the_restack_could_not_merge_is_required
 slow 1.1 tests/v31/test_preflight.py::test_executor_brief_simplifies_before_self_review_and_preflight
 slow 1.3 tests/v31/test_preflight.py::test_expired_lease_alone_stops_even_while_the_task_looks_active
-slow 0.8 tests/v31/test_preflight.py::test_fix_round_brief_prints_the_same_tier_as_the_initial_brief
 slow 1.2 tests/v31/test_preflight.py::test_fix_round_brief_repeats_simplify_self_review_preflight_tail
 slow 2.3 tests/v31/test_preflight.py::test_fix_round_without_findings_stops_and_names_the_escalation
-slow 2.7 tests/v31/test_preflight.py::test_inline_self_review_needs_a_known_low_gear_and_every_risk_signal_clear
 slow 2.0 tests/v31/test_preflight.py::test_lost_lease_is_terminal_and_never_reacquired
 slow 1.4 tests/v31/test_preflight.py::test_other_pauses_and_blocks_stop
 slow 1.8 tests/v31/test_preflight.py::test_out_of_scope_edit_and_bsd_sed_backup_are_fixes
@@ -2194,7 +2026,6 @@ slow 7.5 tests/v31/test_prune.py::test_force_prunes_terminal_only_and_keeps_tomb
 slow 0.8 tests/v31/test_prune.py::test_force_rechecks_eligibility_at_deletion
 slow 6.4 tests/v31/test_prune.py::test_run_flag_refuses_unknown_and_unfinished_runs
 slow 7.2 tests/v31/test_prune.py::test_run_flag_restricts_prune_to_that_run
-slow 2.0 tests/v31/test_quota_probe.py::test_successful_probe_is_cached_across_processes_and_failure_never_becomes_ok
 slow 2.1 tests/v31/test_quota_probe.py::test_unknown_probe_paths_have_safe_causes[adapter4-env4-proc4-command timed out after 20 seconds]
 slow 1.0 tests/v31/test_raise.py::test_a_contract_amendment_covering_the_scope_request_names_answer_not_amend_again
 slow 2.1 tests/v31/test_raise.py::test_a_headless_worker_gets_the_answer_queued_and_the_task_unblocks
@@ -2271,7 +2102,6 @@ slow 36.8 tests/v31/test_review_reroute.py::test_a_pinned_lane_review_only_rerun
 slow 9.4 tests/v31/test_review_reroute.py::test_a_pinned_reviewer_that_is_unchanged_keeps_resuming_its_session_across_rounds
 slow 10.7 tests/v31/test_review_reroute.py::test_a_re_pin_to_another_route_is_honored_over_resuming_the_earlier_reviewer
 e2e 1.0 tests/v31/test_review_reroute.py::test_a_reviewer_or_worker_session_cannot_review_a_lane_for_the_orchestrator[role_env0]
-slow 3.1 tests/v31/test_review_reroute.py::test_a_reviewer_with_no_recorded_pane_is_not_prompted
 slow 5.8 tests/v31/test_review_reroute.py::test_a_task_id_under_convergence_points_to_its_lane
 slow 24.5 tests/v31/test_review_reroute.py::test_a_visual_review_only_takes_the_next_fallback_route_without_a_user_pin
 slow 6.3 tests/v31/test_review_reroute.py::test_an_empty_or_partial_herdr_report_never_receives_the_review_reprompt[empty-agent]
@@ -2291,7 +2121,6 @@ e2e 22.3 tests/v31/test_review_reroute.py::test_lane_review_only_without_as_excl
 e2e 5.4 tests/v31/test_review_reroute.py::test_rerun_review_as_needs_a_mode_when_the_task_is_not_blocked_on_its_review
 e2e 4.1 tests/v31/test_review_reroute.py::test_rerun_validates_the_review_route_before_it_pins_anything
 slow 2.5 tests/v31/test_review_reroute.py::test_the_review_reprompt_is_sent_only_inside_the_pane_identity_fence
-slow 2.8 tests/v31/test_review_submit_transport.py::test_record_fallback_writes_one_event_per_dispatch
 slow 8.1 tests/v31/test_reviewer_async_launch.py::test_a_failed_subagent_blocks_the_scope_and_its_siblings_are_still_recorded
 slow 8.4 tests/v31/test_reviewer_async_launch.py::test_a_guarded_reviewer_is_pointed_only_at_its_snapshot
 slow 7.8 tests/v31/test_reviewer_async_launch.py::test_a_guarded_reviewer_whose_snapshot_cannot_be_made_fails_its_attempt_and_never_runs_in_the_shared_checkout
@@ -2329,10 +2158,7 @@ slow 3.6 tests/v31/test_reviewer_outcome.py::test_unavailable_plan_review_is_not
 slow 8.7 tests/v31/test_reviewer_pane_quota_wall.py::test_a_walled_reviewer_moves_on_without_a_reprompt
 slow 1.6 tests/v31/test_reviewer_read_scope.py::test_doctor_reports_rules_present_and_missing
 slow 2.0 tests/v31/test_reviewer_read_scope.py::test_doctor_treats_absent_settings_as_empty
-slow 1.7 tests/v31/test_reviewer_read_scope.py::test_install_creates_permissions_when_absent_and_backs_up
 slow 1.0 tests/v31/test_reviewer_read_scope.py::test_install_leaves_unexpected_permissions_shape_alone
-slow 1.3 tests/v31/test_reviewer_read_scope.py::test_install_writes_allow_rules_once_and_preserves_other_settings
-slow 1.2 tests/v31/test_reviewer_read_scope.py::test_reinstall_removes_owned_rules_for_a_moved_root
 slow 1.2 tests/v31/test_reviewer_read_scope.py::test_uninstall_drops_containers_office_created
 slow 1.6 tests/v31/test_reviewer_read_scope.py::test_uninstall_removes_only_office_rules
 slow 2.9 tests/v31/test_reviewer_routes_from_current_pin.py::test_run_reviewer_routes_from_the_current_pin_not_the_jobs_snapshot
@@ -2365,7 +2191,6 @@ e2e 1.3 tests/v31/test_risk_floor_lightweight.py::test_lightweight_refused_for_m
 e2e 1.2 tests/v31/test_risk_floor_lightweight.py::test_lightweight_refused_for_unknown_risk
 e2e 1.4 tests/v31/test_risk_floor_lightweight.py::test_lightweight_refused_when_plan_declares_irreversible
 e2e 7.1 tests/v31/test_risk_floor_lightweight.py::test_plan_can_raise_risk_but_not_lower_intake_classification
-slow 2.2 tests/v31/test_risk_floor_lightweight.py::test_plan_classification_lowers_unknown_to_low_and_is_recorded
 e2e 2.1 tests/v31/test_risk_floor_lightweight.py::test_plan_without_classification_leaves_unknown_and_warns
 slow 6.5 tests/v31/test_risk_floor_lightweight.py::test_planner_raise_gets_the_same_gates_as_an_intake_raise
 slow 1.9 tests/v31/test_risk_floor_lightweight.py::test_receipts_expose_classification_and_reason
@@ -2376,7 +2201,6 @@ slow 1.2 tests/v31/test_risk_floor_lightweight.py::test_start_without_risk_requi
 e2e 8.0 tests/v31/test_risk_floor_lightweight.py::test_unknown_run_executes_with_independent_review
 slow 1.8 tests/v31/test_role_override_837.py::test_migrate_apply_handles_duplicate_legacy_denials
 slow 5.1 tests/v31/test_role_override_837.py::test_migrate_dry_run_writes_nothing_then_apply_and_rollback
-slow 0.8 tests/v31/test_role_override_837.py::test_quote_or_pin_cannot_override_a_deny_but_a_receipt_can
 e2e 2.7 tests/v31/test_root_wake_723.py::test_1205_paused_executor_does_not_trigger_watchdog[run]
 e2e 2.3 tests/v31/test_root_wake_723.py::test_1205_paused_executor_does_not_trigger_watchdog[task]
 e2e 2.4 tests/v31/test_root_wake_723.py::test_723_attach_refuses_if_the_pane_is_rebound_before_registration
@@ -2416,10 +2240,6 @@ e2e 2.0 tests/v31/test_round_cap_stop.py::test_submit_accepts_and_consumes_a_cle
 e2e 1.6 tests/v31/test_round_cap_stop.py::test_submit_refuses_changed_work_without_a_ledger
 e2e 3.6 tests/v31/test_round_cap_stop.py::test_submit_refuses_open_round_three_finding_and_signals_the_orchestrator
 e2e 2.2 tests/v31/test_round_cap_stop.py::test_submit_refuses_uncommitted_in_scope_work_a_ledger_does_not_cover
-slow 0.7 tests/v31/test_route_discovery_consumer_contract.py::test_a_blocked_decision_is_none_with_blocked_and_nothing_is_probed[risk-policy0-risk0]
-slow 0.7 tests/v31/test_route_discovery_consumer_contract.py::test_a_blocked_decision_is_none_with_blocked_and_nothing_is_probed[risk-policy1-risk1]
-slow 0.8 tests/v31/test_route_discovery_consumer_contract.py::test_a_blocked_decision_is_none_with_blocked_and_nothing_is_probed[risk-policy2-risk2]
-slow 0.7 tests/v31/test_route_discovery_consumer_contract.py::test_a_blocked_decision_is_none_with_blocked_and_nothing_is_probed[trial-cap-policy3-risk3]
 slow 2.2 tests/v31/test_route_discovery_consumer_contract.py::test_a_cached_pass_is_reused_by_a_later_attempt_without_a_second_probe
 slow 1.4 tests/v31/test_route_discovery_consumer_contract.py::test_a_changed_harness_version_makes_the_cached_pass_unusable
 slow 0.8 tests/v31/test_route_discovery_consumer_contract.py::test_a_denied_route_is_never_decided_for_discovery_and_names_its_source_tier[user]
@@ -2441,9 +2261,6 @@ slow 1.6 tests/v31/test_route_discovery_consumer_contract.py::test_d5_ends_in_no
 slow 0.8 tests/v31/test_route_discovery_consumer_contract.py::test_only_executor_and_worker_decisions_discover[integration_reviewer]
 slow 2.7 tests/v31/test_route_discovery_consumer_contract.py::test_the_event_rows_t5_attributes_by_attempt_id_carry_the_audit_fields
 slow 2.5 tests/v31/test_route_discovery_routing.py::test_route_role_drives_cold_start_probe_then_trial_without_minting_trust
-slow 2.6 tests/v31/test_route_discovery_routing.py::test_route_role_honors_a_live_denial_and_fails_closed_on_an_unreadable_policy
-slow 2.6 tests/v31/test_route_discovery_routing.py::test_route_role_rejects_a_denied_route_with_its_source_and_a_plan_route_choice_is_refused
-slow 2.7 tests/v31/test_route_discovery_routing.py::test_route_role_with_discovery_off_a_pinned_run_a_manual_route_or_a_reviewer_never_discovers
 slow 7.7 tests/v31/test_route_discovery_routing.py::test_the_draw_is_seeded_and_bounded_by_the_percentage
 slow 1.3 tests/v31/test_route_fall_through_1454.py::test_a_declared_route_with_a_live_bench_is_refused_by_the_requalification_not_retried
 slow 1.2 tests/v31/test_route_fall_through_1454.py::test_a_resume_cannot_leave_its_route_so_it_keeps_the_refusal_while_a_fresh_rerun_falls_through
@@ -2452,8 +2269,6 @@ slow 1.0 tests/v31/test_route_fall_through_1454.py::test_a_slate_that_is_out_for
 slow 1.3 tests/v31/test_route_fall_through_1454.py::test_a_task_stacked_after_a_waiting_task_does_not_start_without_it
 slow 1.0 tests/v31/test_route_fall_through_1454.py::test_a_wait_ending_in_a_refusal_returns_the_task_to_ready_with_a_notice
 slow 0.9 tests/v31/test_route_fall_through_1454.py::test_a_wait_that_finds_the_rungs_still_benched_waits_again
-slow 1.3 tests/v31/test_route_fall_through_1454.py::test_an_explicit_route_is_refused_not_deferred_to_a_different_route
-slow 0.9 tests/v31/test_route_fall_through_1454.py::test_bench_wait_ignores_benches_of_other_routes
 slow 0.9 tests/v31/test_route_fall_through_1454.py::test_bench_wait_is_only_for_benches
 slow 1.5 tests/v31/test_route_fall_through_1454.py::test_every_rung_benched_makes_dispatch_wait_and_it_resumes_on_its_own_when_a_bench_expires
 slow 1.4 tests/v31/test_route_fall_through_1454.py::test_planned_routes_that_are_out_fall_through_to_the_next_rung_and_log_route_fallback
@@ -2482,12 +2297,9 @@ slow 10.6 tests/v31/test_routing_evidence_convergence.py::test_repair_routing_ha
 slow 11.8 tests/v31/test_routing_evidence_convergence.py::test_route_learning_reads_the_same_findings_with_or_without_attribution
 slow 13.9 tests/v31/test_routing_evidence_convergence.py::test_shared_scope_and_lane_gates_each_freeze_their_own_members
 slow 9.6 tests/v31/test_routing_evidence_convergence.py::test_text_named_owners_route_the_repair_but_are_not_reviewer_declared
-slow 1.9 tests/v31/test_routing_evidence_convergence.py::test_the_member_list_is_sorted_by_task_number
 slow 6.5 tests/v31/test_routing_evidence_dispatch.py::test_a_cross_route_swap_and_swap_back_chain_every_dispatch
 slow 7.4 tests/v31/test_routing_evidence_dispatch.py::test_a_same_route_retry_links_its_predecessor_and_keeps_the_first_executor
 e2e 15.6 tests/v31/test_routing_evidence_dispatch.py::test_a_task_accepted_on_its_first_dispatch_names_it_as_producer
-slow 0.7 tests/v31/test_routing_evidence_report.py::test_the_source_file_is_unchanged_by_a_report
-e2e 2.0 tests/v31/test_routing_evidence_tags.py::test_an_invalid_tag_is_refused_at_submit
 e2e 5.0 tests/v31/test_routing_evidence_tags.py::test_tags_persist_through_submit_amendment_and_dispatch_snapshot
 slow 4.1 tests/v31/test_routing_properties.py::test_a_candidate_that_fails_a_gate_cannot_change_who_is_chosen
 slow 1.8 tests/v31/test_routing_properties.py::test_a_preferred_reviewer_is_never_passed_over_for_one_further_down_the_seed
@@ -2512,7 +2324,6 @@ slow 1.9 tests/v31/test_scheduler.py::test_pausing_a_run_holds_its_integration_c
 slow 2.2 tests/v31/test_scheduler.py::test_pausing_a_task_demotes_it_and_last_runnable_pauses_the_run
 slow 2.1 tests/v31/test_scheduler.py::test_pausing_one_task_leaves_integration_alone
 slow 2.7 tests/v31/test_scheduler.py::test_queue_cli_projects_a_terminal_started_run_and_pauses_it
-slow 5.3 tests/v31/test_schema_migration.py::test_any_shared_columns_missing_at_any_recorded_version_are_added_without_lowering_it
 slow 6.1 tests/v31/test_scope_attribution.py::test_a_genuine_out_of_scope_edit_is_still_refused[after_a_restack]
 slow 13.9 tests/v31/test_scope_attribution.py::test_a_genuine_out_of_scope_edit_is_still_refused[with_an_unrelated_accepted_revision]
 slow 5.2 tests/v31/test_scope_attribution.py::test_preflight_measures_scope_the_same_way[after_a_restack]
@@ -2532,7 +2343,6 @@ slow 6.3 tests/v31/test_scope_none_evidence.py::test_resubmitted_ingested_eviden
 slow 4.1 tests/v31/test_scope_none_evidence.py::test_unsubmitted_evidence_from_a_crashed_dispatch_is_moved_aside_at_launch
 e2e 6.3 tests/v31/test_self_improve.py::test_close_and_prune_start_no_reporter_and_write_no_rows
 e2e 4.0 tests/v31/test_self_improve.py::test_refused_close_prints_no_self_improve_note_and_starts_no_reporter
-slow 1.7 tests/v31/test_self_improve.py::test_self_improve_prints_the_workflow_and_a_next_line
 slow 1.0 tests/v31/test_self_review_ledger.py::test_a_bad_lens_line_on_its_own_is_malformed[LENS crypto reviewed-LENS must be one of]
 slow 0.9 tests/v31/test_self_review_ledger.py::test_a_bad_lens_line_on_its_own_is_malformed[LENS security done-LENS needs]
 slow 0.9 tests/v31/test_self_review_ledger.py::test_a_bad_lens_line_on_its_own_is_malformed[LENS security reviewed extra-LENS needs]
@@ -2558,7 +2368,6 @@ slow 1.0 tests/v31/test_self_review_ledger.py::test_a_blocker_whose_file_is_outs
 slow 1.3 tests/v31/test_self_review_ledger.py::test_a_blocker_whose_file_is_outside_scope_may_be_out_of_scope[README.md:1]
 slow 1.0 tests/v31/test_self_review_ledger.py::test_a_blocker_whose_file_is_outside_scope_may_be_out_of_scope[docs/guide.md:4]
 slow 1.1 tests/v31/test_self_review_ledger.py::test_a_blocker_whose_file_is_outside_scope_may_be_out_of_scope[src/calc.py:3]
-slow 0.8 tests/v31/test_self_review_ledger.py::test_a_commit_prefix_of_head_is_malformed_not_current
 slow 0.7 tests/v31/test_self_review_ledger.py::test_a_finding_line_is_rejected_for_its_own_reason_not_just_flagged_as_something[FINDING low security calc.py:9 | nit-FINDING needs]
 slow 0.8 tests/v31/test_self_review_ledger.py::test_a_finding_line_is_rejected_for_its_own_reason_not_just_flagged_as_something[FINDING low security calc.py:9-FINDING needs]
 slow 0.7 tests/v31/test_self_review_ledger.py::test_a_fixed_medium_must_name_a_real_test_file_inside_the_worktree[/etc/hosts]
@@ -2568,52 +2377,25 @@ slow 1.5 tests/v31/test_self_review_ledger.py::test_a_fixed_medium_or_high_must_
 slow 1.6 tests/v31/test_self_review_ledger.py::test_a_fixed_medium_or_high_must_name_a_test_file_not_any_file[tests/data.json]
 slow 1.3 tests/v31/test_self_review_ledger.py::test_a_fixed_medium_or_high_must_name_a_test_file_not_any_file[tests/notes.md]
 slow 1.3 tests/v31/test_self_review_ledger.py::test_a_fixed_medium_or_high_needs_the_mutation_result
-slow 1.1 tests/v31/test_self_review_ledger.py::test_a_glob_named_untracked_file_is_not_the_tracked_file_it_matches
-slow 0.9 tests/v31/test_self_review_ledger.py::test_a_header_less_ledger_names_each_missing_part
-slow 0.8 tests/v31/test_self_review_ledger.py::test_a_huge_accept_number_is_malformed_not_a_crash
 slow 3.6 tests/v31/test_self_review_ledger.py::test_a_ledger_inside_a_wide_scope_still_stays_out_of_the_revision
-slow 0.8 tests/v31/test_self_review_ledger.py::test_a_ledger_with_no_findings_is_ready
 slow 0.7 tests/v31/test_self_review_ledger.py::test_a_lens_missing_without_a_skip_reason_is_a_fix[platform]
 slow 0.9 tests/v31/test_self_review_ledger.py::test_a_lens_missing_without_a_skip_reason_is_a_fix[test-strength]
 slow 0.7 tests/v31/test_self_review_ledger.py::test_a_low_finding_marked_out_of_scope_must_be_outside_scope_too[calc.py:3]
 slow 0.7 tests/v31/test_self_review_ledger.py::test_a_low_finding_marked_out_of_scope_must_be_outside_scope_too[tests/test_calc.py:2]
 slow 0.7 tests/v31/test_self_review_ledger.py::test_a_low_finding_whose_file_is_outside_scope_may_be_out_of_scope
-slow 1.1 tests/v31/test_self_review_ledger.py::test_a_low_fix_needs_neither_test_nor_mutation_but_a_given_mutation_must_be_well_formed
-slow 0.9 tests/v31/test_self_review_ledger.py::test_a_malformed_line_reaches_the_verdict_the_same_way
 slow 0.9 tests/v31/test_self_review_ledger.py::test_a_medium_fixed_without_a_test_path_is_a_fix
 slow 1.1 tests/v31/test_self_review_ledger.py::test_a_node_id_must_name_something_in_the_file
-slow 0.8 tests/v31/test_self_review_ledger.py::test_a_path_with_dot_segments_is_the_same_committed_file
 slow 1.0 tests/v31/test_self_review_ledger.py::test_a_pytest_node_id_names_its_file
 slow 0.7 tests/v31/test_self_review_ledger.py::test_a_skipped_lens_needs_its_reason
 slow 3.4 tests/v31/test_self_review_ledger.py::test_a_staged_ledger_is_rejected_and_preserved
 slow 1.1 tests/v31/test_self_review_ledger.py::test_a_test_named_link_to_a_non_test_file_is_not_a_test
-slow 0.9 tests/v31/test_self_review_ledger.py::test_a_test_path_that_is_a_symlink_out_of_the_worktree_is_refused
 slow 1.1 tests/v31/test_self_review_ledger.py::test_all_dispositions_resolved_is_ready
-slow 0.8 tests/v31/test_self_review_ledger.py::test_an_in_scope_harness_file_edit_still_owes_a_ledger
 slow 0.8 tests/v31/test_self_review_ledger.py::test_an_open_finding_is_a_fix_naming_it[low]
-slow 0.7 tests/v31/test_self_review_ledger.py::test_blank_lines_and_indentation_are_fine
-slow 0.8 tests/v31/test_self_review_ledger.py::test_bom_and_crlf_ledgers_parse
-slow 0.8 tests/v31/test_self_review_ledger.py::test_commit_in_upper_case_is_the_same_sha
 slow 0.7 tests/v31/test_self_review_ledger.py::test_contract_conflict_naming_no_accept_line_is_a_fix
-slow 0.9 tests/v31/test_self_review_ledger.py::test_control_characters_and_length_never_reach_the_output_raw
-slow 0.9 tests/v31/test_self_review_ledger.py::test_every_lens_may_name_a_finding[edge-cases]
-slow 0.8 tests/v31/test_self_review_ledger.py::test_every_lens_may_name_a_finding[platform]
-slow 1.0 tests/v31/test_self_review_ledger.py::test_every_lens_may_name_a_finding[security]
-slow 1.0 tests/v31/test_self_review_ledger.py::test_every_lens_may_name_a_finding[test-strength]
-slow 0.9 tests/v31/test_self_review_ledger.py::test_executor_ledger_is_found_untracked_staged_or_ignored_but_not_when_head_tracks_it
 slow 0.7 tests/v31/test_self_review_ledger.py::test_extra_whitespace_between_the_test_and_the_mutation_result_is_the_same_proof[   ]
 slow 0.9 tests/v31/test_self_review_ledger.py::test_extra_whitespace_between_the_test_and_the_mutation_result_is_the_same_proof[  ]
-slow 1.0 tests/v31/test_self_review_ledger.py::test_ledger_naming_a_stale_commit_is_a_fix
-slow 0.8 tests/v31/test_self_review_ledger.py::test_on_a_case_insensitive_checkout_another_casing_of_an_in_scope_file_is_in_scope[high]
-slow 0.9 tests/v31/test_self_review_ledger.py::test_on_a_case_insensitive_checkout_another_casing_of_an_in_scope_file_is_in_scope[medium]
-slow 0.7 tests/v31/test_self_review_ledger.py::test_only_out_of_scope_changes_need_no_ledger
 slow 1.7 tests/v31/test_self_review_ledger.py::test_only_the_inline_tier_may_skip_a_lens
 slow 2.2 tests/v31/test_self_review_ledger.py::test_preflight_contract_conflict_is_a_stop_quoting_the_accept_line
-slow 0.8 tests/v31/test_self_review_ledger.py::test_round_three_with_everything_resolved_is_ready
-slow 1.7 tests/v31/test_self_review_ledger.py::test_the_size_cap_is_exact
-slow 0.8 tests/v31/test_self_review_ledger.py::test_uncommitted_in_scope_work_is_a_fix_even_with_a_current_ledger[edit]
-slow 0.8 tests/v31/test_self_review_ledger.py::test_uncommitted_in_scope_work_is_a_fix_even_with_a_current_ledger[new-file]
-slow 2.2 tests/v31/test_self_review_ledger.py::test_xctest_ui_files_are_accepted_as_committed_medium_mutation_proof
 e2e 2.8 tests/v31/test_self_review_receipt.py::test_a_change_on_top_of_the_accepted_tree_still_owes_a_ledger
 e2e 1.8 tests/v31/test_self_review_receipt.py::test_a_declared_exemption_is_recorded_on_a_low_risk_task_and_shown_to_the_reviewer
 e2e 1.6 tests/v31/test_self_review_receipt.py::test_a_ledger_bound_to_the_submitted_tree_is_accepted_and_recorded
@@ -2647,7 +2429,6 @@ slow 1.8 tests/v31/test_session_capture.py::test_reviewer_resume_argv_comes_from
 slow 1.9 tests/v31/test_start_trust.py::test_derived_state_is_reported_for_a_trusted_install_without_gating
 slow 0.9 tests/v31/test_start_trust.py::test_inspect_trust_is_listed_in_help_and_unknown_view_hint
 slow 1.2 tests/v31/test_start_trust.py::test_inspect_trust_lists_audit_evidence_and_never_an_approve_command
-slow 0.9 tests/v31/test_start_trust.py::test_start_prints_one_policy_line_and_no_trust_prompt
 slow 1.7 tests/v31/test_start_trust.py::test_visual_route_without_a_current_vision_proof_says_so
 slow 2.2 tests/v31/test_startup_prompts.py::test_a_dispatch_ended_during_the_hold_is_not_relaunched_headless
 slow 5.3 tests/v31/test_startup_prompts.py::test_a_rerecord_never_clobbers_a_claimed_answer
@@ -2668,7 +2449,6 @@ e2e 10.3 tests/v31/test_state_core.py::test_crash_after_commit_before_external_w
 e2e 9.8 tests/v31/test_state_core.py::test_every_run_and_packet_carries_office_version
 slow 2.3 tests/v31/test_state_core.py::test_job_with_foreign_office_version_never_executes
 slow 1.4 tests/v31/test_state_core.py::test_packet_version_mismatch_is_rejected
-slow 1.5 tests/v31/test_state_core.py::test_projection_edits_have_no_effect
 e2e 8.4 tests/v31/test_task_prs.py::test_a_transient_repo_view_failure_is_probed_again_at_dispatch
 e2e 4.4 tests/v31/test_task_prs.py::test_executor_brief_carries_push_and_pr_commands
 e2e 8.9 tests/v31/test_task_prs.py::test_github_failure_is_a_notice_not_a_failure
@@ -2678,7 +2458,6 @@ slow 7.9 tests/v31/test_task_prs_stacking.py::test_accepted_sync_before_the_revi
 e2e 8.7 tests/v31/test_task_prs_stacking.py::test_failing_gh_pr_ready_is_recorded_not_ignored
 e2e 15.2 tests/v31/test_task_prs_stacking.py::test_task_stacked_at_dispatch_without_depends_targets_the_branch_it_was_cut_from
 slow 4.7 tests/v31/test_upstream_reaccept.py::test_a_dependent_whose_accepted_revision_already_contains_the_new_one_stays_accepted[convergence]
-slow 2.9 tests/v31/test_upstream_reaccept.py::test_a_first_acceptance_reopens_nothing[convergence]
 e2e 19.9 tests/v31/test_upstream_reaccept.py::test_a_reaccepted_upstream_reopens_the_accepted_dependent_and_the_rerun_restacks_it[convergence]
 slow 9.8 tests/v31/test_upstream_reaccept.py::test_a_run_that_is_not_stale_composes_as_before[convergence]
 slow 3.2 tests/v31/test_upstream_reaccept.py::test_convergence_queues_no_lane_review_while_a_task_is_stale
@@ -2731,7 +2510,6 @@ slow 0.7 tests/v31/test_wait.py::test_wait_reports_a_gate_nothing_can_advance_as
 slow 0.9 tests/v31/test_wait.py::test_wait_returns_0_at_once_when_a_task_already_needs_the_orchestrator
 slow 0.8 tests/v31/test_wait.py::test_wait_times_out_with_124_when_nothing_changes
 slow 1.0 tests/v31/test_wait.py::test_wait_zero_timeout_checks_once_without_sleep
-slow 2.0 tests/v31/test_wait.py::test_wall_budget_stall_signature_ignores_the_growing_elapsed_age
 slow 2.2 tests/v31/test_wake_coalesce.py::test_a_confirmed_stall_is_never_held_behind_an_unobserved_wake
 slow 1.9 tests/v31/test_wake_coalesce.py::test_an_unobserved_wake_does_not_lose_a_later_actionable_event_when_the_window_ends
 slow 1.8 tests/v31/test_wake_coalesce.py::test_gate_progress_does_not_change_the_wake_signature_but_a_result_does
@@ -2744,29 +2522,22 @@ e2e 1.9 tests/v31/test_worktree_setup.py::test_failing_setup_notifies_emits_setu
 e2e 7.2 tests/v31/test_worktree_setup.py::test_integration_runs_setup_so_run_level_checks_need_no_install_prefix
 e2e 5.5 tests/v31/test_worktree_setup.py::test_new_task_worktree_is_installed_before_the_agent_and_recorded
 e2e 6.7 tests/v31/test_worktree_setup.py::test_no_setup_configured_changes_nothing
-e2e 3.1 tests/v31/test_worktree_setup.py::test_only_check_checkouts_run_setup
 e2e 2.8 tests/v31/test_worktree_setup.py::test_setup_command_not_found_stops_the_dispatch_with_the_doctor_hint
 slow 1.1 tests/v31/test_worktree_setup.py::test_timeout_kills_the_command_and_reports_124
 slow 5.4 tests/web/test_api_commands.py::test_close_does_not_hang_on_a_stuck_command
-slow 0.7 tests/web/test_api_commands.py::test_start_issue_refused_with_a_live_run
 slow 0.9 tests/web/test_land_via_office.py::test_browser_start_records_the_end_state_through_office_start[e2e]
 slow 0.8 tests/web/test_land_via_office.py::test_browser_start_records_the_end_state_through_office_start[merge]
 e2e 0.8 tests/web/test_land_via_office.py::test_land_before_acceptance_is_refused_whatever_the_end_state[e2e]
 e2e 0.9 tests/web/test_land_via_office.py::test_land_before_acceptance_is_refused_whatever_the_end_state[merge]
-slow 0.9 tests/web/test_model_registry_610.py::test_registry_global_version_ceiling_discloses_independent_policy
 slow 2.3 tests/web/test_observer.py::test_concurrent_writer_never_tears_a_projection
 slow 7.9 tests/web/test_perf.py::test_delta_latency
 slow 2.4 tests/web/test_perf.py::test_first_render_scroll_and_reconnect_in_chromium
 slow 9.0 tests/web/test_perf.py::test_snapshot_build_time_and_payload_size
-slow 3.3 tests/web/test_projection.py::test_large_synthetic_workspace
 slow 1.0 tests/web/test_readback.py::test_a_replayed_command_id_is_not_run_again
 slow 4.4 tests/web/test_readback.py::test_pause_priority_resume_are_read_back_from_office
-slow 2.5 tests/web/test_readback.py::test_settings_write_is_read_back_by_office_config
 slow 2.4 tests/web/test_server.py::test_office_web_cli_serve_and_refusal
 slow 2.5 tests/web/test_server.py::test_start_status_stop_daemon
-slow 0.7 tests/web/test_target_validation.py::test_change_route_needs_the_current_live_dispatch
 slow 1.1 tests/web/test_target_validation.py::test_chat_needs_the_active_orchestrator_binding[session:other-run/claude/s1-bad-target]
 slow 0.8 tests/web/test_target_validation.py::test_chat_needs_the_active_orchestrator_binding[session:{run}/claude/gone-binding-ended]
 slow 0.8 tests/web/test_target_validation.py::test_readiness_is_still_checked_after_the_shape
 slow 1.1 tests/web/test_target_validation.py::test_run_kinds_refuse_terminal_runs
-slow 0.7 tests/web/test_target_validation.py::test_scheduler_kinds_need_an_existing_item_and_never_github_readiness

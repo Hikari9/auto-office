@@ -48,7 +48,11 @@ def test_legacy_evidence_blocked_has_no_verdict_and_no_status():
 def test_revoked_is_distinct_from_unavailable_and_both_settle_as_no_answer():
     assert contract.REVOKED != contract.UNAVAILABLE
     assert contract.REVOKED in contract.STATUSES and "REVOKED" in contract.LEGACY_VERDICTS
-    assert set(contract.NO_ANSWER) == {contract.UNAVAILABLE, contract.REVOKED}
+    assert set(contract.NO_ANSWER) == {
+        contract.UNAVAILABLE,
+        contract.REVOKED,
+        contract.DEFERRED,
+    }
     assert contract.REVOKED in convergence.FALLBACK_STATUSES
 
 

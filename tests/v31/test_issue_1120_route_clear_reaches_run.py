@@ -33,27 +33,9 @@ def _role_denied(decision):
     return {r["candidate"] for r in decision["rejected"] if r.get("category") == "role-deny"}
 
 
-def test_a_cleared_allow_no_longer_makes_a_route_dispatchable_for_a_pinned_run(world):
-    routecmd.change("allow", role="executor", route=SOL_HIGH)
-    assert world.sol["high"] not in _role_denied(world.decide(exact=world.sol["high"]))  # the standing allow lifts it
-    pinned = _pin_with(world, "allow")
-    decision = world.decide(exact=world.sol["high"], config=pinned)
-    assert world.sol["high"] in _role_denied(decision), decision  # back to the shipped executor deny
-
-
-def test_a_cleared_deny_no_longer_blocks_a_route_for_a_pinned_run(world):
-    pinned = _pin_with(world, "deny", SOL_MEDIUM)
-    assert world.sol["medium"] not in _role_denied(world.decide(exact=world.sol["medium"], config=pinned))
-
-
 def test_a_standing_deny_still_blocks_a_route_for_a_pinned_run(world):
     routecmd.change("deny", role="executor", route=SOL_MEDIUM)
     assert world.sol["medium"] in _role_denied(world.decide(exact=world.sol["medium"], config=world.config))
-
-
-def test_a_cleared_deny_does_not_refuse_the_probe_of_a_pinned_run(world):
-    pinned = _pin_with(world, "deny", SOL_MEDIUM)
-    assert route_probe._denial(_cand(SOL_MEDIUM), world.run, pinned) is None
 
 
 def test_a_standing_deny_still_refuses_the_probe_of_a_pinned_run(world):

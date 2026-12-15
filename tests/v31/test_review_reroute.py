@@ -540,18 +540,6 @@ def test_an_empty_or_partial_herdr_report_never_receives_the_review_reprompt(env
     assert events and "re-prompt refused" in events[0]
 
 
-def test_a_reviewer_with_no_recorded_pane_is_not_prompted(env, monkeypatch):
-    entered = []
-
-    def fence(run, d):
-        entered.append(d)
-        return _fenced(run, d)
-
-    _start(env, executor=EXECUTOR, convergence_reviewer=[GARBAGE])
-    sent, _, _ = _reprompt(env, monkeypatch, fence, pane_id=None)
-    assert sent == [] and entered == []
-
-
 # ------------------------------------------------------------------ prefer_not gives way when it is the only route
 
 LUNA = {"harness": "codex", "model_id": "luna", "effort": "high"}

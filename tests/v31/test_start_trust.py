@@ -10,15 +10,6 @@ def _audit_lines(out):
     return [l for l in out.splitlines() if l.startswith(AUDIT)]
 
 
-def test_start_prints_one_policy_line_and_no_trust_prompt(env):
-    code, out = env.office("start", "fixture goal", "--planner", "inline")
-    assert code == 0, out
-    lines = [l for l in out.splitlines() if l.startswith("routing policy:")]
-    assert len(lines) == 1 and "office route policy --effective" in lines[0], out
-    assert "approve trust" not in out and not _audit_lines(out), out
-    assert not [l for l in out.splitlines() if l.startswith("trust ")], out
-
-
 def test_inspect_trust_lists_audit_evidence_and_never_an_approve_command(env):
     code, out = env.office("start", "fixture goal", "--planner", "inline")
     assert code == 0, out

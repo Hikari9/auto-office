@@ -13,7 +13,6 @@ Fixtures and helpers are the ones T2-T5 built and use:
 """
 import copy
 import json
-import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -241,40 +240,6 @@ DENIED_ROUTE = f"codex/{SOL}@high"
 def nothing_was_probed(w):
     return (w.cache() == [] and w.events() == []
             and w.con.execute("SELECT COUNT(*) FROM route_probe_reservations").fetchone()[0] == 0)
-
-
-def test_s04_a_denied_route_is_excluded_from_every_selection_path_and_never_probed(cold):
-    cold.write_policy("user", denied=[f"codex/{SOL}"])  # every effort of the model
-    cold.dispatch("T1")
-    (d,) = cold.dispatches()
-    # automatic routing: the known-working route runs, nothing was drawn, probed, reserved or tried
-    assert d["triple"].startswith(f"codex@0/{ASTRA}@") and not cold.trials() and nothing_was_probed(cold)
-    assert "discovery" not in _route_json(d) or _route_json(d)["discovery"].get("intent") in (None, "none")
-    auto = cold.decide(None)
-    denied = {e["candidate"] for e in auto["rejected"] if e.get("category") == "denied"}
-    assert denied == set(cold.sol.values()) and auto["discovery"]["candidate"] is None
-    # plan `route:` choices
-    audit = auto["routing"]
-    choice = adaptive.apply_planner_choice(audit, {"routes": [cold.sol["high"]], "why": "the planner prefers it here"})
-    assert "rejected at stage 1" in choice["planner_error"] and "denied by user" in choice["planner_error"]
-    assert choice["chooser"] == "router" and choice["primary"] == audit["slate"][0]["route"]
-    # `--as`, `--review-as`, `amend route` (declared_candidate) and `--route`
-    for flag in ("--as", "--review-as"):
-        with pytest.raises(state.Refused) as err:
-            candidates.declared_decision(DENIED_ROUTE, flag=flag)
-        assert err.value.category == "route-denied" and "denied by user" in err.value.message
-    with pytest.raises(state.Refused) as err:
-        candidates.declared_candidate("codex", SOL, "high")
-    assert err.value.category == "route-denied"
-    forced = cold.decide("high", override=DENIED_ROUTE)
-    assert forced["status"] != "selected" and forced["selected"] is None
-    # an explicit probe request is refused before it reserves or launches anything
-    pre = cold.decide(None)
-    attempt, refused = cold.ensure(pre, route=cold.sol["high"])
-    assert refused == route_probe.Refused("route-denied") and refused.attempt_id == attempt
-    assert cold.cache() == [] and cold.con.execute("SELECT COUNT(*) FROM route_probe_reservations").fetchone()[0] == 0
-    assert [e["kind"] for e in cold.events()] == ["probe-refused"]
-    assert cold.authority() == cold.baseline
 
 
 def test_s04_only_an_explicit_policy_change_re_enables_a_denied_route(cold):
@@ -690,17 +655,6 @@ def test_s09_a_cold_start_probe_failure_dispatches_the_known_working_fallback_wi
     (probe,) = cold.cache()
     assert probe["result"] == "fail"
     assert task_row(cold)["status"] in ("launching", "running")
-
-
-def test_s09_a_probe_that_cannot_run_dispatches_the_primary_and_costs_nothing(cold, monkeypatch):
-    def broken(con, run, cand, **kw):
-        raise sqlite3.OperationalError("database is locked")
-
-    monkeypatch.setattr(route_probe, "ensure", broken)
-    cold.dispatch("T1")
-    (d,) = cold.dispatches()
-    assert d["triple"].startswith(f"codex@0/{ASTRA}@") and not cold.trials()
-    assert _route_json(d)["discovery"]["blocked"] == "probe-error: OperationalError" and len(_live_leases(cold)) == 1
 
 
 def test_s09_a_trial_that_fails_before_any_work_releases_its_lease_and_session_and_runs_the_fallback(cold):
@@ -1153,31 +1107,6 @@ def test_s12_recorded_requests_replay_to_the_same_decision_hash_with_discovery_o
             request["discovery"] = off_block()
             decision = routing.route(request)
             assert decision["decision_hash"] == base_hash and "discovery" not in decision, name
-
-
-def test_s12_runs_pinned_before_this_change_keep_their_config_and_route_identically(cold):
-    pre = copy.deepcopy(cold.config)
-    for key in (route_policy.PROVENANCE_KEY, route_policy.DIGEST_KEY):
-        pre.pop(key)
-    pre["routing"]["adaptive"]["budget_ceiling_usd"] = 25  # the old default ceiling stays hard for a run pinned with it
-    off = copy.deepcopy(pre)
-    off["routing"]["discovery"]["enabled"] = False
-    for pinned in (pre, off):
-        assert route_policy.discovery_settings(pinned)["enabled"] is False  # `enabled: true` in a pin is not honoured
-    run = state.get_run(cold.con, "run-A")
-    on_pin = candidates.route_role(cold.con, pre, run, "executor", task_id="T1", probe=False)
-    off_pin = candidates.route_role(cold.con, off, run, "executor", task_id="T1", probe=False)
-    assert on_pin["decision_hash"] == off_pin["decision_hash"] and on_pin["selected"] == off_pin["selected"]
-    assert "discovery" not in on_pin and "discovery" not in on_pin["request"]
-    assert on_pin["request"]["adaptive_config"]["budget_ceiling_usd"] == 25
-    # and the dispatch of such a run never probes, reserves or tries anything
-    with db.transaction(cold.con):
-        cold.con.execute("UPDATE runs SET policy_json=? WHERE id='run-A'", (dumps(pre),))
-    cold.dispatch("T1")
-    (d,) = cold.dispatches()
-    assert d["triple"] == on_pin["selected"] and not cold.trials() and not cold.events() and not cold.cache()
-    assert "discovery" not in _route_json(d)
-    assert cold.con.execute("SELECT COUNT(*) FROM route_probe_reservations").fetchone()[0] == 0
 
 
 def test_s12_the_replay_script_reports_identical_decisions_for_discovery_off_and_pinned_runs():

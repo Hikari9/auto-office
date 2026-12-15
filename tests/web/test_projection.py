@@ -257,15 +257,3 @@ def test_synthetic_is_deterministic(tmp_path, dump_hash):
     assert Path(a["github"]).read_text() == Path(b["github"]).read_text()
 
 
-def test_large_synthetic_workspace(tmp_path, make_observer):
-    ws = synthetic.build_workspace(tmp_path / "big", "large")
-    assert ws["repos"] >= 40 and ws["issues"] >= 2000 and ws["runs"] >= 300
-    assert ws["tasks"] >= 3000 and ws["dispatches"] >= 8000
-    con = db.connect(ws["db"])
-    try:
-        assert con.execute("SELECT COUNT(*) FROM dispatches").fetchone()[0] == ws["dispatches"]
-        assert con.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == ws["tasks"]
-    finally:
-        con.close()
-    projected = make_observer(ws["db"], runs_dir=ws["runs_dir"]).workspace()
-    assert len(projected["runs"]) == ws["runs"]

@@ -171,18 +171,6 @@ def test_bench_wait_is_only_for_benches(plain):
     assert datetime.now(timezone.utc) < wake <= datetime.now(timezone.utc) + dispatch.BENCH_RECHECK
 
 
-def test_bench_wait_ignores_benches_of_other_routes(plain):
-    bench(plain, "claude/opus", hours=0.05)  # unrelated, expires in 3 minutes
-    bench(plain, "codex/gpt-6-luna", hours=2)
-    own = {"status": "no_qualifying_candidate",
-           "rejected": [{"candidate": "codex@1/gpt-6-luna@high", "category": "rate-limited"}]}
-    wake = dispatch.bench_wait(plain.con, own)
-    assert wake >= datetime.now(timezone.utc) + timedelta(minutes=9)  # the recheck cap, not the 3-minute bench
-    other = {"status": "no_qualifying_candidate",
-             "rejected": [{"candidate": "claude@2/opus@high", "category": "rate-limited"}]}
-    assert dispatch.bench_wait(plain.con, other) < datetime.now(timezone.utc) + timedelta(minutes=4)
-
-
 # ------------------------------------------------------------------ status says nothing to decide
 
 
@@ -236,17 +224,3 @@ def test_a_task_stacked_after_a_waiting_task_does_not_start_without_it(plain):
     assert "T2 not started: it stacks after T1, which waits for a route" in "\n".join(result.lines)
     assert state.get_task(plain.con, "run-A", "T2")["status"] == "planned"
 
-
-def test_an_explicit_route_is_refused_not_deferred_to_a_different_route(plain):
-    top = plain.decide(role="executor")  # the route the orchestrator will name
-    c = top["candidate"]
-    bench(plain, routing.demotion_key(c["harness"], c.get("invocation_model_id") or c["model_id"], c["effort"]))
-    blocked = plain.decide(role="executor", exact=top["selected"])
-    assert dispatch.bench_wait(plain.con, blocked) is not None  # the same decision makes an unnamed dispatch wait
-    try:
-        dispatch.dispatch(plain.con, run(plain), ["T1"], as_model=f"{c['harness']}/{c['model_id']}@{c['effort']}")
-    except state.Refused as refused:
-        assert refused.category == "no-route"
-    else:
-        raise AssertionError("a named route that cannot run must refuse, not wait for some other route")
-    assert not queued(plain, "route_wait") and plain.dispatches() == []

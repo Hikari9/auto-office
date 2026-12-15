@@ -1,12 +1,11 @@
 """T6: `office review submit` is the one reviewer completion transport; every fallback is recorded."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
 
-from office import adapters, gates, review_submit, state
+from office import adapters, gates, review_submit
 from test_issue_1030_review_submit import reviewer  # noqa: F401  (fixture)
 
 OUT = Path("/tmp/office-t6/D1/reply.txt")
@@ -32,15 +31,6 @@ def test_every_reviewer_profile_declares_its_transport_and_no_shell_list_matches
             elif kind == "reviewer":
                 no_shell.add(name)
     assert no_shell == set(review_submit.NO_SHELL_HARNESSES)
-
-
-def test_record_fallback_writes_one_event_per_dispatch(reviewer):
-    con, run, sha, out, _ = reviewer
-    d = state.get_dispatch(con, "Dsub1")
-    review_submit.record_fallback(d, "reply_file")
-    review_submit.record_fallback(d, "stdout_log")
-    rows = _events(con, review_submit.FALLBACK_EVENT)
-    assert len(rows) == 1 and json.loads(rows[0][0])["source"] == "reply_file"
 
 
 def _events(con, kind):

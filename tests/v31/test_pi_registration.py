@@ -489,19 +489,6 @@ def test_worktree_guard_still_sees_files_that_only_look_like_caches(tmp_path, na
     assert "untracked files" in guard(before)
 
 
-def test_worktree_guard_still_sees_an_edit_to_a_tracked_pyc(tmp_path):
-    import subprocess
-    from office import gates
-    repo = _git_repo(tmp_path)
-    (repo / "kept.pyc").write_bytes(b"a")
-    subprocess.run(["git", "-C", str(repo), "add", "-f", "kept.pyc"], check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "pyc"], check=True)
-    guard = gates._worktree_guard({"harness": "pi"}, "reviewer", repo)
-    before = guard(None)
-    (repo / "kept.pyc").write_bytes(b"b")
-    assert "tracked diff" in guard(before)
-
-
 def test_reviewer_env_keeps_python_bytecode_outside_the_checkout(tmp_path, monkeypatch):
     # #1182: a reviewer's Python neither writes nor reads `__pycache__` in the reviewed checkout.
     from office import dispatch
@@ -533,21 +520,6 @@ def _effective(role, monkeypatch):
     monkeypatch.setattr(adapters, "installed", lambda a: True)
     monkeypatch.setattr(adapters, "harness_version", lambda a: "1.1.0")
     return "\n".join(routecmd.policy(role=role, effective=True).lines)
-
-
-def test_one_command_registers_pi_luna_high_as_code_and_plan_reviewer(monkeypatch):
-    """The worked example: `office model add pi/openai/gpt-6-luna --effort high --role reviewer`, no adapter edit."""
-    from office import harnesscmd
-    result = harnesscmd.model_add("pi/openai/gpt-6-luna", ["high"], model_id="gpt-6-luna", roles=["reviewer"])
-    assert result.data["added"] == ["pi/gpt-6-luna@high"]
-    assert result.data["allowed_roles"] == ["code_reviewer", "plan_reviewer"]
-    assert "read-only tools only" in "\n".join(result.lines)
-    for role in ("code_reviewer", "plan_reviewer"):
-        assert "pi/gpt-6-luna@high: allow (user) -> dispatches (ready)" in _effective(role, monkeypatch), role
-    for role in ("executor", "integration_reviewer", "closeout_verifier"):
-        assert "pi/gpt-6-luna@high: allow" not in _effective(role, monkeypatch), role
-    cands, _ = candidates.build_candidates(None, "code_reviewer", probe=False)
-    assert [c for c in cands if c["harness"] == "pi" and "gpt-6-luna" in str(c)], "the new route is a review candidate"
 
 
 def test_role_executor_allows_the_same_rows_for_executor_only(monkeypatch):

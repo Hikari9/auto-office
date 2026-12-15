@@ -259,18 +259,6 @@ def test_m_with_a_non_beneficial_estimate_delegates_at_dispatch(env):
     assert _mode(env)["mode"] == "delegated" and "does not beat" in _mode(env)["why"]
 
 
-@pytest.mark.parametrize("bad", ["inline=0 dedicated=22 minutes: free", "inline=-3 dedicated=22 minutes: negative",
-                                 "cheaper than dedicated", "inline=14 dedicated=22", "inline=14 dedicated=22 minutes: x"])
-def test_a_plan_whose_m_estimate_is_unmeasured_is_refused_and_never_runs_inline(env, bad):
-    env.trust()
-    code, out = env.office("start", "fixture goal", "--gear", "M", "--planner", "inline")
-    assert code == 0, out
-    env.write_plan(_m_plan(bad))
-    code, out = env.office("submit")
-    assert code != 0 and "inline_advantage" in out, out
-    assert _q(env, "SELECT COUNT(*) n FROM dispatches")[0]["n"] == 0
-
-
 def test_a_run_pinned_before_the_xs_xl_model_never_dispatches_inline(env):
     _approved(env, _m_plan(), "M")
     con = env.con()

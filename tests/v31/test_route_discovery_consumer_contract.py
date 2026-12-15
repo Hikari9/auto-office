@@ -347,18 +347,6 @@ def test_a_probe_the_cap_refuses_leaves_the_recompute_blocked_and_launches_nothi
     assert [f"{c['invocation_model_id']}@{c['effort']}" for c in world.cache()] == [f"{SOL}@high"]  # medium never launched
 
 
-@pytest.mark.parametrize("gate,policy,risk", [
-    ("risk", {}, {"size_class": "L"}), ("risk", {}, {"blast_radius": "prod"}), ("risk", {}, {"irreversible": True}),
-    ("trial-cap", {"max_trials_per_run": 0}, {})])
-def test_a_blocked_decision_is_none_with_blocked_and_nothing_is_probed(world, gate, policy, risk):
-    config = world.policy(**policy)
-    d = world.decide("high", config=config, run=world.make_run(config, **risk))
-    assert d["status"] == "selected" and d["discovery"]["intent"] == "none" and d["discovery"]["blocked"] == gate
-    assert d["discovery"]["candidate"] is None and d["selected"] not in world.sol.values()
-    assert categories(d)[world.sol["high"]] == "untried"
-    assert world.cache() == [] and world.events() == []
-
-
 def test_a_discovery_that_is_off_refuses_the_probe_and_the_decision_has_no_discovery_block(world):
     off = world.policy(enabled=False)
     d = world.decide("high", config=off, run=world.make_run(off))

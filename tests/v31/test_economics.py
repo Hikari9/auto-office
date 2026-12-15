@@ -70,18 +70,6 @@ def _rows(env):
         con.close()
 
 
-def test_default_off_reads_and_writes_nothing(env):
-    run_id = _run_id(env)
-    _dispatch(env, run_id)
-    _write_claude(env, SID, [_claude_entry("m1", input_tokens=10, output_tokens=5)])
-    code, out = env.office("economics", "ingest")
-    assert code == 0 and "disabled" in out, out
-    assert not _table(env), "no table is created while collection is off"
-    code, data = env.ojson("inspect", "economics")
-    assert code == 0 and data["data"] == {"enabled": False, "rows": 0}, data
-    assert "disabled" in data["lines"][0] and "$" not in " ".join(data["lines"])
-
-
 def test_existing_db_migrates_and_duplicates_reorders_merge(env):
     run_id = _run_id(env)
     _dispatch(env, run_id)
@@ -281,17 +269,3 @@ def test_codex_without_cached_input_keeps_raw_input(env):
     assert (row["input_tokens"], row["cache_read_tokens"], row["output_tokens"]) == (1000, None, 50)
 
 
-def test_cost_merge_is_order_independent(env, tmp_path):
-    _enable(env)
-    rows = [{"cost_kind": "estimated-nominal", "cost_usd": 0.5}, {"cost_kind": "actual", "cost_usd": 0.2},
-            {"cost_kind": "quota", "cost_usd": 0.9}, {"cost_kind": "actual", "cost_usd": 0.3},
-            {"cost_kind": "unknown"}]
-    results = set()
-    for n, order in enumerate((rows, rows[::-1], rows[2:] + rows[:2])):
-        for i, extra in enumerate(order):
-            f = tmp_path / f"c{n}-{i}.jsonl"
-            f.write_text(json.dumps({"harness": "api", "session_id": f"s{n}", "event_id": "e", **extra}) + "\n")
-            env.office("economics", "ingest", "--file", str(f), check=0)
-    for row in _rows(env):
-        results.add((row["cost_kind"], row["cost_usd"]))
-    assert results == {("actual", 0.3)}

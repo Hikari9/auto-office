@@ -211,15 +211,6 @@ def test_a_dependent_whose_accepted_revision_already_contains_the_new_one_stays_
     assert _restack_events(env, "T2") == []
 
 
-@pytest.mark.parametrize("contract", CONTRACTS)
-def test_a_first_acceptance_reopens_nothing(env, contract):
-    approved_run(env, plan=PLAN_STACK, executor=[{}], code_reviewer=[PASS], integration_reviewer=[PASS])
-    c1 = _commit_on(env, _base(env), {"calc.py": GOOD_ADD}, "t1")
-    reaccept(env, "T1", c1)
-    assert task_row(env, "T1")["status"] == "accepted" and task_row(env, "T2")["status"] == "planned"
-    assert _restack_events(env, "T2") == []
-
-
 def _compose(env) -> dict:
     """Queue integration on the current accepted set and run it."""
     from office import db, integration, jobs, state

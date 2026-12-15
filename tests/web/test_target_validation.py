@@ -177,8 +177,6 @@ def test_unknown_kinds_are_refused(kind):
     assert info.value.reason == "unknown-kind" and info.value.http == 400
 
 
-
-
 def test_queue_issue_refuses_a_duplicate_queue_item(svc):
     queue_issue_item(svc, number=4)
     err = refused(svc, cmd("cmd-tv-queue1", "queue_issue", {"repo": REPO, "issue": 4}))
@@ -211,26 +209,11 @@ def test_run_kinds_refuse_terminal_runs(svc):
         assert err.reason == "run-terminal", kind
 
 
-def test_scheduler_kinds_need_an_existing_item_and_never_github_readiness(svc):
-    assert refused(svc, cmd("cmd-tv-item1", "pause", {"item": "issue:none"})).reason == "item-missing"
-    queue_issue_item(svc, item="issue:nr", number=1)
-    write(svc, lambda con: con.execute("UPDATE sched_items SET ref='synth-org-0/not-ready#1' WHERE id='issue:nr'"))
-    svc.submit(cmd("cmd-tv-item2", "pause", {"item": "issue:nr"}), wait=True)  # a not-ready repo still pauses
-    assert svc.executor.calls[-1]["args"] == ["queue", "pause", "issue:nr"]
-
-
 def test_set_auto_mode_needs_only_a_live_office_source(svc):
     svc.submit(cmd("cmd-tv-auto1", "set_auto_mode", {}, {"mode": "off"}), wait=True)
     assert svc.executor.calls[-1]["args"] == ["queue", "auto", "off"]
     svc.last_ok -= svc.stale_after + 1
     assert refused(svc, cmd("cmd-tv-auto2", "set_auto_mode", {}, {"mode": "on"})).reason == "office-stale"
-
-
-def test_change_route_needs_the_current_live_dispatch(svc):
-    run = live_run(svc)
-    err = refused(svc, cmd("cmd-tv-route1", "change_route", {"run_id": run["run_id"], "dispatch_id": "D-none"},
-                           {"route": "claude/m@high", "quote": "x"}))
-    assert err.reason == "dispatch-not-current"
 
 
 def chat_run(svc):

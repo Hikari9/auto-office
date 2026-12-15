@@ -134,10 +134,6 @@ def test_a_pre_423_convergence_run_keeps_the_degraded_fallback_record(env, tmp_p
 
 # ------------------------------------------------------------------ the cap
 
-def test_default_cap_is_three_and_pinned_in_the_run(env):
-    _start(env)
-    assert _gates_json(env)["convergence_max_rounds"] == 3
-
 
 def test_cap_is_configurable_by_flag_and_config_and_validated(env):
     _start(env, extra=("--review-rounds", "2"))

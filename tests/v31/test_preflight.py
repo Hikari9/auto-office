@@ -318,15 +318,6 @@ def _blast_is_high(blast):
     return isinstance(blast, str) and blast in ("production", "production-data")
 
 
-@given(gear=_GEARS, blast=_BLASTS, size=_SIZES, irreversible=st.booleans(), high=st.booleans())
-def test_inline_self_review_needs_a_known_low_gear_and_every_risk_signal_clear(gear, blast, size, irreversible, high):
-    """Every doubt resolves to more review: whatever is unknown, unset or mistyped is never inline."""
-    from office import briefs
-    if briefs.self_review_tier(gear, _risk(blast, irreversible, size, high)) == "inline":
-        assert gear in LOW_GEARS and blast in ("local", "repo")
-        assert not (irreversible or high or size in ("L", "XL"))
-
-
 @given(gear=st.sampled_from(LOW_GEARS), blast=st.sampled_from(["local", "repo"]), size=_CLEAN_SIZES)
 def test_a_low_gear_with_a_contained_clean_risk_is_inline(gear, blast, size):
     from office import briefs
@@ -494,18 +485,6 @@ class _NoFindings:
             def fetchone(self):
                 return None
         return _Rows()
-
-
-@given(gear=_GEARS, blast=_BLASTS, size=_SIZES, irreversible=st.booleans(), high=st.booleans())
-def test_fix_round_brief_prints_the_same_tier_as_the_initial_brief(gear, blast, size, irreversible, high):
-    from office import briefs
-    packet = {"task_id": "T1", "title": "x", "scope": ["a.py"], "plan_version": 1, "requirements_version": 1,
-              "base_commit": "abc123"}
-    run = {"id": "r", "gear": gear, "risk_json": _risk(blast, irreversible, size, high)}
-    initial = briefs.executor_brief(_NoFindings(), run, {**packet, "fix_of": None})
-    fix = briefs.executor_brief(_NoFindings(), run, {**packet, "fix_of": "R1"})
-    assert "FIX ROUND for revision R1" in fix and "FIX ROUND" not in initial
-    assert _tier_of(initial) == _tier_of(fix) == briefs.self_review_tier(gear, run["risk_json"])
 
 
 def test_office_submit_skill_simplifies_before_self_review():

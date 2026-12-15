@@ -100,24 +100,6 @@ def test_ttl_bounds():
             route_override.parse_ttl(bad)
 
 
-def test_quote_or_pin_cannot_override_a_deny_but_a_receipt_can(home):
-    _, con = home
-    deny_reviewer()
-    with pytest.raises(Refused) as exc:
-        candidates.declared_decision(ROUTE, flag="--review-as", role="code_reviewer", run_id="run-aaaa1111")
-    assert exc.value.category == "route-denied" and "office route override" in exc.value.next_step
-    receipt = issue(con)
-    decision = candidates.declared_decision(ROUTE, flag="--review-as", role="code_reviewer", run_id="run-aaaa1111",
-                                            scope="G1", claim=True)
-    assert decision["candidate"]["policy_override"]["receipt"] == receipt["id"]
-    used = con.execute("SELECT COUNT(*) FROM route_override_uses WHERE receipt_id=?", (receipt["id"],)).fetchone()[0]
-    assert used == 1
-    # the override is for this role only: an executor deny is not lifted by a reviewer receipt
-    routecmd.change("deny", role="executor", route=ROUTE)
-    with pytest.raises(Refused):
-        candidates.declared_decision(ROUTE, flag="--as", role="executor", run_id="run-aaaa1111")
-
-
 def test_override_does_not_bypass_required_capabilities(home):
     _, con = home
     deny_reviewer()

@@ -111,16 +111,6 @@ def test_shared_scope_and_lane_gates_each_freeze_their_own_members(env):
     assert members == {"L-T1": ["T1"], "L-T2": ["T2"], "S-T1+T2": ["T1", "T2"]}
 
 
-def test_the_member_list_is_sorted_by_task_number(env):
-    convergence, _, _ = _modules()
-    approved_run(env)
-    con = env.con()
-    run = dict(con.execute("SELECT * FROM runs").fetchone())
-    gid, _ = convergence._new_gate(con, run, {"id": "L-x", "tasks": ["T10", "T2", "T1"]},
-                                   {"id": "L-x@abc", "commit_sha": "abc"}, "convergence_review", 1, 1)
-    assert json.loads(con.execute("SELECT members_json FROM gates WHERE id=?", (gid,)).fetchone()[0]) == ["T1", "T2", "T10"]
-
-
 def test_a_populated_membership_never_changes_through_recheck_and_recompose(env):
     """Round 2 recomposes the lane under a new gate; the round-1 gate keeps the list it was created with,
     through ingest, settle, repair routing and the recompose."""

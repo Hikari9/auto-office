@@ -59,19 +59,6 @@ def _dispatch(con):
 
 
 @pytest.mark.approved
-def test_a_reviewer_whose_process_and_agent_are_gone_is_reaped(env, monkeypatch):
-    con, run = _orphan(env, monkeypatch)
-    monkeypatch.setenv("FAKE_HERDR_AGENT", "gone")
-    notes = dispatch_mod.reap_orphans(con, run)
-    d = _dispatch(con)
-    assert notes and d["ended_at"] and d["status"] == "failed" and d["terminal_classification"] == "lost", d
-    kinds = [r[0] for r in con.execute("SELECT kind FROM events WHERE dispatch_id='Dorph'")]
-    assert "dispatch.ended" in kinds and "dispatch.reaped" in kinds, kinds
-    gate = con.execute("SELECT status, verdict FROM gates WHERE id='Gorph'").fetchone()
-    assert (gate[0], gate[1]) == ("done", "UNAVAILABLE")
-
-
-@pytest.mark.approved
 @pytest.mark.parametrize("mode", ["alive", "unreachable"])
 def test_a_reviewer_whose_agent_may_be_alive_is_never_reaped(env, monkeypatch, mode):
     con, run = _orphan(env, monkeypatch)

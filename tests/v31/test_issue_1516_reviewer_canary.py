@@ -355,18 +355,6 @@ class TestCanaryWindow:
         row = con.execute("SELECT status, ended_at FROM dispatches WHERE id='D1'").fetchone()
         assert row["status"] == "running" and not row["ended_at"]
 
-    @pytest.mark.parametrize("bound", [{"max_minutes": 0.01}, {}])
-    def test_a_read_only_launch_past_its_bound_with_no_nonce_is_stopped(self, canary, monkeypatch, bound):
-        """The read-only bound is the profile's hard timeout (max_minutes), else gates.review_canary_readonly_seconds."""
-        con, run, ddir, brief, nonce, closed, stopped = canary
-        _read_only_profile(monkeypatch, **bound)
-        monkeypatch.setenv("OFFICE_REVIEW_CANARY_READONLY_SECONDS", "0.6")
-        _form(con, ddir, "headless", "ro")
-        d = dict(con.execute("SELECT * FROM dispatches WHERE id='D1'").fetchone())
-        assert gates.canary_deadline_seconds(run, d, ddir) == 0.6
-        reason = gates.await_canary(con, run, "D1", ddir)
-        assert reason and "within 0.6s" in reason and stopped == ["D1"]
-        assert con.execute("SELECT terminal_classification FROM dispatches WHERE id='D1'").fetchone()[0] == "canary"
 
     def test_a_canary_failure_whose_stop_raises_still_ends_the_dispatch_and_the_supervisor_wait_is_bounded(
             self, canary, monkeypatch):

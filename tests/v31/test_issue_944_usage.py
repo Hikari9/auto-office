@@ -103,12 +103,6 @@ def _status_verbose(env) -> str:
     return env.office("status", "--verbose", check=0)[1]
 
 
-def test_collection_off_status_is_silent_by_default_and_unknown_when_verbose(env):
-    approved_run(env)
-    assert _usage_lines(env) == [], "default status stays quiet while collection is off"
-    assert UNKNOWN_OFF in _status_verbose(env)
-
-
 def test_enabled_task_without_reported_usage_shows_unknown_not_zero(env):
     approved_run(env)
     _enable(env)

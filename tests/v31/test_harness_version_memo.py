@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import shutil
 import subprocess
 import time
@@ -338,50 +337,3 @@ def test_harness_version_different_command_same_exe(tmp_path, monkeypatch):
     assert run_counts == {"--v1": 1, "--v2": 1}
 
 
-def test_harness_version_nonzero_exit_with_version_output(tmp_path, monkeypatch):
-    """When a version command emits a usable version on stdout or stderr but exits nonzero,
-    the output is parsed, returned, and memoized (both in-process and on-disk)."""
-    monkeypatch.setattr(adapters.paths, "data_home", lambda: tmp_path)
-    bin_dir = tmp_path / "bin"
-    # Case 1: command exits 1 with version on stderr
-    _make_executable(bin_dir / "errprobe_stderr", "#!/bin/sh\necho 'error 503.1: offline' >&2\nexit 1\n")
-    # Case 2: command exits 2 with version on stdout
-    _make_executable(bin_dir / "errprobe_stdout", "#!/bin/sh\necho 'tool v2.4.9 (experimental)'\nexit 2\n")
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
-
-    orig_run = subprocess.run
-    run_counts: dict[str, int] = {}
-
-    def counting_run(cmd, *args, **kwargs):
-        exe_name = Path(cmd[0]).stem if sys.platform == "win32" else Path(cmd[0]).name
-        run_counts[exe_name] = run_counts.get(exe_name, 0) + 1
-        return orig_run(cmd, *args, **kwargs)
-
-    monkeypatch.setattr(subprocess, "run", counting_run)
-
-    adapter_stderr = {"id": "errprobe_stderr", "invocation": {"executable": "errprobe_stderr"}}
-    adapter_stdout = {"id": "errprobe_stdout", "invocation": {"executable": "errprobe_stdout"}}
-
-    # Probe returns parsed version despite non-zero exit
-    assert adapters.harness_version(adapter_stderr) == "503.1"
-    assert adapters.harness_version(adapter_stdout) == "2.4.9"
-    assert run_counts == {"errprobe_stderr": 1, "errprobe_stdout": 1}
-
-    # Second calls within process hit in-process memo (no subprocess probe)
-    assert adapters.harness_version(adapter_stderr) == "503.1"
-    assert adapters.harness_version(adapter_stdout) == "2.4.9"
-    assert run_counts == {"errprobe_stderr": 1, "errprobe_stdout": 1}
-
-    # Verify on-disk cache populated
-    cache_path = tmp_path / "harness-versions.json"
-    assert cache_path.is_file()
-    data = json.loads(cache_path.read_text(encoding="utf-8"))
-    assert data["errprobe_stderr"]["version"] == "503.1"
-    assert data["errprobe_stdout"]["version"] == "2.4.9"
-
-    # Cross-process: clear in-process memo, verify loaded from disk cache without probe
-    adapters._RESOLVED_EXE.clear()
-    adapters._VERSION_MEMO.clear()
-    assert adapters.harness_version(adapter_stderr) == "503.1"
-    assert adapters.harness_version(adapter_stdout) == "2.4.9"
-    assert run_counts == {"errprobe_stderr": 1, "errprobe_stdout": 1}

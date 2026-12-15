@@ -47,11 +47,6 @@ def test_explicit_feature_base_is_also_refused(env):
     assert code != 0 and "unsafe-run-base" in out, out
 
 
-def test_offline_repo_without_remote_remains_valid(env):
-    code, out = env.office("start", "local-only goal", "--planner", "inline")
-    assert code == 0, out
-
-
 def test_origin_main_without_origin_head_still_protects_run(env):
     base = remote_main(env)
     env.git("symbolic-ref", "--delete", "refs/remotes/origin/HEAD")

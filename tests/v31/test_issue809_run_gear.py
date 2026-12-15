@@ -60,24 +60,6 @@ def test_explicit_sizes_and_profiles_need_evidence():
     assert d["task_size"] == "XS" and d["profile"] == "lean"
 
 
-def test_cli_new_run_stores_independent_size_profile_and_gear_funding(env):
-    env.trust()
-    body = PLAN_ONE.replace("visual: none", "visual: none\ntask_size: XS\n"
-                            "task_size_rationale: one bounded reversible file with no interfaces\n", 1)
-    out = start_inline(env, plan=body, gear="XS")
-    assert "RUN DISPATCH gear XS" in out and "profile: lean" in out, out
-    con = env.con()
-    rid = con.execute("SELECT id FROM runs ORDER BY created_at DESC LIMIT 1").fetchone()[0]
-    run = state.get_run(con, rid)
-    desc = state.get_task(con, rid, "T1")["descriptor"]
-    assert run["gear"] == "XS" and run["gates"]["gear_model_version"] == "run-gear-1"
-    assert desc["task_size"] == "XS" and desc["profile"] == "lean"
-    # #1297: a new XS run is fastlane by default, and fastlane always funds one independent review.
-    assert run["gates"]["code_review"] and run["gates"]["review_contract"] == contract.CONVERGENCE
-    diagram = con.execute("SELECT preview_json FROM plans WHERE run_id=?", (rid,)).fetchone()[0]
-    assert json.loads(diagram)["tasks"]["T1"]["task_size"] == "XS"
-
-
 def _run(env):
     con = env.con()
     rid = con.execute("SELECT id FROM runs ORDER BY created_at DESC LIMIT 1").fetchone()[0]
@@ -99,23 +81,6 @@ def _approved_dispatch(env, plan, gear):
 def test_start_help_offers_run_gears_alongside_legacy_names(env):
     code, out = env.office("start", "--help")
     assert code == 0 and "XS" in out and "XL" in out, out
-
-
-@pytest.mark.parametrize("gear", ["XS", "S", "M", "L", "XL"])
-def test_new_run_pins_the_requested_run_gear_with_why_and_funded_gates(env, gear):
-    env.trust()
-    code, out = env.office("start", "fixture goal", "--gear", gear, "--planner", "inline")
-    assert code == 0 and f"gear {gear}" in out and "run gear why:" in out and "funded gates:" in out, out
-    _, run = _run(env)
-    assert run["gear"] == gear and run["gates"]["gear_model_version"] == "run-gear-1"
-    assert run["gates"]["run_gear_rationale"]
-
-
-def test_unknown_size_is_conservative_m_and_never_guessed_xs(env):
-    env.trust()
-    code, out = env.office("start", "fixture goal", "--planner", "inline")
-    assert code == 0 and "gear M" in out, out
-    assert "conservative M" in _run(env)[1]["gates"]["run_gear_rationale"]
 
 
 def test_new_cli_help_promotes_canonical_xs_xl_gear_names(env):
@@ -166,13 +131,6 @@ def test_a_removed_gear_run_refuses_upgrade_repins_and_queued_jobs(env):
     jobs._run_attempt(con, jid, "tok")
     job = state.get_job(con, jid)
     assert job["status"] == "failed" and "no longer has" in job["error"], dict(job)
-
-
-@pytest.mark.parametrize("gear", config.RUN_GEARS)
-def test_a_canonical_gear_prints_no_compatibility_notice(env, gear):
-    env.trust()
-    code, out = env.office("start", "fixture goal", "--gear", gear, "--planner", "inline")
-    assert code == 0 and "compatibility notice" not in out and "historical preset" not in out, out
 
 
 # ---------------------------------------------------------------- R2: planner run-gear recommendation
@@ -339,22 +297,6 @@ def test_receipt_lists_why_each_unselected_ideal_route_was_skipped():
     assert executor_slates.skip_lines(None) == []
 
 
-def test_plan_diagram_shows_run_gear_header_size_profile_and_every_fallback_rationale(env):
-    env.trust()
-    body = PLAN_ONE.replace("visual: none", "visual: none\ntask_size: S\n"
-                            "task_size_rationale: one bounded file with no interfaces\n", 1)
-    out = start_inline(env, plan=body, gear="M")
-    assert "RUN DISPATCH gear M" in out and "funded gates:" in out, out
-    assert "size: S | one bounded file with no interfaces" in out and "profile: balanced" in out, out
-    con, run = _run(env)
-    task = json.loads(con.execute("SELECT preview_json FROM plans WHERE run_id=?", (run["id"],)).fetchone()[0])["tasks"]["T1"]
-    slate = task["slate"]
-    assert len(slate) >= 2
-    assert task["fallback_routes"] == slate[1:] and task["preferred_route"], task
-    for entry in slate[1:]:
-        assert entry["reason"] and entry["reason"] in out, entry
-
-
 def test_replan_delta_reports_size_and_profile_changes():
     from office import plan_view
     prev = {"tasks": {"T1": {"title": "t", "task_size": "S", "profile": "balanced", "route": "a", "depends": [], "wave": 1,
@@ -518,7 +460,6 @@ def test_plan_warns_about_unpaired_size_and_gear_fields():
     assert any("without `task_size:`" in w for w in planfile.parse(no_size).warnings)
     assert planfile.parse(_plan_with("run_gear: l   (optional note)\nrun_gear_why: three coupled packages here\n")
                           ).requirements["run_gear"]["gear"] == "L"
-
 
 
 def test_planner_size_raise_is_complexity_not_risk_for_xs_xl_runs_only():

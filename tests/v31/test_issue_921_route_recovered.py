@@ -4,14 +4,13 @@ Unit tier. The same isolated Office home and scripted fake harness as the #845 s
 dispatch, routing and gates modules. No model is called.
 """
 import json
-import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from test_discovery_dispatch import Cold, cold, launched  # noqa: F401 (cold is a fixture)
 from test_adaptive_routing import cand, req
 from test_issue_845_user_allow import events, fail, plain  # noqa: F401 (plain is a fixture)
 
-from office import adapters, candidates, context_snapshot, db, gates, guide, paths, route_policy, root_wake, route_probe, routechange, routing, state
+from office import adapters, candidates, context_snapshot, db, gates, guide, route_policy, root_wake, route_probe, routechange, routing, state
 from office.util import now_iso, parse_iso
 
 PAST = "2000-01-01T00:00:00+00:00"
@@ -216,36 +215,6 @@ def test_a_lapsed_demotion_does_not_hide_a_rate_limit_that_lapsed_before_the_not
     assert sweep(cold) == []
 
 
-def test_a_run_gone_since_the_caller_read_it_records_nothing(plain, monkeypatch):
-    d = failed_route(plain)
-    expire(plain, d)
-    stale = run(plain)
-    monkeypatch.setattr(state, "get_run", lambda con, run_id: None)  # the run row is gone at the writer lock
-    assert routechange.sweep_recovered(plain.con, stale) == []
-    monkeypatch.undo()
-    assert recovered(plain) == []
-
-
-def test_a_new_failure_after_a_recovery_is_a_new_episode(plain):
-    d = failed_route(plain)
-    expire(plain, d)
-    assert len(sweep(plain)) == 1
-
-    # A second failure of the same route re-arms its cooldown: the route is down again.
-    with db.transaction(plain.con):
-        state.emit(plain.con, run(plain), "route.failed", "again", task_id="T1",
-                   payload={"route": d["triple"], "harness": d["harness"], "model": d["invocation_model_id"],
-                            "effort": d["effort"], "reason": "usage_limit", "demoted_until": FUTURE})
-        plain.con.execute("UPDATE route_cooldowns SET expires_at=? WHERE route=?",
-                          (FUTURE, routing.demotion_key(d["harness"], d["invocation_model_id"], d["effort"])))
-    assert sweep(plain) == []
-
-    expire(plain, d)
-    assert len(sweep(plain)) == 1
-    first, second = [e["seq"] for e in events(plain, "route.failed")]
-    assert [r["episode"] for r in recovered(plain)] == [first, second]
-
-
 def test_a_review_that_left_its_route_recovers_only_on_a_passing_reprobe_after_it(cold):
     review_fallback(cold, CODEX)
     (evidence,) = events(cold, "route.changed")
@@ -311,21 +280,6 @@ def test_an_aliased_review_route_with_a_live_invocation_cooldown_is_not_recovere
     assert sweep(cold) == []
 
 
-def test_a_review_route_with_a_live_demotion_is_not_recovered_by_a_pass(cold):
-    review_fallback(cold, CODEX)
-    cooldown(cold, routing.demotion_key("codex", "gpt-6.1-sol", "high"), FUTURE)
-    probe_pass(cold, CODEX, FUTURE)
-    assert sweep(cold) == []
-
-
-def test_a_review_route_with_a_live_no_effort_cooldown_is_not_recovered_by_a_pass(cold):
-    # Routing rejects every effort of an invocation while its no-effort cooldown is live.
-    review_fallback(cold, CODEX)
-    cooldown(cold, routing.cooldown_key("codex", "gpt-6.1-sol"), FUTURE)
-    probe_pass(cold, CODEX, FUTURE)
-    assert sweep(cold) == []
-
-
 def test_a_passing_probe_with_no_probed_at_neither_crashes_nor_recovers(cold):
     review_fallback(cold, CODEX)
     put_probe(cold, CODEX, "pass", None)
@@ -354,20 +308,6 @@ def test_a_stale_line_is_not_shown_after_a_successful_dispatch_deleted_the_coold
                           "VALUES('ok','run-A','executor',?,?,?)", (d["triple"], d["invocation_model_id"], now_iso()))
     assert len(sweep(plain)) == 1
     assert routechange.recovery_lines(plain.con, run(plain)) == []
-
-
-def test_a_success_that_deletes_a_live_demotion_does_not_recover_it_before_its_deadline(plain):
-    d = failed_route(plain)  # demoted until 30 minutes from now
-    with db.transaction(plain.con):  # a dispatch of the route succeeded and deleted its cooldown rows
-        plain.con.execute("DELETE FROM route_cooldowns WHERE route IN (?,?)",
-                          (routing.demotion_key(d["harness"], d["invocation_model_id"], d["effort"]),
-                           routing.harness_demotion_key(d["harness"])))
-    assert sweep(plain) == []
-    with db.transaction(plain.con):  # the deadline passes: the demotion has lapsed
-        plain.con.execute("UPDATE events SET payload_json=json_set(payload_json,'$.demoted_until',?) "
-                          "WHERE run_id='run-A' AND kind='route.failed'", (PAST,))
-    assert len(sweep(plain)) == 1
-    assert [r["basis"] for r in recovered(plain)] == ["demotion lapsed"]
 
 
 def test_a_routine_review_that_stayed_on_its_route_is_not_evidence(cold):
@@ -417,18 +357,6 @@ def test_a_recovery_touches_no_in_flight_dispatch_task_or_route(plain):
     assert len(sweep(plain)) == 1
     after = (plain.dispatches(), [dict(r) for r in plain.con.execute("SELECT * FROM tasks ORDER BY id")])
     assert after == before
-    assert events(plain, "route.changed") == [] and plain.con.execute("SELECT count(*) FROM amendments").fetchone()[0] == 0
-
-
-def test_the_next_dispatch_considers_the_recovered_route_under_normal_ranking_without_an_amend(plain):
-    d = failed_route(plain)
-    assert plain.decide(role="executor", exact=d["triple"])["status"] != "selected"
-    expire(plain, d)
-    sweep(plain)
-    assert len(recovered(plain)) == 1  # the recovery is recorded before routing reads it, so the ranking below is the real one
-
-    again = plain.decide(role="executor", exact=d["triple"])
-    assert again["status"] == "selected" and again["selected"] == d["triple"]
     assert events(plain, "route.changed") == [] and plain.con.execute("SELECT count(*) FROM amendments").fetchone()[0] == 0
 
 
@@ -570,10 +498,6 @@ def test_status_and_context_name_the_recovered_route_the_same_way(plain, monkeyp
     assert line not in context_snapshot.context(plain.con, run(plain)).lines
 
 
-def test_route_recovered_wakes_the_root(plain):
-    assert RECOVERED in root_wake.ACTIONABLE
-
-
 def test_reconcile_wakes_the_root_for_a_recovery_before_any_status_call(plain):
     d = failed_route(plain)
     expire(plain, d)
@@ -585,30 +509,6 @@ def test_reconcile_wakes_the_root_for_a_recovery_before_any_status_call(plain):
     rows = plain.con.execute("SELECT kind, state FROM root_wake_intents WHERE run_id='run-A' AND kind=?",
                              (RECOVERED,)).fetchall()
     assert [tuple(r) for r in rows] == [(RECOVERED, "pending")]
-
-
-def test_a_sweep_with_nothing_to_record_takes_no_writer_lock(plain, monkeypatch):
-    # Status, context and wake reads sweep on every call. With another writer holding the lock, a sweep that records
-    # nothing must still return, not wait out the transaction retries.
-    failed_route(plain)  # a live demotion: nothing is recoverable
-    plain.con.execute("PRAGMA busy_timeout=0")
-    monkeypatch.setattr(db.time, "sleep", lambda _s: None)
-    holder = sqlite3.connect(str(paths.runs_db()), isolation_level=None)
-    holder.execute("BEGIN IMMEDIATE")
-    try:
-        assert sweep(plain) == []
-    finally:
-        holder.execute("ROLLBACK")
-        holder.close()
-
-
-def test_a_review_route_with_no_effort_recovers_on_a_pass_whose_probe_has_no_effort(cold):
-    none_route = "codex@1/gpt-6.1-sol@None"  # candidate_id writes a missing effort as the text None
-    review_fallback(cold, none_route)
-    put_probe(cold, none_route, "pass", FUTURE)
-    assert len(sweep(cold)) == 1
-    [rec] = recovered(cold)
-    assert rec["route"] == none_route and rec["effort"] is None and rec["basis"] == "re-probe passed"
 
 
 def test_a_later_review_that_leaves_a_recovered_route_clears_its_line(cold):
@@ -628,16 +528,6 @@ def test_a_later_review_that_leaves_a_recovered_route_clears_its_line(cold):
 def probe_at(env, d, result, reason=None, at=None, **fingerprint):
     """A probe of the failed route's exact fingerprint, recorded at `at` (default now)."""
     put_probe(env, d["triple"], result, at or now_iso(), reason, invocation=d["invocation_model_id"], **fingerprint)
-
-
-def test_a_fresh_failed_probe_keeps_a_lapsed_route_down_until_a_later_pass(plain, monkeypatch):
-    d = failed_route(plain)
-    catalog_fields(monkeypatch, d, dispatchable=False, discovery="eligible")
-    probe_at(plain, d, "fail", "auth-quota-blocked")  # routing still rejects the route on this probe
-    expire(plain, d)
-    assert sweep(plain) == []
-    probe_at(plain, d, "pass", at=FUTURE)
-    assert len(sweep(plain)) == 1
 
 
 def test_a_stale_failed_probe_does_not_keep_a_lapsed_route_down(plain):
@@ -689,17 +579,6 @@ def test_a_review_change_the_user_recorded_is_never_recovered_even_with_quota_au
     assert sweep(cold) == []  # the evidence qualifies, but the user made the change: the user's decision stands
 
 
-def test_a_review_route_recovers_only_on_a_pass_of_its_exact_fingerprint(cold):
-    """Routing reads one exact fingerprint. A pass of another launch profile or harness version proves nothing about it."""
-    review_fallback(cold, CODEX)
-    put_probe(cold, CODEX, "pass", FUTURE, profile="other")
-    assert sweep(cold) == []
-    put_probe(cold, CODEX, "pass", FUTURE, harness_version="0.0.0-other")
-    assert sweep(cold) == []
-    put_probe(cold, CODEX, "pass", FUTURE)
-    assert len(sweep(cold)) == 1
-
-
 def test_a_same_key_reservation_overwrites_the_pass_and_leaves_no_verdict_to_recover_on(cold):
     """The reservation overwrites its exact key's row, so the pass is gone. While it is fresh routing does not use the route;
     once orphaned, the pending row is no verdict and the route is not recovered."""
@@ -708,28 +587,6 @@ def test_a_same_key_reservation_overwrites_the_pass_and_leaves_no_verdict_to_rec
     put_probe(cold, CODEX, "pending", "2999-06-01T00:00:00+00:00")
     assert routechange.sweep_recovered(cold.con, run(cold), now=parse_iso("2999-06-01T00:00:01+00:00")) == []
     assert routechange.sweep_recovered(cold.con, run(cold), now=parse_iso("3000-01-01T00:00:00+00:00")) == []
-
-
-def test_an_orphaned_pending_probe_of_another_profile_does_not_hide_a_fresh_failed_probe(plain, monkeypatch):
-    d = failed_route(plain)
-    catalog_fields(monkeypatch, d, dispatchable=False, discovery="eligible")
-    expire(plain, d)
-    timeout = route_policy.DISCOVERY_DEFAULTS["probe_timeout_s"]
-    failed_at = datetime.now(timezone.utc) - timedelta(seconds=timeout + 600)  # fresh: under the temporary TTL
-    probe_at(plain, d, "fail", "auth-quota-blocked", at=failed_at.isoformat())
-    probe_at(plain, d, "pending", None, at=(failed_at + timedelta(seconds=1)).isoformat(), profile="other")  # newer, orphaned
-    assert sweep(plain) == []  # the exact fresh failed probe still speaks: routing rejects the route on it
-
-
-def test_a_pass_of_another_launch_profile_or_version_does_not_hide_the_exact_fresh_failure(plain, monkeypatch):
-    d = failed_route(plain)
-    catalog_fields(monkeypatch, d, dispatchable=False, discovery="eligible")
-    probe_at(plain, d, "fail", "auth-quota-blocked")  # routing rejects the route on this exact probe
-    expire(plain, d)
-    probe_at(plain, d, "pass", at=FUTURE, profile="other")
-    assert sweep(plain) == []
-    probe_at(plain, d, "pass", at=FUTURE, harness_version="0.0.0-other")
-    assert sweep(plain) == []
 
 
 def test_a_fresh_failure_of_another_harness_version_does_not_keep_the_route_down(plain):

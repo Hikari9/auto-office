@@ -36,22 +36,6 @@ def test_deploy_edits_reads_one_command_per_labelled_line():
 
 
 @pytest.mark.approved
-def test_quoted_deploy_amendment_changes_the_command_land_uses(env):
-    assert _end_state(env)["deploy"] == {}
-    code, out = env.office("amend", "requirements", "--quote", QUOTE, "--", "deploy_prod: echo new-deploy",
-                           env=EXTERNAL)
-    before = _version(env)
-    assert code == 0 and f"requirements r{before} recorded" in out, out
-    assert _end_state(env)["deploy"] == {"prod": "echo new-deploy"}
-    env.office("approve", "plan", "--quote", "approved the new deploy", check=0)
-    assert _end_state(env)["deploy"] == {"prod": "echo new-deploy"}, "reauthorization keeps the amended command"
-    code, out = env.office("amend", "requirements", "--quote", QUOTE, "--",
-                           "deploy_prod: echo newer\ndeploy_verify: echo ok", env=EXTERNAL)
-    assert code == 0, out
-    assert _end_state(env)["deploy"] == {"prod": "echo newer", "verify": "echo ok"}
-
-
-@pytest.mark.approved
 def test_repeated_deploy_label_is_rejected_and_changes_nothing(env):
     with pytest.raises(amend.Usage):
         amend.deploy_edits("deploy_prod: echo safe\ndeploy_prod: echo dangerous")

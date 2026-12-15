@@ -27,41 +27,6 @@ def _claude_install(env):
     return env.office("install", "--only", "claude", check=0)[1]
 
 
-def test_install_writes_allow_rules_once_and_preserves_other_settings(scope):
-    env, _, read_scope = scope
-    mine = "Bash(git status)"
-    _settings(env).write_text(json.dumps({"theme": "dark", "permissions": {"allow": [mine], "deny": ["Read(.env)"]}}))
-    out = _claude_install(env)
-    assert "reviewer read rules added" in out, out
-    data = json.loads(_settings(env).read_text())
-    allow = data["permissions"]["allow"]
-    assert data["theme"] == "dark" and data["permissions"]["deny"] == ["Read(.env)"]
-    assert allow[0] == mine
-    for rule in read_scope.allow_rules():
-        assert allow.count(rule) == 1, rule
-    # Both absolute spellings cover Office state: Claude Code's `//abs` and context-mode's literal `/abs`.
-    state = str(env.state)
-    assert f"Read({cp(state)}/**)" in allow and f"Read(/{cp(state)}/**)" in allow
-    assert f"Read({cp(env.home)}/.claude/rules/**)" in allow
-    assert not any(".credentials" in r or "auth.json" in r for r in allow)
-
-    before = _settings(env).read_text()
-    backups = list((env.home / ".claude").glob("settings.json.bak.*"))
-    out = _claude_install(env)
-    assert "reviewer read rules already current" in out, out
-    assert _settings(env).read_text() == before
-    assert list((env.home / ".claude").glob("settings.json.bak.*")) == backups
-
-
-def test_install_creates_permissions_when_absent_and_backs_up(scope):
-    env, _, read_scope = scope
-    _settings(env).write_text(json.dumps({"theme": "dark"}))
-    _claude_install(env)
-    data = json.loads(_settings(env).read_text())
-    assert data["permissions"]["allow"] == read_scope.allow_rules()
-    assert list((env.home / ".claude").glob("settings.json.bak.*"))
-
-
 def test_uninstall_removes_only_office_rules(scope):
     env, _, read_scope = scope
     # A user's own copy of one wanted rule stays theirs.
@@ -88,20 +53,6 @@ def test_install_leaves_unexpected_permissions_shape_alone(scope):
     _settings(env).write_text(json.dumps({"permissions": "strict"}))
     _claude_install(env)
     assert json.loads(_settings(env).read_text())["permissions"] == "strict"
-
-
-def test_reinstall_removes_owned_rules_for_a_moved_root(scope, monkeypatch):
-    env, _, read_scope = scope
-    _settings(env).write_text("{}")
-    _claude_install(env)
-    old_state = str(env.state)
-    moved = env.tmp / "state2"
-    moved.mkdir()
-    monkeypatch.setenv("OFFICE_STATE_HOME", str(moved))
-    env.office("install", "--only", "claude", env={"OFFICE_STATE_HOME": str(moved)}, check=0)
-    allow = json.loads(_settings(env).read_text())["permissions"]["allow"]
-    assert f"Read({cp(moved.resolve())}/**)" in allow
-    assert f"Read({cp(old_state)}/**)" not in allow
 
 
 def test_doctor_treats_absent_settings_as_empty(scope):

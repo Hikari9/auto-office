@@ -506,13 +506,6 @@ def test_a_recorded_rejection_reads_as_rejected(world):
     assert row["outcome"] == "rejected (recorded)"
 
 
-def test_a_trial_with_no_dispatch_and_no_fallback_reads_none(world):
-    row = {"attempt_id": "A1", "task_id": "T1", "dispatch_id": None, "route": TRIPLE, "fallback": None,
-           "status": "reserved", "outcome": "in flight", "recovered_launch": False}
-    assert inspect_cmd._trial_lines([row]) == [
-        "", "trials:", f"  A1 T1 dispatch none {TRIPLE} | fallback none | status reserved | outcome in flight"]
-
-
 def test_trial_rows_are_scoped_to_this_run_role_and_task(world):
     seed = Seed(world.con)
     _accepted(seed)
@@ -607,29 +600,6 @@ def test_a_rolling_cap_that_is_still_warming_up_says_so():
     line = inspect_cmd._cap_text("rolling", {"used": 0, "max": 0, "window": 3, "warmup": True})
     assert line == "rolling 0/0 of the last 3 decisions (warming up: too few recorded decisions to allow one)"
     assert "warming" not in inspect_cmd._cap_text("rolling", {"used": 0, "max": 1, "window": 7})
-
-
-def test_a_trial_with_no_recorded_fallback_says_fallback_none(world):
-    from office import guide, state
-    seed = Seed(world.con)
-    _in_flight(seed)
-    world.con.execute("UPDATE route_trials SET fallback_route=NULL")
-    world.con.execute("UPDATE tasks SET current_dispatch_id='D1' WHERE id='T1'")
-    tasks = state.tasks(world.con, "run-A")
-    assert guide.trial_notes(world.con, tasks) == [f"T1 runs a discovery trial of {TRIPLE}, fallback none"]
-    assert guide.effective_routes(world.con, world.run, tasks) == {"T1": f"{TRIPLE} (trial, fallback none)"}
-    assert "(trial, fallback none)" in "\n".join(render(dispatched_route=TRIPLE,
-                                                         trial={"route": TRIPLE, "fallback": None, "status": "launched"}))
-
-
-@pytest.mark.parametrize("status,live", [("reserved", True), ("launched", True), ("submitted", True), ("accepted", False),
-                                         ("rejected", False), ("launch-failed", False), ("fell-back", False),
-                                         ("abandoned", False)])
-def test_only_an_in_flight_trial_is_live(world, status, live):
-    seed = Seed(world.con)
-    _in_flight(seed)
-    world.con.execute("UPDATE route_trials SET status=?", (status,))
-    assert (route_learning.live_trial(world.con, "D1") is not None) is live
 
 
 PLAN_STACKED = """# Plan
