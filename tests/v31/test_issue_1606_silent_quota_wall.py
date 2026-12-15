@@ -180,6 +180,18 @@ def test_host_busy_timeout_holds_review_without_route_failure_or_cooldown(settle
     assert con.execute("SELECT kind FROM events WHERE kind='review.canary_deferred'").fetchone()
 
 
+def test_host_busy_does_not_grant_legacy_orchestrator_fallback(settle, monkeypatch):
+    go, con, ddir, _ = settle
+    monkeypatch.setattr(contract, "is_convergence", lambda run_: False)
+    _probe(monkeypatch, "ok")
+    (ddir / gates.CANARY_RECORD).write_text(json.dumps({
+        "sample": {"busy_at_timeout": True, "timeout_load_per_cpu": 0.95}
+    }))
+    failure, cooled = go(**FAILURES["canary"])
+    assert failure["class"] == "launch" and not cooled
+    assert not con.execute("SELECT 1 FROM events WHERE kind='review.canary_deferred'").fetchone()
+
+
 def test_host_busy_does_not_hide_verified_quota_wall(settle, monkeypatch):
     go, _, ddir, _ = settle
     _probe(monkeypatch, "out")

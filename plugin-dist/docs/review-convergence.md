@@ -565,9 +565,9 @@ receipt. Do not file a manual walk as an approving report or waive a required ga
 
 On Codex, a measured load greater than 0.85 per CPU gives the adaptive first-ack window at least 15% more time,
 within the existing cap. If the host is still busy when that window times out and there is no provider quota or
-auth evidence, Office records a `DEFERRED` review. It does not cool that route, choose another model,
+auth evidence, a convergence review records `DEFERRED`. It does not cool that route, choose another model,
 or accept an orchestrator report in place of review. Use `office resume` when the host has capacity again.
-Fixed first-ack overrides still behave as specified.
+Fixed first-ack overrides still behave as specified. Pinned v3.1 runs keep their existing route fallback behavior.
 
 When every specialist convergence reviewer route failed (`UNAVAILABLE`), the orchestrator may review
 the gate itself:

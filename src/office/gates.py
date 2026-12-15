@@ -1024,7 +1024,7 @@ def reviewer_outcome(convergence: bool, kind: str, *, summary: str, parsed=None,
     status = {"completed": contract.COMPLETED, "evidence_blocked": contract.EVIDENCE_BLOCKED,
               "invalid": contract.INVALID_RESULT, "unavailable": contract.UNAVAILABLE, "revoked": contract.REVOKED,
               "deferred": contract.DEFERRED}[kind]
-    legacy = {"invalid": "ATTENTION", "unavailable": "UNAVAILABLE", "revoked": "REVOKED", "deferred": "UNAVAILABLE"}
+    legacy = {"invalid": "ATTENTION", "unavailable": "UNAVAILABLE", "revoked": "REVOKED"}
     answered = kind in ("completed", "evidence_blocked")
     verdict = parsed.verdict if answered and parsed and (kind == "completed" or not convergence) else None
     if not convergence and kind in legacy:
@@ -1745,7 +1745,7 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
         # next one runs at once, after the one same-route retry a held brief pointer gets. Nothing is re-prompted.
         dispatch_mod.reclaim_pane(run, dispatch_id)
         sample = _canary_sample(ddir)
-        if sample.get("busy_at_timeout") is True:
+        if convergence and sample.get("busy_at_timeout") is True:
             # Independent review is still required. Do not spend another route just because the host was busy.
             # Affirmative provider quota/auth evidence still wins over the local load observation.
             auth = _auth_signature(log_text) or _auth_signature(_saved_tail(ddir))
