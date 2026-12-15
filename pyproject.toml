@@ -21,7 +21,7 @@ dependencies = [
 # Deterministic browser capture for visual gates. Without it the visual gate
 # reports CAPTURE_BLOCKED instead of passing.
 visual = ["playwright>=1.40"]
-test = ["pytest>=8", "pytest-xdist>=3.2", "hypothesis>=6.100", "distlib>=0.3.8; sys_platform == 'win32'"]
+test = ["pytest>=8", "pytest-xdist>=3.2", "hypothesis>=6.100", "coverage>=7.10", "distlib>=0.3.8; sys_platform == 'win32'"]
 # Mutation testing is a periodic audit of the core-logic tests, not part of the gate: see docs/mutation-testing.md.
 mutation = ["mutmut>=3.2,<4"]
 
@@ -70,6 +70,17 @@ markers = [
     "integration: needs a repo, subprocess, fake harness or browser; deselected by default, run with --all or -m integration",
     "legacy: tests the older scripts/ helpers (monitor, pr report, hooks); deselected by default, run with --all or -m legacy",
 ]
+
+# Per-test coverage for scripts/coverage_compare.py (docs/coverage-compare.md). Only that tool reads this section; it turns it into
+# an absolute-path rcfile and sets COVERAGE_PROCESS_START so every test subprocess records too. The context is the running test's node id.
+[tool.coverage.run]
+branch = true
+source = ["src/office"]
+parallel = true
+sigterm = true
+# sys.monitoring (the default on Python 3.14) cannot switch contexts per test, so use the C tracer.
+core = "ctrace"
+context = "${COVCMP_CONTEXT-}"
 
 # Mutation testing (mutmut 3) audits whether the core-logic tests notice a changed behaviour. It is scoped to
 # deterministic policy modules and run by hand (docs/mutation-testing.md), never by the validate gate.

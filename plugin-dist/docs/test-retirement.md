@@ -198,6 +198,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_check_ecosystem.py` | keep |  |
 | `tests/test_checks_stale.py` | keep |  |
 | `tests/test_claude_auto_permission_mode.py` | keep |  |
+| `tests/test_coverage_compare.py` | keep |  |
 | `tests/test_db_connect.py` | keep |  |
 | `tests/test_derived_routing.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
 | `tests/test_dogfood.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
@@ -654,7 +655,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1500_visual_startup.py` | keep |  |
 | `tests/v31/test_visual_capture_options.py` | keep |  |
 
-Totals: {'keep': 408, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 409, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

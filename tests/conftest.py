@@ -152,6 +152,13 @@ def pytest_addoption(parser):
                      help="also run the tests marked slow or e2e, including those listed in tests/slow_tests.txt")
 
 
+def pytest_configure(config):
+    # Opt-in per-test coverage recording for scripts/coverage_compare.py. Nothing registers unless that tool set COVCMP_LEDGER.
+    if os.environ.get("COVCMP_LEDGER"):
+        import coverage_compare
+        config.pluginmanager.register(coverage_compare.PytestRecorder(), "coverage-compare")
+
+
 def pytest_collection_modifyitems(config, items):
     sys.path.insert(0, str(Path(__file__).resolve().parent / "v31"))
     from windows_limits import windows_skip_reason  # documented Windows limits, skipped there only
