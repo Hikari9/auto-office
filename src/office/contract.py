@@ -43,9 +43,11 @@ INVALID_RESULT = "INVALID_RESULT"
 # The orchestrator stopped the reviewer on purpose (#1007): no verdict and not a reviewer failure. On v3.1 runs
 # the same outcome is the legacy verdict "REVOKED".
 REVOKED = "REVOKED"
-STATUSES = (COMPLETED, UNAVAILABLE, EVIDENCE_BLOCKED, INVALID_RESULT, REVOKED)
-# Outcomes where no reviewer answered: both settle a gate as unavailable, and only the wording differs.
-NO_ANSWER = (UNAVAILABLE, REVOKED)
+# Host load ended an attempt without exhausting specialist routes (#1645).
+DEFERRED = "DEFERRED"
+STATUSES = (COMPLETED, UNAVAILABLE, EVIDENCE_BLOCKED, INVALID_RESULT, REVOKED, DEFERRED)
+# No verdict: retry normally, but DEFERRED does not admit an orchestrator report.
+NO_ANSWER = (UNAVAILABLE, REVOKED, DEFERRED)
 
 # The substantive-round ceiling for every RECHECK sequence (plan, convergence,
 # visual) and for executor self-review. Not configurable: #337 locks it.

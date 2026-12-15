@@ -72,7 +72,7 @@ def settle(tmp_path, monkeypatch):
     monkeypatch.setattr(state, "get_run", lambda con_, rid: run)
     monkeypatch.setattr(dispatch, "_pane_snapshot", lambda *a, **k: "")  # never a real herdr
 
-    def go(*, classification="success", exit_code=0, log_text="", launched=True, canary=None, tail=None):
+    def go(*, classification="success", exit_code=0, log_text="", launched=True, canary=None, tail=None, deferred=False):
         con.execute("DELETE FROM dispatches")
         con.execute("DELETE FROM route_cooldowns")
         for name in (gates.CANARY_FAILED, gates.CANARY_TAIL):
@@ -92,6 +92,9 @@ def settle(tmp_path, monkeypatch):
                            dispatch_id="D1", pinned=False, cooled_pin=None, failures=[], attempts=[], producer=None,
                            ddir=ddir, drop_cwd=tmp_path)
         outcome, step = gates._settle_review(con, a, guard=None, before=None, snapshot=None)
+        if deferred:
+            assert step is None, "no automatic fallback for host-busy timeout"
+            return outcome, [dict(r) for r in cooldowns.active(con)]
         assert outcome is None and step and step["dispatch_id"] == "D1", "the next route runs"
         failure = json.loads(con.execute("SELECT route_json FROM dispatches WHERE id='D1'").fetchone()[0])[
             "review_attempt"]["failure"]
@@ -155,6 +158,37 @@ def test_a_quota_line_in_the_saved_canary_tail_is_a_wall(settle, monkeypatch):
     _probe(monkeypatch, "unknown")
     failure, cooled = go(tail="› working\n" + WALL_LINE + "\n› ", **FAILURES["canary"])
     assert f"[quota: {WALL_LINE}]" in failure["reason"] and failure["harness_wide"] is True
+    assert [c["route"] for c in cooled] == [KEY]
+
+
+def test_host_busy_timeout_holds_review_without_route_failure_or_cooldown(settle, monkeypatch):
+    go, con, ddir, _ = settle
+    _probe(monkeypatch, "ok")
+    (ddir / gates.CANARY_RECORD).write_text(json.dumps({
+        "sample": {"busy_at_timeout": True, "timeout_load_per_cpu": 0.95}
+    }))
+    outcome, cooled = go(deferred=True, **FAILURES["canary"])
+    from office import convergence
+
+    assert outcome["status"] == contract.DEFERRED and outcome["verdict"] is None
+    assert outcome["status"] not in convergence.FALLBACK_STATUSES and not outcome.get("exhausted")
+    assert "office resume" in outcome["summary"]
+    assert "no route cooldown or fallback" in outcome["summary"]
+    assert outcome["env_failures"] == 0 and not cooled
+    assert con.execute("SELECT env_failures FROM gates WHERE id='G1'").fetchone()[0] == 0
+    assert not con.execute("SELECT attribution FROM dispatches WHERE id='D1'").fetchone()[0]
+    assert con.execute("SELECT kind FROM events WHERE kind='review.canary_deferred'").fetchone()
+
+
+def test_host_busy_does_not_hide_verified_quota_wall(settle, monkeypatch):
+    go, _, ddir, _ = settle
+    _probe(monkeypatch, "out")
+    (ddir / gates.CANARY_RECORD).write_text(json.dumps({
+        "sample": {"busy_at_timeout": True, "timeout_load_per_cpu": 0.95}
+    }))
+    failure, cooled = go(**FAILURES["canary"])
+    assert failure["class"] == "wall" and failure["harness_wide"]
+    assert "[quota: probe OUT]" in failure["reason"]
     assert [c["route"] for c in cooled] == [KEY]
 
 
