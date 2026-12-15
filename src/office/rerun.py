@@ -838,22 +838,31 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
 
 
 @contextlib.contextmanager
-def _rerun_task_guard(run: dict, tid: str):
+def _rerun_task_guard(run: dict, tid: str, *, blocking: bool = True):
     """Serialize admission through restack and launch for one task/worktree.
 
     request_launch's SQLite transaction prevents duplicate live dispatches, but
     the restack edits the physical worktree before that transaction. A stable
     per-task flock makes a second rerun recheck status after the first launch.
-    The kernel releases this lock after process death (#856).
+    The kernel releases this lock after process death (#856). A mechanical
+    restack uses nonblocking admission so an inline job cannot wait on the
+    manual rerun that kicked it.
     """
     lock_dir = paths.run_dir(run["id"]) / "locks"
     lock_dir.mkdir(parents=True, exist_ok=True)
     lock_path = lock_dir / f"rerun-{sha256_obj(tid)[:16]}.lock"
-    _barrier_admission_attempt()
+    if blocking:
+        _barrier_admission_attempt()
     with lock_path.open("a") as fd:
-        portable.lock_exclusive(fd.fileno())
         try:
-            yield
+            portable.lock_exclusive(fd.fileno(), blocking=blocking)
+        except BlockingIOError:
+            if blocking:
+                raise
+            yield False
+            return
+        try:
+            yield True
         finally:
             portable.unlock(fd.fileno())
 

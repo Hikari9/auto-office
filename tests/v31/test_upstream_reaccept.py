@@ -138,7 +138,7 @@ def _chain(env, **script):
 
 
 @pytest.mark.parametrize("contract", CONTRACTS)
-def test_a_reaccepted_upstream_reopens_the_accepted_dependent_and_the_rerun_restacks_it(env, contract):
+def test_a_reaccepted_upstream_reopens_the_accepted_dependent_and_the_rerun_restacks_it(env, contract, monkeypatch):
     approved_run(env, plan=PLAN_STACK, integration_reviewer=[PASS], code_reviewer=[PASS],
                  convergence_reviewer=[{"reply": "VERDICT: APPROVED\nNEXT proceed"}],
                  executor=[{"write_by_task": {"T1": {"calc.py": GOOD_ADD}, "T2": {"mul.py": GOOD_MUL}}, "submit": True}])
@@ -150,7 +150,11 @@ def test_a_reaccepted_upstream_reopens_the_accepted_dependent_and_the_rerun_rest
     assert gates_before
 
     c1b = _commit_on(env, _accepted_commit(env, "T1"), {"calc.py": GOOD_ADD + "# reviewed\n"}, "t1 again")
-    t1_new = reaccept(env, "T1", c1b)
+    # Exercise the existing manual path after an unavailable auto-restack.
+    from office import clean_restack
+    with monkeypatch.context() as patched:
+        patched.setattr(clean_restack, "queue", lambda *args: False)
+        t1_new = reaccept(env, "T1", c1b)
 
     t2 = task_row(env, "T2")
     assert t2["status"] == "changes_required", t2
@@ -297,3 +301,156 @@ def test_status_surfaces_a_stale_dependency_of_an_accepted_task(env, contract):
     assert "T2 built on T1" in data["next"] and f"T1 was accepted on {t1_new}" in data["next"], data["next"]
     assert task_row(env, "T2")["status"] == "accepted" and task_row(env, "T2")["accepted_revision_id"] == t2_rev, \
         "reading status never reopens it"
+
+
+@pytest.mark.parametrize("case", ["clean", "same-tree", "conflict", "check-failure", "setup-failure", "inline-busy", "inline-stale"])
+def test_clean_restack_uses_new_revision_checks_and_no_executor(env, case):
+    import json
+
+    from office import clean_restack, convergence, gates, jobs, paths, rerun, state
+
+    if case == "setup-failure":
+        cfg = env.repo / ".auto-office" / "config.yaml"
+        cfg.parent.mkdir(exist_ok=True)
+        cfg.write_text("worktree:\n  setup: 'test ! -f setup-fails'\n  applies_to: [check]\n")
+    approved_run(env, plan=PLAN_STACK, integration_reviewer=[PASS], code_reviewer=[PASS],
+                 convergence_reviewer=[{"reply": "VERDICT: APPROVED\nNEXT proceed"}],
+                 executor=[{"write_by_task": {"T1": {"calc.py": GOOD_ADD}, "T2": {"mul.py": GOOD_MUL}},
+                            "submit": True}])
+    for tid in ("T1", "T2"):
+        env.office("dispatch", tid, "--as", "claude/claude-opus-5-5@medium", check=0)
+        assert task_row(env, tid)["status"] == "accepted"
+    con = env.con()
+    run = state.get_run(con, _run_id(env))
+    prior = task_row(env, "T2")
+    old = prior["accepted_revision_id"]
+    old_dispatch_count = con.execute("SELECT COUNT(*) FROM dispatches WHERE role='executor'").fetchone()[0]
+    _, worker_checkout = _worker(env, "T2")
+    checkout_head = env.git("rev-parse", "HEAD", cwd=worker_checkout).strip()
+    lane = "L-T1"
+    old_scope = convergence.scope_state(run, lane)
+    assert old_scope["status"] == "approved"
+    changes = {"calc.py": GOOD_ADD + "# reaccepted\n"}
+    if case == "conflict":
+        changes["mul.py"] = "# upstream added the same file\n"
+    if case == "setup-failure":
+        changes["setup-fails"] = "simulate configured setup failure after repair\n"
+    if case == "check-failure":
+        changes["sitecustomize.py"] = "# harmless upstream file\n"
+        # Fail only against the changed dependency's contents.
+        con.execute("UPDATE tasks SET checks_json=? WHERE run_id=? AND id='T2'",
+                    (json.dumps(["test ! -f sitecustomize.py"]), run["id"]))
+        con.commit()
+    old_upstream = _accepted_commit(env, "T1")
+    if case == "same-tree":
+        newest = env.git("commit-tree", f"{old_upstream}^{{tree}}", "-p", old_upstream,
+                         "-m", "tree-identical upstream repair").strip()
+    else:
+        newest = _commit_on(env, old_upstream, changes, "upstream repair")
+    reaccept(env, "T1", newest)
+
+    job = con.execute("SELECT payload_json FROM outbox WHERE kind='clean_restack'").fetchone()
+    assert job
+    if case == "inline-stale":
+        env.office("rerun", "T2", "--fresh", check=0)
+        result = con.execute("SELECT status,result_json FROM outbox WHERE kind='clean_restack'").fetchone()
+        assert result["status"] == "done"
+        assert json.loads(result["result_json"]) == {"skipped": "task, approvals, or dependency revision changed"}
+        assert task_row(env, "T2")["status"] == "accepted"
+        assert not con.execute("SELECT 1 FROM revisions WHERE refs_json IS NOT NULL").fetchone()
+        return
+    if case == "inline-busy":
+        # Model inline jobs.kick from the path of an explicit manual rerun.
+        # The per-task lock is already owned by this thread.
+        with rerun._rerun_task_guard(run, "T2"):
+            assert jobs.kick(con, run["id"]) > 0
+        result = con.execute("SELECT status,result_json FROM outbox WHERE kind='clean_restack'").fetchone()
+        assert result["status"] == "done"
+        assert json.loads(result["result_json"]) == {"skipped": "manual rerun holds the task lock"}
+        assert task_row(env, "T2")["status"] == "changes_required"
+        assert task_row(env, "T2")["accepted_revision_id"] == old
+        assert task_row(env, "T2")["current_revision_id"] == old
+        assert env.git("rev-parse", "HEAD", cwd=worker_checkout).strip() == checkout_head
+        assert con.execute("SELECT COUNT(*) FROM dispatches WHERE role='executor'").fetchone()[0] == old_dispatch_count
+        env.office("rerun", "T2", "--fresh", check=0)  # manual recovery remains usable
+        assert task_row(env, "T2")["status"] == "accepted"
+        return
+    result = clean_restack.job_restack(con, run, {"payload": json.loads(job[0])})
+    assert env.git("rev-parse", "HEAD", cwd=worker_checkout).strip() == checkout_head
+    if case == "conflict":
+        assert result == {"skipped": "not a clean, exact-patch restack"}
+        assert task_row(env, "T2")["status"] == "changes_required"
+        assert task_row(env, "T2")["current_revision_id"] == old
+    else:
+        rid = result["revision"]
+        assert _is_ancestor(env, newest, result["commit"])
+        assert task_row(env, "T2")["accepted_revision_id"] == old
+        assert task_row(env, "T2")["status"] == "submitted"
+        gate_id = con.execute("SELECT id FROM gates WHERE revision_id=? AND kind='checks'", (rid,)).fetchone()[0]
+        gate = gates.job_run_checks(con, run, {"payload": {"gate_id": gate_id}})
+        if case in ("clean", "same-tree"):
+            assert gate["verdict"] == "PASS"
+            assert task_row(env, "T2")["accepted_revision_id"] == rid
+            assert task_row(env, "T2")["status"] == "accepted"
+            current = state.get_run(con, run["id"])
+            assert convergence.scope_state(current, lane)["status"] == "pending", (
+                "a previously APPROVED lane must recompose after a mechanical restack")
+            compose = con.execute("SELECT id, payload_json FROM outbox WHERE kind='converge' AND status='queued' "
+                                  "ORDER BY rowid DESC LIMIT 1").fetchone()
+            outcome = convergence.job_converge(con, current, {"id": compose["id"],
+                                                               "payload": json.loads(compose["payload_json"])})
+            current = state.get_run(con, run["id"])
+            if case == "same-tree":
+                assert outcome["status"] == "carried"
+                assert convergence.scope_state(current, lane)["tree"] == old_scope["tree"]
+            else:
+                assert outcome["status"] == "reviewing"
+                assert convergence.scope_state(current, lane)["tree"] != old_scope["tree"]
+                assert len(outcome["gates"]) == 1, "changed dependency bytes need fresh lane review"
+        elif case == "setup-failure":
+            assert gate["verdict"] == "UNAVAILABLE"
+            assert task_row(env, "T2")["accepted_revision_id"] == old
+            assert task_row(env, "T2")["status"] == "blocked"
+            assert "worktree setup failed (exit 1)" in task_row(env, "T2")["pause_reason"]
+            run_dir = paths.run_dir(run["id"])
+            assert not (run_dir / "checkouts" / f"restack-check-{gate_id}").exists()
+            assert not (run_dir / "evidence" / "T2" / rid / "check-1.log").exists()
+            assert (run_dir / "setup" / f"restack-check-{gate_id}.log").is_file()
+        else:
+            assert gate["verdict"] == "CHANGES_REQUIRED"
+            assert task_row(env, "T2")["accepted_revision_id"] == old
+            assert task_row(env, "T2")["status"] == "changes_required"
+    assert con.execute("SELECT COUNT(*) FROM dispatches WHERE role='executor'").fetchone()[0] == old_dispatch_count
+
+
+def test_clean_restack_waits_for_direct_dependencies_then_walks_the_chain(env):
+    import json
+
+    from office import clean_restack, gates, state
+
+    approved_run(env, plan=PLAN_CHAIN, integration_reviewer=[PASS],
+                 convergence_reviewer=[{"reply": "VERDICT: APPROVED\nNEXT proceed"}],
+                 executor=[{"write_by_task": {"T1": {"calc.py": GOOD_ADD}, "T2": {"mul.py": GOOD_MUL},
+                                             "T3": {"sub.py": GOOD_SUB}}, "submit": True}])
+    for tid in ("T1", "T2", "T3"):
+        env.office("dispatch", tid, "--as", "claude/claude-opus-5-5@medium", check=0)
+        assert task_row(env, tid)["status"] == "accepted"
+    con = env.con()
+    run = state.get_run(con, _run_id(env))
+    latest = _commit_on(env, _accepted_commit(env, "T1"),
+                        {"calc.py": GOOD_ADD + "# repaired\n"}, "upstream repair")
+    reaccept(env, "T1", latest)
+
+    def queued():
+        return [json.loads(r[0]) for r in con.execute("SELECT payload_json FROM outbox "
+                                                      "WHERE kind='clean_restack' ORDER BY rowid")]
+
+    assert [p["task_id"] for p in queued()] == ["T2"], "T3 must not restack onto a stale T2"
+    for index, tid in enumerate(("T2", "T3")):
+        result = clean_restack.job_restack(con, run, {"payload": queued()[index]})
+        gate_id = con.execute("SELECT id FROM gates WHERE revision_id=? AND kind='checks'",
+                              (result["revision"],)).fetchone()[0]
+        gates.job_run_checks(con, run, {"payload": {"gate_id": gate_id}})
+        assert task_row(env, tid)["status"] == "accepted"
+        assert _is_ancestor(env, latest, _accepted_commit(env, tid))
+    assert con.execute("SELECT COUNT(*) FROM dispatches WHERE role='executor'").fetchone()[0] == 3

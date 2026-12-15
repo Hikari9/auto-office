@@ -403,6 +403,20 @@ def on_task_accepted(con, run: dict, task_id: str) -> None:
     progress(con, state.get_run(con, run["id"]))
 
 
+def _has_unreviewed_clean_restack(con, run: dict, scope: dict, approved_commit: str | None) -> bool:
+    """Mechanical restacks certify only the task patch, not new dependency content."""
+    for tid in scope["tasks"]:
+        row = con.execute(
+            "SELECT r.commit_sha, r.refs_json FROM tasks t JOIN revisions r ON r.id=t.accepted_revision_id "
+            "WHERE t.run_id=? AND t.id=?", (run["id"], tid)).fetchone()
+        if row and json.loads(row["refs_json"] or "{}").get("clean_restack_from"):
+            if not approved_commit or not gates._is_ancestor(run, row["commit_sha"], approved_commit):
+                # Recompose first. _carry_over can still prove that the new tree
+                # is identical to the one reviewed, without rerunning a reviewer.
+                return True
+    return False
+
+
 def _consider(con, run: dict, scope: dict) -> None:
     run = state.get_run(con, run["id"])
     key = _key(con, run, scope)
@@ -418,6 +432,7 @@ def _consider(con, run: dict, scope: dict) -> None:
     approved = st.get("approved") or {}
     if (st.get("status") == "approved" and approved and approved.get("tasks") == scope["tasks"]
             and approved.get("versions") == _contract_versions(con, run, scope)
+            and not _has_unreviewed_clean_restack(con, run, scope, approved.get("commit"))
             and not _visual_redone(con, run, scope, st, _latest(con, run, scope["id"], st.get("commit")),
                                    st.get("commit"), st.get("tree"))):
         # APPROVED cleanup: the repair kept every contract and acceptance seam, so
