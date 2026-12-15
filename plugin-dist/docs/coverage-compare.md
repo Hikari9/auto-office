@@ -18,7 +18,8 @@ A test is `unmeasured`, never `duplicate`, when any of these hold (the reason is
 
 - `not-passed: failed|skipped`: it failed, was skipped or was an xfail, for example because coverage overhead broke a timing budget.
 - `no-data`: no arc was recorded under its context, including a test that touches no `src/office` code.
-- `subprocess-without-coverage`: it started a process with an explicit environment that lacks `COVERAGE_PROCESS_START` or `COVCMP_CONTEXT`, so that process recorded nothing. The check wraps `subprocess.Popen` inside the test process only. A process started by an `office` subprocess that scrubs the environment (the dispatch path keeps only `OFFICE_*`, `AUTO_OFFICE_*`, `XDG_*`, `PYTHONPATH`, `PATH` and `PYTHONPYCACHEPREFIX`) is not seen, so treat a `duplicate` verdict on a test that dispatches agents as a candidate for review, not proof.
+- `subprocess-without-coverage`: it started a process with an explicit environment that lacks `COVERAGE_PROCESS_START` or `COVCMP_CONTEXT`, so that process recorded nothing. The check wraps `subprocess.Popen` inside the test process only.
+- `env-scrubbed-process`: it ran a statement listed in `SCRUB_SITES` (today `dispatch.write_agent_env`, which hands an agent only `OFFICE_*`, `AUTO_OFFICE_*`, `XDG_*`, `PATH` and `PYTHONPATH`). Whatever the agent then starts records no coverage, and the test process cannot see it when an `office` subprocess launched the agent. A sitecustomize directory on `PYTHONPATH` cannot capture it: `frontdoor.current_argv` resets `PYTHONPATH` to the office source, and the v31 test environment replaces it, so those tests are kept instead. `report` fails if a site's pattern matches no line, so a moved statement cannot silently re-admit these tests.
 - `foreign-source`: it ran `office` code from another checkout, whose lines do not match this tree.
 - `damaged-run`: some of that run's coverage data files could not be read.
 

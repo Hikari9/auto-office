@@ -48,6 +48,13 @@ ENV_RC = "COVERAGE_PROCESS_START"  # coverage's own switch: every Python process
 SPAWN_SAMPLE = 3
 
 
+# Source statements that start a process with a scrubbed environment, as (file inside the repo, regex for its line).
+# Such a process records no coverage, so a test that ran one is unmeasured. dispatch.write_agent_env keeps only OFFICE_*,
+# AUTO_OFFICE_*, XDG_*, PATH and PYTHONPATH (frontdoor.current_argv sets PYTHONPATH to the office source, so no
+# sitecustomize directory survives it), which drops COVERAGE_PROCESS_START and COVCMP_CONTEXT.
+SCRUB_SITES = (("src/office/dispatch.py", r"^\s*carry = \{k: v for k, v in wenv\.items\(\)"),)
+
+
 class CompareError(Exception):
     """A condition that makes the comparison untrustworthy; the CLI prints it and exits 2."""
 
@@ -404,7 +411,20 @@ def _arc_rows(db: Path, repo_root: str, wanted):
     con.close()
 
 
-def compare(data_dir: Path, *, allow_mixed_revisions: bool = False) -> tuple[list[Verdict], dict]:
+def scrub_lines(repo_root: str, sites=SCRUB_SITES) -> dict[str, dict[int, str]]:
+    """Map each scrubbing file to {line number: its text}; a site that matches nothing means this list is stale."""
+    found: dict[str, dict[int, str]] = {}
+    for relative, pattern in sites:
+        path = Path(repo_root) / relative
+        text = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+        hits = {number: line.strip() for number, line in enumerate(text, 1) if re.search(pattern, line)}
+        if not hits:
+            raise CompareError(f"no line of {path} matches {pattern!r}: the scrubbing site moved; update SCRUB_SITES")
+        found.setdefault(relative, {}).update(hits)
+    return found
+
+
+def compare(data_dir: Path, *, allow_mixed_revisions: bool = False, scrub_sites=SCRUB_SITES) -> tuple[list[Verdict], dict]:
     runs = load_runs(data_dir)
     stamps = {(run.meta.get("head"), run.meta.get("diff")) for run in runs}
     if len(stamps) > 1 and not allow_mixed_revisions:
@@ -433,12 +453,17 @@ def compare(data_dir: Path, *, allow_mixed_revisions: bool = False) -> tuple[lis
     samples: dict[str, list[str]] = defaultdict(list)
     seen: set[str] = set()
     foreign: set[str] = set()
+    scrubbed: dict[str, str] = {}  # node id -> the scrubbing statement it ran
     for run in slow_runs:
+        sites = scrub_lines(run.meta["repo_root"], scrub_sites)
         for name, key, source, target in _arc_rows(run.db, run.meta["repo_root"], lambda name: name in problems):
             seen.add(name)
             if key is None:
                 foreign.add(name)
-            elif (key, source, target) not in covered:
+                continue
+            if target in sites.get(key, ()):
+                scrubbed.setdefault(name, f"{key}:{target}")
+            if (key, source, target) not in covered:
                 new_arcs[name] += 1
                 if len(samples[name]) < 5:
                     samples[name].append(f"{key}:{source}->{target}")
@@ -446,7 +471,9 @@ def compare(data_dir: Path, *, allow_mixed_revisions: bool = False) -> tuple[lis
     verdicts = []
     for nodeid in sorted(problems):
         reason = problems[nodeid] or ("no-data: no arc recorded for this test" if nodeid not in seen else
-                                      "foreign-source: it ran office code from another checkout" if nodeid in foreign else "")
+                                      "foreign-source: it ran office code from another checkout" if nodeid in foreign else
+                                      f"env-scrubbed-process: it ran {scrubbed[nodeid]}, which starts processes that record no coverage"
+                                      if nodeid in scrubbed else "")
         if reason:
             verdicts.append(Verdict(nodeid, "unmeasured", reason))
         elif new_arcs[nodeid]:

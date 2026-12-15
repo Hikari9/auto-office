@@ -51,6 +51,7 @@ def make_run(data_dir, name, tier, tests, *, baseline=(), head="h1", damaged=Fal
 
 
 def verdicts(data_dir, **options):
+    options.setdefault("scrub_sites", ())  # the synthetic repository has no dispatch.py to scan
     found, _ = cc.compare(Path(data_dir), **options)
     return {v.nodeid: v for v in found}
 
@@ -97,6 +98,40 @@ def test_a_test_without_a_trustworthy_footprint_is_unmeasured_and_kept_even_when
     assert verdict.reason.startswith(reason)
 
 
+def _repo_with_scrub_site(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "src" / "office").mkdir(parents=True)
+    (repo / "src" / "office" / "dispatch.py").write_text("def write_agent_env():\n    wenv = {}\n    carry = {k: v for k, v in wenv.items() if k}\n", encoding="utf-8")
+    return str(repo)
+
+
+def test_a_test_that_ran_the_statement_which_scrubs_a_process_environment_is_unmeasured(tmp_path):
+    # Line 3 of dispatch.py builds the environment office hands an agent: coverage never reaches what the agent starts.
+    repo = _repo_with_scrub_site(tmp_path)
+    path = f"{repo}/src/office/dispatch.py"
+    make_run(tmp_path, "d", "default", {"tests/a.py::default": {"arcs": [(-1, 1), (1, 2), (2, 3), (3, -1)], "path": path}}, repo=repo)
+    make_run(tmp_path, "s", "slow", {"tests/a.py::scrubs": {"arcs": [(-1, 1), (1, 2), (2, 3), (3, -1)], "path": path},
+                                      "tests/a.py::never_gets_there": {"arcs": [(-1, 1), (1, 2)], "path": path}}, repo=repo)
+    found, _ = cc.compare(tmp_path)  # the real SCRUB_SITES, against the synthetic dispatch.py
+    assert found[0].nodeid == "tests/a.py::never_gets_there" and found[0].status == "duplicate"
+    assert found[1].status == "unmeasured"
+    assert found[1].reason.startswith("env-scrubbed-process: it ran src/office/dispatch.py:3")
+
+
+def test_a_scrubbing_site_that_matches_no_line_is_an_error_not_a_pass(tmp_path):
+    repo = _repo_with_scrub_site(tmp_path)
+    make_run(tmp_path, "d", "default", {"tests/a.py::default": STRAIGHT}, repo=repo)
+    make_run(tmp_path, "s", "slow", {"tests/a.py::slow": STRAIGHT}, repo=repo)
+    with pytest.raises(cc.CompareError, match="scrubbing site moved"):
+        cc.compare(tmp_path, scrub_sites=(("src/office/dispatch.py", r"carry = renamed"),))
+    with pytest.raises(cc.CompareError, match="scrubbing site moved"):
+        cc.compare(tmp_path, scrub_sites=(("src/office/missing.py", r"."),))
+
+
+def test_the_real_scrubbing_site_is_still_in_dispatch():
+    assert cc.scrub_lines(str(ROOT))["src/office/dispatch.py"]
+
+
 def test_a_slow_test_from_a_damaged_run_is_unmeasured(tmp_path):
     make_run(tmp_path, "d", "default", {"tests/a.py::default": STRAIGHT})
     make_run(tmp_path, "s", "slow", {"tests/a.py::slow": STRAIGHT}, damaged=True)
@@ -136,7 +171,7 @@ def test_runs_recorded_on_different_trees_are_refused_unless_allowed(tmp_path):
     make_run(tmp_path, "d", "default", {"tests/a.py::default": STRAIGHT}, head="aaaa1111")
     make_run(tmp_path, "s", "slow", {"tests/a.py::slow": STRAIGHT}, head="bbbb2222")
     with pytest.raises(cc.CompareError, match="different trees"):
-        cc.compare(tmp_path)
+        cc.compare(tmp_path, scrub_sites=())
     assert verdicts(tmp_path, allow_mixed_revisions=True)["tests/a.py::slow"].status == "duplicate"
 
 
@@ -144,12 +179,14 @@ def test_data_recorded_without_branches_is_refused(tmp_path):
     make_run(tmp_path, "d", "default", {"tests/a.py::default": STRAIGHT}, lines_only=True)
     make_run(tmp_path, "s", "slow", {"tests/a.py::slow": STRAIGHT})
     with pytest.raises(cc.CompareError, match="branch"):
-        cc.compare(tmp_path)
+        cc.compare(tmp_path, scrub_sites=())
 
 
 def test_the_report_counts_manifest_tests_that_were_never_run_and_writes_every_verdict(tmp_path, capsys):
     repo = tmp_path / "repo"
     (repo / "tests").mkdir(parents=True)
+    (repo / "src" / "office").mkdir(parents=True)
+    (repo / "src" / "office" / "dispatch.py").write_text("    carry = {k: v for k, v in wenv.items() if k}\n", encoding="utf-8")
     (repo / "tests" / "slow_tests.txt").write_text("# header\nslow 1.0 tests/a.py::slow\ne2e 2.0 tests/a.py::never ran[x y]\n", encoding="utf-8")
     make_run(tmp_path, "d", "default", {"tests/a.py::default": STRAIGHT}, repo=str(repo), path=f"{repo}/src/office/mod.py")
     make_run(tmp_path, "s", "slow", {"tests/a.py::slow": STRAIGHT}, repo=str(repo), path=f"{repo}/src/office/mod.py")
@@ -285,6 +322,12 @@ def only_slow():
 
 def sub_only():
     return "sub"
+
+def launch_scrubbed():
+    import os, subprocess, sys
+    root = os.path.dirname(os.path.dirname(__file__))
+    subprocess.run([sys.executable, "-c", "import pkg; pkg.sub_only()"], check=True,
+                   env={"PATH": os.environ["PATH"], "PYTHONPATH": root})  # scrubbed-env launch
 """
 SLOW_TESTS = """
 import os, subprocess, sys
@@ -319,6 +362,9 @@ def test_touches_no_project_code():
 
 def test_spawns_a_child_that_cannot_record():
     run_child({"PATH": os.environ["PATH"], "PYTHONPATH": str(PROJECT)})
+
+def test_a_recording_child_starts_a_grandchild_with_a_scrubbed_environment():
+    subprocess.run([sys.executable, "-c", "import pkg; pkg.launch_scrubbed()"], cwd=PROJECT, check=True)
 """
 
 
@@ -339,10 +385,12 @@ def test_the_tool_records_chunked_runs_including_subprocesses_and_classifies_the
     assert cc.main([*base, "--tier", "slow", "slow"]) == 0   # failing and skipped tests are recorded, not fatal
     metas = [json.loads(p.read_text(encoding="utf-8")) for p in sorted((data / "runs").glob("*/meta.json"))]
     assert sorted(m["label"] for m in metas) == ["default-g1of2", "default-g2of2", "slow"]
-    # One file for the pytest process and one for the child that inherited the environment; the child that did not records none.
-    assert next(m for m in metas if m["tier"] == "slow")["parts"] == 2
+    # The pytest process plus two children that inherited the environment. The child with its own environment and the
+    # grandchild with a scrubbed one record nothing.
+    assert next(m for m in metas if m["tier"] == "slow")["parts"] == 3
 
-    by_name = {nodeid.split("::")[-1]: v for nodeid, v in verdicts(data).items()}
+    # The scrubbing site is the grandchild launch in pkg, which the recording child ran and the test process never saw.
+    by_name = {nodeid.split("::")[-1]: v for nodeid, v in verdicts(data, scrub_sites=(("pkg/__init__.py", r"# scrubbed-env launch"),)).items()}
     assert {name: v.status for name, v in by_name.items()} == {
         "test_duplicate": "duplicate",
         "test_unique_in_process": "unique",
@@ -351,8 +399,11 @@ def test_the_tool_records_chunked_runs_including_subprocesses_and_classifies_the
         "test_skipped": "unmeasured",
         "test_touches_no_project_code": "unmeasured",
         "test_spawns_a_child_that_cannot_record": "unmeasured",
+        "test_a_recording_child_starts_a_grandchild_with_a_scrubbed_environment": "unmeasured",
     }
     assert any("pkg/__init__.py:" in s for s in by_name["test_unique_only_through_a_subprocess"].sample)
     assert by_name["test_failing"].reason == "not-passed: failed"
     assert by_name["test_touches_no_project_code"].reason.startswith("no-data")
     assert by_name["test_spawns_a_child_that_cannot_record"].reason.startswith("subprocess-without-coverage")
+    assert by_name["test_a_recording_child_starts_a_grandchild_with_a_scrubbed_environment"].reason.startswith(
+        "env-scrubbed-process: it ran pkg/__init__.py:")
