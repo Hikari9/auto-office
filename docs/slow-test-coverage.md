@@ -46,20 +46,20 @@ The 103 duplicates kept: 31 are in `tests/contracts/` or the safety-smoke module
 
 ## Deleted per group
 
-Groups are the seven in [validation.md](validation.md#excluded-by-default), assigned by module name. G1 Web UI performance budgets and server, G2 Plugin and CLI contract smokes, G3 Amendments, revokes and re-acceptance, G4 Landing, closeout, deploy and cleanup, G5 Convergence and review gates, G6 Dispatch, routing and route discovery, G7 Other lifecycle and CLI tests. The assignment script is a name-pattern heuristic, so a group total can differ from the validation.md table by a few tests.
+Groups are the seven in [validation.md](validation.md#excluded-by-default), assigned by module name. G1 Web UI performance budgets and server, G2 Plugin and CLI contract smokes, G3 Amendments, revokes and re-acceptance, G4 Landing, closeout, deploy and cleanup, G5 Convergence and review gates, G6 Dispatch, routing and route discovery, G7 Other lifecycle and CLI tests. The per-group listed counts equal the table in validation.md.
 
 | Group | Listed before | unique | unmeasured | duplicate | Deleted | Listed after | Listed seconds deleted |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| G1 | 23 | 13 | 2 | 12 | 7 | 16 | 9 |
+| G1 | 23 | 13 | 2 | 12 | 6 | 17 | 8.8 |
 | G2 | 4 | 1 | 2 | 1 | 0 | 4 | 0 |
-| G3 | 136 | 17 | 117 | 2 | 2 | 134 | 5 |
-| G4 | 332 | 102 | 222 | 4 | 1 | 331 | 3 |
-| G5 | 534 | 88 | 368 | 77 | 41 | 493 | 53 |
-| G6 | 453 | 314 | 81 | 58 | 53 | 400 | 77 |
-| G7 | 1,287 | 523 | 564 | 187 | 134 | 1,153 | 180 |
-| Total | 2,769 | 1,058 | 1,356 | 341 | 238 | 2,531 | 327 |
+| G3 | 137 | 17 | 117 | 2 | 2 | 135 | 4.6 |
+| G4 | 303 | 102 | 222 | 4 | 1 | 302 | 3.1 |
+| G5 | 613 | 88 | 368 | 77 | 48 | 565 | 63.5 |
+| G6 | 877 | 314 | 81 | 58 | 76 | 801 | 105.6 |
+| G7 | 812 | 523 | 564 | 187 | 104 | 708 | 140.6 |
+| Total | 2,769 | 1,058 | 1,356 | 341 | 237 | 2,532 | 326.2 |
 
-The "listed" columns count manifest lines (the verdict columns count recorded tests, so the rows do not sum to the listed count). 237 of the 238 deleted tests were listed. The 238th carries a `slow` marker in source. Imports, helpers and constants that only the deleted tests used were removed from the same modules (`tests/conftest.py`, `tests/v31/conftest.py`, `tests/contracts/` and the safety-smoke modules are untouched). Fixtures in those two conftest files are shared and were not examined for newly unused ones.
+The verdict columns count recorded tests from the coverage report, so the rows do not sum to the listed count. `Listed before` and `Listed after` count manifest lines of `tests/slow_tests.txt` at `1b0300e9^` and at HEAD, grouped by the name rule above. `Deleted` is the number of those lines removed per group (237 in total). The 238th deleted test carries a `slow` marker in source and was never listed. Listed seconds are sums of the measured seconds on those lines, so they are CPU-seconds under load. Imports, helpers and constants that only the deleted tests used were removed from the same modules (`tests/conftest.py`, `tests/v31/conftest.py`, `tests/contracts/` and the safety-smoke modules are untouched). Fixtures in those two conftest files are shared and were not examined for newly unused ones.
 
 ## Coverage of `src/office`, before and after
 
