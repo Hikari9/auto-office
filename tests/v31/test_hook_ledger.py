@@ -104,6 +104,23 @@ def _closes(data):
     return [c for c in data["calls"] if c[:2] == ["pane", "close"]]
 
 
+def test_accepted_with_snapshot_closes_and_records(setup):
+    run, snapshot = setup
+    data, ledger = run([_launch(), _accepted(snapshot())], ["w1:pQ", "w1:p101"])
+    assert _closes(data) == [["pane", "close", "w1:p101"]]
+    assert "w1:p101" not in data["panes"]
+    assert ledger[-1].get("closed_at") and ledger[-1]["pane_id"] == "w1:p101"
+
+
+def test_accepted_without_snapshot_stays(setup):
+    run, snapshot = setup
+    missing = str(Path(snapshot()).with_name("absent.txt"))
+    empty = snapshot("empty.txt", "")
+    for snap in (None, missing, empty):
+        data, _ = run([_launch(), _accepted(snap)], ["w1:p101"])
+        assert _closes(data) == [], snap
+
+
 def test_kept_pane_stays(setup):
     run, snapshot = setup
     rows = [_launch(), _accepted(snapshot()), {"pane_id": "w1:p101", "run_id": RUN, "dispatch_id": "D1",
