@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shlex
 from pathlib import Path
 
@@ -26,7 +27,8 @@ from office.result import Result
 from office.state import Refused, Usage
 from office.util import loads
 
-KINDS = ("question", "blocker", "scope-request")
+DEFECT = "out-of-scope-defect"
+KINDS = ("question", "blocker", "scope-request", DEFECT)
 RAISED = "task.raised"
 ANSWERED = "task.raise_answered"
 CLOSED = "task.raise_closed"
@@ -93,6 +95,8 @@ def status(con, r: dict) -> str | None:
     revoke or takeover closes a raise whatever wrote it."""
     if r["state"] != "open":
         return r["state"]
+    if r["kind"] == DEFECT:
+        return None  # an acknowledged report, not the reporter's lease, closes a defect
     d = state.get_dispatch(con, r["dispatch_id"])
     task = state.get_task(con, d["run_id"], r["task_id"]) if d else None
     if task is None or task["current_dispatch_id"] != d["id"]:
@@ -106,6 +110,47 @@ def status(con, r: dict) -> str | None:
 
 def open_raises(con, run: dict, *, dispatch_id: str | None = None) -> list[dict]:
     return [r for r in history(con, run["id"], dispatch_id=dispatch_id) if status(con, r) is None]
+
+
+def open_defects(con, run: dict, task_ids=None) -> list[dict]:
+    if not con.execute("SELECT 1 FROM events WHERE run_id=? AND audience='orchestrator' AND kind=? "
+                       "AND json_extract(payload_json, '$.kind')=? LIMIT 1",
+                       (run["id"], RAISED, DEFECT)).fetchone():
+        return []
+    tasks = set(task_ids) if task_ids is not None else None
+    return [r for r in history(con, run["id"]) if r["kind"] == DEFECT and r["state"] == "open"
+            and (tasks is None or r["task_id"] in tasks)]
+
+
+def defect_next(r: dict) -> str:
+    return f'office answer defect:{r["seq"]} -- "fixed: <evidence> | follow-up: <issue> | dismissed: <reason>"'
+
+
+def resolve_defect(con, run: dict, seq: int, text: str) -> Result:
+    """The orchestrator records a typed disposition; this does not change scopes or waive independent review."""
+    refuse_worker()
+    if not re.fullmatch(r"(?:fixed|follow-up|dismissed):\s*\S[\s\S]*", text.strip()):
+        raise Usage("defect-disposition", "record fixed: <evidence>, follow-up: <issue>, or dismissed: <reason>",
+                    next_step=defect_next({"seq": seq}))
+    from office import convergence, jobs
+    with db.transaction(con):
+        run = state.get_run(con, run["id"])
+        report = next((r for r in open_defects(con, run) if r["seq"] == seq), None)
+        if report is None:
+            raise Usage("unknown-defect", f"no open report defect:{seq} in this run", next_step="office status")
+        state.emit(con, run, ANSWERED, f"defect:{seq} disposition recorded: {_shown(text, 160)}", audience="runtime",
+                   task_id=report["task_id"], dispatch_id=report["dispatch_id"],
+                   payload={"raise": seq, "answer": text.strip(), "delivery": "disposition"})
+        for scope in convergence.all_scopes(con, run):
+            if report["task_id"] not in scope["tasks"]:
+                continue
+            if convergence.scope_state(run, scope["id"]).get("status") == "reviewing":
+                convergence.settle(con, run, scope)  # the gates might have finished while held
+            elif not scope.get("shared"):
+                convergence._consider(con, run, scope)
+        convergence.progress(con, run)
+    jobs.kick(con, run["id"])
+    return Result(lines=[f"defect:{seq} disposition recorded: {_shown(text)}"], next="office status")
 
 
 def close_stale(con, run: dict) -> int:
@@ -140,6 +185,10 @@ def line(r: dict, *, covered: bool = False) -> str:
     from office import questions
     paths = f"; paths: {', '.join(r['files'])}" if r["files"] else ""
     contract = ""
+    if r["kind"] == DEFECT:
+        paths = f"; paths: {_shown(', '.join(r['files']))}"
+        return (f"defect:{r['seq']} {r['task_id']} reported an out-of-scope defect: {_shown(r['text'])}{paths}; "
+                f"disposition required before convergence: {defect_next(r)}")
     if r["kind"] == "scope-request":
         contract = ("; its scope already covers these paths (amended): answer it to resume the worker" if covered
                     else f"; scope changes only with: {r['next']}" if r.get("next") else "")
@@ -177,10 +226,16 @@ def raise_issue(con, run: dict, *, cwd: Path, kind: str, text: str, files: list[
     d = submit.executor_dispatch(con, run, cwd, "office raise")
     task = state.get_task(con, run["id"], d["task_id"])
     wt = submit.task_worktree(task, d, cwd, f'office raise --kind {kind} -- "<text>"')
-    if kind == "scope-request" and not files:
-        raise Usage("raise-paths", "a scope-request names the paths it needs: --path <repo-relative path>",
-                    next_step='office raise --kind scope-request --path <path> -- "<why>"')
+    if kind in ("scope-request", DEFECT) and not files:
+        raise Usage("raise-paths", f"{kind} needs --path <repo-relative path>",
+                    next_step=f'office raise --kind {kind} --path <path> -- "<why>"')
     files = submit.clean_request_paths(wt, files) if files else []
+    if kind == DEFECT:
+        from office import contract
+        if not contract.is_convergence(run):
+            raise Refused("defect-report-convergence", "durable defect reports require convergence-v1",
+                          next_step='office raise --kind blocker -- "<evidence>"')
+        return _report_defect(con, run, d, files, text)
     submit.check_holder(con, run, task, d, "raise")
     extra = {}
     if kind == "scope-request":
@@ -192,6 +247,28 @@ def raise_issue(con, run: dict, *, cwd: Path, kind: str, text: str, files: list[
     return Result(lines=[f"{task['id']} {kind} raised (#{seq}); the orchestrator was woken"],
                   next="stop and wait for the answer; it arrives as a message in this session (or a rerun brief if it "
                        "ended). Do not submit unfinished work to get one. Resubmit when the answer says to")
+
+
+def _report_defect(con, run: dict, d: dict, files: list[str], text: str) -> Result:
+    from office import planfile
+    with db.transaction(con):
+        run = state.get_run(con, run["id"])
+        task = state.get_task(con, run["id"], d["task_id"])
+        submit.check_holder(con, run, task, d, "defect report")
+        if any(planfile.path_in_scope(f, task.get("scope") or []) for f in files):
+            raise Usage("defect-in-scope", "report only paths outside this task's current scope",
+                        next_step="fix in-scope defects before submitting")
+        fingerprint = dedup_key(DEFECT, "\n".join([*sorted(files), text]))
+        prior = next((r for r in history(con, run["id"], dispatch_id=d["id"])
+                      if r["kind"] == DEFECT and r["dedup"] == fingerprint), None)
+        if prior:
+            return Result(lines=[f"defect:{prior['seq']} already recorded ({prior['state']})"],
+                          next="continue in scope; submit when ready")
+        seq = state.emit(con, run, RAISED, f"{task['id']} reported outside its scope: {_shown(text)}",
+                         audience="orchestrator", task_id=task["id"], dispatch_id=d["id"],
+                         payload={"kind": DEFECT, "text": text, "files": files, "dedup": fingerprint})
+    return Result(lines=[f"defect:{seq} recorded; the orchestrator must disposition it before convergence"],
+                  next="continue in scope; do not edit the reported paths; submit when ready")
 
 
 def record(con, run: dict, task: dict, d: dict, *, kind: str, text: str, files: list[str] | None = None,
@@ -264,7 +341,7 @@ def answer(con, run: dict, d: dict, text: str) -> Result | None:
     office command, and the result says so. A worker that already ended gets no delivery: the answer is
     recorded, the task stays blocked for `office rerun`, and the next session's brief carries the answer."""
     refuse_worker()
-    opened = open_raises(con, run, dispatch_id=d["id"])
+    opened = [r for r in open_raises(con, run, dispatch_id=d["id"]) if r["kind"] != DEFECT]
     if not opened:
         return None
     tid = d["task_id"]
@@ -286,7 +363,7 @@ def answer(con, run: dict, d: dict, text: str) -> Result | None:
                 raise
     with db.transaction(con):
         task = state.get_task(con, run["id"], tid)
-        still = open_raises(con, run, dispatch_id=d["id"])
+        still = [r for r in open_raises(con, run, dispatch_id=d["id"]) if r["kind"] != DEFECT]
         if not still:  # answered or closed by someone else while the answer was being delivered
             return Result(lines=[f"{tid} {d['id']}: the raise is no longer open"], next="office status")
         for r in still:

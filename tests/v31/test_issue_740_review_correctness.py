@@ -259,3 +259,78 @@ def test_recheck_at_the_round_cap_with_a_scope_gap_still_routes_the_owned_findin
     scope = _scope(env, "L-core")
     assert scope["status"] == "attention"
     assert "scope gap" in scope["detail"] and "other.py" in scope["detail"] and "routed to T1" in scope["detail"]
+
+
+def test_lane_decisions_include_all_authority_quotes_and_both_gate_kinds():
+    from office import briefs
+
+    lines = "\n".join(briefs.lane_decision_lines(
+        {"done_criteria": ["retain the current font"], "user_changes": ["allow the existing spacing"]},
+        version=3,
+        quote="Keep the spacing",
+        earlier_quotes=[{"version": 2, "quote": "Keep the font"}],
+        dismissed=[{"code": "F4", "gate_kind": "visual", "summary": "old spacing",
+                    "disposition_by": "user", "authority_quote": "Old spacing is intentional"}],
+    ))
+    assert "retain the current font" in lines and "allow the existing spacing" in lines
+    assert "Earlier requirements authority quote r2: 'Keep the font'" in lines
+    assert "Latest requirements authority quote: 'Keep the spacing'" in lines
+    assert "F4 [visual]" in lines and "Old spacing is intentional" in lines
+
+
+@pytest.mark.parametrize("new_evidence", [False, True])
+def test_only_exact_user_dismissal_can_carry_into_same_lane_review(env, new_evidence):
+    what = "Keep the naming choice"
+    original = finding("F1", what=what)
+    new = finding("F2", what=what if not new_evidence else "Keep the choice naming")
+    _start(env, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}],
+           convergence_reviewer=[{"reply": recheck(original)}, {"reply": recheck(new)}])
+    env.office("dispatch", "T1", check=0)
+    assert _scope(env, "L-T1")["status"] == "recheck"
+    env.office("disposition", "L-T1:F1", "dismissed", "--quote", "That naming is required", check=0)
+    first, second = _gates(env, "convergence_review")
+    from office import paths
+    assert second["verdict"] == "RECHECK"
+    assert paths.git(env.repo, "rev-parse", first["input_key"].partition(":")[2] + "^{tree}") == paths.git(
+        env.repo, "rev-parse", second["input_key"].partition(":")[2] + "^{tree}")
+    [repeat] = _q(env, "SELECT * FROM findings WHERE scope='L-T1' AND code='F2'")
+    if new_evidence:
+        # The word-set fingerprint can match despite different text. Never use it as authority.
+        assert repeat["fingerprint"] == _q(env, "SELECT fingerprint FROM findings WHERE code='F1'")[0]["fingerprint"]
+        assert repeat["state"] == "open" and repeat["disposition"] is None
+        assert _scope(env, "L-T1")["status"] == "recheck"
+    else:
+        assert repeat["state"] == "nonblocking" and repeat["disposition"] == "dismissed"
+        assert "Exact repeat of F1" in repeat["disposition_note"]
+        assert _scope(env, "L-T1")["status"] == "waived"
+
+
+@pytest.mark.parametrize("legacy_authority", [False, True])
+def test_reused_finding_code_cannot_borrow_later_user_authority(env, legacy_authority):
+    from office import convergence
+
+    # The report hashes ignore word order. F1 remains the display code even though
+    # the evidence changed. The user authorizes A under an old requirements revision
+    # and B under the current revision; a later A must not inherit the quote for B.
+    text_a, text_b = "Keep the naming choice", "Keep the choice naming"
+    replies = [recheck(finding("F1", what=text)) for text in (text_a, text_b, text_a)]
+    _start(env, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}],
+           convergence_reviewer=[{"reply": reply} for reply in replies])
+    env.office("dispatch", "T1", check=0)
+    env.office("disposition", "L-T1:F1", "dismissed", "--quote", "Authority for A only", check=0)
+    with env.con() as con:
+        # Set up persisted cross-requirements history without changing the review
+        # fixture's plan, tree or recorded F1 identity.
+        con.execute("UPDATE authorizations SET requirements_version=requirements_version-1 WHERE kind='dismissal'")
+        if legacy_authority:
+            con.execute("UPDATE authorizations SET envelope_json=NULL WHERE kind='dismissal'")
+    env.office("disposition", "L-T1:F1", "dismissed", "--quote", "Authority for B only", check=0)
+    rows = _q(env, "SELECT id, code, summary, fingerprint, state, disposition FROM findings WHERE scope='L-T1' ORDER BY rowid")
+    assert len(rows) == 3 and {r["code"] for r in rows} == {"F1"}
+    assert len({r["fingerprint"] for r in rows}) == 1
+    assert [r["summary"] for r in rows] == [text_a, text_b, text_a]
+    assert rows[-1]["state"] == "open" and rows[-1]["disposition"] is None
+    with env.con() as con:
+        run = _run_row(env)
+        by_text = {r["summary"]: r["authority_quote"] for r in convergence._dismissed(con, run, "L-T1")}
+        assert by_text == {text_a: None if legacy_authority else "Authority for A only", text_b: "Authority for B only"}

@@ -639,3 +639,24 @@ Runs pinned to `v3.1` keep these semantics; Office never converts them.
 | Requirement problems | `PLAN_DEFECT` + `office amend plan --contract --redirect ...` / `office submit --redirect ...` | `INTAKE_GAP` + `office amend requirements --quote ...` |
 | Round budget | Gear `*_max_rounds` | 3 substantive rounds per RECHECK sequence (lane cap configurable), then `office waive` or `office decide` (lanes) or orchestrator-owned findings (plan; cap user-overridable) |
 | Waivers | `office approve waive T2:<gate> --quote ...` (user) | Lane gates; landing authority; bound to the composed commit |
+
+### Out-of-scope defects from executors
+
+If you find a separate defect outside your task's file scope, report actual vs expected
+behavior and evidence before submitting:
+
+```sh
+office raise --kind out-of-scope-defect --path path/to/file -- "<evidence>"
+```
+
+The report does not widen your scope or block you from finishing the task. It survives
+the reporter's submit, revocation or replacement, and holds the affected lane and
+final integration. Office does not infer durable reports from deliverable prose. The
+orchestrator reads the report in `office status` and records a specific disposition:
+
+```sh
+office answer defect:<id> -- "follow-up: <tracking issue>"
+```
+
+Use `fixed: <evidence>` for a verified repair or `dismissed: <reason>` if it is not a
+defect. The disposition does not waive the independent review.
