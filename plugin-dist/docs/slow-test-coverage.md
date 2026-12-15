@@ -63,7 +63,7 @@ The 8 restored tests were run once, targeted: `pytest -n 2 --all --slow` on thei
 
 ## Deleted per group
 
-Groups are the seven in [validation.md](validation.md#excluded-by-default), assigned by module name. G1 Web UI performance budgets and server, G2 Plugin and CLI contract smokes, G3 Amendments, revokes and re-acceptance, G4 Landing, closeout, deploy and cleanup, G5 Convergence and review gates, G6 Dispatch, routing and route discovery, G7 Other lifecycle and CLI tests. The assignment script is a name-pattern heuristic, so a group total can differ from the validation.md table by a few tests.
+Groups are the seven in [validation.md](validation.md#excluded-by-default), assigned by module name. G1 Web UI performance budgets and server, G2 Plugin and CLI contract smokes, G3 Amendments, revokes and re-acceptance, G4 Landing, closeout, deploy and cleanup, G5 Convergence and review gates, G6 Dispatch, routing and route discovery, G7 Other lifecycle and CLI tests. The group names match the validation.md table, but the assignment script uses its own name patterns, so its rows are not comparable row by row with that table.
 
 | Group | Recorded | unique | unmeasured | duplicate | Deleted | Kept | Manifest seconds deleted |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
