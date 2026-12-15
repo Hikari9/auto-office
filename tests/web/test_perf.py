@@ -21,7 +21,8 @@ import pytest
 from office import db
 from office.web import server
 
-pytestmark = pytest.mark.integration
+# Wall-clock budgets fail under host load, so they run only with --slow (docs/validation.md "Excluded by default").
+pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
 # Budgets: measured medians in docs/web-ui.md ("Performance", Apple M1 Pro, 3 runs) times about 3 to 6,
 # so they hold under `pytest -n 2` and on slower machines.

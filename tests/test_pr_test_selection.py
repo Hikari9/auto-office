@@ -221,7 +221,7 @@ def _install_shell_gate_fixture(pr_repo):
     for path in ("scripts/check_ecosystem.py", "scripts/select_pr_tests.py"):
         (pr_repo / path).write_text("pass\n")
     (pr_repo / "tests" / "conftest.py").write_text(
-        'def pytest_addoption(parser):\n    parser.addoption("--all", action="store_true")\n')
+        'def pytest_addoption(parser):\n    parser.addoption("--all", action="store_true")\n    parser.addoption("--slow", action="store_true")\n')
     smoke = pr_repo / "tests" / "v31" / "test_verification_coverage.py"
     smoke.parent.mkdir(parents=True, exist_ok=True)
     smoke.write_text("def test_safety_smoke(): assert True\n")
@@ -549,3 +549,178 @@ def test_unmatched_hyphenated_script_still_fails_closed(pr_repo):
     _commit_all(pr_repo, "unmatched hyphenated script")
     with pytest.raises(SelectionError, match="No tests mapped to changed runtime module scripts/orphan-usage.py"):
         selection(pr_repo)
+
+
+# --- slow and e2e tier (tests/slow_tests.txt) ---------------------------------------------------------------
+
+def _load_module(name: str, path: Path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_TESTS_DIR = Path(__file__).resolve().parent
+_conftest = _load_module("_office_tests_conftest", _TESTS_DIR / "conftest.py")
+_manifest_tool = _load_module("_office_slow_manifest", _TESTS_DIR.parent / "scripts" / "slow_test_manifest.py")
+_real_load = _conftest.load_slow_manifest
+
+
+class _Item:
+    def __init__(self, nodeid: str, *marks: str):
+        self.nodeid = nodeid
+        self.marks = set(marks)
+        self.fixturenames: list[str] = []
+        self.name = nodeid.rsplit("::", 1)[-1]
+        self.module = type("M", (), {"__name__": "tests.test_fake"})
+
+    def add_marker(self, marker):
+        self.marks.add(marker.name)
+
+    def get_closest_marker(self, name):
+        return object() if name in self.marks else None
+
+
+class _Config:
+    def __init__(self, *, all=False, slow=False, markexpr=""):
+        self.options = {"--all": all, "--slow": slow, "markexpr": markexpr}
+        self.deselected: list = []
+        owner = self
+        self.hook = type("H", (), {"pytest_deselected": staticmethod(lambda items: owner.deselected.extend(items))})
+
+    def getoption(self, name):
+        return self.options[name]
+
+
+def _select(monkeypatch, tmp_path, config: _Config, manifest: str = "slow 1.0 t.py::listed\n"):
+    path = tmp_path / "slow_tests.txt"
+    path.write_text(manifest, encoding="utf-8")
+    monkeypatch.setattr(_conftest, "load_slow_manifest", lambda: _real_load(path))
+    items = [_Item("t.py::plain"), _Item("t.py::integ", "integration"), _Item("t.py::leg", "legacy"),
+             _Item("t.py::marked_slow", "slow"), _Item("t.py::marked_e2e", "e2e"), _Item("t.py::listed")]
+    _conftest.pytest_collection_modifyitems(config, items)
+    return {i.nodeid.split("::")[1] for i in items}
+
+
+
+@pytest.mark.parametrize("flags, kept", [
+    ({}, {"plain"}),
+    ({"all": True}, {"plain", "integ", "leg"}),
+    ({"all": True, "slow": True}, {"plain", "integ", "leg", "marked_slow", "marked_e2e", "listed"}),
+    ({"slow": True}, {"plain", "marked_slow", "marked_e2e", "listed"}),
+    ({"markexpr": "slow"}, {"plain", "integ", "leg", "marked_slow", "marked_e2e", "listed"}),
+], ids=["default", "all", "all-and-slow", "slow-only", "own-marker-expression"])
+def test_tiers_keep_slow_and_e2e_out_unless_slow_is_given(monkeypatch, tmp_path, flags, kept):
+    assert _select(monkeypatch, tmp_path, _Config(**flags)) == kept
+
+
+def test_a_manifest_line_marks_its_test_with_the_listed_marker(monkeypatch, tmp_path):
+    config = _Config(all=True, slow=True)
+    path = tmp_path / "slow_tests.txt"
+    path.write_text("e2e 9.0 t.py::listed\n", encoding="utf-8")
+    monkeypatch.setattr(_conftest, "load_slow_manifest", lambda: _real_load(path))
+    item = _Item("t.py::listed")
+    _conftest.pytest_collection_modifyitems(config, [item])
+    assert "e2e" in item.marks and "slow" not in item.marks
+
+
+def test_manifest_parsing_keeps_parameter_ids_with_spaces_and_skips_comments(tmp_path):
+    path = tmp_path / "slow_tests.txt"
+    path.write_text("# header\n\nslow 3.2 a.py::test_x[one two]\n  # indented comment\ne2e 8.0 b.py::C::test_y\n",
+                    encoding="utf-8")
+    assert _real_load(path) == {"a.py::test_x[one two]": "slow", "b.py::C::test_y": "e2e"}
+    assert _real_load(tmp_path / "missing.txt") == {}
+
+
+def test_a_malformed_manifest_line_stops_collection_with_its_line_number(tmp_path):
+    path = tmp_path / "slow_tests.txt"
+    path.write_text("# ok\nslow 1.0 a.py::t\nfast 2.0 a.py::u\n", encoding="utf-8")
+    with pytest.raises(pytest.UsageError, match=r"slow_tests.txt:3"):
+        _real_load(path)
+
+
+def test_checked_in_manifest_lists_only_real_markers_and_existing_modules():
+    entries = _real_load()
+    assert entries, "tests/slow_tests.txt is empty: regenerate it with scripts/slow_test_manifest.py"
+    assert set(entries.values()) <= {"slow", "e2e"}
+    missing = {n.split("::")[0] for n in entries if not (_TESTS_DIR.parent / n.split("::")[0]).is_file()}
+    assert not missing, f"manifest names modules that do not exist: {sorted(missing)}"
+
+
+def _junit(path: Path, *cases: tuple[str, str, float]) -> Path:
+    body = "".join(f'<testcase classname="{c}" name="{n}" time="{t}"/>' for c, n, t in cases)
+    path.write_text(f'<testsuites><testsuite>{body}</testsuite></testsuites>', encoding="utf-8")
+    return path
+
+
+def test_manifest_tool_lists_only_tests_at_or_above_the_threshold_and_classifies_lifecycles(tmp_path):
+    root = tmp_path / "repo"
+    (root / "tests").mkdir(parents=True)
+    (root / "tests" / "test_flow.py").write_text(
+        "def test_lifecycle(env):\n    start_inline(env)\n    env.office('dispatch', 'T1')\n\n"
+        "def test_busy():\n    sum(range(10))\n\n"
+        "def test_quick():\n    pass\n")
+    junit = _junit(tmp_path / "j.xml", ("tests.test_flow", "test_lifecycle", 12.0), ("tests.test_flow", "test_busy", 2.5),
+                   ("tests.test_flow", "test_quick", 0.1), ("tests.test_flow", "test_busy", 3.5),
+                   ("tests.test_gone", "test_ghost", 99.0))
+    durations = _manifest_tool.read_durations([junit], root)
+    assert durations == {"tests/test_flow.py::test_lifecycle": 12.0, "tests/test_flow.py::test_busy": 3.5,
+                         "tests/test_flow.py::test_quick": 0.1}, "a test seen twice keeps its longest time; unknown modules are dropped"
+    rows = [line for line in _manifest_tool.build(durations, 2.0, root).splitlines() if not line.startswith("#")]
+    assert rows == ["slow 3.5 tests/test_flow.py::test_busy", "e2e 12.0 tests/test_flow.py::test_lifecycle"]
+
+
+def test_manifest_tool_check_flags_a_stale_file(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    (root / "tests").mkdir(parents=True)
+    (root / "tests" / "test_a.py").write_text("def test_a():\n    pass\n")
+    junit = _junit(tmp_path / "j.xml", ("tests.test_a", "test_a", 5.0))
+    out = tmp_path / "slow_tests.txt"
+    monkeypatch.setattr(_manifest_tool, "ROOT", root)
+    assert _manifest_tool.main([str(junit), "--output", str(out), "--check"]) == 1
+    assert _manifest_tool.main([str(junit), "--output", str(out)]) == 0
+    assert _manifest_tool.main([str(junit), "--output", str(out), "--check"]) == 0
+    assert "slow 5.0 tests/test_a.py::test_a" in out.read_text()
+
+
+@posix_gate
+def test_validate_rejects_worker_counts_outside_one_to_eight():
+    script = Path(__file__).resolve().parents[1] / "scripts" / "validate.sh"
+    for bad in ("0", "9", "many"):
+        proc = subprocess.run(["/bin/bash", str(script), "--full"], capture_output=True, text=True,
+                              env={**os.environ, "VALIDATE_WORKERS": bad})
+        assert proc.returncode == 2 and "VALIDATE_WORKERS must be 1 to 8" in proc.stderr, (bad, proc.stderr)
+
+
+@posix_gate
+@pytest.mark.parametrize("env_extra, expected, absent", [
+    ({}, ["-n", "8", "--dist", "worksteal", "--all"], ["--slow"]),
+    ({"VALIDATE_SLOW": "1", "VALIDATE_WORKERS": "5"}, ["-n", "5", "--dist", "worksteal", "--all", "--slow"], []),
+], ids=["full-default", "full-with-slow"])
+def test_full_run_defaults_to_eight_workers_and_adds_slow_only_on_request(pr_repo, env_extra, expected, absent):
+    script = _install_shell_gate_fixture(pr_repo)
+    for unimportable in ("tests/test_routing.py", "tests/v31/test_routing_fallback.py", "tests/test_unrelated.py"):
+        (pr_repo / unimportable).unlink()
+    args_log = pr_repo / "pytest-args.log"
+    env = {k: v for k, v in os.environ.items() if k not in ("VALIDATE_WORKERS", "VALIDATE_SLOW")}
+    proc = subprocess.run(["/bin/bash", str(script), "--full"], cwd=pr_repo, capture_output=True, text=True,
+                          env={**env, "PYTEST_ARGS_LOG": str(args_log), **env_extra})
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    args = args_log.read_text().splitlines()
+    assert args[args.index("-n"):args.index("-n") + 4] == expected[:4]
+    assert all(flag in args for flag in expected) and not any(flag in args for flag in absent)
+
+
+@posix_gate
+def test_pr_gate_keeps_two_workers_and_runs_selected_slow_tests(pr_repo):
+    script = _install_shell_gate_fixture(pr_repo)
+    args_log = pr_repo / "pytest-args.log"
+    env = {k: v for k, v in os.environ.items() if k != "VALIDATE_WORKERS"}
+    proc = subprocess.run(["/bin/bash", str(script), "--pr"], cwd=pr_repo, capture_output=True, text=True,
+                          env={**env, "PYTEST_ARGS_LOG": str(args_log), "SELECTED_TESTS": "tests/test_affected.py"})
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    args = args_log.read_text().splitlines()
+    assert args[args.index("-n") + 1] == "2" and "--all" in args and "--slow" in args and "--dist" not in args

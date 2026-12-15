@@ -21,7 +21,7 @@ dependencies = [
 # Deterministic browser capture for visual gates. Without it the visual gate
 # reports CAPTURE_BLOCKED instead of passing.
 visual = ["playwright>=1.40"]
-test = ["pytest>=8", "pytest-xdist>=3", "hypothesis>=6.100", "distlib>=0.3.8; sys_platform == 'win32'"]
+test = ["pytest>=8", "pytest-xdist>=3.2", "hypothesis>=6.100", "distlib>=0.3.8; sys_platform == 'win32'"]
 # Mutation testing is a periodic audit of the core-logic tests, not part of the gate: see docs/mutation-testing.md.
 mutation = ["mutmut>=3.2,<4"]
 
@@ -65,7 +65,8 @@ markers = [
     "approved: the test starts from a run whose default plan is approved (restored from a per-module snapshot)",
     "dispatched(name): the test starts from the state the module function name(env) leaves, built once per module and restored from a snapshot",
     "review_contract(name): runs the test's Office runs under that review contract (v3.1 suites keep testing pinned pre-#337 runs)",
-    "slow: minutes-long real-gate tests (dogfood); deselected by default, run with --all or -m slow",
+    "slow: long or wall-clock-sensitive tests (dogfood, perf budgets, the measured tail in tests/slow_tests.txt); excluded by --all, run with --slow or -m slow",
+    "e2e: drives a full lifecycle (start through dispatch, review or land) through the CLI; listed in tests/slow_tests.txt, excluded by --all, run with --slow or -m e2e",
     "integration: needs a repo, subprocess, fake harness or browser; deselected by default, run with --all or -m integration",
     "legacy: tests the older scripts/ helpers (monitor, pr report, hooks); deselected by default, run with --all or -m legacy",
 ]

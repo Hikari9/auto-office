@@ -61,6 +61,7 @@ def cells(locator):
     return [c.strip() for c in locator.locator("[role=gridcell]").all_text_contents()]
 
 
+@pytest.mark.slow  # asserts a wall-clock frame budget, which fails under host load
 def test_large_fixture_is_virtualized_and_scrolls_smoothly(page, served):
     url, svc = served("large")
     errors = open_page(page, url)

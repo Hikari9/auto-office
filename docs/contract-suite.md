@@ -190,6 +190,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_herdr_review_capture.py` | keep |
 | `tests/v31/test_hook_ledger.py` | keep |
 | `tests/v31/test_hostmetrics.py` | keep |
+| `tests/v31/test_hot_path_caches.py` | keep |
 | `tests/v31/test_hydrogen_executor_seed.py` | keep |
 | `tests/v31/test_idle_final_status.py` | keep |
 | `tests/v31/test_inprocess_launch.py` | keep |
