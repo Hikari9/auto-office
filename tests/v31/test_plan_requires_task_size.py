@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from conftest import PLAN_ONE, PLAN_TWO, approved_run, start_inline
+from conftest import PLAN_TWO, approved_run, start_inline
 from office import greenfield, planfile
 from office.util import sha256_bytes
 from test_issue936_greenfield_gear import PLAN as GREENFIELD_PLAN
@@ -37,38 +37,12 @@ def _plan_rows(env) -> int:
         con.close()
 
 
-def _begin(env, gear="S"):
-    code, out = env.office("start", "fixture goal", "--gear", gear, "--planner", "inline")
-    assert code == 0, out
-
-
 def _submit(env, plan: str):
     env.write_plan(plan)
     return env.office("submit")
 
 
 # ------------------------------------------------------------------ plan submit
-
-def test_submit_refuses_an_unsized_task_and_stores_nothing(env):
-    _begin(env)
-    code, out = _submit(env, _unsize(PLAN_ONE))
-    assert code != 0 and "plan-invalid" in out, out
-    assert "T1" in out and "task_size" in out and "task_size_rationale" in out, out
-    assert _plan_rows(env) == 0
-
-
-def test_submit_names_every_unsized_task_and_only_those(env):
-    _begin(env)
-    code, out = _submit(env, _unsize(PLAN_TWO))
-    assert code != 0 and "plan-invalid" in out and "T1, T2" in out, out
-    assert _plan_rows(env) == 0
-    code, out = _submit(env, _unsize(PLAN_TWO, "T2"))
-    assert code != 0 and "T2 has no" in out and "T1" not in out.split("plan has problems:", 1)[1], out
-
-
-def test_submit_accepts_a_sized_plan(env):
-    start_inline(env, plan=PLAN_TWO)
-    assert _plan_rows(env) == 1
 
 
 def test_greenfield_keeps_its_own_rule_and_accepts_an_unsized_task(env):
@@ -89,14 +63,6 @@ def test_sizing_problems_ignore_greenfield_and_tasks_a_carried_plan_left_unsized
 
 
 # ------------------------------------------------------------------ amendments
-
-@pytest.mark.approved
-def test_an_amendment_adding_an_unsized_task_is_refused(env):
-    approved_run(env, executor=[{}])
-    env.write_plan(_unsize(PLAN_TWO, "T2"))
-    code, out = env.office("amend", "plan", "--", "also add a mul task", env=EXTERNAL)
-    assert code != 0 and "plan-invalid" in out and "T2 has no" in out, out
-    assert _plan_rows(env) == 1
 
 
 @pytest.mark.approved

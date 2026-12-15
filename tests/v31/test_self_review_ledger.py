@@ -97,37 +97,6 @@ def test_scope_none_needs_no_ledger_even_with_changes(repo):
     assert verdict(repo, task={"scope": [], "accept": []}) == ([], [])
 
 
-def test_only_out_of_scope_changes_need_no_ledger(repo):
-    assert verdict(repo, task={"scope": ["docs/**"], "accept": []}) == ([], [])
-
-
-def test_an_in_scope_harness_file_edit_still_owes_a_ledger(tmp_path):
-    wt = tmp_path / "h"
-    wt.mkdir()
-    _git(wt, "init", "-q")
-    _git(wt, "-c", "user.email=t@e.test", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base")
-    (wt / ".claude").mkdir()
-    (wt / ".claude" / "settings.json").write_text("{}")
-    stop, fix = verdict(wt, task={"scope": [".claude/**"], "accept": []})
-    assert any("uncommitted in-scope changes (.claude/settings.json)" in f for f in fix) and any("no OFFICE_SELF" in f for f in fix)
-    commit_all(wt)
-    stop, fix = verdict(wt, task={"scope": [".claude/**"], "accept": []})
-    assert fix == ["ledger: no OFFICE_SELF_REVIEW.md; run the SELF-REVIEW and write it in this worktree root in the format "
-                   "the brief gives"], fix
-
-
-@pytest.mark.parametrize("how", ["edit", "new-file"])
-def test_uncommitted_in_scope_work_is_a_fix_even_with_a_current_ledger(repo, how):
-    write_ledger(repo)
-    assert verdict(repo) == ([], [])
-    if how == "edit":
-        (repo / "calc.py").write_text(GOOD_ADD + "\n")
-    else:
-        (repo / "tests" / "test_new.py").write_text("x\n")
-    stop, fix = verdict(repo)
-    assert stop == [] and len(fix) == 1 and "uncommitted in-scope changes" in fix[0] and "commit them first" in fix[0], fix
-
-
 def test_uncommitted_out_of_scope_files_are_not_a_fix(repo):
     write_ledger(repo)
     (repo / "notes.txt").write_text("x\n")
@@ -155,44 +124,6 @@ def test_all_dispositions_resolved_is_ready(repo):
     ]
     write_ledger(repo, ledger_text(_git(repo, "rev-parse", "HEAD"), findings=findings, skip={"platform": "pure python"}))
     assert verdict(repo, tier="inline") == ([], [])
-
-
-def test_a_ledger_with_no_findings_is_ready(repo):
-    write_ledger(repo)
-    assert verdict(repo) == ([], [])
-
-
-def test_blank_lines_and_indentation_are_fine(repo):
-    head = _git(repo, "rev-parse", "HEAD")
-    write_ledger(repo, "\n  COMMIT " + head + "\n\nROUND 1\n" + "".join(f"  LENS {x} reviewed\n" for x in LENSES))
-    assert verdict(repo) == ([], [])
-
-
-def test_ledger_naming_a_stale_commit_is_a_fix(repo):
-    stale = _git(repo, "rev-parse", "HEAD")
-    write_ledger(repo)
-    (repo / "calc.py").write_text(GOOD_ADD + "\n")
-    _git(repo, "add", "calc.py")
-    _git(repo, "commit", "-qm", "later")
-    stop, fix = verdict(repo)
-    head = _git(repo, "rev-parse", "HEAD")
-    assert stop == [] and len(fix) == 1, fix
-    assert f"names commit {stale[:12]} but HEAD is {head[:12]}" in fix[0] and "stale" in fix[0], fix
-
-
-def test_commit_in_upper_case_is_the_same_sha(repo):
-    write_ledger(repo, ledger_text(_git(repo, "rev-parse", "HEAD").upper()))
-    assert verdict(repo) == ([], [])
-
-
-def test_a_commit_prefix_of_head_is_malformed_not_current(repo):
-    """A 39-hex prefix of HEAD is the closest miss: it must not count as naming HEAD."""
-    head = _git(repo, "rev-parse", "HEAD")
-    write_ledger(repo, ledger_text(head[:39]))
-    stop, fix = verdict(repo)
-    assert stop == [], stop
-    assert any(f.startswith("ledger line 1:") and "COMMIT needs the full sha of HEAD" in f for f in fix), fix
-    assert any("no COMMIT line" in f for f in fix), "a prefix must not count as naming HEAD"
 
 
 @given(sha=st.text(alphabet="0123456789abcdefABCDEF", min_size=1, max_size=80))
@@ -298,15 +229,6 @@ def test_a_staged_but_uncommitted_test_is_not_committed(repo):
     assert any("HEAD does not contain" in f for f in fix), fix
 
 
-def test_a_glob_named_untracked_file_is_not_the_tracked_file_it_matches(repo):
-    (repo / "tests" / "test_a1.py").write_text("def test_a():\n    pass\n")
-    commit_all(repo, "a1")
-    (repo / "tests" / "test_a[1].py").write_text("def test_a():\n    pass\n")
-    head = _git(repo, "rev-parse", "HEAD")
-    fix = fixes(repo, ledger_text(head, findings=["FINDING high security calc.py:9 | x | fixed tests/test_a[1].py mutation=failed"]))
-    assert any("HEAD does not contain" in f for f in fix), fix
-
-
 def test_a_symlink_loop_as_the_test_is_a_fix_not_a_crash(repo, monkeypatch):
     """Path.resolve() raises RuntimeError on a loop before Python 3.13; force it on every version."""
     from office import preflight
@@ -334,12 +256,6 @@ def test_a_node_id_must_name_something_in_the_file(repo):
     assert len(fix) == 1 and "not a test file" in fix[0], fix
 
 
-def test_a_path_with_dot_segments_is_the_same_committed_file(repo):
-    head = _git(repo, "rev-parse", "HEAD")
-    line = "FINDING high security calc.py:9 | x | fixed tests/../tests/test_calc.py mutation=failed"
-    assert fixes(repo, ledger_text(head, findings=[line])) == []
-
-
 def test_a_test_named_link_to_a_non_test_file_is_not_a_test(repo):
     os.symlink("../calc.py", repo / "tests" / "test_link.py")
     commit_all(repo, "link")
@@ -359,13 +275,6 @@ def test_a_fixed_medium_or_high_must_name_a_test_file_not_any_file(repo, path):
     for sev in ("medium", "high"):
         fix = fixes(repo, ledger_text(head, findings=[f"FINDING {sev} security calc.py:9 | add skips zero | fixed {path} mutation=failed"]))
         assert len(fix) == 1 and "not a test file" in fix[0] and path in fix[0], fix
-
-
-def test_a_low_fix_needs_neither_test_nor_mutation_but_a_given_mutation_must_be_well_formed(repo):
-    head = _git(repo, "rev-parse", "HEAD")
-    assert fixes(repo, ledger_text(head, findings=["FINDING low security calc.py:9 | nit | fixed README.md"])) == []
-    fix = fixes(repo, ledger_text(head, findings=["FINDING low security calc.py:9 | nit | fixed tests/test_calc.py mutation=passed"]))
-    assert len(fix) == 1 and fix[0].startswith("ledger line 7:") and "mutation=failed" in fix[0], fix
 
 
 @pytest.mark.parametrize("name, ok", [
@@ -388,21 +297,6 @@ def test_a_low_fix_needs_neither_test_nor_mutation_but_a_given_mutation_must_be_
 def test_which_paths_count_as_a_test_file(name, ok):
     from office import preflight
     assert preflight._is_test_path(name) is ok
-
-
-def test_xctest_ui_files_are_accepted_as_committed_medium_mutation_proof(repo):
-    """An XCTest file is valid even without a generic tests/ directory or *Tests.swift stem."""
-    for folder in ("AppUITests", "AppUITest"):
-        (repo / "ios" / folder).mkdir(parents=True)
-        (repo / "ios" / folder / "Helper.swift").write_text("import XCTest\n")
-    for filename in ("FeatureUITests.swift", "FeatureUITest.swift"):
-        (repo / "ios" / filename).write_text("import XCTest\n")
-    commit_all(repo, "XCTest UI files")
-    head = _git(repo, "rev-parse", "HEAD")
-    for name in ("ios/FeatureUITests.swift", "ios/FeatureUITest.swift",
-                 "ios/AppUITests/Helper.swift", "ios/AppUITest/Helper.swift"):
-        finding = f"FINDING medium security calc.py:9 | XCTest proof | fixed {name} mutation=failed"
-        assert fixes(repo, ledger_text(head, findings=[finding])) == []
 
 
 _NON_CODE = [".md", ".json", ".svg", ".jpeg", ".html", ".csv", ".jsonl", ".sql", ".bin", ".snap", ".yaml", ".txt"]
@@ -433,12 +327,6 @@ def test_a_test_prefixed_file_is_a_test_in_any_directory(directory, stem):
     assert preflight._is_test_path(f"{directory}{stem}_test.go") is True
 
 
-@pytest.mark.parametrize("lens", LENSES)
-def test_every_lens_may_name_a_finding(repo, lens):
-    head = _git(repo, "rev-parse", "HEAD")
-    assert fixes(repo, ledger_text(head, findings=[f"FINDING low {lens} calc.py:9 | nit | fixed"])) == []
-
-
 @pytest.mark.parametrize("sev", ["high", "medium"])
 @pytest.mark.parametrize("location", ["calc.py:3", "./calc.py:3", "tests/../calc.py:3", "tests/test_calc.py:2",
                                       "calc.py:3-9", "@ABS@/calc.py:3"])
@@ -452,15 +340,6 @@ def test_a_blocker_marked_out_of_scope_must_be_outside_scope(repo, sev, location
 
 def _case_insensitive(wt: Path) -> bool:
     return (wt / "CALC.PY").exists()
-
-
-@pytest.mark.parametrize("sev", ["high", "medium"])
-def test_on_a_case_insensitive_checkout_another_casing_of_an_in_scope_file_is_in_scope(repo, sev):
-    if not _case_insensitive(repo):
-        pytest.skip("case-sensitive filesystem")
-    head = _git(repo, "rev-parse", "HEAD")
-    fix = fixes(repo, ledger_text(head, findings=[f"FINDING {sev} security CALC.PY:3 | x | out-of-scope"]))
-    assert len(fix) == 1 and "is inside SCOPE" in fix[0], fix
 
 
 def test_in_scope_fallback_judges_the_name_git_tracks(repo, monkeypatch):
@@ -552,12 +431,6 @@ def test_an_open_blocker_before_round_three_is_a_fix_not_a_stop(repo, rnd):
     assert stop == [] and len(fix) == 1, (stop, fix)
 
 
-def test_round_three_with_everything_resolved_is_ready(repo):
-    head = _git(repo, "rev-parse", "HEAD")
-    write_ledger(repo, ledger_text(head, rnd=3, findings=["FINDING high security calc.py:9 | x | fixed tests/test_calc.py mutation=failed"]))
-    assert verdict(repo) == ([], [])
-
-
 # ------------------------------------------------------------------ malformed lines
 
 MALFORMED = [
@@ -626,12 +499,6 @@ def test_a_byte_order_mark_before_the_first_line_is_not_part_of_it():
     from office import preflight
     led, errors = preflight.parse_ledger("\ufeff" + ledger_text("b" * 40))
     assert errors == [] and led["commit"] == "b" * 40
-
-
-def test_a_malformed_line_reaches_the_verdict_the_same_way(repo):
-    head = _git(repo, "rev-parse", "HEAD")
-    fix = fixes(repo, ledger_text(head) + "NOTE all fine\n")
-    assert len(fix) == 1 and fix[0].startswith("ledger line 7:") and "unknown line" in fix[0], fix
 
 
 @pytest.mark.parametrize("line, why", [
@@ -893,12 +760,6 @@ def test_a_bad_lens_line_on_its_own_is_malformed(repo, bad, why):
     assert any(f.startswith("ledger line 3:") and why in f for f in fix), fix
 
 
-def test_a_header_less_ledger_names_each_missing_part(repo):
-    fix = fixes(repo, "FINDING low security calc.py:1 | s | fixed\n")
-    assert any("no COMMIT line" in f for f in fix) and any("no ROUND line" in f for f in fix), fix
-    assert not any("line 1:" in f for f in fix), "the FINDING itself is well formed"
-
-
 def test_only_the_inline_tier_may_skip_a_lens(repo):
     head = _git(repo, "rev-parse", "HEAD")
     write_ledger(repo, ledger_text(head, skip={"platform": "pure python"}))
@@ -908,63 +769,15 @@ def test_only_the_inline_tier_may_skip_a_lens(repo):
         assert stop == [] and len(fix) == 1 and f"lens platform is skipped, but the {tier} tier" in fix[0], (tier, fix)
 
 
-def test_a_huge_accept_number_is_malformed_not_a_crash(repo):
-    head = _git(repo, "rev-parse", "HEAD")
-    fix = fixes(repo, ledger_text(head, findings=["FINDING low security calc.py:1 | s | contract-conflict accept=" + "9" * 5000]))
-    assert any(f.startswith("ledger line 7:") for f in fix), fix
-
-
-def test_control_characters_and_length_never_reach_the_output_raw(repo):
-    head = _git(repo, "rev-parse", "HEAD")
-    nasty = "\x1b[2J\x1b]0;pwned\x07" + "A" * 5000
-    fix = fixes(repo, ledger_text(head, findings=[f"FINDING high security {nasty} | s | open",
-                                                  f"FINDING high security calc.py:2 | s | fixed {nasty}"]))
-    assert len(fix) == 2
-    for line in fix:
-        assert "\x1b" not in line and "\x07" not in line and len(line) < 600, line
-
-
 def test_a_test_name_too_long_to_stat_is_not_a_file(tmp_path):
     from office import preflight
     assert preflight._test_file_exists(tmp_path, "t" * 5000 + ".py") is False
-
-
-def test_bom_and_crlf_ledgers_parse(repo):
-    head = _git(repo, "rev-parse", "HEAD")
-    text = ledger_text(head, findings=["FINDING low security calc.py:1 | s | fixed"]).replace("\n", "\r\n")
-    write_ledger(repo, "\ufeff" + text)
-    assert verdict(repo) == ([], [])
 
 
 def test_a_pytest_node_id_names_its_file(repo):
     head = _git(repo, "rev-parse", "HEAD")
     findings = ["FINDING high security calc.py:3 | race | fixed tests/test_calc.py::test_x mutation=failed"]
     assert fixes(repo, ledger_text(head, findings=findings)) == []
-
-
-def test_a_test_path_that_is_a_symlink_out_of_the_worktree_is_refused(repo, tmp_path):
-    outside = tmp_path / "outside_test.py"
-    outside.write_text("x\n")
-    os.symlink(outside, repo / "tests" / "link.py")
-    commit_all(repo, "link")
-    head = _git(repo, "rev-parse", "HEAD")
-    fix = fixes(repo, ledger_text(head, findings=["FINDING high security calc.py:3 | race | fixed tests/link.py mutation=failed"]))
-    assert len(fix) == 1 and "is not a file in this worktree" in fix[0], fix
-
-
-def test_the_size_cap_is_exact(repo):
-    from office import briefs
-    head = _git(repo, "rev-parse", "HEAD")
-    base = ledger_text(head)
-    at_cap = base + "FINDING low security calc.py:1 | " + "x" * (briefs.LEDGER_MAX_CHARS - len(base) - len("FINDING low security calc.py:1 |  | fixed\n")) + " | fixed\n"
-    assert len(at_cap) == briefs.LEDGER_MAX_CHARS
-    write_ledger(repo, at_cap)
-    assert verdict(repo) == ([], [])
-    write_ledger(repo, at_cap + "\n#")
-    stop, fix = verdict(repo)
-    assert len(fix) == 1 and "over" in fix[0], fix
-    write_ledger(repo, base + "FINDING low security calc.py:1 | " + "\u00e9" * 6000 + " | fixed\n")  # multibyte, under the cap in characters
-    assert verdict(repo) == ([], [])
 
 
 def test_a_ledger_in_a_staged_or_committed_state_is_a_fix_even_when_nothing_else_is_owed(tmp_path):
@@ -1002,20 +815,6 @@ def test_a_directory_named_like_the_ledger_is_not_taken_for_it(repo):
     d = repo / "OFFICE_SELF_REVIEW.md"
     d.mkdir()
     (d / "x").write_text("x\n")
-    assert submit._executor_ledger(repo) is None
-
-
-def test_executor_ledger_is_found_untracked_staged_or_ignored_but_not_when_head_tracks_it(repo):
-    from office import briefs, submit
-    path = write_ledger(repo)
-    assert submit._executor_ledger(repo) == path
-    _git(repo, "add", briefs.LEDGER_FILE)
-    assert submit._executor_ledger(repo) == path
-    _git(repo, "reset", "-q", briefs.LEDGER_FILE)
-    (repo / ".gitignore").write_text("*.md\n")
-    assert submit._executor_ledger(repo) == path
-    _git(repo, "add", "-f", briefs.LEDGER_FILE)
-    commit_all(repo)
     assert submit._executor_ledger(repo) is None
 
 

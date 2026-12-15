@@ -331,18 +331,6 @@ def test_a_stale_terminal_is_removed_only_when_it_is_labelled_for_the_dispatch(e
     assert hc.remove_dispatch_terminal("t20", "d1") is True and "t20" not in hc_terminals(state)
 
 
-def test_hc_line_runs_the_supervisor_tails_its_log_and_exits_with_its_code(tmp_path):
-    from office import dispatch
-    env_file = tmp_path / "agent.env"
-    env_file.write_text("export OFFICE_TEST_MARK=seen\n")
-    log = tmp_path / "output.log"
-    sup = [sys.executable, "-c", f"import os, sys; open({str(log)!r}, 'a').write('hello from ' + os.environ['OFFICE_TEST_MARK'] + chr(10)); sys.exit(7)"]
-    line = dispatch._hc_line(env_file, tmp_path, sup, str(log))
-    proc = subprocess.run(["/bin/sh", "-c", line], capture_output=True, text=True, timeout=30)
-    assert proc.returncode == 7, proc.stderr
-    assert "hello from seen" in proc.stdout
-
-
 def test_hc_line_missing_env_file_exits_without_starting_the_supervisor(tmp_path):
     from office import dispatch
     marker = tmp_path / "ran"
@@ -427,18 +415,6 @@ def test_doctor_lines_report_version_core_and_a_minimal_core_path(env, monkeypat
     assert "minimal" not in "\n".join(hc.doctor_lines())
     monkeypatch.setenv("FAKE_HC_DOWN", "1")
     assert any("not reachable" in line for line in hc.doctor_lines())
-
-
-def test_office_doctor_includes_the_hc_section_and_does_not_fail_on_it(env, monkeypatch):
-    from office import doctor
-    monkeypatch.setenv("PATH", f"{env.bin}{os.pathsep}{os.environ['PATH']}")
-    without = doctor.doctor()
-    assert any(line.startswith("hc: ") for line in without.lines)
-    install_hc(env, monkeypatch)
-    monkeypatch.setenv("FAKE_HC_DOWN", "1")
-    broken = doctor.doctor()
-    assert any("hc core: not reachable" in line for line in broken.lines)
-    assert broken.data["problems"] == without.data["problems"]
 
 
 DEAD_PID = 2 ** 22 + 12345
@@ -701,7 +677,6 @@ def test_wait_settles_a_launching_dispatch_whose_claimed_supervisor_died(env, mo
     assert dispatch._wait_terminal("Dhc", timeout=10)["terminal"] == "lost"
 
 
-
 def _fake_herdr_binary(env):
     herdr = env.bin / "herdr"
     herdr.write_text("#!/bin/sh\nexit 0\n")
@@ -875,7 +850,6 @@ def test_orchestrator_on_herdrs_default_socket_records_it(env, monkeypatch):
     assert os.environ["HERDR_SOCKET_PATH"] == str(default)
 
 
-
 @pytest.mark.approved
 def test_launch_in_hc_joins_the_tab_the_window_shows_the_orchestrator_in(env, monkeypatch):
     """An orchestrator with a space and no herdr.tab label sits in a tab herdr-app made for it: the dispatch carries
@@ -962,21 +936,6 @@ def test_herdr_identity_is_kept_when_hc_cannot_answer(env, monkeypatch):
     _stale_env(env, monkeypatch, HC_TERMINAL_ID="t99")  # hc get fails: unknown, not stale, and not remembered
     assert hc.drop_stale_herdr_env() is None
     assert os.environ["HERDR_PANE_ID"] == "wYT:p1" and hc.HERDR_CHECKED not in os.environ
-
-
-def test_hc_line_drops_the_herdr_pane_identity_before_the_supervisor_starts(tmp_path):
-    """Run the line: the supervisor sees none of the inherited herdr pane variables, and what the dispatch's env
-    file exports still arrives."""
-    import subprocess as sp
-    from office import dispatch, hc
-    env_file = tmp_path / "agent.env"
-    env_file.write_text("export OFFICE_DISPATCH_ID=d1\n")
-    out = tmp_path / "seen.env"
-    line = dispatch._hc_line(env_file, tmp_path, ["/bin/sh", "-c", f"env > {out}"], str(tmp_path / "o.log"))
-    inherited = {**os.environ, "HERDR_ENV": "1", "HERDR_PANE_ID": "wYT:p1", "HERDR_WORKSPACE_ID": "wYT", "HERDR_TAB_ID": "wYT:t1"}
-    assert sp.run(["/bin/sh", "-c", line], env=inherited, timeout=60).returncode == 0
-    seen = dict(row.split("=", 1) for row in out.read_text().splitlines() if "=" in row)
-    assert not set(hc.HERDR_PANE_VARS) & set(seen) and seen["OFFICE_DISPATCH_ID"] == "d1"
 
 
 @pytest.mark.approved

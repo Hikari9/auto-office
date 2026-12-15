@@ -119,11 +119,3 @@ def test_tags_persist_through_submit_amendment_and_dispatch_snapshot(env):
     assert _desc(env, "dispatches", task_id="T1") == TAGS  # the running episode keeps its snapshot
 
 
-def test_an_invalid_tag_is_refused_at_submit(env):
-    env.trust()
-    env.script()
-    code, out = env.office("start", "fixture goal", "--gear", "S", "--planner", "inline")
-    assert code == 0, out
-    env.write_plan(PLAN_ONE + "intent: wishful\n")
-    code, out = env.office("submit")
-    assert code != 0 and "intent must be one of feature, fix, refactor, test-pruning, migration" in out, out

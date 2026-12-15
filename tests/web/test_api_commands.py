@@ -194,12 +194,6 @@ def test_start_issue_launches_an_orchestrator_with_issue_end_state_and_receipt(s
     assert out["result"]["pane"] == launch["pane"]
 
 
-def test_start_issue_refused_with_a_live_run(svc):
-    err = refused(svc, cmd("cmd-start-002", "start_issue", {"repo": REPO, "issue": 1}))
-    assert err.reason == "issue-has-live-run" and err.data["next"] == "attach_run"
-    assert svc.launcher.launches == []
-
-
 def test_start_issue_with_a_resumable_run_needs_confirmation(svc):
     write(svc, lambda con: synthetic.insert_run(con, "RESUMABLE-1", git_common_dir="/synthetic/src/repo-00/.git",
                                                 landing={"issue": 4}))

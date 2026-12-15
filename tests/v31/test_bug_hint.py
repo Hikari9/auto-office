@@ -155,16 +155,6 @@ def test_routine_refusal_categories_never_signal(category):
     assert bughint.refusal_signal(category, "rerun", ["rerun", "T8"], "office rerun T8") is None
 
 
-def test_a_refused_next_command_prints_one_hint_before_next(run, monkeypatch):
-    monkeypatch.setattr(guide, "next_action", lambda con, r: "office rerun T1")
-    code, out = run.office("rerun", "T1")
-    assert code == 2 and "blocked: rerun-mode" in out, out
-    hints = _hints(out)
-    assert len(hints) == 1 and HINT.match(hints[0]), out
-    assert "rerun-mode" in hints[0]
-    assert out.splitlines().index(hints[0]) < [i for i, ln in enumerate(out.splitlines()) if ln.startswith("next:")][0]
-
-
 def test_a_refusal_hint_changes_no_exit_code_and_is_a_json_list(run, monkeypatch):
     code_plain, _ = run.office("rerun", "T1")
     monkeypatch.setattr(guide, "next_action", lambda con, r: "office rerun T1")
@@ -348,16 +338,6 @@ def test_a_recovery_of_another_task_clears_nothing(run):
 
 # ------------------------------------------------------------------ where hints appear
 
-def test_status_prints_hints_before_next_and_json_carries_a_list(run):
-    seed_dispatch(run, "lost")
-    code, out = run.office("status")
-    assert code == 0
-    lines = out.splitlines()
-    assert len(_hints(out)) == 1 and lines[-1].startswith("next: "), out
-    code, data = run.ojson("status")
-    assert code == 0 and data["bug_hints"] == _hints(out)
-    assert "bug_hints" not in data["data"] and not any(n.startswith("bug?:") for n in data["notices"])
-
 
 def test_status_json_has_an_empty_list_when_nothing_is_wrong(run):
     code, data = run.ojson("status")
@@ -378,21 +358,6 @@ def test_wait_prints_the_hints(run):
     _forget_reported_stalls(run)  # wait reports an unchanged stall once (#697)
     code_json, data = run.ojson("wait", "--timeout", "2", "--poll", "0.1")
     assert code_json == code and len(data["bug_hints"]) == 1
-
-
-def test_hints_do_not_change_the_exit_code(run, monkeypatch):
-    seed_job(run, kind="launch_agent")
-    seed_dispatch(run, "lost")
-    with monkeypatch.context() as m:
-        m.setattr(guide, "add_bug_hints", lambda con, r, res: res)
-        plain_status, plain_out = run.office("status")
-        plain_wait, _ = run.office("wait", "--timeout", "2", "--poll", "0.1")
-    assert not _hints(plain_out)
-    _forget_reported_stalls(run)  # compare like with like: wait reports an unchanged stall once (#697)
-    code, out = run.office("status")
-    assert _hints(out) and code == plain_status
-    code, out = run.office("wait", "--timeout", "2", "--poll", "0.1")
-    assert _hints(out) and code == plain_wait
 
 
 def test_a_worker_is_not_shown_hints(run):

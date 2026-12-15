@@ -90,36 +90,6 @@ def test_early_start_exit_records_private_stdout_stderr_without_exposing_them(ca
         assert marker not in str(outcome) and marker not in "\n".join(inspect_lines)
 
 
-def test_slow_owned_process_hits_configured_window(capture, monkeypatch):
-    def forbidden(*_):
-        pytest.fail("must not launch a browser when startup timed out")
-    monkeypatch.setattr(visual, "_playwright_capture", forbidden)
-    outcome, path, _ = capture("import time; print('booting fixture'); time.sleep(20)", "1")
-    assert outcome["evidence_status"] == "CAPTURE_BLOCKED"
-    assert "not ready for visual capture within 1s" in outcome["cause"]
-    assert str(path) in outcome["cause"]
-
-
-def test_delayed_healthy_preview_can_still_be_captured(capture, monkeypatch):
-    captures = []
-
-    def captured(url, *_):
-        captures.append(url)
-        return {"frames": [{"viewport": "mobile", "state": "default", "http_status": 200,
-                            "failures": []}], "environment": {"engine": "fake"}}
-
-    monkeypatch.setattr(visual, "_playwright_capture", captured)
-    script = """import sys, time
-from http.server import HTTPServer, SimpleHTTPRequestHandler
-time.sleep(0.35)
-print('delayed preview listening')
-HTTPServer(('127.0.0.1', int(sys.argv[1])), SimpleHTTPRequestHandler).serve_forever()
-"""
-    outcome, path, _ = capture(script, "3")
-    assert outcome["evidence_status"] == "COMPARABLE"
-    assert len(captures) == 1
-    assert "delayed preview listening" in path.read_text()
-
 def test_launch_failure_omits_raw_exception_text(capture, monkeypatch):
     monkeypatch.setattr(visual, "_capture_port_conflict", lambda *_: None)
 

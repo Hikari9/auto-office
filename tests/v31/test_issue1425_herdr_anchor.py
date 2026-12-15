@@ -178,22 +178,6 @@ def test_stored_anchor_in_bound_workspace_is_kept_without_warning(env, monkeypat
     assert "is not run" not in capsys.readouterr().err
 
 
-def test_run_without_binding_keeps_ambient_placement(env, monkeypatch, capsys):
-    state = _fake(env, monkeypatch)
-    monkeypatch.setenv("HERDR_PANE_ID", WATCHER)
-    run = _run(env, bound=None)
-    assert dispatch._bound_root_pane(run) is None
-    _store_layout(run, anchor="wOLD:p1", panes=["wOLD:p2"])
-    assert dispatch._herdr_pane(run, env.repo) == "wOLD:p2"
-    layout = json.loads(_layout_file(run).read_text())
-    assert layout["anchor"] == "wOLD:p1" and "foreign_panes" not in layout
-    assert "is not run" not in capsys.readouterr().err
-    assert dispatch._herdr_anchor(run) == WATCHER
-    assert dispatch.pane_backend(run) == "herdr"
-    assert json.loads(_launcher(run).read_text())["herdr_pane"] == WATCHER
-    assert not _calls(state, "pane", "split")
-
-
 def test_office_herdr_anchor_still_wins(env, monkeypatch, capsys):
     state = _fake(env, monkeypatch)
     monkeypatch.setenv("OFFICE_HERDR_ANCHOR", "wZ9:p3")

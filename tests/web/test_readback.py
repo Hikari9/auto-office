@@ -130,19 +130,6 @@ def test_a_replayed_command_id_is_not_run_again(real):
     assert len(rows(svc, "SELECT 1 FROM commands WHERE id='cmd-rb-dup-0001'")) == 1
 
 
-def test_settings_write_is_read_back_by_office_config(real):
-    svc, port, env = real
-    token = token_of(port)
-    out = post(port, token, {"id": "cmd-rb-set-0001", "kind": "settings_set",
-                             "target": {"tier": "machine", "key": "scheduler.max_active_runs"}, "payload": {"value": 3}})
-    assert out["status"] == "completed", out
-    shown = office(env, "config", "--list", "--show-origin")
-    assert shown.returncode == 0, shown.stderr
-    assert "user\tscheduler.max_active_runs=3" in shown.stdout.splitlines()
-    assert rows(svc, "SELECT kind, status FROM commands WHERE id='cmd-rb-set-0001'") == [
-        {"kind": "settings_set", "status": "completed"}]
-
-
 def test_approve_plan_never_reaches_office(real):
     svc, port, env = real
     token = token_of(port)

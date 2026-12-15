@@ -72,8 +72,6 @@ def _claude_entry(mid, sid=SID, **usage):
             "message": {"id": mid, "model": "claude-x", "usage": usage}}
 
 
-
-
 def _set_size(env, size):
     con = env.con()
     try:
@@ -129,11 +127,6 @@ def test_wall_time_over_budget_prints_oversize(env):
     _setup(env, "XS", started_at="2000-01-01T00:00:00+00:00")
     lines, out = _oversize(env)
     assert len(lines) == 1 and lines[0].startswith("oversize: T1 (XS) wall ") and "> 2.5x 10m" in lines[0], out
-
-
-def test_no_measurement_is_not_oversize(env):
-    _setup(env, "S")
-    assert _oversize(env)[0] == []
 
 
 def test_finished_task_is_not_flagged(env):

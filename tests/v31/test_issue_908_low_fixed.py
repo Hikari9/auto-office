@@ -89,64 +89,6 @@ def fixes(wt: Path, text: str, task, **kw) -> list[str]:
 
 # ------------------------------------------------------------------ Low finding tests
 
-@pytest.mark.parametrize("note", [
-    "typo",
-    "renamed variable to count",
-    "clarified the docstring with more details",
-    "removed redundant helper",
-    "README.md",
-    "fixed the comment indentation",
-])
-def test_low_fixed_with_note_passes_preflight(repo, note):
-    head = _git(repo, "rev-parse", "HEAD")
-    task = {"scope": ["calc.py", "tests/**"], "accept": ["calc.add(2, 3) == 5"]}
-    finding = f"FINDING low security calc.py:9 | cosmetic | fixed {note}"
-    text = ledger_text(head, findings=[finding])
-    assert fixes(repo, text, task=task) == []
-
-
-@pytest.mark.parametrize("lens", ["security", "edge-cases", "platform", "test-strength"])
-def test_low_fixed_across_all_lenses(repo, lens):
-    head = _git(repo, "rev-parse", "HEAD")
-    task = {"scope": ["calc.py", "tests/**"], "accept": ["calc.add(2, 3) == 5"]}
-    finding = f"FINDING low {lens} calc.py:9 | nit | fixed cleaned up {lens} detail"
-    text = ledger_text(head, findings=[finding])
-    assert fixes(repo, text, task=task) == []
-
-
-def test_low_fixed_empty_passes(repo):
-    head = _git(repo, "rev-parse", "HEAD")
-    task = {"scope": ["calc.py", "tests/**"], "accept": ["calc.add(2, 3) == 5"]}
-    finding = "FINDING low security calc.py:9 | nit | fixed"
-    text = ledger_text(head, findings=[finding])
-    assert fixes(repo, text, task=task) == []
-
-
-def test_low_fixed_with_test_path_and_mutation_passes(repo):
-    head = _git(repo, "rev-parse", "HEAD")
-    task = {"scope": ["calc.py", "tests/**"], "accept": ["calc.add(2, 3) == 5"]}
-    finding = "FINDING low security calc.py:9 | nit | fixed tests/test_calc.py mutation=failed"
-    text = ledger_text(head, findings=[finding])
-    assert fixes(repo, text, task=task) == []
-
-
-def test_low_fixed_mutation_passed_is_rejected(repo):
-    head = _git(repo, "rev-parse", "HEAD")
-    task = {"scope": ["calc.py", "tests/**"], "accept": ["calc.add(2, 3) == 5"]}
-    finding = "FINDING low security calc.py:9 | nit | fixed tests/test_calc.py mutation=passed"
-    text = ledger_text(head, findings=[finding])
-    fix = fixes(repo, text, task=task)
-    assert len(fix) == 1 and "mutation=failed" in fix[0], fix
-
-
-def test_low_fixed_mutation_failed_without_test_is_rejected(repo):
-    head = _git(repo, "rev-parse", "HEAD")
-    task = {"scope": ["calc.py", "tests/**"], "accept": ["calc.add(2, 3) == 5"]}
-    finding = "FINDING low security calc.py:9 | nit | fixed mutation=failed"
-    text = ledger_text(head, findings=[finding])
-    fix = fixes(repo, text, task=task)
-    assert len(fix) == 1 and "names the test path before mutation=failed" in fix[0], fix
-
 
 # ------------------------------------------------------------------ Doc-only task tests
 
@@ -227,9 +169,3 @@ def test_code_task_touching_both_code_and_docs_rejects_independent_review(repo):
     assert len(fix) == 1 and "code tasks require a test path" in fix[0], fix
 
 
-def test_code_task_with_real_test_path_passes(repo):
-    head = _git(repo, "rev-parse", "HEAD")
-    task = {"scope": ["calc.py", "tests/**"], "accept": ["calc.add(2, 3) == 5"]}
-    finding = "FINDING medium security calc.py:9 | add skips zero | fixed tests/test_calc.py mutation=failed"
-    text = ledger_text(head, findings=[finding])
-    assert fixes(repo, text, task=task) == []

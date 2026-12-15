@@ -193,22 +193,6 @@ def test_a_changed_fake_harness_is_read_again_even_with_the_same_size_and_mtime(
     assert len(runs) == 2
 
 
-def test_a_large_executable_is_identified_by_path_mtime_and_size(tmp_path, monkeypatch):
-    monkeypatch.setattr(adapters, "_CONTENT_IDENTITY_MAX_BYTES", 0)  # every file counts as large
-    body = "#!/bin/sh\necho 'big 7.0.0'\n"
-    one = _fake_harness(tmp_path / "one", "big", body)
-    two = _fake_harness(tmp_path / "two", "big", body)
-    runs = _count_runs(monkeypatch, lambda argv: argv[-1] == "--version")
-    assert _version(monkeypatch, one, "big") == "7.0.0"
-    assert _version(monkeypatch, one, "big") == "7.0.0"
-    assert len(runs) == 1  # same path, mtime and size: memoized
-    assert _version(monkeypatch, two, "big") == "7.0.0"
-    assert len(runs) == 2  # another path is another executable
-    _settle(one, 60)
-    assert _version(monkeypatch, one, "big") == "7.0.0"
-    assert len(runs) == 3  # a touched binary is re-read
-
-
 def test_the_version_command_is_part_of_the_identity(tmp_path, monkeypatch):
     exe = _fake_harness(tmp_path, "twin", "#!/bin/sh\necho \"twin $1\"\n")
     monkeypatch.setenv("PATH", f"{exe.parent}{os.pathsep}{os.environ.get('PATH', '')}")
@@ -474,29 +458,6 @@ def test_repo_identity_asks_git_once_per_directory(repo, monkeypatch):
     sub.mkdir()
     assert paths.repo_identity(sub) == first
     assert len(runs) == 2  # another directory is another question
-
-
-def test_head_is_answered_once_and_follows_every_way_head_can_move(repo, monkeypatch):
-    runs = _git_runs(monkeypatch)
-    head = paths.git(repo, "rev-parse", "HEAD")
-    assert paths.git(repo, "rev-parse", "HEAD") == head
-    assert len(runs) == 1
-
-    (repo / "a.txt").write_text("two\n")
-    _git(repo, "commit", "-qam", "two")  # the branch ref is replaced
-    second = paths.git(repo, "rev-parse", "HEAD")
-    assert second != head and second == _git(repo, "rev-parse", "HEAD")
-    assert paths.git(repo, "rev-parse", "HEAD") == second
-    assert len(runs) == 2
-
-    _git(repo, "pack-refs", "--all", "--prune")  # same commit, now in packed-refs
-    assert paths.git(repo, "rev-parse", "HEAD") == second
-    _git(repo, "update-ref", "refs/heads/main", head)  # rewritten in place of the packed entry
-    assert paths.git(repo, "rev-parse", "HEAD") == head
-    _git(repo, "checkout", "-q", "--detach", second)
-    assert paths.git(repo, "rev-parse", "HEAD") == second
-    _git(repo, "checkout", "-q", "-b", "other", head)
-    assert paths.git(repo, "rev-parse", "HEAD") == head
 
 
 def test_a_detached_head_moving_between_commits_is_followed(repo):

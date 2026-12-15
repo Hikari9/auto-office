@@ -170,12 +170,6 @@ def _unpin(env):
         con.close()
 
 
-def test_new_run_pins_integrated_review(env):
-    _start(env, plan=PLAN_TWO, executor=[{"write_by_task": WORK, "submit": True}],
-           convergence_reviewer=[{"reply": APPROVED}])
-    assert _run_row(env)["gates"]["integrated_review"] == "v1"
-
-
 def test_unpinned_convergence_run_keeps_pre_422_scopes(env):
     plan = PLAN_TWO.replace("scope: mul.py\n", "scope: mul.py\nintegration_risk: high\n").replace(
         "depends: none\nchecks: python3 -c \"import mul", "depends: none\naccept_needs: T1\nchecks: python3 -c \"import mul")

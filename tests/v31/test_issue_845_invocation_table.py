@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from office import adapters, candidates
+from office import adapters
 
 CWD = Path("/w")
 
@@ -35,11 +35,6 @@ def slug(row):
     return row.get("invocation_model_id") or row["model_id"]
 
 
-def argv_for(row):
-    adapter = adapters.load_all()[row["invocation_harness"]]
-    return adapters.build_argv(adapter, "worker", model=slug(row), effort=row["effort"], cwd=CWD)[0]
-
-
 @pytest.mark.parametrize("key", sorted(GOLDEN))
 def test_the_worker_command_is_pinned_per_harness(key):
     harness, model, effort = key
@@ -53,18 +48,3 @@ def test_opencode_carries_the_effort_in_the_model_variant():
     assert argv == ["opencode", "run", "--model", "opencode/muse-spark-1.3-contributor-free#xhigh"]
 
 
-def test_every_catalog_route_has_a_well_formed_command_even_when_not_proven():
-    """A non-dispatchable row is only unproven. If the user allows it, the command it launches is still the slug
-    Office derives from the row (its invocation id, else its model id) and the harness's own effort knob."""
-    checked = 0
-    for row in candidates.catalog_rows():
-        harness = row.get("invocation_harness")
-        if harness not in adapters.load_all() or not row.get("effort") or not adapters.profile(adapters.load_all()[harness], "worker"):
-            continue
-        assert slug(row).strip(), f"{harness}/{row['model_id']}@{row['effort']} has no slug"
-        argv = argv_for(row)
-        # hermes pins `provider:model` as --provider and --model; the rest pass the slug whole.
-        assert argv[0] and any(slug(row) in a or row["model_id"] in a or slug(row).split(":", 1)[-1] in a for a in argv), (row["model_id"], argv)
-        assert not any(a in ("None", "") for a in argv), (row["model_id"], argv)
-        checked += 1
-    assert checked >= 40

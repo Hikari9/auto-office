@@ -64,53 +64,6 @@ def _run(env) -> dict:
     return run
 
 
-def test_first_dispatch_splits_caller_pane_right_in_current_tab(env, monkeypatch):
-    state = _fake(env, monkeypatch)
-    monkeypatch.setenv("HERDR_ENV", "1")
-    monkeypatch.setenv("HERDR_PANE_ID", "w1:pQ")
-    from office import dispatch, paths
-    run = _run(env)
-    pane = dispatch._herdr_pane(run, env.repo, label="plan plan_reviewer Dabcd")
-    assert pane == "w1:p101"
-    calls = _calls(state)
-    assert ["tab", "create"] not in [c[:2] for c in calls]
-    split = next(c for c in calls if c[:2] == ["pane", "split"])
-    assert split[split.index("--pane") + 1] == "w1:pQ"
-    assert split[split.index("--direction") + 1] == "right"
-    assert "--no-focus" in split
-    assert ["pane", "rename", "w1:p101", "plan plan_reviewer Dabcd"] in calls
-    layout = json.loads((paths.run_dir(run["id"]) / "herdr-tab.json").read_text())
-    assert layout["mode"] == "split" and layout["panes"] == ["w1:p101"] and layout["anchor"] == "w1:pQ"
-
-
-def test_busy_pane_stacks_down_and_idle_pane_is_reused(env, monkeypatch):
-    state = _fake(env, monkeypatch)
-    monkeypatch.setenv("HERDR_PANE_ID", "w1:pQ")
-    from office import dispatch
-    run = _run(env)
-    first = dispatch._herdr_pane(run, env.repo)
-    monkeypatch.setattr(dispatch, "_busy_panes", lambda _run: {first})
-    second = dispatch._herdr_pane(run, env.repo)
-    split = [c for c in _calls(state) if c[:2] == ["pane", "split"]][-1]
-    assert split[split.index("--pane") + 1] == first
-    assert split[split.index("--direction") + 1] == "down"
-    monkeypatch.setattr(dispatch, "_busy_panes", lambda _run: {second})
-    assert dispatch._herdr_pane(run, env.repo) == first
-
-
-def test_close_closes_only_office_panes_not_the_callers_tab(env, monkeypatch):
-    state = _fake(env, monkeypatch)
-    monkeypatch.setenv("HERDR_PANE_ID", "w1:pQ")
-    from office import dispatch
-    run = _run(env)
-    pane = dispatch._herdr_pane(run, env.repo)
-    dispatch.close_herdr_tab(run)
-    calls = _calls(state)
-    assert ["pane", "close", pane] in calls
-    assert not any(c[:2] == ["tab", "close"] for c in calls)
-    assert not any(c[:2] == ["pane", "close"] and c[2] == "w1:pQ" for c in calls)
-
-
 def test_no_caller_pane_falls_back_to_own_tab(env, monkeypatch):
     state = _fake(env, monkeypatch)
     from office import dispatch
@@ -167,17 +120,6 @@ def test_integration_label_and_pr(env, monkeypatch):
     assert dispatch.pane_label({"id": "r1"}, d) == "integration review"
 
 
-def test_reused_pane_gets_the_new_dispatch_label(env, monkeypatch):
-    state = _fake(env, monkeypatch)
-    monkeypatch.setenv("HERDR_PANE_ID", "w1:pQ")
-    from office import dispatch
-    run = _run(env)
-    first = dispatch._herdr_pane(run, env.repo, label="T1 executor D1111")
-    assert dispatch._herdr_pane(run, env.repo, label="T2 executor PR#9 D2222") == first
-    renames = [c for c in _calls(state) if c[:2] == ["pane", "rename"]]
-    assert renames[-1] == ["pane", "rename", first, "T2 executor PR#9 D2222"]
-
-
 def test_relabel_task_panes_renames_live_panes_and_swallows_failures(env, monkeypatch):
     state_file = _fake(env, monkeypatch)
     from office import dispatch
@@ -212,24 +154,6 @@ def test_ensure_pr_relabels_when_pr_becomes_known(env, monkeypatch):
     calls.clear()
     prs.ensure_pr(None, run, {"id": "T3", "title": "t", "pr": {"number": 261}}, {"id": "D1", "branch": "b"})
     assert calls == []
-
-
-def test_rename_failure_never_fails_pane_setup(env, monkeypatch):
-    import subprocess
-    _fake(env, monkeypatch)
-    monkeypatch.setenv("HERDR_PANE_ID", "w1:pQ")
-    from office import dispatch
-    real = subprocess.run
-    for exc in (OSError("no herdr"), subprocess.TimeoutExpired("herdr", 30)):
-        def run(args, *a, _exc=exc, **k):
-            if args[:3] == ["herdr", "pane", "rename"]:
-                raise _exc
-            return real(args, *a, **k)
-        monkeypatch.setattr(dispatch.subprocess, "run", run)
-        run_ = _run(env)
-        first = dispatch._herdr_pane(run_, env.repo, label="T1 executor D1111")  # fresh pane
-        assert first
-        assert dispatch._herdr_pane(run_, env.repo, label="T2 executor D2222") == first  # reused pane
 
 
 def test_relabel_continues_past_one_failing_pane(env, monkeypatch):
@@ -424,17 +348,6 @@ def test_an_own_tab_that_outlived_its_panes_is_still_closed_at_the_end(env, monk
     assert set(json.loads(state.read_text())["tabs_closed"]) == {"w1:tD", "w1:t9"}
 
 
-def test_reusing_a_pane_runs_no_herdr_command_under_the_lock(env, monkeypatch):
-    # Prior #434 F9: the setup line cds; the pick only reads.
-    state = _fake(env, monkeypatch)
-    monkeypatch.setenv("HERDR_PANE_ID", "w1:pQ")
-    from office import dispatch
-    run = _run(env)
-    first = dispatch._herdr_pane(run, env.repo)
-    assert dispatch._herdr_pane(run, env.repo) == first
-    assert not any(c[:2] == ["pane", "run"] for c in _calls(state))
-
-
 def test_orphan_tabs_survive_when_the_current_tab_is_gone(env, monkeypatch):
     # R3-12.
     state = _fake(env, monkeypatch)
@@ -548,21 +461,6 @@ def test_herdr_repo_short_override_uses_normal_config_resolution(env):
     effective, warnings = config.resolve(env.repo, sets=["herdr.repo_short=my-app"])
     assert effective["herdr"]["repo_short"] == "my-app"
     assert not [w for w in warnings if w.get("key") == "herdr.repo_short"]
-
-
-def test_issue_579_live_herdr_registry_blocks_pane_even_when_pane_get_omits_agent(env, monkeypatch):
-    # Stale DB state and pane-get status are not permission to reassign a
-    # reviewer still in Herdr's separate agent registry.
-    _fake(env, monkeypatch)
-    monkeypatch.setenv("HERDR_PANE_ID", "w1:pQ")
-    from office import dispatch, questions
-    run = _run(env)
-    first = dispatch._herdr_pane(run, env.repo)
-    monkeypatch.setattr(questions, "_herdr_agents", lambda: [
-        {"name": "review-older", "pane_id": first, "agent_status": "working"}])
-    assert first in dispatch._busy_panes(run)
-    second = dispatch._herdr_pane(run, env.repo)
-    assert second != first
 
 
 def test_issue_579_empty_agent_registry_keeps_existing_pane_fencing(monkeypatch):

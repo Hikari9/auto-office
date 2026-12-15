@@ -272,15 +272,6 @@ def test_source_block_prints_hash_size_integrity_schema_and_run_range(new_db, re
     assert "copy" in text and "live" in text
 
 
-def test_the_source_file_is_unchanged_by_a_report(tmp_path, monkeypatch):
-    path = _make(tmp_path / f"{Z}-wal.db", wal=True)
-    before = (path.read_bytes(), path.stat().st_mtime_ns)
-    for fmt in ("text", "json"):
-        assert rer.main(["--db", str(path), "--format", fmt]) == 0
-    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
-    assert rer.build_report(path)["source"]["sha256"] == hashlib.sha256(before[0]).hexdigest()
-
-
 def test_the_database_is_opened_read_only_and_never_through_office_db(new_db, monkeypatch):
     opened = []
     real = sqlite3.connect

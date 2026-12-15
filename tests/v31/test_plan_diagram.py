@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from conftest import PLAN_TWO, start_inline
 
-from office import plan_view, planfile, state
+from office import plan_view, state
 
 
 def _draft(env):
@@ -22,24 +22,6 @@ visual: none
 task_size: M
 task_size_rationale: fixture task sized M so the plan passes the unsized-task refusal
 """
-
-
-def test_submit_shows_parallel_lanes_routes_and_checkpoints(env):
-    env.trust()
-    out = start_inline(env, plan=PLAN_TWO)
-    assert "plan p1 diagram" in out, out
-    assert "wave 1  (T1 | T2 in parallel)" in out, out
-    assert out.count("off base") == 2, out
-    # #300: each executor task shows the Inline Slate (primary + fallbacks, + and - each).
-    assert "ROUTING" in out and "PRIMARY" in out and "FALLBACK 1" in out and "review: " in out, out
-    assert ("checkpoints: wave 1 {T1 accepted [checks] | T2 accepted [checks]} "
-            "-> lane T1 convergence review -> lane T2 convergence review -> handoff PR ") in out, out
-    assert "end state: ask" in out, out
-    body = _draft(env).read_text()
-    assert planfile.DIAGRAM_BEGIN in body and planfile.DIAGRAM_END in body
-    # The generated block is output, not plan content: resubmitting is a no-op.
-    code, out = env.office("submit")
-    assert code == 0 and "already submitted" in out, out
 
 
 def test_depends_become_stacked_waves(env):

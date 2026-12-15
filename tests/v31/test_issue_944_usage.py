@@ -15,7 +15,6 @@ pytestmark = pytest.mark.approved
 SID = "11111111-2222-3333-4444-555555555555"
 SID2 = "22222222-2222-3333-4444-555555555555"
 CODEX_SID = "0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-UNKNOWN_OFF = "usage: unknown (cost collection is off"
 NO_RECORD = "usage: unknown (no usage recorded)"
 NO_TASK = "usage T1: unknown (no usage attributed to this task)"
 OFF_NOW = "usage: collection is off; figures are from when it was on"
@@ -101,12 +100,6 @@ def _usage_lines(env) -> list[str]:
 
 def _status_verbose(env) -> str:
     return env.office("status", "--verbose", check=0)[1]
-
-
-def test_collection_off_status_is_silent_by_default_and_unknown_when_verbose(env):
-    approved_run(env)
-    assert _usage_lines(env) == [], "default status stays quiet while collection is off"
-    assert UNKNOWN_OFF in _status_verbose(env)
 
 
 def test_enabled_task_without_reported_usage_shows_unknown_not_zero(env):

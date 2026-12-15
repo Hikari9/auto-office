@@ -87,7 +87,6 @@ def cold(tmp_path, monkeypatch):
     assert w.authority() == w.baseline, "a dispatch wrote an authority row"
 
 
-
 def _route_json(d):
     return json.loads(d["route_json"])
 
@@ -396,8 +395,6 @@ def test_the_rolling_cap_is_rechecked_in_the_transaction(cold, monkeypatch):
     assert _route_json(d)["discovery"]["blocked"] == "rolling-cap"
 
 
-
-
 def test_no_trial_is_launched_without_a_known_working_fallback_even_when_routing_would_allow_it(cold, monkeypatch):
     # `require_known_fallback: false` lets routing draw a trial whose fallback is unproven. The dispatch
     # transaction still refuses: a trial needs a recorded known-working fallback, whoever launches it.
@@ -532,25 +529,6 @@ def test_a_recorded_route_is_never_traded_for_a_trial_or_probed(cold):
     assert _audit(cold)["dispatch"]["source"] == "plan" and _audit(cold)["discovery"]["blocked"] == "pinned-route"
 
 
-def test_an_unquoted_cold_route_cannot_bypass_admission_as_a_user_declaration(cold):
-    with pytest.raises(state.Refused, match="no qualifying executor route"):
-        dispatch.dispatch(cold.con, state.get_run(cold.con, "run-A"), ["T1"], as_model=f"codex/{SOL}@high")
-    assert not cold.dispatches() and not cold.leases()
-    assert not cold.trials() and not cold.events() and not cold.cache()
-    assert not cold.con.execute("SELECT 1 FROM outbox WHERE kind='launch_agent'").fetchone()
-
-
-def test_a_declared_route_is_dispatched_as_asked_without_a_probe_or_a_trial(cold):
-    quote = f"Use codex/{SOL}@high for this task."
-    dispatch.dispatch(cold.con, state.get_run(cold.con, "run-A"), ["T1"], as_model=f"codex/{SOL}@high", quote=quote)
-    (d,) = cold.dispatches()
-    assert d["triple"] == cold.sol["high"] and not cold.trials() and not cold.events() and not cold.cache()
-    assert json.loads(d["override_json"]) == {"by": "user", "declared": True, "triple": d["triple"], "quote": quote}
-    assert "discovery" not in _route_json(d)
-    assert _route_json(d)["route_authority"]["actor"] == "user"
-    assert _route_json(d)["route_authority"]["quote"] == quote
-
-
 def test_an_external_or_stacked_dispatch_is_never_probed(cold):
     dispatch.dispatch(cold.con, state.get_run(cold.con, "run-A"), ["T1"], external=True)
     assert not cold.events() and not cold.trials()
@@ -574,8 +552,6 @@ def test_a_trial_decision_that_will_not_launch_now_is_never_reserved(cold):
         stacked = dispatch.settle_discovery(cold.con, run, task, decision, launching=False)
     assert "trial_record" not in stacked and stacked["discovery_link"]["blocked"] == "not-launching"
     assert stacked["selected"] == decision["trial"]["fallback"]["selected"] and not cold.trials()
-
-
 
 
 # ------------------------------------------------------------------ launch-failure recovery

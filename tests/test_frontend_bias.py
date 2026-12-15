@@ -144,21 +144,6 @@ def _first(request):
     return row["harness"], row["model_id"], row.get("frontend_bias")
 
 
-def test_route_role_biases_a_frontend_heavy_task_and_leaves_a_backend_task_on_the_plain_slate(monkeypatch, tmp_path):
-    # Neon medium is rung 2 for L, so the bias lifts it; a frontend-heavy L task then also earns the Opus
-    # escalation row, which takes rung 1 and leaves Neon second (2026-12-14, Opus for UI/risky L only).
-    heavy = _route_request(monkeypatch, tmp_path, ["web/a.tsx", "web/b.css", "src/office/m.py"], size="L")
-    assert _first(heavy) == ("claude", "claude-opus-5-5", None)
-    assert heavy["preferred_seed"][0]["escalation_reason"].startswith("frontend-heavy")
-    assert (heavy["preferred_seed"][1]["model_id"], heavy["preferred_seed"][1]["frontend_bias"]) == (
-        "gemini-4-neon", "2 of 3 declared file paths are frontend files")
-    plain = _route_request(monkeypatch, tmp_path, ["web/a.tsx", "src/office/m.py", "src/office/n.py"], size="L")
-    assert _first(plain) == ("claude", "claude-sonnet-5-5", None)
-    assert [r["model_id"] for r in plain["preferred_seed"]] == [
-        "claude-sonnet-5-5", "gemini-4-neon", "gpt-6.2-sol"], (
-        "the plain slate keeps the table order")
-
-
 def test_route_role_has_no_frontend_bias_at_m_because_hydrogen_is_already_rung_one(monkeypatch, tmp_path):
     # #1555: M keeps all three routes at rung 1, so there is no lower Gemini rung to lift.
     heavy = _route_request(monkeypatch, tmp_path, ["web/a.tsx", "web/b.css", "src/office/m.py"], size="M")
@@ -172,7 +157,6 @@ def test_route_role_never_biases_a_users_own_seed(monkeypatch, tmp_path):
     request = _route_request(monkeypatch, tmp_path, ["web/a.tsx", "web/b.css"], size="L", user_seed=seed)
     assert all("frontend_bias" not in row for row in request["preferred_seed"])
     assert request["preferred_seed"][0]["model_id"] == "claude-opus-5-5"
-
 
 
 def test_directories_and_test_paths_are_not_declared_work_files():

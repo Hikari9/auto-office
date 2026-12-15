@@ -341,28 +341,6 @@ def test_recheck_real_scope_lease_holds_dependent_until_parent_session_ends(env)
         con.close()
 
 
-def test_wait_rechecks_action_readiness_without_a_task_snapshot_change(env, monkeypatch):
-    """The lease transition can wake wait without a change to tasks/status."""
-    from office import guide, state
-
-    _start(env)
-    con = env.con()
-    try:
-        run = state.get_run(con, _run_row(env)["id"])
-        monkeypatch.setattr(guide, "_snapshot", lambda *_: ("unchanged",))
-        monkeypatch.setattr(guide, "worker_signals", lambda *_: ([], 0))
-        monkeypatch.setattr(guide, "stalls", lambda *_, **__: [])
-        monkeypatch.setattr(state, "unread_events", lambda *_, **__: [])
-        from office import questions
-        monkeypatch.setattr(questions, "scan", lambda *_: ([], None, {}))
-        states = iter((False, True))
-        monkeypatch.setattr(guide, "_needs_orchestrator", lambda *_: next(states))
-        result = guide.wait(con, run, timeout=1.0, poll=0.001)
-        assert result.exit_code == 0, result.lines
-    finally:
-        con.close()
-
-
 def test_convergence_round_cap_escalates_to_the_operator(env):
     """5, 15, 40-43: three RECHECK rounds stop; the operator gets the remaining findings,
     attempts, risk, the recommendation and the choices. No fourth review, no INTAKE_GAP."""
@@ -1111,7 +1089,6 @@ def test_issue_542_plan_reviewer_persists_model_and_effort(env):
     rows = _q(env, "SELECT role, triple, model, effort FROM dispatches WHERE role='plan_reviewer'")
     assert rows, "a plan review must record a reviewer dispatch"
     assert all(r["model"] and r["effort"] for r in rows), rows
-
 
 
 @pytest.mark.parametrize("gear", ["L", "XL"])

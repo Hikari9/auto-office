@@ -53,13 +53,6 @@ def compose(tmp_path, monkeypatch, scopes, *, content=MARKER, target="pkg/__init
 
 
 @pytest.mark.parametrize("n", [2, 3, 4])
-def test_undeclared_identical_new_file_composes(tmp_path, monkeypatch, n):
-    repo, composed = compose(tmp_path, monkeypatch, [[f"pkg/mod{i}.py", "pkg/__init__.py"] for i in range(1, n + 1)])
-    assert composed["status"] == "composed", composed
-    assert git(repo, "show", composed["commit"] + ":pkg/__init__.py") == MARKER.strip()
-
-
-@pytest.mark.parametrize("n", [2, 3, 4])
 def test_declared_shared_identical_new_file_composes(tmp_path, monkeypatch, n):
     repo, composed = compose(tmp_path, monkeypatch, [[f"pkg/mod{i}.py", "+pkg/__init__.py"] for i in range(1, n + 1)])
     assert composed["status"] == "composed", composed

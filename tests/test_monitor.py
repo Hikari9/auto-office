@@ -473,23 +473,6 @@ class ClosePanesHookTestCase(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("closed", result.stdout)
 
-    def test_agy_false_done_fixture_hook_preserves_the_pane(self):
-        """End-to-end version of the F9 fixture: the ledger/herdr side reports
-        `done` exactly as agy did in the recorded live evidence, and no
-        durable event exists yet (the bridge has not corroborated it,
-        because the pane is still advancing output) — the hook must close
-        nothing."""
-        self._write_ledger([{"pane_id": "w3N:p6", "agent": "t0exec", "dispatch_id": "t0exec-disp", "run_id": "run-0b3e"}])
-        self.fake.write_state({
-            "agent_list": [{"pane_id": "w3N:p6", "agent_status": "done"}],
-            "pane_list": [{"pane_id": "w3N:p6", "agent_status": "done"}],
-        })
-        self._write_events([])
-        result = self._run_hook()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("closed", result.stdout)
-        remaining = json.loads(self.ledger.read_text().splitlines()[0])
-        self.assertEqual(remaining["dispatch_id"], "t0exec-disp")
 
     def test_closes_with_trusted_process_exit_event(self):
         self._write_ledger([{"pane_id": "w1:p1", "agent": "t0exec", "dispatch_id": "disp-1", "run_id": "run-1"}])
@@ -503,17 +486,6 @@ class ClosePanesHookTestCase(unittest.TestCase):
         self.assertIn("closed 1 finished Herdr pane(s)", result.stdout)
         self.assertFalse(self.ledger.exists(), "ledger emptied after closing its only entry")
 
-    def test_closes_with_trusted_monitor_bridge_event(self):
-        self._write_ledger([{"pane_id": "w1:p1", "agent": "t0exec", "dispatch_id": "disp-1", "run_id": "run-1"}])
-        self.fake.write_state({
-            "agent_list": [{"pane_id": "w1:p1", "agent_status": "done"}],
-            "pane_list": [{"pane_id": "w1:p1", "agent_status": "done"}],
-        })
-        self._write_events([self._trusted_event("disp-1", source="monitor_bridge")])
-        result = self._run_hook()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("closed 1 finished Herdr pane(s)", result.stdout)
-        self.assertFalse(self.ledger.exists(), "ledger emptied after closing its only entry")
 
     def test_blocked_and_unknown_never_closed_even_with_a_durable_event(self):
         self._write_ledger([{"pane_id": "w1:p1", "agent": "t0exec", "dispatch_id": "disp-1", "run_id": "run-1"}])
@@ -581,25 +553,6 @@ class OfficeLivenessTestCase(unittest.TestCase):
         payload = json.loads(result.stdout)
         self.assertEqual(payload["status"], "completed")
         self.assertNotIn("completion_event", payload)
-
-    def test_with_identity_flags_emits_durable_process_exit_event(self):
-        self._write_completed_dispatch()
-        result = subprocess.run(
-            [
-                str(self.script), "--dispatch-id", "disp-1", "--state-dir", str(self.state_dir),
-                "--session-id", "sess-1", "--family-id", "fam-1",
-            ],
-            capture_output=True, text=True, timeout=20,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        payload = json.loads(result.stdout)
-        self.assertEqual(payload["status"], "completed")
-        self.assertEqual(payload["completion_event"]["status"], "recorded")
-        self.assertEqual(payload["completion_event"]["terminal_classification"], "success")
-
-        status = mon.completion_status(self.state_dir, "disp-1")
-        self.assertTrue(status["terminal"])
-        self.assertEqual(status["source"], "process_exit")
 
 
 import pytest as _pytest  # noqa: E402

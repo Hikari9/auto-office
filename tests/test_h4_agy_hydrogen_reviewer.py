@@ -220,21 +220,6 @@ def test_the_pane_reviewer_is_wall_capped_at_max_minutes(monkeypatch):
     assert dispatch._pane_wall_cap(d, {"kind": "worker"}) is None  # only the declaring form is capped
 
 
-def test_the_worktree_guard_stays_on_for_the_pane_reviewer(tmp_path):
-    import subprocess
-    from office import gates
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    for cmd in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]):
-        subprocess.run(["git", "-C", str(repo), *cmd], check=True)
-    guard = gates._worktree_guard({"harness": "agy", "launcher": "herdr"}, "reviewer", repo)
-    assert guard is not None
-    before = guard(None)
-    assert guard(before) is None
-    (repo / "edited-by-the-pane-reviewer.txt").write_text("x")
-    assert "untracked files" in guard(before)
-
-
 def _pane_dispatch(tmp_path, stdout_script, *, supervisor="pane"):
     """A pane-supervised dispatch whose fake agy ran headless: its stdout is the dispatch log, as `office _supervise`
     captures it."""

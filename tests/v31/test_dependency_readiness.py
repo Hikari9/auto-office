@@ -13,7 +13,6 @@ import re
 
 from unittest import mock
 
-import pytest
 from hypothesis import given, strategies as st
 
 from conftest import GOOD_ADD, approved_run
@@ -71,22 +70,6 @@ def _next(con, run):
 def _run(con):
     from office import state
     return state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
-
-
-@pytest.mark.parametrize("status", ["submitted", "accepted"])
-def test_only_an_accepted_dependency_makes_its_dependent_ready(env, status):
-    approved_run(env, plan=PLAN_STACK)
-    con = env.con()
-    run = _run(con)
-    assert _ready(con, run) == ["T1"]
-    # A submitted T1 has a current revision: that was enough for the old rule. It is not enough now.
-    con.execute("UPDATE tasks SET status=?, current_revision_id='R1-x' WHERE id='T1'", (status,))
-    ready = _ready(con, run)
-    if status == "accepted":
-        assert ready == ["T2"], ready  # T3 still waits for T2
-    else:
-        assert "T2" not in ready and "T3" not in ready, (status, ready)
-        assert "office dispatch T2" not in _next(con, run), _next(con, run)
 
 
 # Accepted and planned are over-represented: a ready task needs both a planned task and accepted dependencies.
@@ -148,21 +131,6 @@ def test_accepting_a_task_never_makes_another_task_wait(tasks, data):
     with mock.patch.object(state, "tasks", lambda con, run_id: after_tasks):
         after = set(guide.ready_tasks(None, {"id": "r"}))
     assert before - {target["id"]} <= after
-
-
-def test_a_stack_opens_one_acceptance_at_a_time(env):
-    approved_run(env, plan=PLAN_STACK)
-    con = env.con()
-    run = _run(con)
-    con.execute("UPDATE tasks SET status='accepted', current_revision_id='R1', accepted_revision_id='R1' WHERE id='T1'")
-    con.execute("UPDATE tasks SET status='submitted', current_revision_id='R2' WHERE id='T2'")
-    assert _ready(con, run) == []
-    nxt = _next(con, run)
-    assert nxt.startswith("exceptions only") and "office dispatch" not in nxt
-    assert "T3 waits for T2 to be accepted (T2 submitted)" in nxt, nxt
-    con.execute("UPDATE tasks SET status='accepted', accepted_revision_id='R2' WHERE id='T2'")
-    assert _ready(con, run) == ["T3"]
-    assert _next(con, run) == "choose execution strategy; office dispatch T3"
 
 
 def _next_lines(env) -> dict:

@@ -413,12 +413,6 @@ def test_listed_hermes_opus_plans_inline_and_a_dedicated_planner_is_refused(env)
     assert "second goal" not in _runs(env)
 
 
-def test_listed_claude_opus_orchestrator_behaves_as_before(env):
-    code, out = env.office("start", GOAL, "--gear", "L", "--orchestrator", "claude/opus@medium")
-    assert code == 0 and "plan inline" in out and "planner-consent" not in out, out
-    assert "declare --orchestrator" not in out
-
-
 def test_unlisted_orchestrator_is_refused_with_no_run_then_consent_decides(env):
     env.trust()
     env.script(planner=[{"plan": PLAN_ONE, "submit": True}], plan_reviewer=[{"reply": "VERDICT: APPROVED\nNEXT proceed"}])

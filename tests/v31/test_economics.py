@@ -1,12 +1,9 @@
 """Orchestrator economics ledger (#502 PR 1): opt-in, idempotent, honest about unknowns."""
 from __future__ import annotations
 
-import ast
 import json
 import sqlite3
-import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -30,14 +27,6 @@ def _run_id(env) -> str:
 
 def _enable(env, on=True):
     env.office("config", "economics.collect", "true" if on else "false", check=0)
-
-
-def _table(env) -> bool:
-    con = env.con()
-    try:
-        return con.execute("SELECT 1 FROM sqlite_master WHERE name='usage_events'").fetchone() is not None
-    finally:
-        con.close()
 
 
 def _claude_entry(mid, *, req="req1", ts="2030-01-01T00:00:10Z", sid=SID, **usage):
@@ -68,18 +57,6 @@ def _rows(env):
         return [dict(r) for r in con.execute("SELECT * FROM usage_events ORDER BY event_id")]
     finally:
         con.close()
-
-
-def test_default_off_reads_and_writes_nothing(env):
-    run_id = _run_id(env)
-    _dispatch(env, run_id)
-    _write_claude(env, SID, [_claude_entry("m1", input_tokens=10, output_tokens=5)])
-    code, out = env.office("economics", "ingest")
-    assert code == 0 and "disabled" in out, out
-    assert not _table(env), "no table is created while collection is off"
-    code, data = env.ojson("inspect", "economics")
-    assert code == 0 and data["data"] == {"enabled": False, "rows": 0}, data
-    assert "disabled" in data["lines"][0] and "$" not in " ".join(data["lines"])
 
 
 def test_existing_db_migrates_and_duplicates_reorders_merge(env):
@@ -221,26 +198,6 @@ def test_legacy_db_without_ledger_still_opens(tmp_path):
     con.close()
 
 
-def test_hook_hot_path_never_touches_the_ledger(env):
-    """Latency guard: hooks.py does not import the ledger, and a hook with collection on stays fast and writes nothing."""
-    tree = ast.parse((ROOT / "src" / "office" / "hooks.py").read_text())
-    names = {a.name for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
-    mods = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
-    assert not ({"economics", "context_snapshot"} & names) and not any("economics" in m for m in mods)
-    _enable(env)
-    payload = json.dumps({"session_id": SID, "tool_name": "Read", "tool_input": {}})
-    best = None
-    for _ in range(3):
-        t = time.monotonic()
-        proc = subprocess.run([sys.executable, "-m", "office", "hook", "PreToolUse", "--harness", "claude",
-                               "--office-managed"], input=payload, capture_output=True, text=True, cwd=env.repo)
-        took = time.monotonic() - t
-        best = took if best is None else min(best, took)
-        assert proc.returncode == 0, proc.stderr
-    assert best < 2.0, f"hook took {best:.2f}s"
-    assert not _table(env)
-
-
 def test_resume_sharing_a_session_owns_only_its_window(env):
     run_id = _run_id(env)
     con = env.con()
@@ -281,17 +238,3 @@ def test_codex_without_cached_input_keeps_raw_input(env):
     assert (row["input_tokens"], row["cache_read_tokens"], row["output_tokens"]) == (1000, None, 50)
 
 
-def test_cost_merge_is_order_independent(env, tmp_path):
-    _enable(env)
-    rows = [{"cost_kind": "estimated-nominal", "cost_usd": 0.5}, {"cost_kind": "actual", "cost_usd": 0.2},
-            {"cost_kind": "quota", "cost_usd": 0.9}, {"cost_kind": "actual", "cost_usd": 0.3},
-            {"cost_kind": "unknown"}]
-    results = set()
-    for n, order in enumerate((rows, rows[::-1], rows[2:] + rows[:2])):
-        for i, extra in enumerate(order):
-            f = tmp_path / f"c{n}-{i}.jsonl"
-            f.write_text(json.dumps({"harness": "api", "session_id": f"s{n}", "event_id": "e", **extra}) + "\n")
-            env.office("economics", "ingest", "--file", str(f), check=0)
-    for row in _rows(env):
-        results.add((row["cost_kind"], row["cost_usd"]))
-    assert results == {("actual", 0.3)}

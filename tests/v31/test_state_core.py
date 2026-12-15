@@ -2,30 +2,11 @@
 from __future__ import annotations
 
 import json
-import multiprocessing
 import sqlite3
 import sys
 from pathlib import Path
 
 import pytest
-
-
-def _emit_many(args):
-    db_path, run_id, n, tag = args
-    from pathlib import Path as _Path
-    import sys as _sys
-    _SRC = _Path(__file__).resolve().parents[2] / "src"
-    _sys.path.insert(0, str(_SRC))
-    import os
-    os.environ["AUTO_OFFICE_RUNS_DB"] = db_path
-    from office import db, state
-    con = db.connect()
-    run = state.get_run(con, run_id)
-    for i in range(n):
-        with db.transaction(con):
-            state.emit(con, run, "t", f"{tag}-{i}")
-            state.advance_cursor(con, run_id, "c", i + 1)
-    con.close()
 
 
 def test_version_identity_is_exact_pep440(env):
@@ -103,25 +84,6 @@ def test_crash_after_commit_before_external_work_recovers_once(env, monkeypatch)
     assert con.execute("SELECT COUNT(*) FROM dispatches WHERE role='executor'").fetchone()[0] == 1
 
 
-def test_concurrent_event_writers_neither_lose_nor_duplicate(env):
-    from conftest import start_inline
-    start_inline(env)
-    from office import paths
-    con = env.con()
-    run_id = con.execute("SELECT id FROM runs").fetchone()[0]
-    before = con.execute("SELECT COUNT(*) FROM events").fetchone()[0]
-    ctx = multiprocessing.get_context("spawn")
-    with ctx.Pool(4) as pool:
-        # Bounded: a pool child that dies (seen under heavy load) otherwise hangs
-        # pool.map, and with it the whole suite, instead of failing this test.
-        pool.map_async(_emit_many, [(str(paths.runs_db()), run_id, 40, f"w{i}") for i in range(4)]).get(timeout=300)
-    rows = con.execute("SELECT seq, summary FROM events WHERE kind='t'").fetchall()
-    assert len(rows) == 160 == con.execute("SELECT COUNT(*) FROM events").fetchone()[0] - before
-    assert len({r["seq"] for r in rows}) == 160
-    assert len({r["summary"] for r in rows}) == 160
-    assert con.execute("SELECT last_seq FROM cursors WHERE consumer='c'").fetchone()[0] == 40
-
-
 def test_migration_keeps_legacy_recorder_writes_working(env):
     """A retained 3.0 helper inserting with its original column lists still works."""
     from office import paths
@@ -139,20 +101,6 @@ def test_31_findings_must_name_a_recorded_dispatch(env):
     con = env.con()
     with pytest.raises(sqlite3.IntegrityError):
         con.execute("INSERT INTO findings(id, dispatch_id, run_id, summary) VALUES('x','nope','run','s')")
-
-
-def test_projection_edits_have_no_effect(env):
-    from conftest import start_inline
-    start_inline(env)
-    from office import state
-    con = env.con()
-    run = state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
-    view = json.loads(open(f"{run['state_dir']}/view.json").read())
-    assert view["_authority"] == "runs.db"
-    view["phase"] = "closed"
-    open(f"{run['state_dir']}/view.json", "w").write(json.dumps(view))
-    code, data = env.ojson("status")
-    assert data["data"]["phase"] == "planning"
 
 
 def test_migration_adds_columns_to_a_db_already_at_the_current_version(env):

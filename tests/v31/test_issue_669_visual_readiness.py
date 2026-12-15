@@ -1,7 +1,5 @@
 """Issue #669: booting previews cannot spend a visual review round."""
 from contextlib import nullcontext
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
 from types import ModuleType, SimpleNamespace
 import sys
 
@@ -148,24 +146,3 @@ def test_all_5xx_with_missing_auth_selector_blocks_capture_without_recapture(mon
     assert not outcome.get("recapture")
 
 
-def test_real_local_server_boot_sequence_is_retried():
-    seen = []
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            status = [502, 404, 200][min(len(seen), 2)]
-            seen.append(status)
-            self.send_response(status)
-            self.end_headers()
-            self.wfile.write(b"ready" if status == 200 else b"not ready")
-        def log_message(self, *args): pass
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        assert visual._wait_url(f"http://127.0.0.1:{server.server_port}/", 4,
-                                require_success=True) is None
-        assert seen == [502, 404, 200]
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=2)

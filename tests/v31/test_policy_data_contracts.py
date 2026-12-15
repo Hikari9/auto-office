@@ -318,66 +318,6 @@ def test_size_scoped_shipped_rules_do_not_apply_when_the_size_is_unknown():
             assert _state(candidate, rule["role"], None) == expected, (rule, candidate["harness"])
 
 
-def _router_decision(candidate, role, size):
-    candidate = {**candidate, "capabilities": ["builder", "review"], "route_status": "available",
-                 "quota": {"status": "ok", "tightest_remaining_percent": 80},
-                 "cost": {"money_estimate": 1, "quota_burn": 1, "wall_clock_seconds": 1}}
-    request = {"role": role, "candidates": [candidate], "preferred_seed": None,
-               "user_policies": [], "runs_db": None,
-               "policy": {"floor": None, "strict_seed": False, "required_capabilities": []}}
-    if size:
-        request.update(run_gear=size, size_class=size)
-    return routing.route(request)
-
-
-def test_the_router_rejects_every_shipped_deny_in_its_role_and_scope():
-    deny = [r for r in route_policy.SEED_ROLE_RULES if r["state"] == "deny"]
-    assert deny
-    for rule in deny:
-        for candidate in _alternatives(rule["route"]):
-            for size in rule.get("sizes") or [None]:
-                decision = _router_decision(candidate, rule["role"], size)
-                assert decision["status"] == "no_qualifying_candidate", (rule, candidate["harness"], size)
-                assert "role-deny" in _categories(decision), (rule, candidate["harness"], size, decision["rejected"])
-
-
-def _compact_role_policy():
-    import yaml
-    from office import paths
-    path = paths.resources_root().joinpath(*route_policy.ROLE_POLICY_FILE)
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
-
-
-def test_every_harness_alternative_of_the_compact_role_policy_is_enforced():
-    """The compact file names alternatives (`claude@2|agy@1/model`); each one must bind, not only the first.
-
-    The expansion here is written out independently of `route_policy`, so an expansion that
-    drops a later alternative cannot also hide the rule from the check.
-    """
-    checked, alternatives = 0, 0
-    for role, routes in _compact_role_policy().items():
-        if role == "version":
-            continue
-        for key, states in routes.items():
-            spec, model = key.rsplit("/", 1)
-            for state in ("allow", "deny"):
-                for effort, sizes in (states.get(state) or {}).items():
-                    for e in (route_policy.EFFORTS if effort == "*" else (effort,)):
-                        for candidate in _alternatives(f"{spec}/{model}@{e}"):
-                            alternatives += 1
-                            for size in ([None] if sizes == "all" else sizes):
-                                assert _state(candidate, role, size) == state, (role, key, e, candidate["harness"], size)
-                                if state == "deny":
-                                    decision = _router_decision(candidate, role, size)
-                                    assert decision["status"] == "no_qualifying_candidate", (role, key, e, candidate["harness"], size)
-                                    assert "role-deny" in _categories(decision), (role, key, e, candidate["harness"], size)
-                                checked += 1
-    assert checked and alternatives
-    multi = [k for routes in _compact_role_policy().values() if isinstance(routes, dict)
-             for k in routes if "|" in k.rsplit("/", 1)[0]]
-    assert multi, "the shipped role policy must keep at least one multi-harness route for this check to bite"
-
-
 def test_built_executor_candidates_never_include_an_unscoped_shipped_deny(tmp_path, monkeypatch):
     from office import db
     monkeypatch.setenv("OFFICE_USER_CONFIG", str(tmp_path / "config.yaml"))

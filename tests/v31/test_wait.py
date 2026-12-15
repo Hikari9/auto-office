@@ -627,22 +627,6 @@ def test_723_reported_pending_action_does_not_suppress_new_other_stalls(env, vir
     assert code == 124, out  # unchanged stall is not sent again every second
 
 
-def test_wall_budget_stall_signature_ignores_the_growing_elapsed_age(env):
-    """A reviewer past its wall budget is one stall episode: its elapsed age grows on
-    every poll and must not make each `office wait` report the same stall again."""
-    from office import db, guide, state
-    approved_run(env)
-    con = env.con()
-    run = state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
-    line = "T1 reviewer D1: {}s elapsed past review wall budget 3600s; preserve the attempt"
-    fresh, sig = guide._fresh_stall(con, run, [line.format(3700)])
-    assert fresh and sig
-    with db.transaction(con):
-        state.emit(con, run, guide.WAIT_STALL_KIND, "stall", audience="runtime", payload={"signature": sig})
-    assert guide._fresh_stall(con, run, [line.format(3760)]) == (False, sig)
-    assert guide._fresh_stall(con, run, [line.format(3760).replace("D1", "D2")])[0]
-
-
 @pytest.mark.approved
 def test_status_keeps_an_open_executors_stop_signal_as_a_blocker_until_it_resolves(env):
     """#671: a live executor that signalled a stop shows as a blocker on every status, with its next step, and

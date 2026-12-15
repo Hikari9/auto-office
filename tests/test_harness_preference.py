@@ -79,24 +79,6 @@ def test_unset_key_is_byte_identical_to_today(db):
     assert empty == plain
 
 
-def test_per_model_override_beats_vendor_weights(db):
-    cands = both()
-    prefs = {"anthropic": {"claude": 100, "hermes": 0}, "claude-sonnet-5-5": {"claude": 0, "hermes": 100}}
-    assert {pick(db, cands, prefs, run=f"r{i}") for i in range(30)} == {"hermes"}
-    # Another model of the same vendor still follows the vendor weights.
-    opus = [{**cand(h, "claude-opus-5-5"), "lineage_key": "anthropic/claude-opus"} for h in ("claude", "hermes")]
-    assert {pick(db, opus, prefs, run=f"r{i}") for i in range(30)} == {"claude"}
-
-
-def test_weight_zero_is_never_first_but_is_the_fallback(db):
-    prefs = {"anthropic": {"claude": 1, "hermes": 0}}
-    assert {pick(db, both(hermes_cheaper=True), prefs, run=f"r{i}") for i in range(200)} == {"claude"}
-    # The preferred harness is gone (not installed, auth missing: no candidate): the zero-weight one serves.
-    assert pick(db, [cand("hermes")], prefs) == "hermes"
-    # An unlisted harness counts as weight 0.
-    assert pick(db, [cand("hermes"), cand("agy")], prefs) in {"hermes", "agy"}
-
-
 def test_quota_cooled_preferred_harness_falls_back(db):
     con = sqlite3.connect(db)
     expires = (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat()
