@@ -81,7 +81,7 @@ Run the brief's `CHECKS` lines. Check `uptime` first. When the load average is a
 
 Commit in-scope files only. When the brief has a `GIT` line, push to that branch, and never force-push. Never touch files another tool stamped outside SCOPE (`git checkout <base> -- <file>` restores them). Write or update the step 2 ledger after the final commit: its `COMMIT` must be HEAD, and each round needs a fresh file.
 
-## 5. Record out-of-scope defects, then run preflight
+## 5. Preflight and out-of-scope reports
 On convergence-v1, report each actionable defect outside SCOPE before preflight: `office raise --kind out-of-scope-defect --path <repo-relative-file> -- "<actual vs expected and evidence>"`. Keep the returned `defect:<id>` for your final report. Do not edit the reported file. Ledger, artifact, or final-message prose alone does not record it. In-scope work can continue; convergence waits for disposition. Use step 6's blocking raise if you cannot finish in scope.
 
 Run `office preflight; echo "rc=$?"`. Verdicts: `ready` (0): run the `next:` line exactly as printed (`. <agent.env> && office submit`).
