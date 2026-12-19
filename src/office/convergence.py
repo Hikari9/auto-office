@@ -45,6 +45,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -862,12 +863,35 @@ def _build_authority(run: dict, repo: Path, commit: str) -> str | None:
                      "composed Next.js build, then office resume")
 
 
+def _host_pnpm_store(platform: str = sys.platform) -> str | None:
+    """The host pnpm store root, from host variables and the filesystem only: never runs pnpm or reads an .npmrc.
+
+    A host npm_config_store_dir (either case; an empty value counts as unset) is the store. Otherwise the pnpm
+    platform default applies, resolved from the real host HOME. None unless the store is an existing absolute
+    directory.
+    """
+    store = os.environ.get("npm_config_store_dir") or os.environ.get("NPM_CONFIG_STORE_DIR")
+    if not store:
+        home = os.path.expanduser("~")  # the host HOME: os.environ is never swapped for the isolated home
+        if platform == "darwin":
+            store = os.path.join(home, "Library", "pnpm", "store")
+        elif platform == "win32":
+            store = os.path.join(os.environ.get("LOCALAPPDATA", ""), "pnpm", "store")  # no LOCALAPPDATA: not absolute
+        else:
+            data = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
+            store = os.path.join(data, "pnpm", "store")
+    return store if store and os.path.isabs(store) and os.path.isdir(store) else None
+
+
 def _isolated_build_environment(home: Path) -> dict[str, str]:
     # Keep host executables and platform runtime configuration, not credentials or user package-manager config.
+    # The host pnpm store is shared on purpose: it holds package files and index metadata, never tokens or .npmrc.
     keys = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "SystemRoot", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT")
+    store = _host_pnpm_store()
     return {**{key: os.environ[key] for key in keys if key in os.environ},
             **dict.fromkeys(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
-                             "XDG_DATA_HOME", "TMPDIR", "TEMP", "TMP"), str(home))}
+                             "XDG_DATA_HOME", "TMPDIR", "TEMP", "TMP"), str(home)),
+            **({"npm_config_store_dir": store} if store else {})}
 
 
 def _check_production_build(con, run: dict, scope: dict, composed: dict, job_id: str) -> dict:
