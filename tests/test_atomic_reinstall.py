@@ -232,3 +232,21 @@ def test_old_bare_hook_commands_are_stale_and_get_replaced(tmp_path, monkeypatch
     want = install._entry("claude", "prompt.submit", exe)
     assert "replace" in next(i["change"] for i in install.integration_status("claude")["items"] if i["id"] == "prompt.submit")
     assert want["hooks"][0]["command"].startswith(install.GUARD_PREFIX)
+
+
+def test_skill_origin_check_follows_the_launcher_without_readlink(host, tmp_path):
+    from office import self_update
+    text = (Path(__file__).resolve().parents[1] / "SKILL.md").read_text(encoding="utf-8")
+    start = text.index("inspect its origin with `") + len("inspect its origin with `")
+    snippet = text[start:text.index('"$E/bin/python" -c', start)]
+    assert "readlink" not in snippet  # older macOS/BSD readlink has no -f
+    root = self_update.install_roots() / "20260101000000-1"
+    tool_env = root / "tools" / "auto-office"
+    _script(tool_env / "bin" / "python", 'echo "python $*"')
+    (tool_env / "uv-receipt.toml").write_text("")
+    _script(root / "bin" / "office", "echo new")
+    entry = tmp_path / "bin" / "office"
+    self_update._swap(entry, root / "bin" / "office")
+    res = subprocess.run(["/bin/sh", "-c", snippet + '"$E/bin/python" checked'], capture_output=True, text=True,
+                         env={**os.environ, "PATH": f"{entry.parent}{os.pathsep}/usr/bin{os.pathsep}/bin"})
+    assert res.returncode == 0 and res.stdout.strip() == "python checked", res.stderr
