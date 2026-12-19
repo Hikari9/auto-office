@@ -8,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -227,10 +228,17 @@ def atomic_install(uv: str, spec: str, *, editable: bool = False) -> tuple[Path,
     entry = _entry_point(uv)
     current = launcher_target(entry) or (Path(os.path.realpath(entry)) if os.path.lexists(entry) else None)
     previous = _root_of(current) if current else None
+    root, new = _build_root(uv, spec, editable=editable)
+    _swap(entry, new)
+    return root, entry, _prune({root, *([previous] if previous else [])})
+
+
+def _build_root(uv: str, spec: str, *, editable: bool = False) -> tuple[Path, Path]:
+    """Build `spec` into a fresh install root and check that its `office --version` exits 0. Nothing runs from the
+    root yet; on any failure it is removed. Returns (root, its office entry)."""
     base = install_roots()
     base.mkdir(parents=True, exist_ok=True)
-    root = base / f"{time.strftime('%Y%m%d%H%M%S')}-{os.getpid()}"
-    root.mkdir()
+    root = Path(tempfile.mkdtemp(prefix=f"{time.strftime('%Y%m%d%H%M%S')}-{os.getpid()}-", dir=base))
     env = {**os.environ, "UV_TOOL_DIR": str(root / "tools"), "UV_TOOL_BIN_DIR": str(root / "bin")}
     argv = [uv, "tool", "install", "--reinstall-package", "auto-office", *(["--editable"] if editable else []), spec]
     new = root / "bin" / ENTRY_NAME
@@ -251,8 +259,7 @@ def atomic_install(uv: str, spec: str, *, editable: bool = False) -> tuple[Path,
     except BaseException:
         portable.rmtree(root, ignore_errors=True)
         raise
-    _swap(entry, new)
-    return root, entry, _prune({root, *([previous] if previous else [])})
+    return root, new
 
 
 def _atomic_supported(manager: str | None) -> bool:
@@ -281,6 +288,11 @@ def update(*, pull: bool = True) -> Result:
         if dirty.stdout.strip():
             return Result(lines=["Auto Office checkout has uncommitted changes; update stopped"], exit_code=1,
                           next="commit or stash those changes, then run office update")
+        if _atomic_supported(manager):
+            # The checkout moves only once the new code has built and started (#1679 review F3).
+            return _atomic_update(executable, source,
+                                  f"updated Auto Office source at {source} from its upstream and reinstalled it with {manager}",
+                                  pull=True)
         pull = subprocess.run(["git", "-C", str(source), "pull", "--ff-only"],
                               capture_output=True, text=True, encoding="utf-8")
         if pull.returncode:
@@ -318,17 +330,83 @@ def update(*, pull: bool = True) -> Result:
                   next="continue with office status or office start")
 
 
-def _atomic_update(uv: str, source: Path | None, origin: str) -> Result:
-    extra = "[visual]" if importlib.util.find_spec("playwright") is not None else ""
-    editable = source is not None and (version.SOURCE_ROOT / "pyproject.toml").is_file()
-    spec = str(source) if editable else f"auto-office{extra} @ {source.as_uri() if source else GITHUB_SPEC}"
-    if editable and extra:
-        spec = f"{source}{extra}"
+def _editable_install() -> bool:
+    """True when the running office imports straight from its source checkout (an editable install)."""
+    return (version.SOURCE_ROOT / "pyproject.toml").is_file()
+
+
+def _git(source: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(source), *args], capture_output=True, text=True, encoding="utf-8")
+
+
+def _upstream(source: Path) -> tuple[str, str]:
+    """Fetch the checkout's upstream and return (HEAD, the commit to fast-forward to); equal when there is nothing new."""
+    fetched = _git(source, "fetch", "--quiet")
+    if fetched.returncode:
+        raise InstallFailed(f"git fetch failed: {fetched.stderr.strip()}")
+    heads = _git(source, "rev-parse", "HEAD", "@{upstream}")
+    if heads.returncode:
+        raise InstallFailed(f"the checkout has no upstream to update from: {heads.stderr.strip()}")
+    head, upstream = heads.stdout.split()
+    if head == upstream or _git(source, "merge-base", "--is-ancestor", upstream, head).returncode == 0:
+        return head, head  # up to date, or only local commits ahead
+    if _git(source, "merge-base", "--is-ancestor", head, upstream).returncode:
+        raise InstallFailed("the checkout has diverged from its upstream and cannot fast-forward")
+    return head, upstream
+
+
+def _verify_candidate(uv: str, source: Path, rev: str, spec_for, *, editable: bool) -> None:
+    """Build `rev` from a detached worktree into a throwaway root and start it. An editable install imports from the
+    checkout itself, so the checkout may not move until the new code is known to build and run."""
+    base = paths.data_home() / "update-candidates"
+    base.mkdir(parents=True, exist_ok=True)
+    candidate = Path(tempfile.mkdtemp(prefix=f"{rev[:12]}-", dir=base))
+    added = _git(source, "worktree", "add", "--detach", str(candidate), rev)
     try:
-        root, entry, pruned = atomic_install(uv, spec, editable=editable)
+        if added.returncode:
+            raise InstallFailed(f"could not check out {rev[:12]} to build it: {added.stderr.strip()}")
+        root, _ = _build_root(uv, spec_for(candidate), editable=editable)
+        portable.rmtree(root, ignore_errors=True)
+    finally:
+        _git(source, "worktree", "remove", "--force", str(candidate))
+        portable.rmtree(candidate, ignore_errors=True)
+        _git(source, "worktree", "prune")
+
+
+def _atomic_update(uv: str, source: Path | None, origin: str, *, pull: bool = False) -> Result:
+    extra = "[visual]" if importlib.util.find_spec("playwright") is not None else ""
+    editable = source is not None and _editable_install()
+
+    def spec_for(path: Path | None) -> str:
+        if editable:
+            return f"{path}{extra}"
+        return f"auto-office{extra} @ {path.as_uri() if path else GITHUB_SPEC}"
+
+    head = None
+    if pull and source is not None:
+        try:
+            head, target = _upstream(source)
+            if target != head:
+                if editable:
+                    _verify_candidate(uv, source, target, spec_for, editable=True)
+                moved = _git(source, "merge", "--ff-only", "--quiet", target)
+                if moved.returncode:
+                    raise InstallFailed(f"could not fast-forward the checkout: {moved.stderr.strip()}")
+            else:
+                head = None  # nothing moved, so nothing to put back
+        except (InstallFailed, OSError, subprocess.SubprocessError) as exc:
+            return Result(lines=[origin, f"update stopped before the pull; the checkout and the installed office are "
+                                         f"unchanged: {exc}"],
+                          exit_code=1, next="resolve the reported error, then run office update again")
+    try:
+        root, entry, pruned = atomic_install(uv, spec_for(source), editable=editable)
     except (InstallFailed, OSError, subprocess.SubprocessError) as exc:
-        return Result(lines=[origin, f"update stopped before the swap; the installed office is unchanged: {exc}"],
-                      exit_code=1, next="resolve the reported build error, then run office update again")
+        lines = [origin, f"update stopped before the swap; the installed office is unchanged: {exc}"]
+        if head:
+            back = _git(source, "reset", "--keep", "--quiet", head)
+            lines.append(f"the checkout is back at {head[:12]}" if back.returncode == 0 else
+                         f"could not move the checkout back to {head[:12]}: {back.stderr.strip()}")
+        return Result(lines=lines, exit_code=1, next="resolve the reported build error, then run office update again")
     lines = [origin, f"installed into {root} and switched {entry} to it in one rename"]
     if pruned:
         lines.append(f"removed {len(pruned)} older install root(s): {', '.join(p.name for p in pruned)}")

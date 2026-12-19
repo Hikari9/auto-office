@@ -250,3 +250,104 @@ def test_skill_origin_check_follows_the_launcher_without_readlink(host, tmp_path
     res = subprocess.run(["/bin/sh", "-c", snippet + '"$E/bin/python" checked'], capture_output=True, text=True,
                          env={**os.environ, "PATH": f"{entry.parent}{os.pathsep}/usr/bin{os.pathsep}/bin"})
     assert res.returncode == 0 and res.stdout.strip() == "python checked", res.stderr
+
+
+# ---------------------------------------------------------------- update with pull (review F3)
+
+def _git_repo(tmp_path: Path) -> tuple[Path, str, str]:
+    """A checkout with an upstream one commit ahead. Returns (checkout, its HEAD, the upstream commit)."""
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@t"}
+
+    def git(*args, cwd):
+        return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    git("init", "-q", "-b", "main", cwd=upstream)
+    (upstream / "f").write_text("1")
+    git("add", "f", cwd=upstream)
+    git("commit", "-qm", "one", cwd=upstream)
+    checkout = tmp_path / "checkout"
+    git("clone", "-q", str(upstream), str(checkout), cwd=tmp_path)
+    (upstream / "f").write_text("2")
+    git("commit", "-qam", "two", cwd=upstream)
+    return checkout, git("rev-parse", "HEAD", cwd=checkout), git("rev-parse", "HEAD", cwd=upstream)
+
+
+def _head(checkout: Path) -> str:
+    return subprocess.run(["git", "-C", str(checkout), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+
+def _worktrees(checkout: Path) -> int:
+    out = subprocess.run(["git", "-C", str(checkout), "worktree", "list"], capture_output=True, text=True).stdout
+    return len(out.strip().splitlines())
+
+
+@pytest.fixture
+def pulling(host, monkeypatch, tmp_path):
+    from office import self_update
+    checkout, old, new = _git_repo(tmp_path)
+    monkeypatch.setattr(self_update, "_protected_roots", lambda: set())
+    monkeypatch.setattr(self_update, "_run", lambda argv, cwd=None: None)
+    return checkout, old, new
+
+
+def test_editable_update_leaves_the_checkout_alone_when_the_candidate_fails(host, pulling, monkeypatch):
+    from office import self_update
+    checkout, old, _ = pulling
+    monkeypatch.setattr(self_update, "_editable_install", lambda: True)
+    monkeypatch.setenv("FAKE_UV_FAIL", "1")
+    res = self_update._atomic_update(host["uv"], checkout, "origin", pull=True)
+    assert res.exit_code == 1 and "checkout and the installed office are unchanged" in res.lines[1]
+    assert _head(checkout) == old  # the editable install still imports the code it started with
+    assert os.readlink(host["entry"]) == str(host["old"])
+    argvs = [line for line in host["log"].read_text().splitlines() if line.startswith("argv:")]
+    assert len(argvs) == 1 and "update-candidates" in argvs[0]  # only the candidate was built
+    assert _worktrees(checkout) == 1 and list((host["data"] / "update-candidates").iterdir()) == []
+    assert list(self_update.install_roots().iterdir()) == []
+
+
+def test_editable_update_builds_the_candidate_then_moves_the_checkout(host, pulling, monkeypatch):
+    from office import self_update
+    checkout, _, new = pulling
+    monkeypatch.setattr(self_update, "_editable_install", lambda: True)
+    res = self_update._atomic_update(host["uv"], checkout, "origin", pull=True)
+    assert res.exit_code == 0, res.lines
+    assert _head(checkout) == new
+    argvs = [line for line in host["log"].read_text().splitlines() if line.startswith("argv:")]
+    assert len(argvs) == 2 and "update-candidates" in argvs[0] and f"--editable {checkout}" in argvs[1]
+    assert _worktrees(checkout) == 1
+    assert len(list(self_update.install_roots().iterdir())) == 1  # the candidate's root is gone, the live one stays
+
+
+def test_failed_build_after_the_pull_puts_the_checkout_back(host, pulling, monkeypatch):
+    from office import self_update
+    checkout, old, _ = pulling
+    monkeypatch.setattr(self_update, "_editable_install", lambda: False)
+    monkeypatch.setenv("FAKE_UV_FAIL", "1")
+    res = self_update._atomic_update(host["uv"], checkout, "origin", pull=True)
+    assert res.exit_code == 1 and "unchanged" in res.lines[1] and f"back at {old[:12]}" in res.lines[2]
+    assert _head(checkout) == old
+    assert os.readlink(host["entry"]) == str(host["old"])
+
+
+def test_update_with_nothing_new_builds_without_moving_the_checkout(host, pulling, monkeypatch):
+    from office import self_update
+    checkout, _, new = pulling
+    subprocess.run(["git", "-C", str(checkout), "pull", "-q", "--ff-only"], check=True)
+    monkeypatch.setattr(self_update, "_editable_install", lambda: True)
+    res = self_update._atomic_update(host["uv"], checkout, "origin", pull=True)
+    assert res.exit_code == 0 and _head(checkout) == new
+    assert "update-candidates" not in host["log"].read_text()  # no candidate build when nothing changed
+
+
+def test_update_routes_the_pull_through_the_atomic_path(host, monkeypatch, tmp_path):
+    from office import self_update
+    checkout, old, _ = _git_repo(tmp_path)
+    monkeypatch.setattr(self_update, "_source_checkout", lambda: checkout)
+    monkeypatch.setattr(self_update.shutil, "which", lambda name: host["uv"] if name == "uv" else None)
+    seen = []
+    monkeypatch.setattr(self_update, "_atomic_update",
+                        lambda uv, source, origin, pull=False: seen.append(pull) or self_update.Result(lines=[origin]))
+    self_update.update()
+    assert seen == [True] and _head(checkout) == old  # update() itself no longer pulls first
