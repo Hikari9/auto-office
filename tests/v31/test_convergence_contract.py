@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -1341,6 +1342,11 @@ def _host_pnpm_env(monkeypatch, host_home: Path, **variables: str) -> None:
         monkeypatch.setenv(key, value)
 
 
+def _dir_key(tier: str, kind: str) -> str:
+    """The host variable for a pnpm or npm directory, upper case when the tier is spelled upper case."""
+    return f"{tier}_{kind}_dir".upper() if tier.isupper() else f"{tier}_{kind}_dir"
+
+
 def test_build_environment_points_pnpm_at_the_host_store_and_the_throwaway_home(monkeypatch, tmp_path):
     from office import convergence
     store = tmp_path / "host-store"
@@ -1383,18 +1389,37 @@ def test_a_host_cache_override_is_honored_over_the_platform_default(monkeypatch,
 
 
 @pytest.mark.parametrize("kind", ["store", "cache"])
-def test_host_pnpm_dir_variables_resolve_in_precedence_order(monkeypatch, tmp_path, kind):
+@pytest.mark.parametrize("pnpm_tier, npm_tier", [("pnpm_config", "npm_config"), ("PNPM_CONFIG", "NPM_CONFIG"),
+                                                 ("pnpm_config", "NPM_CONFIG"), ("PNPM_CONFIG", "npm_config")])
+def test_a_pnpm_dir_outranks_an_npm_dir_across_name_cases(monkeypatch, tmp_path, kind, pnpm_tier, npm_tier):
+    # Windows folds a name's lower and upper case spellings into one variable, so these pairs differ beyond case.
     from office import convergence
-    keys = STORE_KEYS if kind == "store" else CACHE_KEYS
+    pnpm_key, npm_key = _dir_key(pnpm_tier, kind), _dir_key(npm_tier, kind)
+    pnpm_dir, npm_dir = tmp_path / "pnpm-dir", tmp_path / "npm-dir"
+    pnpm_dir.mkdir()
+    npm_dir.mkdir()
+    _host_pnpm_env(monkeypatch, tmp_path / "host-home", **{pnpm_key: str(pnpm_dir), npm_key: str(npm_dir)})
     resolve = getattr(convergence, f"_host_pnpm_{kind}")
-    # Case-insensitive filesystems alias the upper and lower spellings, so each key gets its own directory.
-    dirs = {key: tmp_path / f"dir-{index}" for index, key in enumerate(keys)}
-    for path in dirs.values():
-        path.mkdir()
-    _host_pnpm_env(monkeypatch, tmp_path / "host-home", **{key: str(path) for key, path in dirs.items()})
-    for key in keys:
-        assert resolve("linux") == str(dirs[key])
-        monkeypatch.delenv(key)
+    assert resolve("linux") == str(pnpm_dir)
+    monkeypatch.delenv(pnpm_key)
+    assert resolve("linux") == str(npm_dir)
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows folds the lower and upper case spellings into one variable")
+@pytest.mark.parametrize("kind", ["store", "cache"])
+@pytest.mark.parametrize("tier", ["pnpm_config", "npm_config"])
+def test_a_lower_case_host_dir_variable_outranks_its_upper_case_spelling(monkeypatch, tmp_path, kind, tier):
+    from office import convergence
+    lower_key, upper_key = _dir_key(tier, kind), _dir_key(tier.upper(), kind)
+    lower_dir, upper_dir = tmp_path / "lower-dir", tmp_path / "upper-dir"
+    lower_dir.mkdir()
+    upper_dir.mkdir()
+    _host_pnpm_env(monkeypatch, tmp_path / "host-home", **{lower_key: str(lower_dir), upper_key: str(upper_dir)})
+    resolve = getattr(convergence, f"_host_pnpm_{kind}")
+    assert resolve("linux") == str(lower_dir)
+    monkeypatch.delenv(lower_key)
+    assert resolve("linux") == str(upper_dir)
 
 
 @pytest.mark.parametrize("kind, name", [(kind, name) for kind, names in (("store", STORE_KEYS), ("cache", CACHE_KEYS))
