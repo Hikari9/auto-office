@@ -374,20 +374,21 @@ def _denial(cand: dict, run: dict | None, config: dict) -> tuple[str, str] | Non
         return "policy-unreadable", f"the live user or repo policy cannot be read ({exc}), so a denial cannot be ruled out"
     # A probe serves the executor role (#837): a role allow supersedes a legacy global deny, a role deny holds.
     policies = list(live)
-    if route_policy.is_fable(cand):
-        # --probe-route observes an unqualified *planner* route. The Office
-        # doctor is historically executor-scoped; its normal role verdict would
-        # prohibit gathering the very evidence required for Fable qualification.
-        # Preserve explicit user denials while permitting manual readback only.
+    if route_policy.is_fable(cand) or route_policy.is_helium(cand):
+        # Doctor can observe an unqualified route without admitting it to task routing.
+        # Preserve explicit user denies; Fable also checks the planner role.
+        fable = route_policy.is_fable(cand)
+        denied_roles = ("planner", "executor", "*") if fable else ("executor", "*")
         for policy in policies:
             if reason := route_policy.is_denied(cand, policy):
                 return "route-denied", reason
             # A probe is executor-scoped (#837) and here observes a planner
             # route, so an explicit deny for either role (or every role) holds.
-            if any(rule.get("state") == "deny" and rule.get("role") in ("planner", "executor", "*")
+            if any(rule.get("state") == "deny" and rule.get("role") in denied_roles
                    and route_policy._rule_matches(cand, rule.get("route"), state="deny")
                    for rule in policy.get("role_rules", ())):
-                return "route-denied", "route explicitly denied for the planner or executor role by user policy"
+                label = "planner or executor" if fable else "executor"
+                return "route-denied", f"route explicitly denied for the {label} role by user policy"
         return None
     verdict = route_policy.effective_role_state(cand, "executor", policies)
     if verdict["state"] == "deny":
@@ -398,6 +399,8 @@ def _denial(cand: dict, run: dict | None, config: dict) -> tuple[str, str] | Non
 def _static_refusal(cand: dict, adapter: dict | None, fp: dict, ctx: dict, config: dict,
                     run: dict | None = None) -> tuple[str, str] | None:
     """Refusals that need no database state: denied, archived, unsupported, not installed."""
+    if route_policy.is_helium(cand) and ctx["origin"] != "manual":
+        return "route-denied", route_policy.HELIUM_PROBE_ONLY
     denial = _denial(cand, run, config)
     if denial:
         return denial
