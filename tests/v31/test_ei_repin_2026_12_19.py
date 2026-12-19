@@ -10,7 +10,7 @@ import copy
 
 import pytest
 
-from office import adaptive, executor_slates as slates, shipped_catalog
+from office import adaptive, config, executor_slates as slates, shipped_catalog
 
 NOV = "Artificial Analysis Engineering Index (2026-11)"
 DEC = "Artificial Analysis Engineering Index (2026-12-19)"
@@ -174,3 +174,9 @@ def test_the_adaptive_prior_midpoint_moves_with_the_index_so_a_route_keeps_its_p
     old_p, _ = adaptive.benchmark_prior({"benchmark_indexes": {NOV: 46}}, {"priors": pinned})
     assert new_p == pytest.approx(old_p)
     assert adaptive.benchmark_prior({"benchmark_indexes": {NOV: 46}}, {"priors": priors})[0] == priors["unbenchmarked_p"]
+
+
+def test_the_default_executor_role_floor_reads_the_policy_index_at_the_xs_floor():
+    floor = config.load_yaml(config.default_config_path())["roles"]["executor"]["floor"]["min_benchmark_index"]
+    assert floor["index_name"] == slates.POLICY["benchmark_index"] == DEC
+    assert floor["min_score"] == slates.POLICY["floors"]["XS"] == 27

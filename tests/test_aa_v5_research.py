@@ -406,10 +406,9 @@ def test_executor_floors_use_the_engineering_index_and_reviewers_keep_v432():
     from office import executor_slates
     assert executor_slates.POLICY["benchmark_index"] == EI_DEC
     assert executor_slates.POLICY["floors"] == {"XS": 27, "S": 33, "M": 36, "L": 41, "XL": 48}
-    # The shipped default config's executor role floor still names the 2026-11 snapshot; only the size policy re-pinned.
     text = (ROOT / "config" / "config.default.yaml").read_text()
     seg = lambda a, b: text[text.index(f"\n  {a}:\n"):text.index(f"\n  {b}:\n")]
-    assert EI in seg("executor", "worker") and "v4.3.2" not in seg("executor", "worker")
-    assert "Intelligence Index v4.3.2" in seg("plan_reviewer", "executor") and EI not in seg("plan_reviewer", "executor")
+    assert EI_DEC in seg("executor", "worker") and "v4.3.2" not in seg("executor", "worker")
+    assert "Intelligence Index v4.3.2" in seg("plan_reviewer", "executor") and EI_DEC not in seg("plan_reviewer", "executor")
     assert "Intelligence Index v4.3.2" in seg("code_reviewer", "browser_verifier")
-    assert text.count(EI) == 1 and text.count("Intelligence Index v4.3.2") == 2  # only the executor floor moved
+    assert text.count(EI_DEC) == 1 and EI not in text and text.count("Intelligence Index v4.3.2") == 2  # only the executor floor moved

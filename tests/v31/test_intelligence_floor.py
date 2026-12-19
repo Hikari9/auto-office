@@ -2,7 +2,7 @@
 from office import shipped_catalog, candidates, config, model_lineages, paths, scoring
 
 INDEX = "Artificial Analysis Intelligence Index v4.3.2"
-EI = "Artificial Analysis Engineering Index (2026-11)"
+EI = "Artificial Analysis Engineering Index (2026-12-19)"
 
 
 def _seed_rows():
@@ -20,10 +20,10 @@ def test_aliases_invoke_latest_and_carry_scores():
 
 def test_executor_and_reviewer_floors_use_intelligence():
     roles = config.load_yaml(config.default_config_path())["roles"]
-    for role, index in (("executor", EI), ("plan_reviewer", INDEX), ("code_reviewer", INDEX)):
+    for role, index, minimum in (("executor", EI, 27), ("plan_reviewer", INDEX, 31), ("code_reviewer", INDEX, 31)):
         floor = roles[role]["floor"]
         assert floor["min_effort"] == "none"
-        assert floor["min_benchmark_index"] == {"index_name": index, "min_score": 31}
+        assert floor["min_benchmark_index"] == {"index_name": index, "min_score": minimum}
 
 
 def test_low_effort_high_intelligence_passes_executor_floor():
@@ -32,7 +32,7 @@ def test_low_effort_high_intelligence_passes_executor_floor():
         {"effort": "low", "benchmark_indexes": {EI: 42}, "invocation_source": "documented: x"}, floor)
     assert ok
     ok, reason = scoring.evaluate_capability_floor(
-        {"effort": "xhigh", "benchmark_indexes": {EI: 30, INDEX: 99}, "invocation_source": "documented: x"}, floor)
+        {"effort": "xhigh", "benchmark_indexes": {EI: 24, INDEX: 99}, "invocation_source": "documented: x"}, floor)
     assert not ok
 
 
