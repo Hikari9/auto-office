@@ -82,6 +82,23 @@ def test_visual_waived_without_code_approval_refuses_before_any_merge(env, monke
         assert not any(c.startswith("REVIEW: APPROVED") for c in pr["comments"]), pr["comments"]
 
 
+def test_an_earlier_pass_never_stands_in_for_a_later_waived_recheck(env, monkeypatch):
+    """Only the latest convergence review of the composition counts, so a waived RECHECK is not an approval."""
+    _run(env, monkeypatch, _plan("merge"))
+    con = env.con()
+    assert land._approving_review(con, _run_row(con), "T1") is not None
+    cols = [r[1] for r in con.execute("PRAGMA table_info(gates)").fetchall()]
+    old = dict(con.execute("SELECT * FROM gates WHERE kind='convergence_review' AND scope='L-T1'").fetchone())
+    new = {**old, "id": "Glater", "verdict": "RECHECK", "round": (old["round"] or 1) + 1,
+           "created_at": "9999-01-01T00:00:00Z"}
+    con.execute(f"INSERT INTO gates({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+                [new[c] for c in cols])
+    con.commit()
+    _set_scope(con, status="waived", basis="waived")
+    assert land._approving_review(con, _run_row(con), "T1") is None
+    assert land._waived_without_review(con, _run_row(con), "T1") == "L-T1"
+
+
 def test_only_a_current_approval_of_the_tasks_own_scope_counts(env, monkeypatch):
     _run(env, monkeypatch, _plan("merge"))
     con = env.con()

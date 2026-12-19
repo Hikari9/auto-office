@@ -565,6 +565,17 @@ def _merge_lanes(con, repo: Path, record: dict, record_path: Path, manifest: dic
         _git(repo, "fetch", "-q", "origin", base)
         return _git(repo, "rev-parse", f"origin/{base}")
 
+    # Before any merge: a run lane PR whose lane converged on a waiver with no approving code review has no
+    # head approval to post, so the whole batch refuses instead of merging the PRs before it (#1615).
+    for entry in entries:
+        if entry["run"] and entry["lane"]["id"] not in completed:
+            for number in entry["prs"]:
+                if infos[number]["state"] == "MERGED":
+                    continue
+                task_id = entry["tasks"][number]
+                if scope_id := land._waived_without_review(con, entry["run"], task_id):
+                    raise land._no_review_refusal(task_id, scope_id, number)
+
     for entry in entries:
         ident = entry["lane"]["id"]
         if ident in completed:

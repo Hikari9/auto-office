@@ -664,10 +664,11 @@ def _approving_review(con, run: dict, task_id: str) -> dict | None:
             continue
         commits = [c for c in (st.get("commit"), (st.get("approved") or {}).get("commit")) if c]
         for commit in dict.fromkeys(commits):
-            gates_now = convergence.scope_gates(con, fresh, scope["id"], commit=commit)
-            passed = [g for g in gates_now
-                      if g["kind"] == "convergence_review" and g["status"] == "done"
-                      and g["verdict"] in ("PASS", "APPROVED")]
+            # Only the latest convergence review of this composition counts: an earlier PASS never stands in for a
+            # later RECHECK on the same commit that was then waived.
+            latest = convergence._latest(con, fresh, scope["id"], commit).get("convergence_review")
+            passed = [latest] if latest and latest["status"] == "done" and latest["verdict"] in ("PASS", "APPROVED") \
+                and not convergence.waiver_for(con, fresh, scope["id"], "convergence_review", commit) else []
             if passed:
                 prefix = scope["id"] + ":"
                 kinds = dict.fromkeys(

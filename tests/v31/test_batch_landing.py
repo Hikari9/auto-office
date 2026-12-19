@@ -989,6 +989,29 @@ def test_run_lane_merge_marks_each_task_pr_and_records_the_landing(tmp_path, mon
         assert events[posted + 1] == f"merge:{n}", events
 
 
+def test_run_lane_waived_without_code_approval_refuses_before_any_merge(tmp_path, monkeypatch):
+    """#1615: a later run-lane PR with no head approval to post stops the batch before the first merge."""
+    repo, prs, events, m = setup_two(tmp_path, monkeypatch)
+    data = json.loads(m.read_text())
+    data["lanes"] = [{"id": "R", "run": "run-e", "version_bump": True}]
+    m.write_text(json.dumps(data))
+    run = {"id": "run-e", "repo_root": str(repo)}
+    monkeypatch.setattr(batch, "_run_lane", lambda con, lane, repo_, base: (run, [("t1", 1), ("t2", 2)]))
+    monkeypatch.setattr(batch.paths, "runs_db", lambda: m)
+    monkeypatch.setattr("office.db.connect", lambda: type("C", (), {"close": lambda self: None})())
+    monkeypatch.setattr("office.db.transaction", lambda con: contextlib.nullcontext())
+    monkeypatch.setattr(batch.land, "_snapshot", lambda con, r: {"commit": "c"})
+    monkeypatch.setattr(batch.land, "_land_lock", lambda r: contextlib.nullcontext())
+    monkeypatch.setattr(batch.state, "get_task", lambda con, rid, tid: {"pr": {"number": int(tid[1])}})
+    monkeypatch.setattr(batch.state, "emit", lambda *a, **k: None)
+    monkeypatch.setattr(batch.state, "get_run", lambda con, rid: {"id": rid, "landing": {}})
+    monkeypatch.setattr(batch.land, "_waived_without_review",
+                        lambda con, r, task_id: "L-T2" if task_id == "t2" else None)
+    with pytest.raises(Refused, match="no-approving-review|no APPROVED code review"):
+        batch.land_batch(str(m), cwd=repo)
+    assert not [e for e in events if e.startswith(("merge:", "comment:"))], events
+
+
 def test_main_moved_during_a_pr_checks_wait_stops_its_merge(tmp_path, monkeypatch):
     repo, prs, events, m = setup_two(tmp_path, monkeypatch)
 
