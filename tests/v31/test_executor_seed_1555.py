@@ -241,8 +241,8 @@ def test_every_nonconditional_seed_clears_its_real_pinned_floor_or_exact_haiku_e
 
 
 def test_size_scoped_allow_and_seed_never_make_subfloor_route_a_fallback():
-    low = candidate("claude", "claude-haiku-5-5", "high", 36.5)
-    good = candidate("claude", "claude-sonnet-5-5", "high", 46.2)
+    low = candidate("claude", "claude-haiku-5-5", "high", 32)
+    good = candidate("claude", "claude-sonnet-5-5", "high", 42)
     policies = [_policy({"role": "executor", "route": "claude/claude-haiku-5-5@high",
                          "state": "allow", "sizes": ["M"]})]
     preferred = [{"harness": "claude", "model_id": "claude-haiku-5-5", "effort": "high", "rung": 1}]

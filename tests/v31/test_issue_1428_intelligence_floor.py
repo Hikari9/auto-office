@@ -175,7 +175,7 @@ def _fail_dispatch(env: LiveEnv, d: dict, text: str) -> None:
 
 @pytest.mark.parametrize("size", ["M", "L"])
 def test_unscoped_haiku_allow_rejected_at_m_and_l_with_subtask_intelligence_floor(size):
-    haiku = _cand("claude-haiku-5-5", "high", 36.50)
+    haiku = _cand("claude-haiku-5-5", "high", 32)
     pol = _policy({"role": "executor", "route": "claude/claude-haiku-5-5@high", "state": "allow"})
     res = routing.route(_request(size, [haiku], user_policies=[pol]))
     assert res["status"] == "no_qualifying_candidate", res
@@ -224,7 +224,7 @@ def test_unscoped_executor_allow_still_checks_role_floor_and_honors_floor_except
 
 
 def test_haiku_allow_scoped_to_m_rejected_at_m_and_l():
-    haiku = _cand("claude-haiku-5-5", "high", 36.50)
+    haiku = _cand("claude-haiku-5-5", "high", 32)
     pol = _policy({"role": "executor", "route": "claude/claude-haiku-5-5@high", "state": "allow", "sizes": ["M"]})
 
     rejected_m = routing.route(_request("M", [haiku], user_policies=[pol]))
@@ -293,10 +293,10 @@ def _seed_with_low_explore_draw(rate: float = 0.25) -> str:
 
 @pytest.mark.parametrize("explore_rate", [0.0, 0.25])
 def test_adaptive_best_fit_and_forced_exploration_never_pick_subfloor_or_size_denied(explore_rate):
-    sonnet_high = _cand("claude-sonnet-5-5", "high", 46.2, money=15.0, wall=60.0)
+    sonnet_high = _cand("claude-sonnet-5-5", "high", 42, money=15.0, wall=60.0)
     # Much cheaper/faster and unbenchmarked-in-evidence (n_effective=0), so adaptive utility + exploration
     # would pick it if stage 1/4 didn't exclude it.
-    haiku_subfloor = _cand("claude-haiku-5-5", "high", 36.50, money=0.1, wall=1.0)
+    haiku_subfloor = _cand("claude-haiku-5-5", "high", 32, money=0.1, wall=1.0)
     sonnet_med_denied = _cand("claude-sonnet-5-5", "medium", 41.0, money=0.1, wall=1.0)
     pol = _policy({"role": "executor", "route": "claude/claude-haiku-5-5@high", "state": "allow"})
     evidence = {
@@ -375,7 +375,7 @@ def test_quoted_as_pin_unchanged_while_unquoted_as_enforces_size_floor(tmp_path,
 # ------------------------------------------------------------------ stage 3 vision + non-adaptive roles
 
 def test_stage3_vision_stand_in_requires_size_scoped_allow_for_executors_only():
-    no_vision_exec = _cand("claude-sonnet-5-5", "high", 46.2, capabilities=["builder"])
+    no_vision_exec = _cand("claude-sonnet-5-5", "high", 42, capabilities=["builder"])
     unscoped = _policy({"role": "executor", "route": "claude/claude-sonnet-5-5@high", "state": "allow"})
     scoped = _policy({"role": "executor", "route": "claude/claude-sonnet-5-5@high", "state": "allow", "sizes": ["M"]})
 

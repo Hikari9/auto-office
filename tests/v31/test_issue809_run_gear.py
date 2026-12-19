@@ -424,10 +424,10 @@ def test_sonnet_claude_to_agy_self_fallback_applies_to_every_xs_xl_gear_run():
     assert [(f["from"], f["to"]) for f in xs["routing"]["sonnet_self_fallbacks"]] == \
         [(SONNET_CLAUDE_MEDIUM, SONNET_AGY_MEDIUM)], xs["routing"]
     assert [e["route"].split("@")[0] for e in xs["selection_disclosure"]["slate"][:2]] == ["claude", "agy"]
-    # The XL subtask floor is an Engineering Index of 52 (T2), so the fixture scores clear it in the same order.
-    xl_pool = [candidate("claude-sonnet-5-5", "medium", 55, harness="claude"),
-               candidate("gpt-6.1-terra", "medium", 54),
-               candidate("claude-sonnet-5-5", "medium", 53, harness="agy", remaining=60)]
+    # The XL subtask floor is an Engineering Index of 48 (2026-12-19), so the fixture scores clear it in the same order.
+    xl_pool = [candidate("claude-sonnet-5-5", "medium", 51, harness="claude"),
+               candidate("gpt-6.1-terra", "medium", 50),
+               candidate("claude-sonnet-5-5", "medium", 49, harness="agy", remaining=60)]
     xl = decide("XL", xl_pool, gear="XL")
     assert [(f["from"], f["to"]) for f in xl["routing"]["sonnet_self_fallbacks"]] == \
         [(SONNET_CLAUDE_MEDIUM, SONNET_AGY_MEDIUM)], xl["routing"]

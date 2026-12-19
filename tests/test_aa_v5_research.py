@@ -62,7 +62,7 @@ def test_eng_index_reverses_coding_order_without_policy_activation():
 def test_v4_production_pin_and_unchanged_catalog():
     from office import shipped_catalog
     m = shipped_catalog.load()
-    assert m["benchmark_index_version"] == "Artificial Analysis Engineering Index (2026-11)"
+    assert m["benchmark_index_version"] == "Artificial Analysis Engineering Index (2026-12-19)"
     assert m["models"]
     assert all("Artificial Analysis Intelligence Index v5.0.1" not in (row.get("benchmark_indexes") or {})
                for row in m["models"])
@@ -369,6 +369,7 @@ def test_shadow_doc_names_no_local_paths():
 
 ROOT = Path(__file__).resolve().parents[1]
 EI = "Artificial Analysis Engineering Index (2026-11)"
+EI_DEC = "Artificial Analysis Engineering Index (2026-12-19)"
 FETCH_MODELS = {"Claude Opus 5.5": ("claude/claude-opus-5-5", "agy/claude-opus-5-5"), "Gemini 4 Neon": ("agy/gemini-4-neon",),
                 "GPT-6.2 Sol": ("codex/gpt-6.2-sol",), "Gemini 4 Argon": ("agy/gemini-4-argon",)}
 
@@ -403,11 +404,11 @@ def test_engineering_index_rows_trace_to_one_evidence_line_and_nulls_make_no_row
 
 def test_executor_floors_use_the_engineering_index_and_reviewers_keep_v432():
     from office import executor_slates
-    assert executor_slates.POLICY["benchmark_index"] == EI
-    assert executor_slates.POLICY["floors"] == {"XS": 31, "S": 37, "M": 40, "L": 45, "XL": 52}
+    assert executor_slates.POLICY["benchmark_index"] == EI_DEC
+    assert executor_slates.POLICY["floors"] == {"XS": 27, "S": 33, "M": 36, "L": 41, "XL": 48}
     text = (ROOT / "config" / "config.default.yaml").read_text()
     seg = lambda a, b: text[text.index(f"\n  {a}:\n"):text.index(f"\n  {b}:\n")]
-    assert EI in seg("executor", "worker") and "v4.3.2" not in seg("executor", "worker")
-    assert "Intelligence Index v4.3.2" in seg("plan_reviewer", "executor") and EI not in seg("plan_reviewer", "executor")
+    assert EI_DEC in seg("executor", "worker") and "v4.3.2" not in seg("executor", "worker")
+    assert "Intelligence Index v4.3.2" in seg("plan_reviewer", "executor") and EI_DEC not in seg("plan_reviewer", "executor")
     assert "Intelligence Index v4.3.2" in seg("code_reviewer", "browser_verifier")
-    assert text.count(EI) == 1 and text.count("Intelligence Index v4.3.2") == 2  # only the executor floor moved
+    assert text.count(EI_DEC) == 1 and EI not in text and text.count("Intelligence Index v4.3.2") == 2  # only the executor floor moved

@@ -1,8 +1,11 @@
 # #871: Mutable executor/planner policy data. Runtime catalog route facts remain in TSV files.
 schema_version: 1
-policy_version: owner-xs-xl-peers-2026-12-14-l-escalation
-benchmark_index: Artificial Analysis Engineering Index (2026-11)
-floors: {XS: 31, S: 37, M: 40, L: 45, XL: 52}
+policy_version: owner-xs-xl-peers-2026-12-19-ei-repin
+# 2026-12-19 re-pin: AA rescaled its Engineering Index (mean 4.37 lower on the 28 of the 29 scored model-efforts that also have a November score), so each
+# floor is the November floor minus 4 (XS 31, S 37, M 40, L 45, XL 52 in the 2026-11 snapshot). The qualifying set per size is unchanged.
+# A run pinned before this change keeps the (2026-11) index and those floors with its pinned runtime.
+benchmark_index: Artificial Analysis Engineering Index (2026-12-19)
+floors: {XS: 27, S: 33, M: 36, L: 41, XL: 48}
 # Owner-approved XS-XL advisory preference intent (not automatic model activation).
 # A `rung` is an advisory preference priority (1 first); equal rungs are
 # adaptive peers. Arrow fallbacks are soft, never eligibility guarantees.
@@ -91,6 +94,16 @@ floor_exceptions:
     role: executor
     score_evidence: missing
     authorization: "score unpublished; no score fabricated"
+    not_waived: [registration, conformance, trust, quota, risk]
+  # Rico 2026-12-19 (routing call relayed by the rico-mode deputy): AA shows no 2026-12-19 Engineering Index score for Argon high,
+  # which cleared the XL floor on the 2026-11 snapshot. It keeps its XL eligibility; no score is fabricated.
+  - name: argon-high-xl-owner-authorized-floor
+    model_id: gemini-4-argon
+    effort: high
+    size: XL
+    role: executor
+    score_evidence: missing
+    authorization: "Rico 2026-12-19 routing call relayed by the rico-mode deputy; score unpublished, no score fabricated"
     not_waived: [registration, conformance, trust, quota, risk]
   # Rico 2026-12-04 13:31: "Should have been haiku xhigh for S run." No Engineering Index score is published for
   # Haiku xhigh (AA Intelligence v4.3.2 only), so the S floor cannot be checked; none is fabricated.

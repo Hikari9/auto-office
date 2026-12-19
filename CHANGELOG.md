@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.50.0
+
+- Executor size floors re-pin to the Artificial Analysis Engineering Index (2026-12-19). AA rescaled the index (mean 4.37 lower, measured on the 28 of the 29 scored model-efforts that also have a November score), so the floors are the November floors minus 4: XS 27, S 33, M 36, L 41, XL 48, and each size admits the routes it admitted before. `catalog/benchmarks.tsv` adds a (2026-12-19) row beside every (2026-11) row (null for Argon medium and high, Sol 6.1 medium and Gemini 3.8 Flash low and medium), `catalog/provenance.yaml` records the AA comparison pages, and the adaptive benchmark prior reads the new label with its midpoint moved 38 to 34. Argon high keeps its XL eligibility through a new `argon-high-xl-owner-authorized-floor` exception (missing score, Rico 2026-12-19). The default executor role floor in `config/config.default.yaml` moves to the same index at 27. The measurement, source pages and denominators are in `docs/benchmarks/aa-engineering-index-repin-2026-12-19.md`. A run pinned to an earlier runtime keeps the (2026-11) index and floors.
+
 ## 3.49.2
 
 - `office land` posts `REVIEW: APPROVED head <sha>` when a lane's visual review was waived but its convergence review approved the head, naming the waiver and who granted it. A lane that converged on a waiver with no approving code review now refuses the land before any merge (`no-approving-review`). (#1615)

@@ -71,7 +71,7 @@ def test_policy_rejects_nonexistent_but_retains_known_disabled_tuple_as_fact(pol
 def test_policy_rejects_duplicate_yaml_keys(policy_root):
     path = policy_root / "catalog" / "executor-policy.yaml"
     source = path.read_text()
-    path.write_text(source.replace("floors: {XS: 31,", "floors: {XS: 31, XS: 32,", 1))
+    path.write_text(source.replace("floors: {XS: 27,", "floors: {XS: 27, XS: 32,", 1))
     with pytest.raises(slates.ExecutorPolicyError, match="duplicate key 'XS'"):
         slates.load_policy(policy_root)
 

@@ -6,7 +6,7 @@ Updated for #1555's automatic executor floor rule and L/XL Opus boundaries. The 
 
 ## What the floor is
 
-- **Size intelligence floor** (executors and workers): the Engineering Index minimum for the task size, XS 31, S 37, M 40, L 45, XL 52 (`catalog/executor-policy.yaml`, `executor_slates.benchmark_gate`). A missing score fails closed.
+- **Size intelligence floor** (executors and workers): the Engineering Index (2026-12-19) minimum for the task size, XS 27, S 33, M 36, L 41, XL 48 (`catalog/executor-policy.yaml`, `executor_slates.benchmark_gate`). A missing score fails closed.
 - **Role floor** (every role): `roles.<role>.floor` in `config/config.default.yaml`: a minimum effort, allowed score sources and, for executors and code or plan reviewers, a benchmark minimum (reviewers use the Intelligence Index v4.3.2, minimum 31). Applied at stage 4 by `scoring.evaluate_capability_floor`.
 - **Floor exception**: an exact, owner-authorized waiver in `floor_exceptions` (Argon medium at L and Claude Haiku xhigh at S, scores unpublished). It waives the score only.
 

@@ -184,8 +184,9 @@ def load_policy(root: Path | None = None) -> dict:
 
 POLICY = load_policy()
 
+# FLOOR_EXCEPTION stays the Argon medium L exception; the other missing-score exceptions are read through floor_exception().
 _ARGON_FLOOR_EXCEPTION = next(
-    row for row in POLICY["floor_exceptions"] if row["score_evidence"] == "missing")
+    row for row in POLICY["floor_exceptions"] if row["name"] == "argon-medium-l-intelligence-floor")
 FLOOR_EXCEPTION = {key: _ARGON_FLOOR_EXCEPTION[key] for key in ("model_id", "effort", "role", "size")}
 FLOOR_EXCEPTION_METADATA = {key: value for key, value in _ARGON_FLOOR_EXCEPTION.items()
                             if key not in FLOOR_EXCEPTION}
