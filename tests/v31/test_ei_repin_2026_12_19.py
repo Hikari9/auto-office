@@ -194,7 +194,7 @@ def test_the_evidence_note_records_the_measured_rescale_and_its_denominators(row
     mean = sum(n - d for n, d in effort.values()) / len(effort)
     row_mean = sum(n - d for n, d in both.values()) / len(both)
     assert f"{mean:.2f}" == "4.37" and len(effort) == 28
-    assert len(re.findall(r"^\| [\w.-]+@\w+ \|", note, re.M)) == 29
+    assert len(re.findall(r"^\| [a-z]+-[\w.-]*\d[\w.-]*@\w+ \|", note, re.M)) == 29
     for needle in ("29 model-efforts", "28 also have", f"{mean:.3f}", str(len(both)), f"{row_mean:.2f}", "2026-12-19", "claude-haiku-5-5@xhigh | none | 36"):
         assert needle in note, needle
     for page in ("gemini-helium-vs-gemini-4-hydrogen", "gemini-helium-vs-claude-haiku-5-5",
