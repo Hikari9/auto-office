@@ -13,14 +13,17 @@ from jsonschema import Draft202012Validator
 from office import adaptive, route_learning, routing
 
 ROOT = Path(__file__).resolve().parents[2]
-IDX = "Artificial Analysis Engineering Index (2026-11)"
+IDX = "Artificial Analysis Engineering Index (2026-12-19)"
+# The cases below were designed on the (2026-11) scale. AA's 2026-12-19 index reads 4 lower, and the prior midpoint
+# moved 38 -> 34 with it, so each fixture score is shifted by the same 4 and every probability is unchanged.
+RESCALE = 4
 
 
 def cand(harness, model, effort="medium", *, out=2.0, inp=0.5, idx=45, tps=100.0, ttft=1000, quota=60,
          caps=("builder",)):
     return {
         "harness": harness, "harness_version": "2.0", "model_id": model, "invocation_model_id": model,
-        "invocation_source": "documented:test", "effort": effort, "benchmark_indexes": {IDX: idx} if idx else {},
+        "invocation_source": "documented:test", "effort": effort, "benchmark_indexes": {IDX: idx - RESCALE} if idx else {},
         "capabilities": list(caps), "price_fields": {"output_per_mtok": out, "input_per_mtok": inp},
         "speed_fields": {"output_tok_per_s": tps, "ttft_ms": ttft}, "cost": {"money_estimate": out},
         "quota": ({"status": "ok", "tightest_remaining_percent": quota} if quota is not None

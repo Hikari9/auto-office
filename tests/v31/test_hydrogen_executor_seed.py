@@ -13,10 +13,10 @@ EXPECTED = {
           ("claude-opus-5-5", "medium", "claude")],  # 2026-12-14: Opus is the escalation row (UI/risky L only)
     "XL": [("gpt-6.2-sol", "high", "codex"), ("claude-opus-5-5", "high", "claude"), ("gemini-4-neon", "high", "agy")],
 }
-ENGINEERING_INDEX = "Artificial Analysis Engineering Index (2026-11)"
-# Hydrogen's published Engineering Index score per effort (research/aa-v5.0.1) and the sizes whose floor it clears.
-HYDROGEN_SCORE = {"low": (36.29, ["XS"]), "medium": (49.07, ["XS", "S", "M", "L"]),
-                  "high": (56.95, ["XS", "S", "M", "L", "XL"]), "xhigh": (60.10, ["XS", "S", "M", "L", "XL"])}
+ENGINEERING_INDEX = "Artificial Analysis Engineering Index (2026-12-19)"
+# Hydrogen's Engineering Index score per effort as AA displayed it on 2026-12-19 and the sizes whose floor it clears.
+HYDROGEN_SCORE = {"low": (32, ["XS"]), "medium": (44, ["XS", "S", "M", "L"]),
+                  "high": (52, ["XS", "S", "M", "L", "XL"]), "xhigh": (55, ["XS", "S", "M", "L", "XL"])}
 
 
 def test_owner_preference_intent_and_non_dispatchable_hydrogen():

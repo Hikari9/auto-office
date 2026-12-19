@@ -36,11 +36,12 @@ def test_s_slate_has_terra_medium_and_haiku_xhigh_peers_then_conditional_hydroge
 
 
 def test_haiku_xhigh_has_no_published_engineering_score_so_the_s_floor_needs_the_owner_exception():
+    # A candidate with no score in the live index (the shipped catalog row now carries 36; see test_ei_repin_2026_12_19).
     cand = _haiku_xhigh()
     assert slates.benchmark_gate(cand, "S", slates.POLICY) is not None, "no score: the gate fails closed"
     waiver = slates.floor_exception(cand, "S", "executor", slates.POLICY)
     assert waiver is not None and waiver["exception"] == "haiku-xhigh-s-owner-authorized-floor"
-    assert waiver["waived"].startswith(f"{slates.INDEX} >= 37")
+    assert waiver["waived"].startswith(f"{slates.INDEX} >= 33")
     for size in ("XS", "M", "L", "XL"):
         assert slates.floor_exception(cand, size, "executor", slates.POLICY) is None, size
     assert slates.floor_exception(cand, "S", "code_reviewer", slates.POLICY) is None

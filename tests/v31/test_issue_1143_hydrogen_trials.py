@@ -92,7 +92,7 @@ def test_seed_peers_are_equal_weight_and_arrows_remain_distinct():
     assert [(x["model_id"], x["harness"]) for x in executor_slates.ideal_seed("L")] == [
         ("claude-sonnet-5-5", "claude"), ("gemini-4-neon", "agy"), ("gpt-6.2-sol", "codex")]
     assert not any("flash" in x["model_id"] for s in expected for x in executor_slates.ideal_seed(s))
-    assert executor_slates.POLICY["benchmark_index"] == "Artificial Analysis Engineering Index (2026-11)"
+    assert executor_slates.POLICY["benchmark_index"] == "Artificial Analysis Engineering Index (2026-12-19)"
 
 
 def test_unknown_size_is_not_l_implicitly():

@@ -169,6 +169,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_e2e_flow.py` | keep |
 | `tests/v31/test_economics.py` | keep |
 | `tests/v31/test_economics_efficiency.py` | keep |
+| `tests/v31/test_ei_repin_2026_12_19.py` | keep |
 | `tests/v31/test_executor_binding_config_drift.py` | keep |
 | `tests/v31/test_executor_context.py` | keep |
 | `tests/v31/test_executor_seed_1555.py` | keep |

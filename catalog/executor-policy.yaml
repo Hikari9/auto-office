@@ -1,8 +1,11 @@
 # #871: Mutable executor/planner policy data. Runtime catalog route facts remain in TSV files.
 schema_version: 1
-policy_version: owner-xs-xl-peers-2026-12-14-l-escalation
-benchmark_index: Artificial Analysis Engineering Index (2026-11)
-floors: {XS: 31, S: 37, M: 40, L: 45, XL: 52}
+policy_version: owner-xs-xl-peers-2026-12-19-ei-repin
+# 2026-12-19 re-pin: AA rescaled its Engineering Index (mean 4.37 lower on the 28 of the 29 scored model-efforts that also have a November score), so each
+# floor is the November floor minus 4 (XS 31, S 37, M 40, L 45, XL 52 in the 2026-11 snapshot). The qualifying set per size is unchanged.
+# A run pinned before this change keeps the (2026-11) index and those floors with its pinned runtime.
+benchmark_index: Artificial Analysis Engineering Index (2026-12-19)
+floors: {XS: 27, S: 33, M: 36, L: 41, XL: 48}
 # Owner-approved XS-XL advisory preference intent (not automatic model activation).
 # A `rung` is an advisory preference priority (1 first); equal rungs are
 # adaptive peers. Arrow fallbacks are soft, never eligibility guarantees.
@@ -11,8 +14,8 @@ floors: {XS: 31, S: 37, M: 40, L: 45, XL: 52}
 # Hydrogen stays conditional on its existing exact qualification/trial gate.
 # Frontend bias moves the existing Gemini row for this task only; it adds no route.
 # These entries do not grant conformance, trust, quota, or a size-floor exemption.
-# Haiku xhigh S retains its explicit missing-score exception below; the #1360
-# canary loss remains relevant local evidence, not a fabricated benchmark score.
+# Haiku xhigh S clears S 33 on its published 2026-12-19 score (36); its explicit missing-score exception below is retained
+# but dormant, a fallback only if that score is withdrawn. The #1360 canary loss remains relevant local evidence, not a benchmark score.
 # Argon remains eligible under its existing role policy/floor exception, outside the slate.
 executor_preferred:
   XS:
@@ -92,8 +95,20 @@ floor_exceptions:
     score_evidence: missing
     authorization: "score unpublished; no score fabricated"
     not_waived: [registration, conformance, trust, quota, risk]
-  # Rico 2026-12-04 13:31: "Should have been haiku xhigh for S run." No Engineering Index score is published for
-  # Haiku xhigh (AA Intelligence v4.3.2 only), so the S floor cannot be checked; none is fabricated.
+  # Rico 2026-12-19 (routing call relayed by the rico-mode deputy): AA shows no 2026-12-19 Engineering Index score for Argon high,
+  # which cleared the XL floor on the 2026-11 snapshot. It keeps its XL eligibility; no score is fabricated.
+  - name: argon-high-xl-owner-authorized-floor
+    model_id: gemini-4-argon
+    effort: high
+    size: XL
+    role: executor
+    score_evidence: missing
+    authorization: "Rico 2026-12-19 routing call relayed by the rico-mode deputy; score unpublished, no score fabricated"
+    not_waived: [registration, conformance, trust, quota, risk]
+  # Rico 2026-12-04 13:31: "Should have been haiku xhigh for S run." AA published no Engineering Index score for Haiku xhigh
+  # then. The 2026-12-19 snapshot publishes 36, which clears S 33 on its own, so this entry is now dormant: a displayed score is
+  # never waived. It stays as the fallback if the score is ever withdrawn (score_evidence stays `missing`, the only kind that
+  # waives an absent score).
   - name: haiku-xhigh-s-owner-authorized-floor
     model_id: claude-haiku-5-5
     effort: xhigh
@@ -101,5 +116,5 @@ floor_exceptions:
     size: S
     role: executor
     score_evidence: missing
-    authorization: "Rico 2026-12-04 13:31 (haiku xhigh for S); score unpublished, no score fabricated"
+    authorization: "Rico 2026-12-04 13:31 (haiku xhigh for S); applies only while no score is published (36 published 2026-12-19, which clears S 33 without it)"
     not_waived: [registration, conformance, trust, quota, risk]

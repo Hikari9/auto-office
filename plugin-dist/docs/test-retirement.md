@@ -307,6 +307,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_e2e_flow.py` | keep |  |
 | `tests/v31/test_economics.py` | keep |  |
 | `tests/v31/test_economics_efficiency.py` | keep |  |
+| `tests/v31/test_ei_repin_2026_12_19.py` | keep |  |
 | `tests/v31/test_engineering_index_null_score.py` | keep |  |
 | `tests/v31/test_executor_binding_config_drift.py` | keep |  |
 | `tests/v31/test_executor_context.py` | keep |  |
@@ -657,7 +658,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1644_visual_capture_recovery.py` | keep |  |
 | `tests/v31/test_takeover_advice_1643.py` | keep |  |
 
-Totals: {'keep': 411, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 412, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

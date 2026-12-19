@@ -20,7 +20,7 @@ def candidate(model, effort, score, *, harness="codex", available=True, remainin
 
 
 def decide(size, models, *, gear="XL", preference=None, user_policies=None, discovery=None,
-           discovery_input=None, policy_overrides=None):
+           discovery_input=None, policy_overrides=None, index=None):
     return routing.route({
         "role": "worker",
         "playbook": "Change",
@@ -28,7 +28,7 @@ def decide(size, models, *, gear="XL", preference=None, user_policies=None, disc
                    "floor": {"min_effort": "none",
                              "allowed_sources": ["local-evidence:"],
                              "min_benchmark_index": {
-                                 "index_name": executor_slates.INDEX, "min_score": 31}},
+                                 "index_name": index or executor_slates.INDEX, "min_score": 31}},
                    "quota_reserve_percent": 5},
         "context": {"gear": gear, "size_class": size},
         "allow_free_models": True,
@@ -44,9 +44,15 @@ def decide(size, models, *, gear="XL", preference=None, user_policies=None, disc
     })
 
 
+PINNED_INDEX = "Artificial Analysis Engineering Index (2026-11)"
+PINNED_FLOORS = {"XS": 31, "S": 37, "M": 40, "L": 45, "XL": 52}
+
+
 def _issue861_policy():
-    """The #861 executor policy (Haiku High leads M), as a run pinned before #1143 keeps it."""
+    """The #861 executor policy (Haiku High leads M), as a run pinned before #1143 keeps it: it also still reads
+    the (2026-11) Engineering Index and its floors, not the 2026-12-19 re-pin."""
     policy = copy.deepcopy(executor_slates.POLICY)
+    policy["benchmark_index"], policy["floors"] = PINNED_INDEX, dict(PINNED_FLOORS)
     # A pre-#1555 snapshot has one shared executor/worker table: no worker compatibility tables.
     policy.pop("worker_preferred", None)
     policy.pop("worker_model_restrictions", None)
@@ -66,8 +72,11 @@ def _issue861_policy():
 
 def decide_861(models, **kwargs):
     policy = _issue861_policy()
+    # The fixture scores are on the pinned (2026-11) scale, so they sit under the pinned label.
+    pinned = [{**m, "benchmark_indexes": {PINNED_INDEX: score} if (score := next(iter(m["benchmark_indexes"].values()), None))
+               is not None else {}} for m in models]
     with routing._using_executor_policy(policy):
-        return decide("M", models, preference=executor_slates.ideal_seed("M", policy), **kwargs)
+        return decide("M", pinned, preference=executor_slates.ideal_seed("M", policy), index=PINNED_INDEX, **kwargs)
 
 
 @pytest.mark.parametrize("size,effort", [("L", "high")])

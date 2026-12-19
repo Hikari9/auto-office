@@ -454,14 +454,18 @@ def test_the_budget_ceiling_and_its_source_tier_are_disclosed_and_shipped_sets_n
 # ------------------------------------------------------------------ S12: decision_hash is unchanged
 
 IDX = "Artificial Analysis Intelligence Index v4.3.2"
-EI = "Artificial Analysis Engineering Index (2026-11)"
+EI = "Artificial Analysis Engineering Index (2026-12-19)"
+EI_PINNED = "Artificial Analysis Engineering Index (2026-11)"
+# The recorded requests below are pinned-run shapes: they keep the (2026-11) index and its prior midpoint, so their
+# hashes stay at the eaf155a values after the 2026-12-19 re-pin (the live index is the module-level `EI` above).
+PINNED_PRIORS = {"benchmark_index": EI_PINNED, "benchmark_midpoint": 38.0}
 
 
 def cand(harness, model, effort="medium", *, out=2.0, inp=0.5, idx=45, tps=100.0, ttft=1000, quota=60,
          caps=("builder",)):
     return {
         "harness": harness, "harness_version": "2.0", "model_id": model, "invocation_model_id": model,
-        "invocation_source": "documented:test", "effort": effort, "benchmark_indexes": {IDX: idx, EI: idx} if idx else {},
+        "invocation_source": "documented:test", "effort": effort, "benchmark_indexes": {IDX: idx, EI_PINNED: idx} if idx else {},
         "capabilities": list(caps), "price_fields": {"output_per_mtok": out, "input_per_mtok": inp},
         "speed_fields": {"output_tok_per_s": tps, "ttft_ms": ttft}, "cost": {"money_estimate": out},
         "quota": {"status": "ok", "tightest_remaining_percent": quota},
@@ -481,7 +485,7 @@ def evidence(routes):
 def request(cands, *, role="worker", ev=None, seed="seed-1", adaptive=None, **extra):
     return {"role": role, "playbook": "Change", "candidates": cands, "policy": {"cost_policy": "balanced"},
             "evidence": ev or {"routes": {}, "pooling": {"prior_strength": 8}}, "routing_seed": seed,
-            "adaptive_config": {"exploration": {"rate": 0.0}, **(adaptive or {})}, **extra}
+            "adaptive_config": {"exploration": {"rate": 0.0}, "priors": PINNED_PRIORS, **(adaptive or {})}, **extra}
 
 
 def recorded_requests():

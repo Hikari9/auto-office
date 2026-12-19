@@ -54,8 +54,8 @@ def test_s1_opus_is_held_to_its_xl_reservation_even_under_an_unscoped_allow():
 def test_s2_s5_s6_s7_cannot_readmit_a_candidate_stage_4_rejected():
     # The sub-floor route is the cheapest, the fastest, the seeded first choice and quota-safe: every later stage
     # would pick it if stage 4 had let it through.
-    haiku = _cand("claude-haiku-5-5", "high", 36.5, money=0.01, wall=1.0)
-    sonnet = _cand("claude-sonnet-5-5", "high", 46.2, money=15.0, wall=60.0)
+    haiku = _cand("claude-haiku-5-5", "high", 32, money=0.01, wall=1.0)
+    sonnet = _cand("claude-sonnet-5-5", "high", 42, money=15.0, wall=60.0)
     pol = _policy(ALLOW_HAIKU)
     seed = [{"harness": "claude", "model_id": "claude-haiku-5-5", "effort": "high"}]
     res = routing.route(_request("M", [haiku, sonnet], user_policies=[pol], preferred_seed=seed))
@@ -109,8 +109,8 @@ def test_p2_a_planned_primary_below_the_floor_is_skipped_for_the_next_qualifying
 # ------------------------------------------------------------------ planner choice (P6)
 
 def test_p6_a_planner_cannot_name_a_route_the_floor_rejected():
-    haiku = _cand("claude-haiku-5-5", "high", 36.5, money=0.1, wall=1.0)
-    sonnet = _cand("claude-sonnet-5-5", "high", 46.2, money=15.0, wall=60.0)
+    haiku = _cand("claude-haiku-5-5", "high", 32, money=0.1, wall=1.0)
+    sonnet = _cand("claude-sonnet-5-5", "high", 42, money=15.0, wall=60.0)
     res = routing.route(_request("M", [haiku, sonnet], user_policies=[_policy(ALLOW_HAIKU)]))
     plan = adaptive.apply_planner_choice(
         res["routing"], {"routes": [HAIKU_HIGH], "why": "cheapest and fastest for this small change"})
@@ -126,11 +126,11 @@ def test_p6_a_planner_cannot_name_a_route_the_floor_rejected():
 # ------------------------------------------------------------------ discovery pool (P7)
 
 def test_p7_an_untried_route_is_floor_checked_in_the_pool_and_an_allow_does_not_promote_it():
-    below = {**_cand("claude-haiku-5-5", "high", 36.5), "route_status": "untried"}
+    below = {**_cand("claude-haiku-5-5", "high", 32), "route_status": "untried"}
     floor = {"min_effort": "none", "allowed_sources": ["local-evidence:"]}
     gate = routing._pool_gate(below, {"builder"}, floor, "Change", set(), policy_size="M")
     assert gate and gate[0] == 4 and gate[2] == "floor", gate
-    low_effort = {**_cand("claude-sonnet-5-5", "medium", 46.2), "route_status": "untried"}
+    low_effort = {**_cand("claude-sonnet-5-5", "medium", 42), "route_status": "untried"}
     gate = routing._pool_gate(low_effort, {"builder"}, {**floor, "min_effort": "high"}, "Change", set(), policy_size="M")
     assert gate and gate[0] == 4 and "effort below role floor" in gate[1], gate
     res = routing.route(_request("M", [below], user_policies=[_policy(ALLOW_HAIKU)]))
@@ -224,14 +224,14 @@ def test_p11_route_flag_is_held_to_the_size_floor_like_an_unquoted_as(tmp_path, 
     with pytest.raises(state.Refused) as exc:
         dispatch.dispatch(env.con, env.run, ["T1"], route=HAIKU_HIGH)
     assert exc.value.category == "no-route"
-    assert "requires" in str(exc.value) and "36.5" in str(exc.value)
+    assert "requires" in str(exc.value) and "(got 32)" in str(exc.value)
     assert env.dispatches() == []
 
 
 # ------------------------------------------------------------------ override receipt, amend route (P13, P14)
 
 def test_p13_an_override_receipt_lifts_a_deny_for_executors_but_not_the_size_floor():
-    haiku = _cand("claude-haiku-5-5", "high", 36.5)
+    haiku = _cand("claude-haiku-5-5", "high", 32)
     cid = routing.candidate_id(haiku)
     denied = routing.route(_request("M", [haiku]))  # the shipped M deny, no receipt
     assert any(r.get("category") == "role-deny" for r in _reasons(denied, cid)), denied["rejected"]
@@ -265,7 +265,7 @@ def test_p14_a_declared_route_skips_the_floor_but_never_a_user_deny(tmp_path, mo
 # ------------------------------------------------------------------ worker role (P16)
 
 def test_p16_worker_routes_hold_an_unscoped_allow_to_the_size_floor_like_executors():
-    haiku = _cand("claude-haiku-5-5", "high", 36.5, capabilities=[])
+    haiku = _cand("claude-haiku-5-5", "high", 32, capabilities=[])
     pol = _policy({"role": "worker", "route": HAIKU_HIGH, "state": "allow"})
     res = routing.route(_request("M", [haiku], role="worker", required=[], user_policies=[pol]))
     assert res["status"] == "no_qualifying_candidate"
