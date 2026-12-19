@@ -190,7 +190,7 @@ checks remain authoritative. See `skills/auto-adapter/SKILL.md` for registration
 
 `office doctor` verifies the installed runtime, hook state, pinned runtimes, visual prerequisites, and known harness defects. If it reports `install: STALE`, reinstall the checkout rather than trusting the version string alone. `office doctor --fix` repairs Office-managed integration drift while preserving and backing up unrelated configuration.
 
-`office update --check` checks the release on GitHub `main` and, for source installs, compares the checkout with its tracked upstream without installing updates. `office update` pulls a clean Auto Office source checkout and reinstalls it, or upgrades the `auto-office` tool when installed from GitHub, then refreshes the runtime registration and runs `office doctor`.
+`office update --check` checks the release on GitHub `main` and, for source installs, compares the checkout with its tracked upstream without installing updates. `office update` pulls a clean Auto Office source checkout and reinstalls it (for an editable install it first builds and starts the new commit from a temporary worktree, and puts the checkout back if the final build fails), or upgrades the `auto-office` tool when installed from GitHub, then refreshes the runtime registration and runs `office doctor`.
 
 > **For coding agents:** do not silently install or rewrite global harness configuration. If `office` is missing, ask the human before running `uv tool install ...` or `office install`; once installed, use the CLI contract below.
 
@@ -221,6 +221,14 @@ uv venv && uv pip install -e '.[visual,test]'
 ```
 
 To put a checkout on your PATH as the installed runtime:
+
+```bash
+office update --no-pull     # atomic: builds a new install root, then swaps the office link in one rename
+```
+
+`office update` runs `office install` and `office doctor` itself. A plain `uv tool install --force` deletes the
+`office` link and tool environment before rebuilding them, so hooks that fire meanwhile skip with one line on stderr.
+For a first install, or when `office` cannot start:
 
 ```bash
 uv tool install --force --reinstall-package auto-office "auto-office[visual] @ <checkout>"
@@ -837,6 +845,14 @@ Tests use isolated homes and scripted fake harness binaries; they do not touch a
 ## Deploy this repository checkout
 
 When changing Auto Office itself, reinstall the checkout before dogfooding it:
+
+```bash
+office update --no-pull     # atomic: builds a new install root, then swaps the office link in one rename
+```
+
+`office update` runs `office install` and `office doctor` itself. A plain `uv tool install --force` deletes the
+`office` link and tool environment before rebuilding them, so hooks that fire meanwhile skip with one line on stderr.
+For a first install, or when `office` cannot start:
 
 ```bash
 uv tool install --force --reinstall-package auto-office "auto-office[visual] @ <checkout>"

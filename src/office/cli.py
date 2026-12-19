@@ -573,6 +573,8 @@ def _parser() -> argparse.ArgumentParser:
                    help="with --lock: exit 1 when a recorded holder has held the lock longer than this (default 60)")
     s = sp.add_parser("update", parents=[common])
     s.add_argument("--check", action="store_true", help="check the release on GitHub main and a source checkout's upstream without installing updates")
+    s.add_argument("--no-pull", dest="pull", action="store_false",
+                   help="source checkout: reinstall it as it is, without the clean-tree check and git pull")
     s = sp.add_parser("upgrade", parents=[common])
     s.add_argument("target", nargs="?", help="the run (default: this session's run)")
     s.add_argument("--to", metavar="X.Y", help="the release line (default: this runtime's)")
@@ -1165,7 +1167,7 @@ def _run(args, unknown) -> int:
         from office import self_update
         if args.check:
             return emit(self_update.check(), args)
-        return _with_prune_offer(self_update.update(), args)
+        return _with_prune_offer(self_update.update(pull=args.pull), args)
     if cmd == "install":
         from office import install
         return emit(install.install(only=args.only, dry_run=args.dry_run, migrate_legacy=args.migrate_legacy_hooks,

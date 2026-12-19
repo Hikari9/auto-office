@@ -295,7 +295,7 @@ Runtime resources (schemas, catalog seeds, protocol documentation) and skills sh
 - **Skill Delivery (D142-3)**:
   The Claude and Codex plugins ship the skills from the checkout (`.claude-plugin/plugin.json` lists `./` and `./skills/`). `office install` configures harness hooks and creates no skill symlinks.
 - **Upgrade Workflow (D142-4)**:
-  Upgrade the package with `uv tool upgrade auto-office`, then run `office install` and `office doctor`.
+  Upgrade with `office update`: it builds the new version in a fresh install root under the Office data dir, checks `office --version` there (a source checkout moves to its upstream only after that commit built and started, and moves back if the final build fails), swaps the `office` link on PATH in one rename, and runs `office install` and `office doctor` (#1679). `uv tool upgrade auto-office` still works but leaves `office` missing while it rebuilds.
 - **Uninstallation (D142-5)**:
   `office uninstall` removes Office-managed harness hook entries and reviewer read rules, and keeps run state and `runs.db`. Remove the package with `uv tool uninstall auto-office`.
 

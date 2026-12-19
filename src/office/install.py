@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -71,9 +72,34 @@ def _write_shim() -> Path:
     return shim
 
 
+GUARD_PREFIX = "[ -x "
+MISSING_NOTE = "office hook skipped: Office is missing or being reinstalled:"
+
+
+def hook_command(command: str, portable: str, harness: str) -> str:
+    """The hook's shell command. On POSIX it first checks the executable: while a reinstall has it missing, the hook
+    prints one line and exits 0 instead of the shell's exit 127 (#1679). Otherwise it execs office, so the exit code
+    (turn.stop's 2 included) and output pass through unchanged. Windows keeps the bare command."""
+    args = f"hook {portable} --harness {harness} {MARKER}"
+    if osportable.IS_WINDOWS:
+        return f"{command} {args}"
+    exe = shlex.quote(command)
+    return f"{GUARD_PREFIX}{exe} ] || {{ echo {shlex.quote(MISSING_NOTE)} {exe} >&2; exit 0; }}; exec {exe} {args}"
+
+
+def hook_executable_of(command: str) -> str:
+    """The office executable a managed hook command runs, in either the guarded or the bare form."""
+    if command.startswith(GUARD_PREFIX):
+        try:
+            return shlex.split(command)[2]
+        except (ValueError, IndexError):
+            pass
+    return command.split(" hook ")[0]
+
+
 def _entry(harness: str, portable: str, command: str) -> dict:
     timeout = PROMPT_HOOK_TIMEOUT_S if (harness, portable) == ("claude", "prompt.submit") else HOOK_TIMEOUT_S
-    hook = {"type": "command", "command": f"{command} hook {portable} --harness {harness} {MARKER}", "timeout": timeout}
+    hook = {"type": "command", "command": hook_command(command, portable, harness), "timeout": timeout}
     if portable == "turn.stop" and harness == "claude":
         # Claude Code 2.1.x native idle re-entry: code 2 + stderr resumes the
         # original session, not a headless replacement. Stop hook is async.

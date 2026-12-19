@@ -50,8 +50,9 @@ def test_native_stop_hook_is_installed_with_async_rewake_and_long_timeout():
     assert install.EVENTS["claude"]["turn.stop"] == "Stop"
     assert "turn.stop" in install.install_items("claude")
     hook = install._entry("claude", "turn.stop", "/bin/office")
-    assert hook["hooks"] == [{"type": "command", "command": "/bin/office hook turn.stop --harness claude --office-managed",
+    assert hook["hooks"] == [{"type": "command", "command": install.hook_command("/bin/office", "turn.stop", "claude"),
                                "timeout": 86400, "asyncRewake": True}]
+    assert hook["hooks"][0]["command"].endswith("exec /bin/office hook turn.stop --harness claude --office-managed")
     assert "matcher" not in hook
     assert "asyncRewake" not in install._entry("claude", "prompt.submit", "/bin/office")["hooks"][0]
 
