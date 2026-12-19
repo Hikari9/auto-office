@@ -863,14 +863,30 @@ def _build_authority(run: dict, repo: Path, commit: str) -> str | None:
                      "composed Next.js build, then office resume")
 
 
+_PNPM_STORE_KEYS = ("pnpm_config_store_dir", "PNPM_CONFIG_STORE_DIR", "npm_config_store_dir", "NPM_CONFIG_STORE_DIR")
+_PNPM_CACHE_KEYS = ("pnpm_config_cache_dir", "PNPM_CONFIG_CACHE_DIR", "npm_config_cache_dir", "NPM_CONFIG_CACHE_DIR")
+
+
+def _first_host_value(keys: tuple[str, ...]) -> str | None:
+    """The first non-empty host variable in precedence order. A set value is final, even when it is then rejected."""
+    for key in keys:
+        if value := os.environ.get(key):
+            return value
+    return None
+
+
+def _existing_host_dir(path: str | None) -> str | None:
+    return path if path and os.path.isabs(path) and os.path.isdir(path) else None
+
+
 def _host_pnpm_store(platform: str = sys.platform) -> str | None:
     """The host pnpm store root, from host variables and the filesystem only: never runs pnpm or reads an .npmrc.
 
-    A host npm_config_store_dir (either case; an empty value counts as unset) is the store. Otherwise the pnpm
-    platform default applies, resolved from the real host HOME. None unless the store is an existing absolute
-    directory.
+    A host pnpm_config_store_dir or npm_config_store_dir (either case; an empty value counts as unset) is the store.
+    Otherwise the pnpm platform default applies, resolved from the real host HOME. None unless the store is an
+    existing absolute directory.
     """
-    store = os.environ.get("npm_config_store_dir") or os.environ.get("NPM_CONFIG_STORE_DIR")
+    store = _first_host_value(_PNPM_STORE_KEYS)
     if not store:
         home = os.path.expanduser("~")  # the host HOME: os.environ is never swapped for the isolated home
         if platform == "darwin":
@@ -880,18 +896,42 @@ def _host_pnpm_store(platform: str = sys.platform) -> str | None:
         else:
             data = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
             store = os.path.join(data, "pnpm", "store")
-    return store if store and os.path.isabs(store) and os.path.isdir(store) else None
+    return _existing_host_dir(store)
+
+
+def _host_pnpm_cache(platform: str = sys.platform) -> str | None:
+    """The host pnpm metadata cache, under the same rules as the store.
+
+    A host pnpm_config_cache_dir or npm_config_cache_dir (either case; an empty value counts as unset) is the cache.
+    Otherwise the pnpm platform default applies, resolved from the real host HOME.
+    """
+    cache = _first_host_value(_PNPM_CACHE_KEYS)
+    if not cache:
+        home = os.path.expanduser("~")
+        if platform == "darwin":
+            cache = os.path.join(home, "Library", "Caches", "pnpm")
+        elif platform == "win32":
+            cache = os.path.join(os.environ.get("LOCALAPPDATA", ""), "pnpm-cache")  # no LOCALAPPDATA: not absolute
+        else:
+            cache = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(home, ".cache"), "pnpm")
+    return _existing_host_dir(cache)
 
 
 def _isolated_build_environment(home: Path) -> dict[str, str]:
     # Keep host executables and platform runtime configuration, not credentials or user package-manager config.
-    # The host pnpm store is shared on purpose: it holds package files and index metadata, never tokens or .npmrc.
+    # The host pnpm store and metadata cache are shared on purpose: they hold package files and index metadata,
+    # never tokens or .npmrc. pnpm 10 and earlier read npm_config_*; pnpm 11 reads only pnpm_config_*, so set both.
+    # npm_config_cache is never set.
     keys = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "SystemRoot", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT")
-    store = _host_pnpm_store()
+    pnpm_dirs: dict[str, str] = {}
+    if store := _host_pnpm_store():
+        pnpm_dirs |= {"npm_config_store_dir": store, "pnpm_config_store_dir": store}
+    if cache := _host_pnpm_cache():
+        pnpm_dirs |= {"npm_config_cache_dir": cache, "pnpm_config_cache_dir": cache}
     return {**{key: os.environ[key] for key in keys if key in os.environ},
             **dict.fromkeys(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
                              "XDG_DATA_HOME", "TMPDIR", "TEMP", "TMP"), str(home)),
-            **({"npm_config_store_dir": store} if store else {})}
+            **pnpm_dirs}
 
 
 def _check_production_build(con, run: dict, scope: dict, composed: dict, job_id: str) -> dict:
