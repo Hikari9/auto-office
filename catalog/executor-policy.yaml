@@ -14,8 +14,8 @@ floors: {XS: 27, S: 33, M: 36, L: 41, XL: 48}
 # Hydrogen stays conditional on its existing exact qualification/trial gate.
 # Frontend bias moves the existing Gemini row for this task only; it adds no route.
 # These entries do not grant conformance, trust, quota, or a size-floor exemption.
-# Haiku xhigh S retains its explicit missing-score exception below; the #1360
-# canary loss remains relevant local evidence, not a fabricated benchmark score.
+# Haiku xhigh S clears S 33 on its published 2026-12-19 score (36); its explicit missing-score exception below is retained
+# but dormant, a fallback only if that score is withdrawn. The #1360 canary loss remains relevant local evidence, not a benchmark score.
 # Argon remains eligible under its existing role policy/floor exception, outside the slate.
 executor_preferred:
   XS:
