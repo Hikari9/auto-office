@@ -1390,13 +1390,10 @@ def test_a_host_cache_override_is_honored_over_the_platform_default(monkeypatch,
     assert env["npm_config_cache_dir"] == env["pnpm_config_cache_dir"] == str(override)
 
 
-@pytest.mark.parametrize("kind", ["store", "cache"])
-@pytest.mark.parametrize("pnpm_tier, npm_tier", [("pnpm_config", "npm_config"), ("PNPM_CONFIG", "NPM_CONFIG"),
-                                                 ("pnpm_config", "NPM_CONFIG"), ("PNPM_CONFIG", "npm_config")])
-def test_a_pnpm_dir_outranks_an_npm_dir_across_name_cases(monkeypatch, tmp_path, kind, pnpm_tier, npm_tier):
-    # Windows folds a name's lower and upper case spellings into one variable, so these pairs differ beyond case.
+def _assert_pnpm_dir_outranks_npm_dir(monkeypatch, tmp_path, kind, pnpm_key, npm_key):
     from office import convergence
-    pnpm_key, npm_key = _dir_key(pnpm_tier, kind), _dir_key(npm_tier, kind)
+    # Each pair must name two variables on every platform: Windows folds only the spellings of one name into one.
+    assert pnpm_key.lower() != npm_key.lower()
     pnpm_dir, npm_dir = tmp_path / "pnpm-dir", tmp_path / "npm-dir"
     pnpm_dir.mkdir()
     npm_dir.mkdir()
@@ -1405,6 +1402,18 @@ def test_a_pnpm_dir_outranks_an_npm_dir_across_name_cases(monkeypatch, tmp_path,
     assert resolve("linux") == str(pnpm_dir)
     monkeypatch.delenv(pnpm_key)
     assert resolve("linux") == str(npm_dir)
+
+
+@pytest.mark.parametrize("kind", ["store", "cache"])
+@pytest.mark.parametrize("pnpm_tier, npm_tier", [("pnpm_config", "npm_config"), ("PNPM_CONFIG", "NPM_CONFIG")])
+def test_a_pnpm_dir_outranks_an_npm_dir_of_the_same_case(monkeypatch, tmp_path, kind, pnpm_tier, npm_tier):
+    _assert_pnpm_dir_outranks_npm_dir(monkeypatch, tmp_path, kind, _dir_key(pnpm_tier, kind), _dir_key(npm_tier, kind))
+
+
+@pytest.mark.parametrize("kind", ["store", "cache"])
+@pytest.mark.parametrize("pnpm_tier, npm_tier", [("pnpm_config", "NPM_CONFIG"), ("PNPM_CONFIG", "npm_config")])
+def test_a_pnpm_dir_outranks_an_npm_dir_spelled_in_the_other_case(monkeypatch, tmp_path, kind, pnpm_tier, npm_tier):
+    _assert_pnpm_dir_outranks_npm_dir(monkeypatch, tmp_path, kind, _dir_key(pnpm_tier, kind), _dir_key(npm_tier, kind))
 
 
 @pytest.mark.skipif(sys.platform == "win32",
@@ -1552,11 +1561,13 @@ def test_host_tokens_and_user_npm_config_stay_out_of_the_build_environment(monke
     monkeypatch.setenv("NPM_TOKEN", "secret-npm-token")
     monkeypatch.setenv("NODE_AUTH_TOKEN", "secret-node-token")
     monkeypatch.setenv("npm_config__authToken", "secret-auth-token")
+    monkeypatch.setenv("npm_config__auth", "secret-auth-sentinel")
     monkeypatch.setenv("npm_config_userconfig", str(tmp_path / "host-home" / ".npmrc"))
     monkeypatch.setenv("NPM_CONFIG_USERCONFIG", str(tmp_path / "host-home" / ".npmrc"))
     env = convergence._isolated_build_environment(tmp_path / "throwaway")
     assert set(env) <= BUILD_ENV_KEYS, set(env) - BUILD_ENV_KEYS
     assert "npm_config_cache" not in env
+    assert "npm_config__auth" not in env
     assert not any(secret in value for value in env.values() for secret in ("secret-", ".npmrc"))
 
 
