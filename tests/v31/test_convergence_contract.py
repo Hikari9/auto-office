@@ -1573,19 +1573,29 @@ def test_host_tokens_and_user_npm_config_stay_out_of_the_build_environment(monke
 
 @pytest.mark.skipif(shutil.which("pnpm") is None, reason="pnpm is not on PATH")
 def test_real_pnpm_store_path_names_the_configured_store(monkeypatch, tmp_path):
+    # The real pnpm, under the isolated build env and with no network, must name the configured store and cache.
     from office import convergence
-    store = tmp_path / "host-store"
+    store, cache = tmp_path / "host-store", tmp_path / "host-cache"
     store.mkdir()
-    _host_pnpm_env(monkeypatch, tmp_path / "host-home", pnpm_config_store_dir=str(store))
+    cache.mkdir()
+    _host_pnpm_env(monkeypatch, tmp_path / "host-home", pnpm_config_store_dir=str(store),
+                   pnpm_config_cache_dir=str(cache))
     throwaway = tmp_path / "throwaway"
     throwaway.mkdir()
     env = convergence._isolated_build_environment(throwaway)
-    result = subprocess.run([shutil.which("pnpm"), "store", "path"], cwd=tmp_path, env=env, capture_output=True,
-                            text=True, timeout=120, check=False)
-    assert result.returncode == 0, result.stderr
-    named = Path(result.stdout.strip()).resolve()  # pnpm 11 names a version directory inside the store
-    assert named.is_relative_to(store.resolve()), named
+
+    def pnpm_names(*args: str) -> tuple[Path, str]:
+        result = subprocess.run([shutil.which("pnpm"), *args], cwd=tmp_path, env=env, capture_output=True,
+                                text=True, timeout=120, check=False)
+        assert result.returncode == 0, result.stderr
+        return Path(result.stdout.strip().splitlines()[-1]).resolve(), result.stdout
+
+    named, raw = pnpm_names("store", "path")  # pnpm 11 names a version directory inside the store
+    assert named.is_relative_to(store.resolve()), (named, raw)
     assert not named.is_relative_to(throwaway.resolve())
+    named_cache, raw_cache = pnpm_names("config", "get", "cache-dir")
+    assert named_cache.is_relative_to(cache.resolve()), (named_cache, raw_cache)
+    assert not named_cache.is_relative_to(throwaway.resolve())
 
 
 @pytest.mark.parametrize("prior_build, replacement, helper", [
