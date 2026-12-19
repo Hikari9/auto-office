@@ -375,6 +375,23 @@ def fable_role_block(cand: dict, role: str) -> str | None:
     return None
 
 
+def is_helium(cand: dict) -> bool:
+    """Recognize canonical, aliased and explicit Antigravity invocation names."""
+    return any(str(cand.get(field) or "").lower().split(":")[-1] in {
+        "gemini-helium", "gemini-helium-low", "gemini-helium-medium",
+        "gemini-helium-high", "gemini-helium-xhigh", "gemini-helium-minimal",
+    } for field in ("model_id", "invocation_model_id", "alias_resolved_to"))
+
+
+HELIUM_PROBE_ONLY = "Gemini Helium is probe-only pending exact Antigravity qualification and a routing cutover"
+
+
+def hard_model_block(cand: dict, role: str) -> str | None:
+    if is_helium(cand):
+        return HELIUM_PROBE_ONLY
+    return fable_role_block(cand, role)
+
+
 def effective_role_state(cand: dict, role: str, policies: list[dict], size: str | None = None) -> dict:
     """Effective role policy; newest user rules > legacy denies > shipped rules > neutral.
 
@@ -382,7 +399,7 @@ def effective_role_state(cand: dict, role: str, policies: list[dict], size: str 
     Policy evaluation is independent of technical availability, quotas and review safety.
     A list entry is exact unless its author deliberately set `wildcard: true`.
     """
-    if block := fable_role_block(cand, role):
+    if block := hard_model_block(cand, role):
         return {"state": "deny", "source": "hard-model-role-boundary", "reason": block}
     if reason := provider_unreachable(cand):
         return {"state": "deny", "source": PROVIDER_UNREACHABLE, "reason": reason}

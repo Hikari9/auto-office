@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.50.0
+
+- Register Gemini Helium for explicit Antigravity qualification probes. Keep existing Hydrogen routing and pinned benchmark snapshots unchanged until a separate cutover.
+
 ## 3.49.2
 
 - `office land` posts `REVIEW: APPROVED head <sha>` when a lane's visual review was waived but its convergence review approved the head, naming the waiver and who granted it. A lane that converged on a waiver with no approving code review now refuses the land before any merge (`no-approving-review`). (#1615)
