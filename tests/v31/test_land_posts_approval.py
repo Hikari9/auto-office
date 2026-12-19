@@ -65,7 +65,7 @@ def test_visual_waived_with_approved_code_review_posts_and_merges(env, monkeypat
         assert len(approvals) == 1, pr["comments"]
         assert approvals[0].splitlines()[0] == "REVIEW: APPROVED head " + pr["merged_head"]
         assert "convergence review APPROVED" in approvals[0] or "convergence review PASS" in approvals[0], approvals[0]
-        assert "Waived on this composition: L-T1:visual by user (waiver Zvis1615): no visual reviewer today" \
+        assert "Waived on this composition: L-T1:visual by user (waiver Zvis1615): `no visual reviewer today`" \
             in approvals[0], approvals[0]
 
 
@@ -99,6 +99,21 @@ def test_an_earlier_pass_never_stands_in_for_a_later_waived_recheck(env, monkeyp
     assert land._waived_without_review(con, _run_row(con), "T1") == "L-T1"
 
 
+def test_a_task_code_review_never_approves_a_convergence_lane(env, monkeypatch):
+    _run(env, monkeypatch, _plan("merge"))
+    con = env.con()
+    _set_scope(con, status="waived", basis="waived")
+    con.execute("UPDATE gates SET verdict='RECHECK' WHERE kind='convergence_review'")
+    rev = con.execute("SELECT accepted_revision_id FROM tasks WHERE id='T1'").fetchone()[0]
+    con.execute("INSERT INTO gates(id, run_id, subject, task_id, revision_id, kind, input_key, status, verdict, "
+                "created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                ("Gtask", _run_row(con)["id"], "task", "T1", rev, "code_review", f"code_review:{rev}", "done", "PASS",
+                 "2026-01-01T00:00:00Z"))
+    con.commit()
+    assert land._approving_review(con, _run_row(con), "T1") is None
+    assert land._waived_without_review(con, _run_row(con), "T1") == "L-T1"
+
+
 def test_only_a_current_approval_of_the_tasks_own_scope_counts(env, monkeypatch):
     _run(env, monkeypatch, _plan("merge"))
     con = env.con()
@@ -127,7 +142,7 @@ def test_only_a_current_approval_of_the_tasks_own_scope_counts(env, monkeypatch)
 def test_v31_code_review_counts_only_for_the_accepted_revision(env, monkeypatch):
     _run(env, monkeypatch, _plan("merge"))
     con = env.con()
-    _set_scope(con, status="reviewing")  # the lane has not converged: only the task's own code review can count
+    monkeypatch.setattr(convergence, "all_scopes", lambda c, r: [])  # a v3.1 run has no lanes
     run_id = _run_row(con)["id"]
     row = ("Gold", run_id, "task", "T1", "R0-older", "code_review", "code_review:R0-older", "done", "PASS",
            "2026-01-01T00:00:00Z")

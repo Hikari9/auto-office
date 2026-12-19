@@ -679,6 +679,8 @@ def _approving_review(con, run: dict, task_id: str) -> dict | None:
                 kinds.pop("convergence_review", None)
                 waivers = [w for k in kinds if (w := convergence.waiver_for(con, fresh, scope["id"], k, commit))]
                 return {**dict(passed[-1]), "waivers": waivers} if waivers else passed[-1]
+    if scopes:
+        return None  # a convergence lane is approved only by its own lane review, never a task-level code review
     return con.execute("SELECT * FROM gates WHERE run_id=? AND task_id=? AND revision_id=? AND kind='code_review' "
                        "AND status='done' AND verdict IN ('PASS','APPROVED') "
                        "ORDER BY COALESCE(finished_at, created_at) DESC LIMIT 1", (run["id"], task_id, rev)).fetchone()
@@ -766,8 +768,9 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
             "This is the PR's independent review; no separate /review is needed.")
     for w in dict(gate).get("waivers") or []:
         target = (w.get("target") or "").split("@", 1)[0]
+        quote = " ".join((w.get("quote") or "").replace("`", "'").split())[:200]  # one inline line, no markup
         body += (f"\n\nWaived on this composition: {target} by {w.get('authorized_by') or 'unknown'} "
-                 f"(waiver {w.get('id')}): {(w.get('quote') or '').strip()[:200]}. "
+                 f"(waiver {w.get('id')}): `{quote}`. "
                  "The code review above is not waived.")
     if gh("pr", "comment", str(pr["number"]), "--body", body).returncode != 0:
         raise Refused("approval-comment-failed", f"could not post {line[:30]}... on #{pr['number']}",
