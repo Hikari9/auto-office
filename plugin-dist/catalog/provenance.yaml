@@ -1914,3 +1914,35 @@ rows:
       kind: hermes-inherited-benchmark
       notes: score resolved at load from the canonical gemini-4-argon@high route under another harness; no benchmarks.tsv row
     supersession_metadata: null
+  agy/gemini-helium@low:
+    source_snapshot_metadata:
+      kind: vendor-independent-benchmark-page
+      url: https://artificialanalysis.ai/models/gemini-helium
+      fetched_at: '2026-12-19'
+      page_title: Gemini Helium (low)
+      reference_index: Artificial Analysis Intelligence Index v5.1
+      notes: Published for Google API. Reference only; no comparable score under the pinned November Engineering Index and no local agy proof.
+  agy/gemini-helium@medium:
+    source_snapshot_metadata:
+      kind: vendor-independent-benchmark-page
+      url: https://artificialanalysis.ai/models/gemini-helium
+      fetched_at: '2026-12-19'
+      page_title: Gemini Helium (medium)
+      reference_index: Artificial Analysis Intelligence Index v5.1
+      notes: Published for Google API. Reference only; no comparable score under the pinned November Engineering Index and no local agy proof.
+  agy/gemini-helium@high:
+    source_snapshot_metadata:
+      kind: vendor-independent-benchmark-page
+      url: https://artificialanalysis.ai/models/gemini-helium
+      fetched_at: '2026-12-19'
+      page_title: Gemini Helium (high)
+      reference_index: Artificial Analysis Intelligence Index v5.1
+      notes: Published for Google API. Reference only; no comparable score under the pinned November Engineering Index and no local agy proof.
+  agy/gemini-helium@xhigh:
+    source_snapshot_metadata:
+      kind: vendor-independent-benchmark-page
+      url: https://artificialanalysis.ai/models/gemini-helium
+      fetched_at: '2026-12-19'
+      page_title: Gemini Helium (xhigh)
+      reference_index: Artificial Analysis Intelligence Index v5.1
+      notes: Published for Google API. Reference only; no comparable score under the pinned November Engineering Index and no local agy proof.
