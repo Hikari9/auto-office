@@ -9,7 +9,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from contextlib import contextmanager
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -225,7 +227,12 @@ def atomic_install(uv: str, spec: str, *, editable: bool = False) -> tuple[Path,
     hook that fires meanwhile gets "command not found". Here uv builds into a root nothing runs from yet; the entry point
     changes only by one rename (a launcher file, see `_swap`), after the new `office --version` exits 0. A failed build or check removes the new root
     and leaves the live install as it was. Returns (new root, entry point, pruned roots)."""
-    entry = _entry_point(uv)
+    with _update_lock():
+        return _atomic_install_locked(uv, spec, editable=editable)
+
+
+def _atomic_install_locked(uv: str, spec: str, *, editable: bool) -> tuple[Path, Path, list[Path]]:
+    entry = _entry_point(uv)  # read under the lock: a concurrent update may just have swapped it
     current = launcher_target(entry) or (Path(os.path.realpath(entry)) if os.path.lexists(entry) else None)
     previous = _root_of(current) if current else None
     root, new = _build_root(uv, spec, editable=editable)
@@ -260,6 +267,34 @@ def _build_root(uv: str, spec: str, *, editable: bool = False) -> tuple[Path, Pa
         portable.rmtree(root, ignore_errors=True)
         raise
     return root, new
+
+
+_LOCK_STATE = threading.local()
+
+
+@contextmanager
+def _update_lock():
+    """Serialize every build, swap and prune of install roots across processes (#1679 review F5): without it one
+    update's prune could remove another update's root before that one swaps the entry point to it. Re-entrant within
+    a thread, because `_atomic_update` holds it around the candidate build, the pull and `atomic_install`."""
+    depth = getattr(_LOCK_STATE, "depth", 0)
+    if depth:
+        _LOCK_STATE.depth = depth + 1
+        try:
+            yield
+        finally:
+            _LOCK_STATE.depth = depth
+        return
+    base = install_roots()
+    base.mkdir(parents=True, exist_ok=True)
+    with open(base.parent / "installs.lock", "a+") as handle:
+        portable.lock_exclusive(handle)
+        _LOCK_STATE.depth = 1
+        try:
+            yield
+        finally:
+            _LOCK_STATE.depth = 0
+            portable.unlock(handle)
 
 
 def _atomic_supported(manager: str | None) -> bool:
@@ -374,6 +409,11 @@ def _verify_candidate(uv: str, source: Path, rev: str, spec_for, *, editable: bo
 
 
 def _atomic_update(uv: str, source: Path | None, origin: str, *, pull: bool = False) -> Result:
+    with _update_lock():
+        return _atomic_update_locked(uv, source, origin, pull=pull)
+
+
+def _atomic_update_locked(uv: str, source: Path | None, origin: str, *, pull: bool) -> Result:
     extra = "[visual]" if importlib.util.find_spec("playwright") is not None else ""
     editable = source is not None and _editable_install()
 

@@ -351,3 +351,33 @@ def test_update_routes_the_pull_through_the_atomic_path(host, monkeypatch, tmp_p
                         lambda uv, source, origin, pull=False: seen.append(pull) or self_update.Result(lines=[origin]))
     self_update.update()
     assert seen == [True] and _head(checkout) == old  # update() itself no longer pulls first
+
+
+def test_concurrent_updates_take_turns_and_never_prune_a_live_target(host, monkeypatch, tmp_path):
+    from office import self_update
+    monkeypatch.setattr(self_update, "_protected_roots", lambda: set())
+    log = tmp_path / "turns.log"
+    uv = _script(tmp_path / "slowuv" / "uv", f'''
+echo "start" >> {log}
+sleep 0.3
+mkdir -p "$UV_TOOL_BIN_DIR"
+printf '#!/bin/sh\necho new-office "$@"\n' > "$UV_TOOL_BIN_DIR/office"
+chmod +x "$UV_TOOL_BIN_DIR/office"
+echo "end" >> {log}
+''')
+    errors = []
+
+    def one():
+        try:
+            self_update.atomic_install(str(uv), "spec")
+        except Exception as exc:  # noqa: BLE001 - surfaced by the assert below
+            errors.append(exc)
+    threads = [threading.Thread(target=one) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert log.read_text().split() == ["start", "end"] * 3  # one build at a time
+    target = self_update.launcher_target(host["entry"])
+    assert target.exists() and _run_office(host["entry"]) == "new-office --version"
