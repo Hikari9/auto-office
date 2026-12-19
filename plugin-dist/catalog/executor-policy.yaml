@@ -1,7 +1,7 @@
 # #871: Mutable executor/planner policy data. Runtime catalog route facts remain in TSV files.
 schema_version: 1
 policy_version: owner-xs-xl-peers-2026-12-19-ei-repin
-# 2026-12-19 re-pin: AA rescaled its Engineering Index (mean 4.37 lower over the 28 model-efforts scored in both snapshots), so each
+# 2026-12-19 re-pin: AA rescaled its Engineering Index (mean 4.37 lower on the 28 of the 29 scored model-efforts that also have a November score), so each
 # floor is the November floor minus 4 (XS 31, S 37, M 40, L 45, XL 52 in the 2026-11 snapshot). The qualifying set per size is unchanged.
 # A run pinned before this change keeps the (2026-11) index and those floors with its pinned runtime.
 benchmark_index: Artificial Analysis Engineering Index (2026-12-19)

@@ -1,6 +1,6 @@
 """2026-12-19 re-pin: executor size floors and benchmark rows move to AA's rescaled Engineering Index.
 
-AA's index reads about 4 lower on the 2026-12-19 snapshot (mean 4.37 over the 28 model-efforts scored in both),
+AA's index reads about 4 lower on the 2026-12-19 snapshot (mean 4.37 on the 28 of the 29 scored model-efforts that also have a November score),
 so each floor is the November floor minus 4 and each size keeps its qualifying set. A run pinned before the re-pin
 keeps the (2026-11) index and floors; the (2026-11) rows stay in the catalog for it.
 """
@@ -180,3 +180,24 @@ def test_the_default_executor_role_floor_reads_the_policy_index_at_the_xs_floor(
     floor = config.load_yaml(config.default_config_path())["roles"]["executor"]["floor"]["min_benchmark_index"]
     assert floor["index_name"] == slates.POLICY["benchmark_index"] == DEC
     assert floor["min_score"] == slates.POLICY["floors"]["XS"] == 27
+
+
+def test_the_evidence_note_records_the_measured_rescale_and_its_denominators(rows):
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    rel = "docs/benchmarks/aa-engineering-index-repin-2026-12-19.md"
+    note = (root / rel).read_text()
+    assert (root / "plugin-dist" / rel).read_bytes() == (root / rel).read_bytes()
+    both = _both(rows)
+    effort = {k.split("/", 1)[1]: pair for k, pair in both.items()}  # AA publishes one score per model-effort
+    mean = sum(n - d for n, d in effort.values()) / len(effort)
+    row_mean = sum(n - d for n, d in both.values()) / len(both)
+    assert f"{mean:.2f}" == "4.37" and len(effort) == 28
+    assert sum(1 for line in note.splitlines() if line.startswith("| ") and "@" in line) == 29
+    for needle in ("29 model-efforts", "28 also have", f"{mean:.3f}", str(len(both)), f"{row_mean:.2f}", "2026-12-19", "claude-haiku-5-5@xhigh | none | 36"):
+        assert needle in note, needle
+    for page in ("gemini-helium-vs-gemini-4-hydrogen", "gemini-helium-vs-claude-haiku-5-5",
+                 "gemini-helium-vs-claude-sonnet-5-5", "gemini-helium-vs-gpt-6-1-terra",
+                 "gemini-4-hydrogen-vs-gemini-4-neon", "claude-opus-5-5-vs-gpt-6-2-sol",
+                 "claude-fable-5-2-vs-gpt-6-luna", "gemini-4-argon-vs-gemini-4-neon"):
+        assert page in note, page
