@@ -1354,8 +1354,10 @@ def test_build_environment_points_pnpm_at_the_host_store_and_the_throwaway_home(
     _host_pnpm_env(monkeypatch, tmp_path / "host-home", npm_config_store_dir=str(store))
     throwaway = tmp_path / "throwaway"
     env = convergence._isolated_build_environment(throwaway)
-    assert env["npm_config_store_dir"] == str(store)
-    assert {env[k] for k in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "TMP")} == {str(throwaway)}
+    assert env["npm_config_store_dir"] == env["pnpm_config_store_dir"] == str(store)
+    throwaway_keys = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+                      "XDG_DATA_HOME", "TMPDIR", "TEMP", "TMP")
+    assert {env[k] for k in throwaway_keys} == {str(throwaway)}
 
 
 @pytest.mark.parametrize("name", STORE_KEYS)
@@ -1432,6 +1434,18 @@ def test_an_empty_host_pnpm_dir_variable_counts_as_unset(monkeypatch, tmp_path, 
     assert getattr(convergence, f"_host_pnpm_{kind}")("darwin") == str(default)
 
 
+@pytest.mark.parametrize("kind", ["store", "cache"])
+@pytest.mark.parametrize("pnpm_tier, npm_tier", [("pnpm_config", "npm_config"), ("PNPM_CONFIG", "NPM_CONFIG")])
+def test_an_empty_pnpm_dir_variable_falls_through_to_the_npm_dir(monkeypatch, tmp_path, kind, pnpm_tier, npm_tier):
+    # An empty value counts as unset, so the next key in precedence order still applies.
+    from office import convergence
+    npm_dir = tmp_path / "npm-dir"
+    npm_dir.mkdir()
+    _host_pnpm_env(monkeypatch, tmp_path / "host-home",
+                   **{_dir_key(pnpm_tier, kind): "", _dir_key(npm_tier, kind): str(npm_dir)})
+    assert getattr(convergence, f"_host_pnpm_{kind}")("linux") == str(npm_dir)
+
+
 @pytest.mark.parametrize("platform, host_variables, store", [
     ("darwin", {}, "home/Library/pnpm/store"),
     ("linux", {}, "home/.local/share/pnpm/store"),
@@ -1449,9 +1463,11 @@ def test_the_platform_default_store_resolves_from_the_real_host_home(monkeypatch
 
 @pytest.mark.parametrize("platform, host_variables, cache", [
     ("darwin", {}, "home/Library/Caches/pnpm"),
+    ("darwin", {"XDG_CACHE_HOME": "xdg"}, "home/Library/Caches/pnpm"),
     ("linux", {}, "home/.cache/pnpm"),
     ("linux", {"XDG_CACHE_HOME": "xdg"}, "xdg/pnpm"),
     ("win32", {"LOCALAPPDATA": "local"}, "local/pnpm-cache"),
+    ("win32", {"LOCALAPPDATA": "local", "XDG_CACHE_HOME": "xdg"}, "local/pnpm-cache"),
 ])
 def test_the_platform_default_cache_resolves_from_the_real_host_home(monkeypatch, tmp_path, platform, host_variables,
                                                                        cache):
@@ -1480,17 +1496,22 @@ def test_a_set_pnpm_key_is_final_and_does_not_fall_through_to_the_npm_key(monkey
     assert getattr(convergence, f"_host_pnpm_{kind}")("linux") is None
 
 
-@pytest.mark.parametrize("kind", ["store", "cache"])
 @pytest.mark.parametrize("override", ["absent", "a-file", "relative", "home-relative"])
+@pytest.mark.parametrize("kind, name", [(kind, name) for kind, names in (("store", STORE_KEYS), ("cache", CACHE_KEYS))
+                                        for name in names])
 def test_a_host_pnpm_dir_that_is_not_an_existing_absolute_directory_is_omitted_without_fallback(monkeypatch, tmp_path,
-                                                                                               kind, override):
+                                                                                               kind, name, override):
     from office import convergence
     default = tmp_path / "host-home" / DEFAULT_DIRS[kind]
     default.mkdir(parents=True)
     (tmp_path / "a-file").write_text("not a directory\n", encoding="utf-8")
-    values = {"absent": str(tmp_path / "absent"), "a-file": str(tmp_path / "a-file"), "relative": "relative/dir",
+    # Existing directories under relative spellings: only the absolute-path rule rejects them.
+    (tmp_path / "relative-dir").mkdir()
+    (tmp_path / "~" / "dir").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    values = {"absent": str(tmp_path / "absent"), "a-file": str(tmp_path / "a-file"), "relative": "relative-dir",
               "home-relative": "~/dir"}
-    _host_pnpm_env(monkeypatch, tmp_path / "host-home", **{f"npm_config_{kind}_dir": values[override]})
+    _host_pnpm_env(monkeypatch, tmp_path / "host-home", **{name: values[override]})
     assert getattr(convergence, f"_host_pnpm_{kind}")("darwin") is None
     env = convergence._isolated_build_environment(tmp_path / "throwaway")
     assert not {f"npm_config_{kind}_dir", f"pnpm_config_{kind}_dir"} & set(env)
