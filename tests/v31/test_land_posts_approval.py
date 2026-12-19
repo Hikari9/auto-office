@@ -110,7 +110,7 @@ def test_only_a_current_approval_of_the_tasks_own_scope_counts(env, monkeypatch)
 def test_v31_code_review_counts_only_for_the_accepted_revision(env, monkeypatch):
     _run(env, monkeypatch, _plan("merge"))
     con = env.con()
-    _set_scope(con, status="waived")
+    _set_scope(con, status="reviewing")  # the lane has not converged: only the task's own code review can count
     run_id = _run_row(con)["id"]
     row = ("Gold", run_id, "task", "T1", "R0-older", "code_review", "code_review:R0-older", "done", "PASS",
            "2026-01-01T00:00:00Z")
