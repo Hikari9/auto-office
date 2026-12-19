@@ -706,7 +706,7 @@ def build_candidates(con: sqlite3.Connection, role: str, *, probe: bool = True,
         label = f"{harness}/{row.get('model_id')}@{row.get('effort')}"
         state = route_policy.row_status(row)
         # A generic user allow or discovery cannot promote a planner-only model.
-        if block := route_policy.fable_role_block(row, role):
+        if block := route_policy.hard_model_block(row, role):
             skipped.append({"candidate": label, "category": "role-deny", "reason": block})
             continue
         is_free_model = route_policy.is_free_model(row)
@@ -1056,6 +1056,9 @@ def declared_candidate(harness: str, model: str, effort: str | None = None, *, r
              "generation_version": (row or {}).get("generation_version")}
     # Do not let direct --as, --review-as or a signed ordinary deny override
     # bypass a planner-only technical qualification boundary.
+    if route_policy.is_helium(named):
+        raise Refused("route-denied", route_policy.HELIUM_PROBE_ONLY, scope=role,
+                      next_step="qualify the exact effort with office doctor --probe-route agy/gemini-helium@<effort>")
     if block := route_policy.fable_role_block(named, role):
         raise Refused("route-denied", block, scope=role,
                       next_step="complete exact Claude Code planner-role qualification before Fable activation")

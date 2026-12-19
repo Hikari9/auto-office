@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.51.0
+
+- Register Gemini Helium for explicit Antigravity qualification probes. All task routing stays held (`dispatchable: false`, `HELIUM_PROBE_ONLY`); existing Hydrogen routing is unchanged until a separate cutover. `catalog/benchmarks.tsv` carries Helium's Artificial Analysis Engineering Index (2026-12-19) scores, low 34, medium 47, high 55, xhigh 59, from the same dated snapshot as every other executor floor. Helium has no (2026-11) row: no November score is borrowed or mixed in.
+
 ## 3.50.3
 
 - `office update` reinstalls atomically on POSIX uv installs: it builds the new version in a fresh install root under the Office data dir, checks `office --version` there, then replaces the `office` entry on PATH with a small launcher in one rename. A failed build leaves the installed office unchanged, and a source checkout moves to its upstream only after that commit built and started (it moves back if the final build fails). Concurrent updates take turns under a lock. `office update --no-pull` reinstalls a checkout as it is. Office-managed Claude hooks now skip with one stderr line instead of exiting 127 while `office` is missing. (#1679)
