@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.50.1
+
+- Lane production builds reuse the host pnpm store: the isolated build environment passes `npm_config_store_dir` when the host store (`npm_config_store_dir`, else the pnpm platform default) is an existing absolute directory. The store holds package files, not credentials; the throwaway home, user `.npmrc` and tokens stay out. (#1667)
+
 ## 3.50.0
 
 - Executor size floors re-pin to the Artificial Analysis Engineering Index (2026-12-19). AA rescaled the index (mean 4.37 lower, measured on the 28 of the 29 scored model-efforts that also have a November score), so the floors are the November floors minus 4: XS 27, S 33, M 36, L 41, XL 48, and each size admits the routes it admitted before. `catalog/benchmarks.tsv` adds a (2026-12-19) row beside every (2026-11) row (null for Argon medium and high, Sol 6.1 medium and Gemini 3.8 Flash low and medium), `catalog/provenance.yaml` records the AA comparison pages, and the adaptive benchmark prior reads the new label with its midpoint moved 38 to 34. Argon high keeps its XL eligibility through a new `argon-high-xl-owner-authorized-floor` exception (missing score, Rico 2026-12-19). `claude/claude-haiku-5-5@xhigh` carries its published 2026-12-19 score 36, which clears S 33 on its own; its `haiku-xhigh-s-owner-authorized-floor` exception stays but waives nothing while the score is published. Other December-only efforts (Sonnet xhigh, Terra xhigh) are deliberately not added. The default executor role floor in `config/config.default.yaml` moves to the same index at 27. The measurement, source pages and denominators are in `docs/benchmarks/aa-engineering-index-repin-2026-12-19.md`. A run pinned to an earlier runtime keeps the (2026-11) index and floors.
