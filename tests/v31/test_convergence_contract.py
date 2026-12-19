@@ -6,6 +6,8 @@ Reviewers are scripted fake harnesses run in process; no real agent runs.
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -1322,11 +1324,16 @@ def test_nextjs_production_build_gates_composed_lane_review(env, monkeypatch, bu
 
 BUILD_ENV_KEYS = {"PATH", "LANG", "LC_ALL", "LC_CTYPE", "SystemRoot", "SYSTEMROOT", "WINDIR", "COMSPEC",
                   "PATHEXT", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
-                  "XDG_DATA_HOME", "TMPDIR", "TEMP", "TMP", "npm_config_store_dir"}
+                  "XDG_DATA_HOME", "TMPDIR", "TEMP", "TMP", "npm_config_store_dir", "pnpm_config_store_dir",
+                  "npm_config_cache_dir", "pnpm_config_cache_dir"}
+STORE_KEYS = ("pnpm_config_store_dir", "PNPM_CONFIG_STORE_DIR", "npm_config_store_dir", "NPM_CONFIG_STORE_DIR")
+CACHE_KEYS = ("pnpm_config_cache_dir", "PNPM_CONFIG_CACHE_DIR", "npm_config_cache_dir", "NPM_CONFIG_CACHE_DIR")
+DEFAULT_DIRS = {"store": "Library/pnpm/store", "cache": "Library/Caches/pnpm"}
+PNPM_DIR_VARIABLES = (*STORE_KEYS, *CACHE_KEYS, "XDG_CACHE_HOME", "XDG_DATA_HOME", "LOCALAPPDATA")
 
 
-def _host_store_env(monkeypatch, host_home: Path, **variables: str) -> None:
-    for key in ("npm_config_store_dir", "NPM_CONFIG_STORE_DIR", "XDG_DATA_HOME", "LOCALAPPDATA"):
+def _host_pnpm_env(monkeypatch, host_home: Path, **variables: str) -> None:
+    for key in PNPM_DIR_VARIABLES:
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("HOME", str(host_home))
     monkeypatch.setenv("USERPROFILE", str(host_home))
@@ -1338,24 +1345,66 @@ def test_build_environment_points_pnpm_at_the_host_store_and_the_throwaway_home(
     from office import convergence
     store = tmp_path / "host-store"
     store.mkdir()
-    _host_store_env(monkeypatch, tmp_path / "host-home", npm_config_store_dir=str(store))
+    _host_pnpm_env(monkeypatch, tmp_path / "host-home", npm_config_store_dir=str(store))
     throwaway = tmp_path / "throwaway"
     env = convergence._isolated_build_environment(throwaway)
     assert env["npm_config_store_dir"] == str(store)
     assert {env[k] for k in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "TMP")} == {str(throwaway)}
 
 
-def test_an_uppercase_host_store_override_is_honored_over_the_platform_default(monkeypatch, tmp_path):
+@pytest.mark.parametrize("name", STORE_KEYS)
+def test_a_host_store_override_is_honored_over_the_platform_default(monkeypatch, tmp_path, name):
     from office import convergence
     host_home = tmp_path / "host-home"
     (host_home / "Library" / "pnpm" / "store").mkdir(parents=True)
     (host_home / ".local" / "share" / "pnpm" / "store").mkdir(parents=True)
     override = tmp_path / "override"
     override.mkdir()
-    _host_store_env(monkeypatch, host_home, NPM_CONFIG_STORE_DIR=str(override))
+    _host_pnpm_env(monkeypatch, host_home, **{name: str(override)})
     assert convergence._host_pnpm_store("darwin") == str(override)
     assert convergence._host_pnpm_store("linux") == str(override)
-    assert convergence._isolated_build_environment(tmp_path / "throwaway")["npm_config_store_dir"] == str(override)
+    env = convergence._isolated_build_environment(tmp_path / "throwaway")
+    assert env["npm_config_store_dir"] == env["pnpm_config_store_dir"] == str(override)
+
+
+@pytest.mark.parametrize("name", CACHE_KEYS)
+def test_a_host_cache_override_is_honored_over_the_platform_default(monkeypatch, tmp_path, name):
+    from office import convergence
+    host_home = tmp_path / "host-home"
+    (host_home / "Library" / "Caches" / "pnpm").mkdir(parents=True)
+    (host_home / ".cache" / "pnpm").mkdir(parents=True)
+    override = tmp_path / "override"
+    override.mkdir()
+    _host_pnpm_env(monkeypatch, host_home, **{name: str(override)})
+    assert convergence._host_pnpm_cache("darwin") == str(override)
+    assert convergence._host_pnpm_cache("linux") == str(override)
+    env = convergence._isolated_build_environment(tmp_path / "throwaway")
+    assert env["npm_config_cache_dir"] == env["pnpm_config_cache_dir"] == str(override)
+
+
+@pytest.mark.parametrize("kind", ["store", "cache"])
+def test_host_pnpm_dir_variables_resolve_in_precedence_order(monkeypatch, tmp_path, kind):
+    from office import convergence
+    keys = STORE_KEYS if kind == "store" else CACHE_KEYS
+    resolve = getattr(convergence, f"_host_pnpm_{kind}")
+    # Case-insensitive filesystems alias the upper and lower spellings, so each key gets its own directory.
+    dirs = {key: tmp_path / f"dir-{index}" for index, key in enumerate(keys)}
+    for path in dirs.values():
+        path.mkdir()
+    _host_pnpm_env(monkeypatch, tmp_path / "host-home", **{key: str(path) for key, path in dirs.items()})
+    for key in keys:
+        assert resolve("linux") == str(dirs[key])
+        monkeypatch.delenv(key)
+
+
+@pytest.mark.parametrize("kind, name", [(kind, name) for kind, names in (("store", STORE_KEYS), ("cache", CACHE_KEYS))
+                                        for name in names])
+def test_an_empty_host_pnpm_dir_variable_counts_as_unset(monkeypatch, tmp_path, kind, name):
+    from office import convergence
+    default = tmp_path / "host-home" / DEFAULT_DIRS[kind]
+    default.mkdir(parents=True)
+    _host_pnpm_env(monkeypatch, tmp_path / "host-home", **{name: ""})
+    assert getattr(convergence, f"_host_pnpm_{kind}")("darwin") == str(default)
 
 
 @pytest.mark.parametrize("platform, host_variables, store", [
@@ -1365,77 +1414,95 @@ def test_an_uppercase_host_store_override_is_honored_over_the_platform_default(m
     ("win32", {"LOCALAPPDATA": "local"}, "local/pnpm/store"),
 ])
 def test_the_platform_default_store_resolves_from_the_real_host_home(monkeypatch, tmp_path, platform, host_variables,
-                                                                      store):
+                                                                       store):
     from office import convergence
-    _host_store_env(monkeypatch, tmp_path / "home", **{k: str(tmp_path / v) for k, v in host_variables.items()})
+    _host_pnpm_env(monkeypatch, tmp_path / "home", **{k: str(tmp_path / v) for k, v in host_variables.items()})
     expected = tmp_path / store
     expected.mkdir(parents=True)
     assert convergence._host_pnpm_store(platform) == str(expected)
 
 
-@pytest.mark.parametrize("override", ["absent", "a-file", "relative/store", "~/store", "empty-default"])
-def test_a_host_store_that_is_not_an_existing_absolute_directory_is_omitted(monkeypatch, tmp_path, override):
+@pytest.mark.parametrize("platform, host_variables, cache", [
+    ("darwin", {}, "home/Library/Caches/pnpm"),
+    ("linux", {}, "home/.cache/pnpm"),
+    ("linux", {"XDG_CACHE_HOME": "xdg"}, "xdg/pnpm"),
+    ("win32", {"LOCALAPPDATA": "local"}, "local/pnpm-cache"),
+])
+def test_the_platform_default_cache_resolves_from_the_real_host_home(monkeypatch, tmp_path, platform, host_variables,
+                                                                       cache):
     from office import convergence
-    (tmp_path / "a-file").write_text("not a store\n", encoding="utf-8")
-    values = {"absent": str(tmp_path / "absent"), "a-file": str(tmp_path / "a-file"),
-              "relative/store": "relative/store", "~/store": "~/store", "empty-default": ""}
-    _host_store_env(monkeypatch, tmp_path / "host-home", npm_config_store_dir=values[override])
-    env = convergence._isolated_build_environment(tmp_path / "throwaway")
-    assert "npm_config_store_dir" not in env
-
-
-def test_no_store_under_the_default_location_omits_the_key(monkeypatch, tmp_path):
-    from office import convergence
-    _host_store_env(monkeypatch, tmp_path / "host-home")
-    assert convergence._host_pnpm_store("darwin") is None
-    assert convergence._host_pnpm_store("linux") is None
-    assert convergence._host_pnpm_store("win32") is None
-    assert "npm_config_store_dir" not in convergence._isolated_build_environment(tmp_path / "throwaway")
-
-
-def test_a_host_store_override_wins_over_an_existing_default_store(monkeypatch, tmp_path):
-    from office import convergence
-    host_home = tmp_path / "host-home"
-    (host_home / "Library" / "pnpm" / "store").mkdir(parents=True)
-    override = tmp_path / "override"
-    override.mkdir()
-    _host_store_env(monkeypatch, host_home, npm_config_store_dir=str(override))
-    assert convergence._host_pnpm_store("darwin") == str(override)
-
-
-@pytest.mark.parametrize("override", ["missing", "a-file"])
-def test_an_invalid_host_store_override_does_not_fall_back_to_the_default_store(monkeypatch, tmp_path, override):
-    from office import convergence
-    host_home = tmp_path / "host-home"
-    (host_home / "Library" / "pnpm" / "store").mkdir(parents=True)
-    (tmp_path / "a-file").write_text("not a store\n", encoding="utf-8")
-    values = {"missing": tmp_path / "missing", "a-file": tmp_path / "a-file"}
-    _host_store_env(monkeypatch, host_home, npm_config_store_dir=str(values[override]))
-    assert convergence._host_pnpm_store("darwin") is None
-    assert "npm_config_store_dir" not in convergence._isolated_build_environment(tmp_path / "throwaway")
-
-
-def test_an_empty_host_store_override_counts_as_unset(monkeypatch, tmp_path):
-    from office import convergence
-    default = tmp_path / "host-home" / "Library" / "pnpm" / "store"
-    default.mkdir(parents=True)
-    _host_store_env(monkeypatch, tmp_path / "host-home", npm_config_store_dir="")
-    assert convergence._host_pnpm_store("darwin") == str(default)
-
-
-def test_an_empty_xdg_data_home_falls_back_to_the_linux_default(monkeypatch, tmp_path):
-    from office import convergence
-    _host_store_env(monkeypatch, tmp_path / "home", XDG_DATA_HOME="")
-    expected = tmp_path / "home" / ".local" / "share" / "pnpm" / "store"
+    _host_pnpm_env(monkeypatch, tmp_path / "home", **{k: str(tmp_path / v) for k, v in host_variables.items()})
+    expected = tmp_path / cache
     expected.mkdir(parents=True)
-    assert convergence._host_pnpm_store("linux") == str(expected)
+    assert convergence._host_pnpm_cache(platform) == str(expected)
+
+
+def test_an_empty_xdg_cache_home_falls_back_to_the_linux_default(monkeypatch, tmp_path):
+    from office import convergence
+    _host_pnpm_env(monkeypatch, tmp_path / "home", XDG_CACHE_HOME="")
+    expected = tmp_path / "home" / ".cache" / "pnpm"
+    expected.mkdir(parents=True)
+    assert convergence._host_pnpm_cache("linux") == str(expected)
+
+
+@pytest.mark.parametrize("kind", ["store", "cache"])
+def test_a_set_pnpm_key_is_final_and_does_not_fall_through_to_the_npm_key(monkeypatch, tmp_path, kind):
+    from office import convergence
+    npm_dir = tmp_path / "npm-dir"
+    npm_dir.mkdir()
+    _host_pnpm_env(monkeypatch, tmp_path / "host-home", **{f"pnpm_config_{kind}_dir": str(tmp_path / "missing"),
+                                                             f"npm_config_{kind}_dir": str(npm_dir)})
+    assert getattr(convergence, f"_host_pnpm_{kind}")("linux") is None
+
+
+@pytest.mark.parametrize("kind", ["store", "cache"])
+@pytest.mark.parametrize("override", ["absent", "a-file", "relative", "home-relative"])
+def test_a_host_pnpm_dir_that_is_not_an_existing_absolute_directory_is_omitted_without_fallback(monkeypatch, tmp_path,
+                                                                                               kind, override):
+    from office import convergence
+    default = tmp_path / "host-home" / DEFAULT_DIRS[kind]
+    default.mkdir(parents=True)
+    (tmp_path / "a-file").write_text("not a directory\n", encoding="utf-8")
+    values = {"absent": str(tmp_path / "absent"), "a-file": str(tmp_path / "a-file"), "relative": "relative/dir",
+              "home-relative": "~/dir"}
+    _host_pnpm_env(monkeypatch, tmp_path / "host-home", **{f"npm_config_{kind}_dir": values[override]})
+    assert getattr(convergence, f"_host_pnpm_{kind}")("darwin") is None
+    env = convergence._isolated_build_environment(tmp_path / "throwaway")
+    assert not {f"npm_config_{kind}_dir", f"pnpm_config_{kind}_dir"} & set(env)
+
+
+def test_no_store_or_cache_under_the_default_location_omits_the_keys(monkeypatch, tmp_path):
+    from office import convergence
+    _host_pnpm_env(monkeypatch, tmp_path / "host-home")
+    for platform in ("darwin", "linux", "win32"):
+        assert convergence._host_pnpm_store(platform) is None
+        assert convergence._host_pnpm_cache(platform) is None
+    env = convergence._isolated_build_environment(tmp_path / "throwaway")
+    assert not {"npm_config_store_dir", "pnpm_config_store_dir", "npm_config_cache_dir", "pnpm_config_cache_dir",
+                "npm_config_cache"} & set(env)
+
+
+def test_both_store_keys_and_both_cache_keys_are_set_together(monkeypatch, tmp_path):
+    from office import convergence
+    store = tmp_path / "host-store"
+    store.mkdir()
+    cache = tmp_path / "host-cache"
+    cache.mkdir()
+    _host_pnpm_env(monkeypatch, tmp_path / "host-home", pnpm_config_store_dir=str(store),
+                   npm_config_cache_dir=str(cache))
+    env = convergence._isolated_build_environment(tmp_path / "throwaway")
+    assert env["npm_config_store_dir"] == env["pnpm_config_store_dir"] == str(store)
+    assert env["npm_config_cache_dir"] == env["pnpm_config_cache_dir"] == str(cache)
 
 
 def test_host_tokens_and_user_npm_config_stay_out_of_the_build_environment(monkeypatch, tmp_path):
     from office import convergence
     store = tmp_path / "host-store"
     store.mkdir()
-    _host_store_env(monkeypatch, tmp_path / "host-home", npm_config_store_dir=str(store))
+    cache = tmp_path / "host-cache"
+    cache.mkdir()
+    _host_pnpm_env(monkeypatch, tmp_path / "host-home", npm_config_store_dir=str(store),
+                   pnpm_config_cache_dir=str(cache), npm_config_cache=str(cache))
     monkeypatch.setenv("NPM_TOKEN", "secret-npm-token")
     monkeypatch.setenv("NODE_AUTH_TOKEN", "secret-node-token")
     monkeypatch.setenv("npm_config__authToken", "secret-auth-token")
@@ -1443,7 +1510,25 @@ def test_host_tokens_and_user_npm_config_stay_out_of_the_build_environment(monke
     monkeypatch.setenv("NPM_CONFIG_USERCONFIG", str(tmp_path / "host-home" / ".npmrc"))
     env = convergence._isolated_build_environment(tmp_path / "throwaway")
     assert set(env) <= BUILD_ENV_KEYS, set(env) - BUILD_ENV_KEYS
+    assert "npm_config_cache" not in env
     assert not any(secret in value for value in env.values() for secret in ("secret-", ".npmrc"))
+
+
+@pytest.mark.skipif(shutil.which("pnpm") is None, reason="pnpm is not on PATH")
+def test_real_pnpm_store_path_names_the_configured_store(monkeypatch, tmp_path):
+    from office import convergence
+    store = tmp_path / "host-store"
+    store.mkdir()
+    _host_pnpm_env(monkeypatch, tmp_path / "host-home", pnpm_config_store_dir=str(store))
+    throwaway = tmp_path / "throwaway"
+    throwaway.mkdir()
+    env = convergence._isolated_build_environment(throwaway)
+    result = subprocess.run([shutil.which("pnpm"), "store", "path"], cwd=tmp_path, env=env, capture_output=True,
+                            text=True, timeout=120, check=False)
+    assert result.returncode == 0, result.stderr
+    named = Path(result.stdout.strip()).resolve()  # pnpm 11 names a version directory inside the store
+    assert named.is_relative_to(store.resolve()), named
+    assert not named.is_relative_to(throwaway.resolve())
 
 
 @pytest.mark.parametrize("prior_build, replacement, helper", [

@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.50.2
+
+- Lane production builds reuse the host pnpm metadata cache as well as the store, and pnpm 11 reads both: the isolated build environment sets `pnpm_config_store_dir` and `pnpm_config_cache_dir` beside the npm keys, and honors host `pnpm_config_*` overrides first. The store and cache hold package files and index metadata, never tokens or `.npmrc`. (#1667, pnpm 11)
+
 ## 3.50.1
 
 - Lane production builds reuse the host pnpm store: the isolated build environment passes `npm_config_store_dir` when the host store (`npm_config_store_dir`, else the pnpm platform default) is an existing absolute directory. The store holds package files, not credentials; the throwaway home, user `.npmrc` and tokens stay out. (#1667)

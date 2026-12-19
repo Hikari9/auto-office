@@ -77,14 +77,19 @@ build, Office requires the plan to authorize that exact command as a run-level c
 `checks: pnpm run build`). A manifest, even one already present on the pinned base, is not command
 authorization; the underlying source, scripts, and package-manager settings can change.
 The build and check-worktree setup run in a fresh checkout with a temporary home and without
-inheriting credentials from the environment. The build reuses the host pnpm store
-(`npm_config_store_dir`, else pnpm's platform default) when one exists, so packages are not
-downloaded again. That store is shared with the host's own pnpm installs. It holds package files
-and index metadata, never auth tokens or `.npmrc` settings, so sharing it passes no credentials;
-the temporary home still keeps user package-manager config out. A failed build or setup blocks the
-lane and leaves a log; fix the cause and use `office resume` to retry. A passing build is reused for
-the same tree in that scope, and does not change per-task or final integration checks. Nested apps
-and other custom build layouts should keep their explicit run-level checks.
+inheriting credentials from the environment. The build reuses the host pnpm store and metadata cache
+when they exist, so packages and registry metadata are not downloaded again. The store is
+`pnpm_config_store_dir`, else `npm_config_store_dir`, else pnpm's platform default. The cache is
+`pnpm_config_cache_dir`, else `npm_config_cache_dir`, else pnpm's platform default
+(`~/Library/Caches/pnpm` on macOS, `${XDG_CACHE_HOME:-~/.cache}/pnpm` on Linux,
+`%LOCALAPPDATA%\pnpm-cache` on Windows). Office sets both the npm and the pnpm variable names, so
+pnpm 10 and pnpm 11 read the same directories. Both are shared with the host's own pnpm installs.
+The store holds package files and the cache holds index metadata; neither holds auth tokens or
+`.npmrc` settings, so sharing them passes no credentials. The temporary home still keeps user
+package-manager config out. A failed build or setup blocks the lane and leaves a log; fix the cause
+and use `office resume` to retry. A passing build is reused for the same tree in that scope, and
+does not change per-task or final integration checks. Nested apps and other custom build layouts
+should keep their explicit run-level checks.
 
 ## 3. Verdicts, severity, and status
 
