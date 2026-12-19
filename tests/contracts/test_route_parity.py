@@ -112,10 +112,10 @@ def test_haiku_high_has_no_m_floor_exception_but_clears_xs():
     """AA v5: haiku-high-m-owner-authorized-floor is retired. Haiku high is the XS executor on its own score."""
     assert "haiku-high-m-owner-authorized-floor" not in {
         e["name"] for e in slates.POLICY["floor_exceptions"]}
-    below_m = _haiku_high(38)
+    below_m = _haiku_high(35)
     assert "requires" in slates.benchmark_gate(below_m, "M", slates.POLICY)
     assert slates.floor_exception(below_m, "M", "executor", slates.POLICY) is None
-    assert slates.benchmark_gate(_haiku_high(36.5), "XS", slates.POLICY) is None
+    assert slates.benchmark_gate(_haiku_high(32), "XS", slates.POLICY) is None
 
 
 def test_conditional_hydrogen_m_and_planner_routes_remain_unqualified():
