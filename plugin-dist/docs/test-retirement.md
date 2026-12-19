@@ -209,6 +209,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_h4_agy_hydrogen_reviewer.py` | keep |  |
 | `tests/test_h5_hydrogen_plan_reviewer.py` | keep |  |
 | `tests/test_harness_preference.py` | keep |  |
+| `tests/test_helium_qualification.py` | keep |  |
 | `tests/test_hermes_adapter.py` | keep |  |
 | `tests/test_hermes_catalog.py` | keep |  |
 | `tests/test_hooks.py` | keep |  |
@@ -658,7 +659,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1644_visual_capture_recovery.py` | keep |  |
 | `tests/v31/test_takeover_advice_1643.py` | keep |  |
 
-Totals: {'keep': 412, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 413, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

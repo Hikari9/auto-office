@@ -552,7 +552,7 @@ def route(request: dict, discovery_input: dict | None = None, *,
             role_rule = route_policy.effective_role_state(c, role, policies, new_policy_size)
             # Ordinary signed policy overrides must never waive this model's
             # hard planner-only qualification boundary.
-            if (not route_policy.fable_role_block(c, role) and role_rule["state"] == "deny"
+            if (not route_policy.hard_model_block(c, role) and role_rule["state"] == "deny"
                     and (receipt_id := (request.get("policy_overrides") or {}).get(cid))):
                 role_rule = {"state": "allow", "source": f"user override receipt {receipt_id}", "overrides": role_rule}
             role_states[cid] = role_rule
