@@ -127,6 +127,11 @@ rows:
       above_threshold_cache_write_1h_per_mtok: 1.0
     speed_fields: null
     source_snapshot_metadata:
+      engineering_index_2026_12_19:
+        score: 36
+        source_pages:
+          - https://artificialanalysis.ai/models/comparisons/gemini-helium-vs-claude-haiku-5-5
+        fetched_at: '2026-12-19'
       kind: vendor-independent-benchmark+vendor-pricing
       url: https://artificialanalysis.ai/models/claude-haiku-5-5-xhigh
       release_url: https://artificialanalysis.ai/models/releases/claude-haiku-5-5

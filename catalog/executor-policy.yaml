@@ -105,8 +105,10 @@ floor_exceptions:
     score_evidence: missing
     authorization: "Rico 2026-12-19 routing call relayed by the rico-mode deputy; score unpublished, no score fabricated"
     not_waived: [registration, conformance, trust, quota, risk]
-  # Rico 2026-12-04 13:31: "Should have been haiku xhigh for S run." No Engineering Index score is published for
-  # Haiku xhigh (AA Intelligence v4.3.2 only), so the S floor cannot be checked; none is fabricated.
+  # Rico 2026-12-04 13:31: "Should have been haiku xhigh for S run." AA published no Engineering Index score for Haiku xhigh
+  # then. The 2026-12-19 snapshot publishes 36, which clears S 33 on its own, so this entry is now dormant: a displayed score is
+  # never waived. It stays as the fallback if the score is ever withdrawn (score_evidence stays `missing`, the only kind that
+  # waives an absent score).
   - name: haiku-xhigh-s-owner-authorized-floor
     model_id: claude-haiku-5-5
     effort: xhigh
@@ -114,5 +116,5 @@ floor_exceptions:
     size: S
     role: executor
     score_evidence: missing
-    authorization: "Rico 2026-12-04 13:31 (haiku xhigh for S); score unpublished, no score fabricated"
+    authorization: "Rico 2026-12-04 13:31 (haiku xhigh for S); applies only while no score is published (36 published 2026-12-19, which clears S 33 without it)"
     not_waived: [registration, conformance, trust, quota, risk]

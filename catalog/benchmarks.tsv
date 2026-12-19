@@ -120,6 +120,7 @@ agy/claude-opus-5-5@low	Artificial Analysis Engineering Index (2026-11)	43.21686
 agy/gemini-4-argon@medium	Artificial Analysis Engineering Index (2026-11)	52.7261420995671
 claude/claude-haiku-5-5@medium	Artificial Analysis Engineering Index (2026-12-19)	29
 claude/claude-haiku-5-5@high	Artificial Analysis Engineering Index (2026-12-19)	32
+claude/claude-haiku-5-5@xhigh	Artificial Analysis Engineering Index (2026-12-19)	36
 codex/gpt-6.1-terra@low	Artificial Analysis Engineering Index (2026-12-19)	30
 codex/gpt-6.1-terra@medium	Artificial Analysis Engineering Index (2026-12-19)	38
 codex/gpt-6.1-terra@high	Artificial Analysis Engineering Index (2026-12-19)	41

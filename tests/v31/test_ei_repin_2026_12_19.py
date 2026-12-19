@@ -20,7 +20,7 @@ DEC_FLOORS = {"XS": 27, "S": 33, "M": 36, "L": 41, "XL": 48}
 
 # Exact integers as AA displayed them on 2026-12-19, per model and effort (identical on every harness row).
 DEC_SCORES = {
-    "claude-haiku-5-5": {"medium": 29, "high": 32},
+    "claude-haiku-5-5": {"medium": 29, "high": 32, "xhigh": 36},
     "gpt-6.1-terra": {"low": 30, "medium": 38, "high": 41},
     "claude-sonnet-5-5": {"medium": 34, "high": 42},
     "claude-opus-5-5": {"low": 40, "medium": 50, "high": 54},
@@ -30,6 +30,9 @@ DEC_SCORES = {
     "claude-fable-5-2": {"low": 58, "medium": 61, "high": 65, "xhigh": 66, "max": 68},
     "gemini-4-neon": {"low": 46, "medium": 56, "high": 61, "xhigh": 63},
 }
+# The one December-only route: no (2026-11) row exists. Other efforts AA publishes only in December (Sonnet 5.5 xhigh,
+# Terra xhigh) are deliberately left out, since a score would newly qualify them.
+DEC_ONLY = {"claude/claude-haiku-5-5@xhigh"}
 NULL_ROUTES = {("gemini-4-argon", "medium"), ("gemini-4-argon", "high"), ("gpt-6.1-sol", "medium"),
                ("gemini-3.8-flash", "low"), ("gemini-3.8-flash", "medium")}
 
@@ -59,7 +62,7 @@ def test_the_catalog_index_and_the_executor_policy_read_the_new_label(rows):
 
 def test_every_route_with_a_november_row_has_a_2026_12_19_row_with_the_displayed_integer(rows):
     nov, dec = _scores(rows, NOV), _scores(rows, DEC)
-    assert nov and set(dec) == set(nov)
+    assert nov and set(dec) == set(nov) | DEC_ONLY
     for key, score in dec.items():
         model, effort = key.split("/", 1)[1].rsplit("@", 1)[0], key.rsplit("@", 1)[1]
         if (model, effort) in NULL_ROUTES:
@@ -97,6 +100,38 @@ def test_each_size_admits_the_same_routes_on_the_new_index_and_floors_as_on_the_
     old = {k for k, (nov, _) in both.items() if nov >= NOV_FLOORS[size]}
     new = {k for k, (_, dec) in both.items() if dec >= DEC_FLOORS[size]}
     assert new == old, (size, sorted(new ^ old))
+
+
+def test_haiku_xhigh_is_the_only_december_only_route_and_clears_s_on_its_published_score(rows):
+    assert set(_scores(rows, DEC)) - set(_scores(rows, NOV)) == DEC_ONLY
+    haiku = {**rows["claude/claude-haiku-5-5@xhigh"], "harness": "claude"}
+    assert haiku["benchmark_indexes"][DEC] == 36 and type(haiku["benchmark_indexes"][DEC]) is int
+    assert slates.benchmark_gate(haiku, "S") is None
+    # The published score is never waived: the owner exception stays in the policy but resolves to nothing.
+    assert slates.floor_exception(haiku, "S", "executor") is None
+    assert slates.floor_exception({**haiku, "benchmark_indexes": {}}, "S", "executor")["exception"] == \
+        "haiku-xhigh-s-owner-authorized-floor"
+    for key in ("claude/claude-sonnet-5-5@xhigh", "codex/gpt-6.1-terra@xhigh"):
+        assert key not in rows or DEC not in (rows[key].get("benchmark_indexes") or {}), key
+
+
+@pytest.mark.parametrize("size", sorted(NOV_FLOORS))
+def test_the_qualifying_set_per_size_is_unchanged_including_haiku_xhigh_at_s(rows, size):
+    """Over every route with a December score, the new index and floors admit the November set, plus Haiku xhigh at S only."""
+    dec = {k: v for k, v in _scores(rows, DEC).items() if v is not None}
+    new = {k for k, v in dec.items() if v >= DEC_FLOORS[size]}
+    old = {k for k, (nov, _) in _both(rows).items() if nov >= NOV_FLOORS[size]}
+    extra = new - old
+    # Haiku xhigh (36) is the only addition. It clears the XS, S and M index floors, and the shipped role policy
+    # admits it as an executor at S only (deny at XS, M, L and XL), so no other size gains a route.
+    from office import route_policy
+    haiku = {"harness": "claude", "model_id": "claude-haiku-5-5", "effort": "xhigh",
+             "invocation_model_id": "claude-haiku-5-5", "harness_version": "2.1.329"}
+    assert extra <= {"claude/claude-haiku-5-5@xhigh"}, (size, sorted(extra))
+    assert extra == ({"claude/claude-haiku-5-5@xhigh"} if size in ("XS", "S", "M") else set()), (size, sorted(extra))
+    assert old <= new
+    allowed = route_policy.effective_role_state(haiku, "executor", [], size)["state"] == "allow"
+    assert allowed is (size == "S")
 
 
 def test_a_five_point_shift_would_change_what_s_and_l_admit(rows):
@@ -195,7 +230,7 @@ def test_the_evidence_note_records_the_measured_rescale_and_its_denominators(row
     row_mean = sum(n - d for n, d in both.values()) / len(both)
     assert f"{mean:.2f}" == "4.37" and len(effort) == 28
     assert len(re.findall(r"^\| [a-z]+-[\w.-]*\d[\w.-]*@\w+ \|", note, re.M)) == 29
-    for needle in ("29 model-efforts", "28 also have", f"{mean:.3f}", str(len(both)), f"{row_mean:.2f}", "2026-12-19", "claude-haiku-5-5@xhigh | none | 36"):
+    for needle in ("29 model-efforts", "28 also have", f"{mean:.3f}", str(len(both)), f"{row_mean:.2f}", "2026-12-19", "claude-haiku-5-5@xhigh | none | 36", "Sonnet 5.5 xhigh", "deliberately not added"):
         assert needle in note, needle
     for page in ("gemini-helium-vs-gemini-4-hydrogen", "gemini-helium-vs-claude-haiku-5-5",
                  "gemini-helium-vs-claude-sonnet-5-5", "gemini-helium-vs-gpt-6-1-terra",

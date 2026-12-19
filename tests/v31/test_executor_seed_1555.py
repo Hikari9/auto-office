@@ -233,11 +233,10 @@ def test_every_nonconditional_seed_clears_its_real_pinned_floor_or_exact_haiku_e
     row = {**rows[f"{harness}/{model}@{effort}"], "harness": harness}
     exception = executor_slates.floor_exception(row, size, "executor")
     if (model, effort) == ("claude-haiku-5-5", "xhigh"):
-        assert row["benchmark_indexes"].get(executor_slates.INDEX) is None
-        assert exception["exception"] == "haiku-xhigh-s-owner-authorized-floor"
-    else:
-        assert exception is None
-        assert executor_slates.benchmark_gate(row, size) is None
+        # AA published 36 on 2026-12-19, so Haiku xhigh clears S 33 on its score and its exception is dormant.
+        assert row["benchmark_indexes"][executor_slates.INDEX] == 36
+    assert exception is None
+    assert executor_slates.benchmark_gate(row, size) is None
 
 
 def test_size_scoped_allow_and_seed_never_make_subfloor_route_a_fallback():
