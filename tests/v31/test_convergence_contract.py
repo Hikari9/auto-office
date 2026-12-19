@@ -1393,6 +1393,44 @@ def test_no_store_under_the_default_location_omits_the_key(monkeypatch, tmp_path
     assert "npm_config_store_dir" not in convergence._isolated_build_environment(tmp_path / "throwaway")
 
 
+def test_a_host_store_override_wins_over_an_existing_default_store(monkeypatch, tmp_path):
+    from office import convergence
+    host_home = tmp_path / "host-home"
+    (host_home / "Library" / "pnpm" / "store").mkdir(parents=True)
+    override = tmp_path / "override"
+    override.mkdir()
+    _host_store_env(monkeypatch, host_home, npm_config_store_dir=str(override))
+    assert convergence._host_pnpm_store("darwin") == str(override)
+
+
+@pytest.mark.parametrize("override", ["missing", "a-file"])
+def test_an_invalid_host_store_override_does_not_fall_back_to_the_default_store(monkeypatch, tmp_path, override):
+    from office import convergence
+    host_home = tmp_path / "host-home"
+    (host_home / "Library" / "pnpm" / "store").mkdir(parents=True)
+    (tmp_path / "a-file").write_text("not a store\n", encoding="utf-8")
+    values = {"missing": tmp_path / "missing", "a-file": tmp_path / "a-file"}
+    _host_store_env(monkeypatch, host_home, npm_config_store_dir=str(values[override]))
+    assert convergence._host_pnpm_store("darwin") is None
+    assert "npm_config_store_dir" not in convergence._isolated_build_environment(tmp_path / "throwaway")
+
+
+def test_an_empty_host_store_override_counts_as_unset(monkeypatch, tmp_path):
+    from office import convergence
+    default = tmp_path / "host-home" / "Library" / "pnpm" / "store"
+    default.mkdir(parents=True)
+    _host_store_env(monkeypatch, tmp_path / "host-home", npm_config_store_dir="")
+    assert convergence._host_pnpm_store("darwin") == str(default)
+
+
+def test_an_empty_xdg_data_home_falls_back_to_the_linux_default(monkeypatch, tmp_path):
+    from office import convergence
+    _host_store_env(monkeypatch, tmp_path / "home", XDG_DATA_HOME="")
+    expected = tmp_path / "home" / ".local" / "share" / "pnpm" / "store"
+    expected.mkdir(parents=True)
+    assert convergence._host_pnpm_store("linux") == str(expected)
+
+
 def test_host_tokens_and_user_npm_config_stay_out_of_the_build_environment(monkeypatch, tmp_path):
     from office import convergence
     store = tmp_path / "host-store"

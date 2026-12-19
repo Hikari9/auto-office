@@ -78,12 +78,12 @@ build, Office requires the plan to authorize that exact command as a run-level c
 authorization; the underlying source, scripts, and package-manager settings can change.
 The build and check-worktree setup run in a fresh checkout with a temporary home and without
 inheriting credentials from the environment. The build reuses the host pnpm store
-(`npm_config_store_dir`, else pnpm's platform default) when one exists, so packages are not downloaded
-again. That store is shared with the host's own pnpm installs. It holds package files and index metadata,
-never auth tokens or `.npmrc` settings, so sharing it passes no credentials; the temporary home still keeps
-user package-manager config out.
-A failed build or setup blocks the lane and leaves a log; fix the cause and use `office resume` to retry. A passing build is reused for the
-same tree in that scope, and does not change per-task or final integration checks. Nested apps
+(`npm_config_store_dir`, else pnpm's platform default) when one exists, so packages are not
+downloaded again. That store is shared with the host's own pnpm installs. It holds package files
+and index metadata, never auth tokens or `.npmrc` settings, so sharing it passes no credentials;
+the temporary home still keeps user package-manager config out. A failed build or setup blocks the
+lane and leaves a log; fix the cause and use `office resume` to retry. A passing build is reused for
+the same tree in that scope, and does not change per-task or final integration checks. Nested apps
 and other custom build layouts should keep their explicit run-level checks.
 
 ## 3. Verdicts, severity, and status
