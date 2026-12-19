@@ -223,6 +223,14 @@ uv venv && uv pip install -e '.[visual,test]'
 To put a checkout on your PATH as the installed runtime:
 
 ```bash
+office update --no-pull     # atomic: builds a new install root, then swaps the office link in one rename
+```
+
+`office update` runs `office install` and `office doctor` itself. A plain `uv tool install --force` deletes the
+`office` link and tool environment before rebuilding them, so hooks that fire meanwhile skip with one line on stderr.
+For a first install, or when `office` cannot start:
+
+```bash
 uv tool install --force --reinstall-package auto-office "auto-office[visual] @ <checkout>"
 office install
 office doctor
@@ -837,6 +845,14 @@ Tests use isolated homes and scripted fake harness binaries; they do not touch a
 ## Deploy this repository checkout
 
 When changing Auto Office itself, reinstall the checkout before dogfooding it:
+
+```bash
+office update --no-pull     # atomic: builds a new install root, then swaps the office link in one rename
+```
+
+`office update` runs `office install` and `office doctor` itself. A plain `uv tool install --force` deletes the
+`office` link and tool environment before rebuilding them, so hooks that fire meanwhile skip with one line on stderr.
+For a first install, or when `office` cannot start:
 
 ```bash
 uv tool install --force --reinstall-package auto-office "auto-office[visual] @ <checkout>"

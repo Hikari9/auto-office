@@ -10,7 +10,8 @@ refuses something this page allows, the runtime is right; fix this page.
   (never install silently): `uv tool install git+https://github.com/Hikari9/auto-office` (`pipx install git+https://github.com/Hikari9/auto-office` if `uv` is missing), then `office install` (managed harness hooks and
   runtime registration, with a backup of each config) and `office doctor`.
 - Release (the part before any `+`) differs from the directory's `src/office/_version.py`: tell the user and offer
-  `uv tool install --force --reinstall "<skill directory>"`, then `office install`. Runs already started keep their pinned runtime.
+  `office update` (atomic: it builds a new install root and swaps the `office` link in one rename; `--no-pull` reinstalls a
+  checkout as it is). Only when `office` cannot start: `uv tool install --force --reinstall "<skill directory>"`, then `office install`. Runs already started keep their pinned runtime.
 - Same release: a wheel reports only its release, so later fixes are invisible to `--version`. Run `office doctor`; on
   `install: STALE`, tell the user and offer the same reinstall.
 - At intake, run `office update --check`. If it reports an update, ask in the next native question round. A failed or

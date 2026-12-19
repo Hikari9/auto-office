@@ -120,10 +120,13 @@ def doctor(fix: bool = False, probe_vision: bool = False, probe_route: str | Non
             problems += 1
             shown = ", ".join(drift["differ"][:3]) + (f" (+{len(drift['differ']) - 3} more)" if len(drift["differ"]) > 3 else "")
             res.add(f"install: STALE — {len(drift['differ'])} runtime file(s) differ from {at}: {shown}. "
-                    f"The version string cannot show this. Reinstall: uv tool install --force --reinstall {drift['source']} "
-                    "&& office install (runs pinned to this version pick up the new code)")
+                    "The version string cannot show this. Reinstall atomically with office update --no-pull "
+                    "(runs pinned to this version pick up the new code)")
         else:
             res.add(f"install: matches its source {at}")
+    from office import self_update
+    if root := self_update._root_of(Path(sys.prefix)):
+        res.add(f"install root: {root} (uv-built by office update; {self_update.ENTRY_NAME} on PATH is swapped in one rename)")
     if fix:
         res.lines.extend(install.install().lines)
     reg = frontdoor.registered(ver)
@@ -215,7 +218,7 @@ def doctor(fix: bool = False, probe_vision: bool = False, probe_route: str | Non
         if not managed:
             res.add(f"{harness}: office hooks not installed (office install)")
             continue
-        exe = managed[0].split(" hook ")[0]
+        exe = install.hook_executable_of(managed[0])
         good = Path(exe).exists() or bool(shutil.which(exe))
         if not good:
             problems += 1
