@@ -40,14 +40,46 @@ def test_land_posts_approval_for_the_merged_head(env, monkeypatch):
         assert "convergence review" in approvals[0] and "no separate /review is needed" in approvals[0]
 
 
-def test_waived_scope_posts_no_approval(env, monkeypatch):
+def _waive_visual(con) -> None:
+    """The lane converged on a user waiver of its visual review, as run dcf323b5 did (#1615)."""
+    run = _run_row(con)
+    commit = run["landing"]["convergence"]["L-T1"]["commit"]
+    con.execute("INSERT INTO authorizations(id, run_id, kind, target, requirements_version, envelope_json, "
+                "authorized_by, quote, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                ("Zvis1615", run["id"], "waiver", f"L-T1:visual@{commit}", run["requirements_version"],
+                 json.dumps({"actor": "user", "basis": "user"}), "user", "no visual reviewer today",
+                 "2026-12-19T00:00:00Z"))
+    con.commit()
+    _set_scope(con, status="waived", basis="waived")
+
+
+def test_visual_waived_with_approved_code_review_posts_and_merges(env, monkeypatch):
     _run(env, monkeypatch, _plan("merge"))
-    _set_scope(env.con(), status="waived")
+    _waive_visual(env.con())
     code, out = env.office("land", "--merge", "--quote", "merge accepted tasks")
     assert code == 0, out
+    prs = gh(env)["prs"]
+    assert [p["state"] for p in prs] == ["merged", "merged"]
+    for pr in prs:
+        approvals = [c for c in pr["comments"] if c.startswith("REVIEW: APPROVED head ")]
+        assert len(approvals) == 1, pr["comments"]
+        assert approvals[0].splitlines()[0] == "REVIEW: APPROVED head " + pr["merged_head"]
+        assert "convergence review APPROVED" in approvals[0] or "convergence review PASS" in approvals[0], approvals[0]
+        assert "Waived on this composition: L-T1:visual by user (waiver Zvis1615): no visual reviewer today" \
+            in approvals[0], approvals[0]
+
+
+def test_visual_waived_without_code_approval_refuses_before_any_merge(env, monkeypatch):
+    _run(env, monkeypatch, _plan("merge"))
+    con = env.con()
+    _waive_visual(con)
+    con.execute("UPDATE gates SET verdict='RECHECK' WHERE kind='convergence_review'")
+    con.commit()
+    code, out = env.office("land", "--merge", "--quote", "merge accepted tasks")
+    assert code != 0 and "no-approving-review" in out and "not merging" in out, out
     for pr in gh(env)["prs"]:
+        assert pr["state"] != "merged", pr
         assert not any(c.startswith("REVIEW: APPROVED") for c in pr["comments"]), pr["comments"]
-    assert len(env.con().execute("SELECT 1 FROM events WHERE kind='pr.no_approval_comment'").fetchall()) == 2
 
 
 def test_only_a_current_approval_of_the_tasks_own_scope_counts(env, monkeypatch):

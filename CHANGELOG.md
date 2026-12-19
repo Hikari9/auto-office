@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.49.2
+
+- `office land` posts `REVIEW: APPROVED head <sha>` when a lane's visual review was waived but its convergence review approved the head, naming the waiver and who granted it. A lane that converged on a waiver with no approving code review now refuses the land before any merge (`no-approving-review`). (#1615)
+
 ## 3.49.1
 
 - Tests: `scripts/coverage_compare.py` compares the default and slow test tiers by coverage (`docs/coverage-compare.md`). 230 slow tests it proved duplicate are deleted, and so are the kilo launch tests and three pinned v3.1 tests. Releases no longer need `VALIDATE_SLOW=1` (`docs/validation.md`). No behavior change. (#1654)
