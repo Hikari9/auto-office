@@ -232,6 +232,7 @@ def _land_merge(con, run: dict, mode: str, snap: dict, deploy: dict, *, redeploy
     # repository that expressly deselects pytest tiers without --all, do not
     # merge any task PR based on a partial selection (#563).
     _require_run_coverage(run, commit, con=con)
+    _require_head_approvals(con, run)
     before = _merge_all(con, run, res)
     before = landing.get("rollback") or before  # a rerun's `before` already holds the merges
     _record(con, run, rollback=before)
@@ -657,18 +658,71 @@ def _approving_review(con, run: dict, task_id: str) -> dict | None:
         scopes = []
     for scope in scopes:
         st = convergence.scope_state(fresh, scope["id"])
-        if st.get("status") != "approved" or st.get("key") != convergence._key(con, fresh, scope):
+        # A lane that converged on a waiver of another gate (the visual review) still counts when its
+        # convergence review itself approved: the waiver covers only the gate it names (#1615).
+        if st.get("status") not in ("approved", "waived") or st.get("key") != convergence._key(con, fresh, scope):
             continue
         commits = [c for c in (st.get("commit"), (st.get("approved") or {}).get("commit")) if c]
         for commit in dict.fromkeys(commits):
-            passed = [g for g in convergence.scope_gates(con, fresh, scope["id"], commit=commit)
-                      if g["kind"] == "convergence_review" and g["status"] == "done"
-                      and g["verdict"] in ("PASS", "APPROVED")]
+            # Only the latest convergence review of this composition counts: an earlier PASS never stands in for a
+            # later RECHECK on the same commit that was then waived.
+            latest = convergence._latest(con, fresh, scope["id"], commit).get("convergence_review")
+            passed = [latest] if latest and latest["status"] == "done" and latest["verdict"] in ("PASS", "APPROVED") \
+                and not convergence.waiver_for(con, fresh, scope["id"], "convergence_review", commit) else []
             if passed:
-                return passed[-1]
+                prefix = scope["id"] + ":"
+                kinds = dict.fromkeys(
+                    r["target"][len(prefix):].split("@", 1)[0]
+                    for r in con.execute("SELECT target FROM authorizations WHERE run_id=? AND kind='waiver' "
+                                         "AND revoked_at IS NULL AND substr(target, 1, ?)=?",
+                                         (run["id"], len(prefix), prefix)))
+                kinds.pop("convergence_review", None)
+                waivers = [w for k in kinds if (w := convergence.waiver_for(con, fresh, scope["id"], k, commit))]
+                return {**dict(passed[-1]), "waivers": waivers} if waivers else passed[-1]
+    if scopes:
+        return None  # a convergence lane is approved only by its own lane review, never a task-level code review
     return con.execute("SELECT * FROM gates WHERE run_id=? AND task_id=? AND revision_id=? AND kind='code_review' "
                        "AND status='done' AND verdict IN ('PASS','APPROVED') "
                        "ORDER BY COALESCE(finished_at, created_at) DESC LIMIT 1", (run["id"], task_id, rev)).fetchone()
+
+
+def _waived_without_review(con, run: dict, task_id: str) -> str | None:
+    """The current lane of `task_id` that converged on a waiver with no approving convergence review, else None.
+
+    Such a lane has no review Office can post as the PR's head approval, so land refuses it (#1615)."""
+    from office import convergence
+    if _approving_review(con, run, task_id) is not None:
+        return None
+    fresh = state.get_run(con, run["id"]) or run
+    try:
+        scopes = [s for s in convergence.all_scopes(con, fresh) if task_id in (s.get("tasks") or [])]
+    except Exception:  # a run without convergence scopes (v3.1)
+        return None
+    for scope in scopes:
+        st = convergence.scope_state(fresh, scope["id"])
+        if st.get("status") == "waived" and st.get("key") == convergence._key(con, fresh, scope):
+            return scope["id"]
+    return None
+
+
+def _no_review_refusal(task_id: str, scope_id: str, number=None) -> Refused:
+    pr = f" #{number}" if number else ""
+    return Refused("no-approving-review",
+                   f"{task_id}{pr}: lane {scope_id} converged on a waiver and has no APPROVED code review of its "
+                   "accepted head, so Office has no REVIEW: APPROVED head <sha> to post; not merging",
+                   preserved="no merge by this step",
+                   next_step=f'office decide {scope_id} review --quote "<user\'s words>" for an independent code review, '
+                             "then office land again")
+
+
+def _require_head_approvals(con, run: dict) -> None:
+    """Before the first merge: every unmerged task PR must have a review Office can post as its head approval."""
+    for t in integration.accepted_set(con, run) or []:
+        t = state.get_task(con, run["id"], t["id"]) or t
+        if not prs.has_pr(t) or (t.get("pr") or {}).get("merged"):
+            continue
+        if scope_id := _waived_without_review(con, run, t["id"]):
+            raise _no_review_refusal(t["id"], scope_id, (t.get("pr") or {}).get("number"))
 
 
 def _pr_head(run: dict, number: int) -> str | None:
@@ -695,6 +749,8 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
                       preserved="no merge by this step", next_step="office land again")
     gh = gh or (lambda *args: _gh(run, *args))
     gate = _approving_review(con, run, task["id"])
+    if gate is None and (scope_id := _waived_without_review(con, run, task["id"])):
+        raise _no_review_refusal(task["id"], scope_id, pr["number"])
     if gate is None:
         with db.transaction(con):
             state.emit(con, run, "pr.no_approval_comment",
@@ -702,14 +758,27 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
                        "no REVIEW: APPROVED comment posted", task_id=task["id"])
         return
     line = APPROVAL_PREFIX + head
-    view = gh("pr", "view", str(pr["number"]), "--json", "comments")
-    if view.returncode == 0 and line in (view.stdout or ""):
-        return
     kind = _REVIEW_KINDS.get(gate["kind"], gate["kind"])
     body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} {kind} {gate['verdict']} "
             f"(gate {gate['id']}, round {gate['round']}) on revision {gate['revision_id'] or '-'}; "
             f"landing on {base} through office land, merge pinned to this head. "
             "This is the PR's independent review; no separate /review is needed.")
+    for w in dict(gate).get("waivers") or []:
+        target = (w.get("target") or "").split("@", 1)[0]
+        quote = " ".join((w.get("quote") or "").replace("`", "'").split())[:200]  # one inline line, no markup
+        body += (f"\n\nWaived on this composition: {target} by {w.get('authorized_by') or 'unknown'} "
+                 f"(waiver {w.get('id')}): `{quote}`. "
+                 "The code review above is not waived.")
+    # Skip only an identical comment: an older approval of this head that names a different review or none of
+    # these waivers does not stand in for this one.
+    view = gh("pr", "view", str(pr["number"]), "--json", "comments")
+    try:
+        posted = [(c or {}).get("body") or "" for c in json.loads(view.stdout or "{}").get("comments") or []] \
+            if view.returncode == 0 else []
+    except (ValueError, AttributeError, TypeError):
+        posted = []
+    if any(b.strip() == body.strip() for b in posted):
+        return
     if gh("pr", "comment", str(pr["number"]), "--body", body).returncode != 0:
         raise Refused("approval-comment-failed", f"could not post {line[:30]}... on #{pr['number']}",
                       preserved="no merge by this step", next_step="office land again")
