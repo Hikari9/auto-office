@@ -758,9 +758,6 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
                        "no REVIEW: APPROVED comment posted", task_id=task["id"])
         return
     line = APPROVAL_PREFIX + head
-    view = gh("pr", "view", str(pr["number"]), "--json", "comments")
-    if view.returncode == 0 and line in (view.stdout or ""):
-        return
     kind = _REVIEW_KINDS.get(gate["kind"], gate["kind"])
     body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} {kind} {gate['verdict']} "
             f"(gate {gate['id']}, round {gate['round']}) on revision {gate['revision_id'] or '-'}; "
@@ -772,6 +769,16 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
         body += (f"\n\nWaived on this composition: {target} by {w.get('authorized_by') or 'unknown'} "
                  f"(waiver {w.get('id')}): `{quote}`. "
                  "The code review above is not waived.")
+    # Skip only an identical comment: an older approval of this head that names a different review or none of
+    # these waivers does not stand in for this one.
+    view = gh("pr", "view", str(pr["number"]), "--json", "comments")
+    try:
+        posted = [(c or {}).get("body") or "" for c in json.loads(view.stdout or "{}").get("comments") or []] \
+            if view.returncode == 0 else []
+    except (ValueError, AttributeError, TypeError):
+        posted = []
+    if any(b.strip() == body.strip() for b in posted):
+        return
     if gh("pr", "comment", str(pr["number"]), "--body", body).returncode != 0:
         raise Refused("approval-comment-failed", f"could not post {line[:30]}... on #{pr['number']}",
                       preserved="no merge by this step", next_step="office land again")

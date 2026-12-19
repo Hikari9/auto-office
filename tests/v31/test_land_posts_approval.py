@@ -156,6 +156,35 @@ def test_v31_code_review_counts_only_for_the_accepted_revision(env, monkeypatch)
     assert land._approving_review(con, _run_row(con), "T1")["id"] == "Gnew"
 
 
+def test_an_older_approval_of_the_same_head_does_not_hide_the_waiver(monkeypatch):
+    """An existing approval line for this head without the waiver is not a duplicate: the full comment is posted."""
+    head = "a" * 40
+    gate = {"id": "G1", "kind": "convergence_review", "verdict": "APPROVED", "round": 1, "revision_id": "L-T1@x",
+            "waivers": [{"target": "L-T1:visual@c", "authorized_by": "user", "id": "Z1", "quote": "skip visual"}]}
+    monkeypatch.setattr(land, "_approving_review", lambda con, run, task_id: gate)
+    posted = []
+
+    def fake_gh(*args):
+        if args[:2] == ("pr", "view"):
+            old = APPROVAL + head + "\n\noffice: an earlier approval with no waiver"
+            return subprocess.CompletedProcess(args, 0, json.dumps({"comments": [{"body": old}]}), "")
+        posted.append(args[args.index("--body") + 1])
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    run, res = {"id": "run-1234567", "repo_root": "."}, Result()
+    land._post_approval(None, run, {"id": "T1"}, {"number": 7}, head, "main", res, gh=fake_gh)
+    assert len(posted) == 1 and "Waived on this composition: L-T1:visual by user (waiver Z1)" in posted[0]
+
+    def same_gh(*args):  # the identical comment already posted: nothing new
+        if args[:2] == ("pr", "view"):
+            return subprocess.CompletedProcess(args, 0, json.dumps({"comments": [{"body": posted[0]}]}), "")
+        raise AssertionError("posted a duplicate")
+    land._post_approval(None, run, {"id": "T1"}, {"number": 7}, head, "main", res, gh=same_gh)
+
+
+APPROVAL = "REVIEW: APPROVED head "
+
+
 def test_unreadable_head_refuses_without_merging(monkeypatch):
     calls = []
 
