@@ -747,3 +747,25 @@ def test_route_policy_shows_heliums_own_rules_and_leaves_hydrogens_text_alone(ho
     assert "Helium" not in hydrogen
     reviewer = {r["route"]: r for r in routecmd.policy(role="code_reviewer", effective=True).data["effective"]}
     assert reviewer[f"{ROUTE}@high"]["state"] == "deny" and reviewer[f"{ROUTE}@high"]["dispatches"] is False
+
+
+@pytest.mark.parametrize("cand", [
+    {"model_id": "gemini-helium"}, {"invocation_model_id": "gemini-helium-high"}, {"alias_resolved_to": "gemini-helium"},
+    {"model_id": "google/gemini-helium"}, {"invocation_model_id": "models/Gemini-Helium-Medium"},
+    {"model_id": "x", "lineage_key": "google/gemini-helium"}])
+def test_every_spelling_of_helium_is_recognized_so_the_boundary_and_gate_cannot_be_dodged(cand):
+    assert route_policy.is_helium(cand) and h.gated_model(cand) == h.HELIUM
+    assert route_policy.hard_model_block({**cand, "effort": "low"}, "code_reviewer") == route_policy.HELIUM_PROBE_ONLY
+
+
+@pytest.mark.parametrize("cand", [{"model_id": "gemini-4-hydrogen"}, {"invocation_model_id": "gemini-4-hydrogen-high"},
+                                  {"model_id": "gemini-4-neon"}, {"model_id": "gemini-helium-2"}, {}])
+def test_other_models_are_not_helium(cand):
+    assert not route_policy.is_helium(cand)
+    assert h.gated_model(cand) == (h.MODEL if "hydrogen" in str(cand) else None)
+
+
+def test_the_model_column_is_part_of_the_schema_and_its_version_moved(tmp_path):
+    assert db.SCHEMA_VERSION >= 22  # the version records the added column (the additive pass still migrates old files)
+    with db.connect(tmp_path / "runs.db") as con:
+        assert "model" in {row[1] for row in con.execute("PRAGMA table_info(hydrogen_trial_opportunities)")}
