@@ -15,24 +15,36 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _probe(tmp_path, direct_url, *, mismatched=False):
+def _probe(tmp_path, direct_url, *, mismatched=False, launcher=False, receipt=True):
     skill = (ROOT / "SKILL.md").read_text()
     found = skill.split("- **Found:**", 1)[1].split("\n- **Not found:**", 1)[0]
-    command = re.search(r"`(test [^`]+)`", found).group(1)
+    match = re.search(r'`(O="\$\(command -v office\)";[^`]+)`', found)
+    assert match, "SKILL.md's Found section no longer carries the install-origin probe this test runs"
+    command = match.group(1)
     metadata = tmp_path / "auto_office-9999.dist-info"
     metadata.mkdir(parents=True, exist_ok=True)
     (metadata / "METADATA").write_text("Metadata-Version: 2.1\nName: auto-office\nVersion: 9999\n")
     if direct_url is not None:
         content = direct_url if isinstance(direct_url, str) else json.dumps(direct_url)
         (metadata / "direct_url.json").write_text(content)
-    tool_bin = tmp_path / "tools" / "auto-office" / "bin"
+    # An `office update` install root holds tools/auto-office; PATH reaches it through a launcher file naming its target.
+    root = tmp_path / "installs" / "r1" if launcher else tmp_path
+    tool_bin = root / "tools" / "auto-office" / "bin"
     tool_bin.mkdir(parents=True, exist_ok=True)
+    if receipt:
+        (tool_bin.parent / "uv-receipt.toml").write_text("[tool]\n")
     (tool_bin / "python").symlink_to(sys.executable)
     write_launcher((tool_bin / "office"), "#!/bin/sh\n")
     executable_bin = tmp_path / "bin"
     executable_bin.mkdir(parents=True, exist_ok=True)
-    (executable_bin / "office").symlink_to(tool_bin / "office" if not mismatched else sys.executable)
-    write_launcher((executable_bin / "uv"), f'#!/bin/sh\nprintf "%s\\n" "{tmp_path / "tools"}"\n')
+    if launcher:
+        from office import self_update
+        self_update._swap(executable_bin / "office", root / "bin" / "office")  # the launcher `office update` writes
+    else:
+        (executable_bin / "office").symlink_to(tool_bin / "office" if not mismatched else sys.executable)
+    # In the launcher case uv's tool dir holds no install, so a pass proves the launcher target was followed.
+    uv_dir = tmp_path / "uv-tools-empty" if launcher else tmp_path / "tools"
+    write_launcher((executable_bin / "uv"), f'#!/bin/sh\nprintf "%s\\n" "{uv_dir}"\n')
     env = {**os.environ, "PYTHONPATH": str(tmp_path), "PATH": f"{executable_bin}{os.pathsep}{os.environ['PATH']}"}
     return subprocess.run(command, shell=True, env=env, capture_output=True, text=True)
 
@@ -50,7 +62,8 @@ def test_probe_identifies_editable_checkout_without_consulting_upstream(tmp_path
     result = _probe(tmp_path, source)
     assert result.returncode == 0 and json.loads(result.stdout) == source
     found = (ROOT / "SKILL.md").read_text().split("- **Found:**", 1)[1].split("\n- **Not found:**", 1)[0]
-    assert '`uv tool install --force --editable "<checkout path>"` for an editable install' in found
+    assert "Offer `office update` for a confirmed GitHub, editable or directory install" in found
+    assert '`uv tool install --force --editable "<checkout path>"` (editable)' in found
 
 @posix_probe
 
@@ -59,7 +72,8 @@ def test_probe_identifies_local_source_without_git(tmp_path):
     result = _probe(tmp_path, source)
     assert result.returncode == 0 and json.loads(result.stdout) == source
     found = (ROOT / "SKILL.md").read_text().split("- **Found:**", 1)[1].split("\n- **Not found:**", 1)[0]
-    assert '`uv tool install --force --reinstall "<checkout path>"` for a non-editable directory install' in found
+    assert "`office update --no-pull` reinstalls a checkout as it is" in found
+    assert '`uv tool install --force --reinstall "<checkout path>"` (directory)' in found
 
 @posix_probe
 
@@ -78,6 +92,23 @@ def test_probe_identifies_a_github_install(tmp_path):
     assert result.returncode == 0 and json.loads(result.stdout) == source
     found = (ROOT / "SKILL.md").read_text().split("- **Found:**", 1)[1].split("\n- **Not found:**", 1)[0]
     assert "a `vcs_info` URL for github.com/Hikari9/auto-office is a GitHub install" in found
+
+
+@posix_probe
+
+def test_probe_follows_an_install_root_launcher_to_its_tool_dir(tmp_path):
+    source = {"url": "https://github.com/Hikari9/auto-office", "vcs_info": {"vcs": "git", "commit_id": "1" * 40}}
+    result = _probe(tmp_path, source, launcher=True)
+    assert result.returncode == 0 and json.loads(result.stdout) == source
+
+
+@posix_probe
+@pytest.mark.parametrize("launcher", [False, True], ids=["uv-tool-dir", "install-root-launcher"])
+def test_probe_without_a_uv_receipt_reports_nothing(tmp_path, launcher):
+    # The receipt is what marks a uv tool install; without it neither branch may claim an origin.
+    source = {"url": "https://github.com/Hikari9/auto-office", "vcs_info": {"vcs": "git", "commit_id": "2" * 40}}
+    result = _probe(tmp_path, source, launcher=launcher, receipt=False)
+    assert result.returncode != 0 and not result.stdout
 
 
 def test_probe_refuses_a_different_office_executable(tmp_path):
