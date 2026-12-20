@@ -15,7 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _probe(tmp_path, direct_url, *, mismatched=False, launcher=False):
+def _probe(tmp_path, direct_url, *, mismatched=False, launcher=False, receipt=True):
     skill = (ROOT / "SKILL.md").read_text()
     found = skill.split("- **Found:**", 1)[1].split("\n- **Not found:**", 1)[0]
     match = re.search(r'`(O="\$\(command -v office\)";[^`]+)`', found)
@@ -31,13 +31,15 @@ def _probe(tmp_path, direct_url, *, mismatched=False, launcher=False):
     root = tmp_path / "installs" / "r1" if launcher else tmp_path
     tool_bin = root / "tools" / "auto-office" / "bin"
     tool_bin.mkdir(parents=True, exist_ok=True)
-    (tool_bin.parent / "uv-receipt.toml").write_text("[tool]\n")
+    if receipt:
+        (tool_bin.parent / "uv-receipt.toml").write_text("[tool]\n")
     (tool_bin / "python").symlink_to(sys.executable)
     write_launcher((tool_bin / "office"), "#!/bin/sh\n")
     executable_bin = tmp_path / "bin"
     executable_bin.mkdir(parents=True, exist_ok=True)
     if launcher:
-        write_launcher(executable_bin / "office", f"#!/bin/sh\n# target: {root / 'bin' / 'office'}\nexit 0\n")
+        from office import self_update
+        self_update._swap(executable_bin / "office", root / "bin" / "office")  # the launcher `office update` writes
     else:
         (executable_bin / "office").symlink_to(tool_bin / "office" if not mismatched else sys.executable)
     # In the launcher case uv's tool dir holds no install, so a pass proves the launcher target was followed.
@@ -98,6 +100,15 @@ def test_probe_follows_an_install_root_launcher_to_its_tool_dir(tmp_path):
     source = {"url": "https://github.com/Hikari9/auto-office", "vcs_info": {"vcs": "git", "commit_id": "1" * 40}}
     result = _probe(tmp_path, source, launcher=True)
     assert result.returncode == 0 and json.loads(result.stdout) == source
+
+
+@posix_probe
+@pytest.mark.parametrize("launcher", [False, True], ids=["uv-tool-dir", "install-root-launcher"])
+def test_probe_without_a_uv_receipt_reports_nothing(tmp_path, launcher):
+    # The receipt is what marks a uv tool install; without it neither branch may claim an origin.
+    source = {"url": "https://github.com/Hikari9/auto-office", "vcs_info": {"vcs": "git", "commit_id": "2" * 40}}
+    result = _probe(tmp_path, source, launcher=launcher, receipt=False)
+    assert result.returncode != 0 and not result.stdout
 
 
 def test_probe_refuses_a_different_office_executable(tmp_path):
