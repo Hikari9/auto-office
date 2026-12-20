@@ -64,21 +64,21 @@ def test_bias_lifts_only_neon_medium_at_l_and_adds_no_route():
     assert all("frontend_bias" not in r for r in biased[1:])
 
 
-@pytest.mark.parametrize("size, model", [("XS", "gemini-4-hydrogen"), ("M", "gemini-4-hydrogen"),
+@pytest.mark.parametrize("size, model", [("XS", "gemini-helium"), ("M", "gemini-helium"),
                                         ("XL", "gemini-4-neon")])
 def test_bias_has_nothing_to_move_where_gemini_is_already_rung_one(size, model):
     assert [r["model_id"] for r in slates.ideal_seed(size) if r["harness"] == "agy"] == [model]
     assert slates.frontend_bias(slates.ideal_seed(size), {"domain": "ui"}, []) is None
 
 
-def test_bias_lifts_hydrogen_from_rung_two_at_s_and_keeps_terra_haiku_peers():
+def test_bias_lifts_helium_from_rung_two_at_s_and_keeps_terra_haiku_peers():
     biased = slates.frontend_bias(slates.ideal_seed("S"), {"domain": "ui"}, [])
     assert [(r["harness"], r["model_id"], r["effort"]) for r in biased] == [
-        ("agy", "gemini-4-hydrogen", "medium"), ("codex", "gpt-6.1-terra", "medium"),
+        ("agy", "gemini-helium", "medium"), ("codex", "gpt-6.1-terra", "medium"),
         ("claude", "claude-haiku-5-5", "xhigh")]
     assert [r["rung"] for r in biased] == [1, 2, 2]
     assert next(row for row in slates.POLICY["executor_preferred"]["S"]
-                if row["model_id"] == "gemini-4-hydrogen")["conditional"] is True
+                if row["model_id"] == "gemini-helium")["conditional"] is True
     assert biased[0]["frontend_bias"] == "descriptor domain is ui"
 
 
@@ -144,7 +144,7 @@ def _first(request):
     return row["harness"], row["model_id"], row.get("frontend_bias")
 
 
-def test_route_role_has_no_frontend_bias_at_m_because_hydrogen_is_already_rung_one(monkeypatch, tmp_path):
+def test_route_role_has_no_frontend_bias_at_m_because_helium_is_already_rung_one(monkeypatch, tmp_path):
     # #1555: M keeps all three routes at rung 1, so there is no lower Gemini rung to lift.
     heavy = _route_request(monkeypatch, tmp_path, ["web/a.tsx", "web/b.css", "src/office/m.py"], size="M")
     assert _first(heavy) == ("codex", "gpt-6.1-terra", None)

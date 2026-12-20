@@ -54,19 +54,24 @@ def _dispatch_view(row: dict, state: dict, installed: bool = True, has_profile: 
                    candidate: dict | None = None, role: str = "executor", size: str | None = None,
                    config: dict | None = None, probe: dict | None = None,
                    canary: dict | None = None, stale: dict | None = None) -> tuple[bool | None, str]:
-    """(dispatches, why) for one catalog route under one role, including the Hydrogen exception."""
-    if hydrogen_trials.is_hydrogen(candidate or row):
+    """(dispatches, why) for one catalog route under one role, including the Hydrogen and Helium exception."""
+    if model := hydrogen_trials.gated_model(candidate or row):
+        name = hydrogen_trials.label(model)
         candidate = candidate or {**row, "harness": row.get("invocation_harness")}
-        rules = ("Hydrogen executes XS-L tasks and reviews code and plans (@high) and visuals (@low) only as the exact "
-                 "user-allowed agy/gemini-4-hydrogen route for that role; never XL; "
+        scope = ("executes XS-L tasks and reviews code and plans (@high) and visuals (@low) only as the exact "
+                 f"user-allowed agy/{model} route for that role; never XL; " if model == hydrogen_trials.MODEL else
+                 "executes XS-L tasks as an executor only (never XL, a reviewer, a planner or a worker; "
+                 "low, medium and high, never xhigh); ")
+        rules = (f"{name} {scope}"
                  "automatic effort per size (XS/low, S/medium, M/high, none for L); "
                  "automatic only for bounded, reversible, low-risk S/M tasks when routing.hydrogen_trials.enabled "
-                 "is true, at most 3 per rolling 20 and one per run; a manual --as takes any effort for XS-L; "
+                 "is true, at most 3 per rolling 20 and one per run (counted per model); "
+                 "a manual --as takes any effort for XS-L; "
                  "manual --as and the automatic canary "
                  "both require a fresh exact conformance probe pass; an exact user allow of the route skips the "
                  "canary limits (enabled flag, S/M, risk) but still needs that pass")
         if canary and canary.get("budget"):
-            # #1168: the S canary prefers the user-allowed agy/gemini-4-hydrogen@medium route until its budget is spent.
+            # #1168: the S canary prefers the user-allowed agy/<model>@medium route until its budget is spent.
             rules += ("; S canary complete " if canary.get("complete") else "; S canary ") + \
                 f"{canary['spent']}/{canary['budget']}" + (", ordinary scoring again" if canary.get("complete") else
                                                            " (prefers the user-allowed S route, one per run)")
@@ -104,7 +109,7 @@ def _dispatch_view(row: dict, state: dict, installed: bool = True, has_profile: 
             return None, ("can dispatch as an automatic canary trial on eligible bounded, reversible, low-risk S/M tasks, "
                           "within 3 per rolling 20 and 1 per run, after a cold start of 19 recorded opportunities; " + rules)
         if refusal is None:
-            refusal = "automatic Hydrogen requires a bounded, reversible, low-risk S/M task"
+            refusal = f"automatic {name} requires a bounded, reversible, low-risk S/M task"
         return False, f"{refusal}; {rules}{proof}"
     if state["state"] == "deny":
         return False, f"denied by {state['source']}"
@@ -122,7 +127,7 @@ def _dispatch_view(row: dict, state: dict, installed: bool = True, has_profile: 
 
 
 def _is_probed_gemini(c: dict) -> bool:
-    """An agy Hydrogen or Neon route: the exact-probe models office doctor reports stale passes for (#1414)."""
+    """An agy Hydrogen, Helium or Neon route: the exact-probe models office doctor reports stale passes for (#1414)."""
     from office import doctor
     return c.get("harness") == "agy" and c.get("model_id") in doctor.GEMINI_PROBED_MODELS
 
@@ -158,9 +163,10 @@ def _slate_entry(row: dict, role: str) -> str:
         return f"{route} (escalation: only for frontend-heavy, integration_risk high or migration tasks)"
     if not row.get("conditional"):
         return route
-    if hydrogen_trials.MODEL in route:
-        gate = (f"the user's exact allow: office route allow {route} --role {role}" if role in hydrogen_trials.REVIEW_ROLES
-                else "the Hydrogen gate (hydrogen_trials)")
+    if model := next((m for m in hydrogen_trials.GATED_MODELS if m in route), None):
+        gate = (f"the user's exact allow: office route allow {route} --role {role}"
+                if model == hydrogen_trials.MODEL and role in hydrogen_trials.REVIEW_ROLES
+                else f"the {hydrogen_trials.label(model)} gate (hydrogen_trials)")
         return f"{route} (conditional, not dispatching without {gate})"
     return f"{route} (conditional)"
 
@@ -227,7 +233,7 @@ def policy(*, role: str | None = None, effective: bool = False, size: str | None
                  "alias_resolved_to": row.get("alias_resolved_to"), "effort": row["effort"]}
             state = route_policy.effective_role_state(c, r, [seed, p], size)
             probe = stale = None
-            if hydrogen_trials.is_hydrogen(c) or _is_probed_gemini(c):
+            if hydrogen_trials.gated_model(c) or _is_probed_gemini(c):
                 from office import paths
                 if not probe_db_checked:
                     probe_db_checked = True
@@ -243,10 +249,10 @@ def policy(*, role: str | None = None, effective: bool = False, size: str | None
                     except sqlite3.DatabaseError:
                         pass  # Missing or unreadable probe evidence cannot qualify the route.
             canary = None
-            if hydrogen_trials.is_hydrogen(c) and con is not None:
+            if (gated := hydrogen_trials.gated_model(c)) and con is not None:
                 try:
                     canary = hydrogen_trials.canary_progress(
-                        con, hydrogen_trials.settings(cfg_effective)["canary_tasks"])
+                        con, hydrogen_trials.settings(cfg_effective)["canary_tasks"], gated)
                 except sqlite3.DatabaseError:
                     canary = None  # an older read-only runs.db without the canary column
             dispatches, why = _dispatch_view(row, state, adapters.installed(adapter), bool(adapters.profile_for(

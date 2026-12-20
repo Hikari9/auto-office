@@ -5,10 +5,11 @@ import pytest
 from office import adapters, executor_slates, model_lineages, route_policy, routing, shipped_catalog
 
 EXPECTED = {
-    # #1555 keeps Hydrogen conditional while making Terra an equal XS/S/M peer.
-    "XS": [("gpt-6.1-terra", "low", "codex"), ("claude-haiku-5-5", "high", "claude"), ("gemini-4-hydrogen", "low", "agy")],
-    "S": [("gpt-6.1-terra", "medium", "codex"), ("claude-haiku-5-5", "xhigh", "claude"), ("gemini-4-hydrogen", "medium", "agy")],
-    "M": [("gpt-6.1-terra", "high", "codex"), ("claude-sonnet-5-5", "high", "claude"), ("gemini-4-hydrogen", "high", "agy")],
+    # #1555 keeps the Gemini rung conditional while making Terra an equal XS/S/M peer. Gemini Helium holds that rung
+    # since 2026-12-20; Hydrogen keeps its catalog rows, worker rungs, reviewer allows and `--as` pins.
+    "XS": [("gpt-6.1-terra", "low", "codex"), ("claude-haiku-5-5", "high", "claude"), ("gemini-helium", "low", "agy")],
+    "S": [("gpt-6.1-terra", "medium", "codex"), ("claude-haiku-5-5", "xhigh", "claude"), ("gemini-helium", "medium", "agy")],
+    "M": [("gpt-6.1-terra", "high", "codex"), ("claude-sonnet-5-5", "high", "claude"), ("gemini-helium", "high", "agy")],
     "L": [("claude-sonnet-5-5", "high", "claude"), ("gemini-4-neon", "medium", "agy"), ("gpt-6.2-sol", "medium", "codex"),
           ("claude-opus-5-5", "medium", "claude")],  # 2026-12-14: Opus is the escalation row (UI/risky L only)
     "XL": [("gpt-6.2-sol", "high", "codex"), ("claude-opus-5-5", "high", "claude"), ("gemini-4-neon", "high", "agy")],

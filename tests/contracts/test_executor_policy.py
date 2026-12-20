@@ -83,21 +83,24 @@ def test_policy_rejects_unhashable_yaml_mapping_keys(policy_root):
         slates.load_policy(policy_root)
 
 
-def test_hydrogen_conditional_is_known_but_unqualified_and_planner_conditional_remains(policy_root):
+def test_helium_conditional_is_known_but_unqualified_and_planner_conditional_remains(policy_root):
     data = yaml.safe_load((policy_root / "catalog" / "executor-policy.yaml").read_text())
-    hydrogen = next(row for row in data["executor_preferred"]["M"] if row["model_id"] == "gemini-4-hydrogen")
+    helium = next(row for row in data["executor_preferred"]["M"] if row["model_id"] == "gemini-helium")
+    # Hydrogen's executor rows moved to Helium (2026-12-20); Hydrogen keeps its worker rows.
+    assert all(row["model_id"] != "gemini-4-hydrogen" for rows in data["executor_preferred"].values() for row in rows)
+    assert any(row["model_id"] == "gemini-4-hydrogen" for row in data["worker_preferred"]["M"])
     argon = next(row for row in data["planner_preferred"]["M"] if row["model_id"] == "gemini-4-argon")
-    assert hydrogen["conditional"] is True and argon["conditional"] is True
+    assert helium["conditional"] is True and argon["conditional"] is True
     policy = _write_policy(policy_root, data)
-    h = next(row for row in policy["executor_preferred"]["M"] if row["model_id"] == "gemini-4-hydrogen")
+    h = next(row for row in policy["executor_preferred"]["M"] if row["model_id"] == "gemini-helium")
     assert h["_resolved_routes"] and not h["_dispatchable_routes"]
     # #690: the Argon low row is registered but not dispatchable until its exact conformance qualifies it.
     assert policy["planner_preferred"]["M"][-1]["_resolved_routes"] == ["agy/gemini-4-argon@low"]
     assert policy["planner_preferred"]["M"][-1]["_dispatchable_routes"] == []
     assert next(row for row in slates.ideal_seed("M", policy)
-                if row["model_id"] == "gemini-4-hydrogen")["rung"] == 1
-    hydrogen.update(model_id="unshipped-new-model")
-    hydrogen.pop("conditional")
+                if row["model_id"] == "gemini-helium")["rung"] == 1
+    helium.update(model_id="unshipped-new-model")
+    helium.pop("conditional")
     with pytest.raises(slates.ExecutorPolicyError, match="nonexistent catalog tuple"):
         _write_policy(policy_root, data)
 

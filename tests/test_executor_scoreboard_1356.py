@@ -18,22 +18,22 @@ def slate(size):
             for r in executor_slates.load_policy()["executor_preferred"][size]]
 
 
-def test_xs_slate_has_terra_haiku_and_conditional_hydrogen_peers():
+def test_xs_slate_has_terra_haiku_and_conditional_helium_peers():
     assert slate("XS") == [(1, "codex", "gpt-6.1-terra", "low", False),
                            (1, "claude", "claude-haiku-5-5", "high", False),
-                           (1, "agy", "gemini-4-hydrogen", "low", True)]
+                           (1, "agy", "gemini-helium", "low", True)]
 
 
-def test_s_slate_has_terra_and_haiku_peers_then_conditional_hydrogen():
+def test_s_slate_has_terra_and_haiku_peers_then_conditional_helium():
     assert slate("S") == [(1, "codex", "gpt-6.1-terra", "medium", False),
                           (1, "claude", "claude-haiku-5-5", "xhigh", False),
-                          (2, "agy", "gemini-4-hydrogen", "medium", True)]
+                          (2, "agy", "gemini-helium", "medium", True)]
 
 
-def test_m_slate_has_terra_sonnet_and_conditional_hydrogen_peers():
+def test_m_slate_has_terra_sonnet_and_conditional_helium_peers():
     assert slate("M") == [(1, "codex", "gpt-6.1-terra", "high", False),
                           (1, "claude", "claude-sonnet-5-5", "high", False),
-                          (1, "agy", "gemini-4-hydrogen", "high", True)]
+                          (1, "agy", "gemini-helium", "high", True)]
 
 
 def test_neon_is_on_no_slate_below_l():

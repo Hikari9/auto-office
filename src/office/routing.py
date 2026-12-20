@@ -552,7 +552,7 @@ def route(request: dict, discovery_input: dict | None = None, *,
             role_rule = route_policy.effective_role_state(c, role, policies, new_policy_size)
             # Ordinary signed policy overrides must never waive this model's
             # hard planner-only qualification boundary.
-            if (not route_policy.fable_role_block(c, role) and role_rule["state"] == "deny"
+            if (not route_policy.hard_model_block(c, role, new_policy_size) and role_rule["state"] == "deny"
                     and (receipt_id := (request.get("policy_overrides") or {}).get(cid))):
                 role_rule = {"state": "allow", "source": f"user override receipt {receipt_id}", "overrides": role_rule}
             role_states[cid] = role_rule
@@ -560,7 +560,9 @@ def route(request: dict, discovery_input: dict | None = None, *,
             # 'allow', or adaptive exploration can turn Hydrogen into a normal
             # executor. Trial candidates stay in the unqualified discovery pool.
             # A user's exact-route allow is admitted like a manual route: exact probe pass, no canary.
-            user_allow = hydrogen_trials.is_hydrogen(c) and hydrogen_trials.user_allowed(role_rule)
+            # Helium shares the gate: same size/effort table, exact-probe veto, safe-task rule and canary limits.
+            gated = hydrogen_trials.gated_model(c)
+            user_allow = bool(gated) and hydrogen_trials.user_allowed(role_rule)
             if user_allow or c.get("hydrogen_user_allow"):
                 c = {**{k: v for k, v in c.items() if k != "hydrogen_user_allow"},
                      **({"hydrogen_user_allow": True} if user_allow else {})}
@@ -570,12 +572,12 @@ def route(request: dict, discovery_input: dict | None = None, *,
                 manual=bool(request.get("manual_route")), user_allowed=user_allow,
                 config=request.get("hydrogen_policy"), risk=request.get("hydrogen_risk"),
                 descriptor=request.get("hydrogen_descriptor"))
-            if not hydro_denial and hydrogen_trials.is_hydrogen(c) and exact_only:
+            if not hydro_denial and gated and exact_only:
                 hydro_denial = hydrogen_trials.manual_conformance(
                     con, c, role=role, size=new_policy_size, user_allowed=user_allow)
-            if (not hydro_denial and hydrogen_trials.is_hydrogen(c) and not exact_only
+            if (not hydro_denial and gated and not exact_only
                     and not request.get("hydrogen_independent_review")):
-                hydro_denial = "Hydrogen automatic trial needs independent code review"
+                hydro_denial = f"{hydrogen_trials.label(gated)} automatic trial needs independent code review"
             if hydro_denial:
                 rejected.append({"candidate": cid, "stage": 1, "category": "hydrogen-safety",
                                  "reason": hydro_denial})
@@ -605,7 +607,7 @@ def route(request: dict, discovery_input: dict | None = None, *,
                        (request.get("declared_route"), request.get("exact_route")))):
                 rejected.append({"candidate": cid, "stage": 1, "reason": restriction,
                                  "category": "size-model-restriction"})
-            elif hydrogen_trials.is_hydrogen(c) and not exact_only:
+            elif gated and not exact_only:
                 # Even a future dispatchable catalog row must not bypass the
                 # reserved-trial path. A probe pass alone is not launch consent.
                 pool.append(c)
@@ -660,7 +662,7 @@ def route(request: dict, discovery_input: dict | None = None, *,
         nxt = []
         for c in stage:
             cid = candidate_id(c)
-            if hydrogen_trials.is_hydrogen(c) and (request.get("manual_route") or c.get("hydrogen_user_allow")):
+            if hydrogen_trials.gated_model(c) and (request.get("manual_route") or c.get("hydrogen_user_allow")):
                 # Only a manual route or exact user allow with fresh exact model+effort proof
                 # passed the hard stage-1 gate. Missing v4 AA score is disclosed, never
                 # invented; neither is an automatic trial.
@@ -1175,11 +1177,11 @@ def _adaptive(request, role, playbook, policy, stage, rejected, eligibility, lea
     ranked = {r["route"] for r in rec["rows"]}  # still qualifying after adaptive's own removals
     canary_id = next((rid for rid, c in by_id.items()
                       if rid in ranked and c.get("hydrogen_user_allow") and c.get("effort") == "medium"
-                      and hydrogen_trials.is_hydrogen(c)), None) if canary else None
+                      and hydrogen_trials.gated_model(c) == canary.get("model", hydrogen_trials.MODEL)), None) if canary else None
     if canary_id:
         # #1168: the owner-approved S canary only reorders a user-allowed route that
         # already passed every gate above; it never admits one. Booked at dispatch.
-        progress = f"hydrogen canary {canary['spent'] + 1}/{canary['budget']}"
+        progress = f"{hydrogen_trials.label(hydrogen_trials.gated_model(by_id[canary_id])).lower()} canary {canary['spent'] + 1}/{canary['budget']}"
         entry = next((e for e in slate if e["route"] == canary_id), None) or {
             "route": canary_id, "label": adaptive.label(by_id[canary_id]), "utility": None,
             "strength": "user allow with exact conformance", "weakness": "no local quality evidence yet"}

@@ -193,6 +193,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_amend_contract_edits.py` | keep |  |
 | `tests/test_amend_requirements_delivery.py` | keep |  |
 | `tests/test_amendments.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
+| `tests/test_atomic_reinstall.py` | keep |  |
 | `tests/test_budget.py` | keep |  |
 | `tests/test_catalog_archival.py` | keep |  |
 | `tests/test_check_ecosystem.py` | keep |  |
@@ -209,6 +210,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_h4_agy_hydrogen_reviewer.py` | keep |  |
 | `tests/test_h5_hydrogen_plan_reviewer.py` | keep |  |
 | `tests/test_harness_preference.py` | keep |  |
+| `tests/test_helium_qualification.py` | keep |  |
 | `tests/test_hermes_adapter.py` | keep |  |
 | `tests/test_hermes_catalog.py` | keep |  |
 | `tests/test_hooks.py` | keep |  |
@@ -324,6 +326,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_hc_launcher.py` | keep |  |
 | `tests/v31/test_headless_agent_env.py` | keep |  |
 | `tests/v31/test_headless_fallback.py` | keep |  |
+| `tests/v31/test_helium_executor_dispatch.py` | keep |  |
 | `tests/v31/test_herdr_agent_launch.py` | keep |  |
 | `tests/v31/test_herdr_landing.py` | keep |  |
 | `tests/v31/test_herdr_panes.py` | keep |  |
@@ -658,7 +661,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1644_visual_capture_recovery.py` | keep |  |
 | `tests/v31/test_takeover_advice_1643.py` | keep |  |
 
-Totals: {'keep': 412, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 415, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

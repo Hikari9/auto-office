@@ -1297,9 +1297,9 @@ def preflight_discovery(con, run: dict, task: dict, decision: dict, *, reroute: 
 
 
 def settle_discovery(con, run: dict, task: dict, decision: dict, *, launching: bool) -> dict:
-    """Atomically settle discovery and book an eligible Hydrogen opportunity.
+    """Atomically settle discovery and book an eligible Hydrogen or Helium opportunity.
 
-    A general discovered route cannot reserve Hydrogen without the independent
+    A general discovered route cannot reserve Hydrogen or Helium without the independent
     safety gate, a genuine exact probe receipt and an existing same-size fallback.
     The append-only 20-opportunity ledger is written under the same writer lock
     as the dispatch, so parallel Office processes cannot both take the last slot.
@@ -1314,32 +1314,33 @@ def settle_discovery(con, run: dict, task: dict, decision: dict, *, launching: b
                     and (decision.get("execution_mode") or {}).get("mode") != "inline"
                     and hydrogen_trials.run_safe(config, run, task))
     blocked = None
+    gated = hydrogen_trials.gated_model(decision.get("candidate"))
     if trial:
         fallback, link = trial["fallback"], decision["discovery_link"]
         blocked = "not-launching" if not launching else _trial_blocked(con, run, decision, fallback, task)
-        if not blocked and hydrogen_trials.is_hydrogen(decision.get("candidate")):
+        if not blocked and gated:
             blocked = hydrogen_trials.trial_refusal(con, run, task, decision["candidate"], fallback, config)
     # A trial is a separate admission path. Even if a future catalog switches
-    # Hydrogen to dispatchable, it must never launch through ordinary scoring.
-    elif (hydrogen_trials.is_hydrogen(decision.get("candidate")) and not manual
-          and not (decision.get("candidate") or {}).get("hydrogen_user_allow")):
-        raise Refused("hydrogen-trial-required", "automatic Hydrogen requires an atomic qualified trial reservation")
+    # Hydrogen or Helium to dispatchable, it must never launch through ordinary scoring.
+    elif gated and not manual and not (decision.get("candidate") or {}).get("hydrogen_user_allow"):
+        raise Refused(hydrogen_trials.code(gated, "trial-required"),
+                      f"automatic {hydrogen_trials.label(gated)} requires an atomic qualified trial reservation")
     reservation = None
-    canary = (decision.get("hydrogen_canary") if eligible and not trial
-              and hydrogen_trials.is_hydrogen(decision.get("candidate"))
+    canary = (decision.get("hydrogen_canary") if eligible and not trial and gated
               and (decision.get("candidate") or {}).get("hydrogen_user_allow") else None)
     if canary:
         # #1168: the S canary books its own append-only row; the budget is re-checked under this lock.
         reservation = hydrogen_trials.book_canary(con, run["id"], task["id"], decision.get("selected"),
-                                                  hydrogen_trials.live_budget(run))
+                                                  hydrogen_trials.live_budget(run), gated)
         return {**decision, "hydrogen_counter": reservation}
     if eligible:
-        wants_hydrogen = bool(trial and not blocked and hydrogen_trials.is_hydrogen(decision.get("candidate")))
+        wants_gated = bool(trial and not blocked and gated)
         chosen = trial["fallback"]["selected"] if trial and blocked else decision.get("selected")
-        reservation = hydrogen_trials.book(con, run["id"], task["id"], chosen, experiment=wants_hydrogen,
-                                            fallback_route=trial["fallback"]["selected"] if trial else None)
-        if wants_hydrogen and not reservation["experimental"]:
-            blocked = reservation["blocked"] or "hydrogen-cap"
+        reservation = hydrogen_trials.book(con, run["id"], task["id"], chosen, experiment=wants_gated,
+                                            fallback_route=trial["fallback"]["selected"] if trial else None,
+                                            model=gated if trial else None)
+        if wants_gated and not reservation["experimental"]:
+            blocked = reservation["blocked"] or hydrogen_trials.code(gated, "cap")
     if blocked:
         changed = _annotated(trial["fallback"], decision["discovery_link"], blocked=blocked)
         return {**changed, **({"hydrogen_counter": reservation} if reservation else {})}

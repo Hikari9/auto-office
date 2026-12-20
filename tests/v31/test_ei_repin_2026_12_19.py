@@ -38,9 +38,15 @@ NULL_ROUTES = {("gemini-4-argon", "medium"), ("gemini-4-argon", "high"), ("gpt-6
                ("gemini-3.8-flash", "low"), ("gemini-3.8-flash", "medium")}
 
 
+# Models registered after the re-pin carry only a (2026-12-19) row and were never part of the November qualifying set;
+# their own tests pin their scores (Gemini Helium: tests/test_helium_qualification.py).
+REGISTERED_AFTER_REPIN = {"gemini-helium"}
+
+
 @pytest.fixture(scope="module")
 def rows():
-    return {shipped_catalog.key(r): r for r in shipped_catalog.load()["models"]}
+    return {shipped_catalog.key(r): r for r in shipped_catalog.load()["models"]
+            if r.get("model_id") not in REGISTERED_AFTER_REPIN}
 
 
 def _scores(rows, index):

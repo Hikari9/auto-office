@@ -290,12 +290,12 @@ def doctor(fix: bool = False, probe_vision: bool = False, probe_route: str | Non
     return res
 
 
-GEMINI_PROBED_MODELS = ("gemini-4-hydrogen", "gemini-4-neon")
+GEMINI_PROBED_MODELS = ("gemini-4-hydrogen", "gemini-helium", "gemini-4-neon")
 _PROBED_ROLES = ("executor", "code_reviewer", "plan_reviewer", "visual_reviewer")
 
 
 def stale_gemini_probe_lines(con) -> list[str]:
-    """One line per allowed agy Hydrogen or Neon route whose last passing exact probe was recorded on an older agy.
+    """One line per allowed agy Hydrogen, Helium or Neon route whose last passing exact probe was recorded on an older agy.
 
     A probe key includes the harness version, so an agy upgrade silently orphans the pass; this names the route, the
     two versions and the exact re-probe command. A route counts as allowed under a user or shipped allow for any probed

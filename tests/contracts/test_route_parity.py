@@ -12,13 +12,13 @@ MAIN_ROUTE_MATRIX = {
     # #1555: literal final executor table; planner rows below retain their existing policy.
     ("executor", "XS"): [("codex", "gpt-6.1-terra", "low"),
                          ("claude", "claude-haiku-5-5", "high"),
-                         ("agy", "gemini-4-hydrogen", "low")],
+                         ("agy", "gemini-helium", "low")],
     ("executor", "S"): [("codex", "gpt-6.1-terra", "medium"),
                         ("claude", "claude-haiku-5-5", "xhigh"),
-                        ("agy", "gemini-4-hydrogen", "medium")],
+                        ("agy", "gemini-helium", "medium")],
     ("executor", "M"): [("codex", "gpt-6.1-terra", "high"),
                         ("claude", "claude-sonnet-5-5", "high"),
-                        ("agy", "gemini-4-hydrogen", "high")],
+                        ("agy", "gemini-helium", "high")],
     ("executor", "L"): [("claude", "claude-sonnet-5-5", "high"),
                         ("agy", "gemini-4-neon", "medium"),
                         ("codex", "gpt-6.2-sol", "medium")],
@@ -118,15 +118,15 @@ def test_haiku_high_has_no_m_floor_exception_but_clears_xs():
     assert slates.benchmark_gate(_haiku_high(32), "XS", slates.POLICY) is None
 
 
-def test_conditional_hydrogen_m_and_planner_routes_remain_unqualified():
+def test_conditional_helium_m_and_planner_routes_remain_unqualified():
     executor = slates.ideal_seed("M", slates.POLICY)
     planner = slates.planner_seed("M", slates.POLICY)
-    hydrogen_seed = next(row for row in executor if row["model_id"] == "gemini-4-hydrogen")
-    assert hydrogen_seed == {"model_id": "gemini-4-hydrogen", "effort": "high", "harness": "agy", "rung": 1}
+    helium_seed = next(row for row in executor if row["model_id"] == "gemini-helium")
+    assert helium_seed == {"model_id": "gemini-helium", "effort": "high", "harness": "agy", "rung": 1}
     assert planner[-1] == {"model_id": "gemini-4-argon", "effort": "low"}
-    hydrogen = next(row for row in slates.POLICY["executor_preferred"]["M"] if row["model_id"] == "gemini-4-hydrogen")
-    assert hydrogen["_resolved_routes"]
-    assert hydrogen["_dispatchable_routes"] == []
+    helium = next(row for row in slates.POLICY["executor_preferred"]["M"] if row["model_id"] == "gemini-helium")
+    assert helium["_resolved_routes"]
+    assert helium["_dispatchable_routes"] == []
     # #690: the Argon low row is registered but not dispatchable until its exact conformance qualifies it.
     assert slates.POLICY["planner_preferred"]["M"][-1]["_resolved_routes"] == ["agy/gemini-4-argon@low"]
     assert slates.POLICY["planner_preferred"]["M"][-1]["_dispatchable_routes"] == []
