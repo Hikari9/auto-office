@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.50.4
+
+- Test-only: the onboarding install-origin probe tests (`tests/test_issue_927_onboarding_wording.py`) run the probe SKILL.md documents since #1679 (`O="$(command -v office)"; ...`, which needs `uv-receipt.toml` in the tool dir) and cover the install-root launcher branch. Main had 7 failures in the full suite. (#1690)
+
 ## 3.50.3
 
 - `office update` reinstalls atomically on POSIX uv installs: it builds the new version in a fresh install root under the Office data dir, checks `office --version` there, then replaces the `office` entry on PATH with a small launcher in one rename. A failed build leaves the installed office unchanged, and a source checkout moves to its upstream only after that commit built and started (it moves back if the final build fails). Concurrent updates take turns under a lock. `office update --no-pull` reinstalls a checkout as it is. Office-managed Claude hooks now skip with one stderr line instead of exiting 127 while `office` is missing. (#1679)
