@@ -12,6 +12,8 @@ opportunity row never spends Helium's budget, and the reverse. Hydrogen alone ke
 from __future__ import annotations
 
 import uuid
+
+from office import route_policy
 from office.util import now_iso
 
 MODEL = "gemini-4-hydrogen"
@@ -43,7 +45,6 @@ def is_hydrogen(c: dict | None) -> bool:
 
 def gated_model(c: dict | None) -> str | None:
     """The gated model (Hydrogen or Helium) a candidate names, else None."""
-    from office import route_policy
     if is_hydrogen(c):
         return MODEL
     return HELIUM if c and route_policy.is_helium(c) else None
@@ -98,7 +99,6 @@ def user_allowed(rule: dict | None) -> bool:
     is already applied. A wildcard route, an all-role (`role: "*"`) rule, a shipped/seed/override source or a
     non-allow never counts: the allow must name the role (Luna on H5).
     """
-    from office import route_policy
     rule = rule or {}
     return (rule.get("state") == "allow" and rule.get("source") == "user" and rule.get("role") != "*"
             and route_policy._is_exact_spec(rule.get("rule")))
