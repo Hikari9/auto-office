@@ -2,15 +2,19 @@
 
 Unit tier. The same isolated Office home and scripted fake harness as the #845 and #1454 suites: a real runs.db and the
 real dispatch, jobs and routing modules. The launched dispatch is recorded as the Helium route it would have run
-(the fake harness only runs codex), so the runtime-failure classifier and the fallback job see a Helium executor.
-No model is called.
+(the fake harness only runs codex), so these tests cover the runtime-failure classification, the route bench and the
+fallback job for a Helium executor. They do not select Helium: the gate and its routing are tested in
+tests/test_helium_qualification.py. No model is called.
 """
 import json
 
 from test_discovery_dispatch import Cold, cold, launched  # noqa: F401 (cold is a fixture)
 from test_issue_845_user_allow import events, fail, plain  # noqa: F401 (plain is a fixture)
 
-from office import db, dispatch, jobs, paths, state
+import pytest
+
+from office import db, dispatch, jobs, paths, routechange, routing, state
+from office.state import Refused
 
 HELIUM_TRIPLE = "agy@1/gemini-helium@medium"
 
@@ -54,7 +58,10 @@ def test_a_helium_executor_that_hits_a_quota_failure_falls_back_to_the_next_rung
     assert jobs.execute(plain.con, job["id"]) == 0
 
     first, second = plain.dispatches()
-    assert second["id"] != first["id"] and second["triple"] != HELIUM_TRIPLE
+    assert second["id"] != first["id"] and second["triple"] != HELIUM_TRIPLE and second["harness"] != "agy"
+    # The failed Helium route is benched, so a reroute cannot pick it again inside the TTL.
+    benched = [r["route"] for r in plain.con.execute("SELECT route FROM route_cooldowns")]
+    assert routing.demotion_key("agy", "gemini-helium-medium", "medium") in benched
     [fell] = events(plain, "route.fallback")
     assert HELIUM_TRIPLE in fell["summary"] and second["triple"] in fell["summary"] and "(quota)" in fell["summary"]
     assert not events(plain, "task.blocked")
@@ -81,3 +88,20 @@ def test_a_helium_executor_that_hits_an_auth_failure_stops_without_falling_back(
     assert task["pause_reason"] == f"authorization failure on {HELIUM_TRIPLE}; operator intervention required"
     assert [e["summary"] for e in events(plain, "task.blocked")] == ["T1 stopped after authorization failure; no automatic fallback"]
     assert not events(plain, "route.fallback") and len(plain.dispatches()) == 1
+
+
+@pytest.mark.parametrize("size,refused", [("XL", True), ("M", False)])
+def test_amending_a_live_dispatch_onto_helium_holds_the_xl_boundary(plain, size, refused):
+    """`office amend route` re-records a live dispatch without relaunching: it must read the task's size like dispatch does."""
+    helium_dispatch(plain)
+    with db.transaction(plain.con):
+        plain.con.execute("UPDATE tasks SET descriptor_json=? WHERE run_id='run-A' AND id='T1'",
+                          (json.dumps({"task_size": size}),))
+    run = state.get_run(plain.con, "run-A")
+    if refused:
+        with pytest.raises(Refused) as excinfo:
+            routechange.change_route(plain.con, run, "T1", "agy/gemini-helium@high", "Rico: use helium high")
+        assert excinfo.value.category == "helium-xl-excluded" and "Hydrogen" not in excinfo.value.message
+    else:
+        routechange.change_route(plain.con, run, "T1", "agy/gemini-helium@high", "Rico: use helium high")
+        assert state.get_dispatch(plain.con, plain.dispatches()[0]["id"])["triple"].endswith("gemini-helium@high")

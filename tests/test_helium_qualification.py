@@ -225,6 +225,8 @@ def test_exact_user_allow_with_a_probe_pass_selects_helium_and_books_nothing(tmp
     assert decision["status"] == "selected", decision
     assert decision["selected"] == routing.candidate_id(cand)
     assert decision["candidate"]["hydrogen_user_allow"] is True and not _rejections(decision)
+    with db.connect(tmp_path / "runs.db") as con:  # routing books nothing: dispatch does
+        assert con.execute("SELECT COUNT(*) FROM hydrogen_trial_opportunities").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize("role", ["code_reviewer", "plan_reviewer", "visual_reviewer"])
@@ -232,7 +234,8 @@ def test_a_users_exact_allow_for_a_reviewer_role_does_not_select_helium(tmp_path
     cand = _spec_cand(ROUTE, "high")
     decision = _route(tmp_path, cand, _policy(f"{ROUTE}@high", role=role), role=role)
     assert decision["selected"] is None
-    assert any("Helium" in r["reason"] for r in decision["rejected"]), decision["rejected"]
+    assert [(r["category"], r["reason"]) for r in decision["rejected"]] == [
+        ("hydrogen-safety", "Helium is an executor only (never a worker, planner or reviewer)")]
 
 
 def test_a_users_exact_allow_does_not_select_an_xl_helium_executor(tmp_path):
@@ -246,7 +249,25 @@ def test_a_users_exact_allow_does_not_select_an_xl_helium_executor(tmp_path):
 def test_xhigh_is_rejected_for_an_executor_even_when_allowed_and_probed(tmp_path, size):
     cand = _spec_cand(ROUTE, "xhigh")
     decision = _route(tmp_path, cand, _policy(f"{ROUTE}@xhigh"), size=size)
-    assert decision["selected"] is None and decision["rejected"], decision
+    assert decision["selected"] is None
+    assert [r["category"] for r in decision["rejected"]] == ["hydrogen-safety"]  # the gate's effort table says no first
+    assert "@xhigh" in decision["rejected"][0]["reason"]
+
+
+@pytest.mark.parametrize("effort,selected", [("low", True), ("medium", True), ("high", True), ("xhigh", False)])
+def test_a_manual_route_reaches_the_policy_boundary_that_holds_xhigh(tmp_path, effort, selected):
+    """--as takes any effort in the gate, so the hard model boundary is what keeps Helium xhigh from executing."""
+    cand = _spec_cand(ROUTE, effort)
+    db_path = tmp_path / "runs.db"
+    with db.connect(db_path) as con:
+        _seed_pass(con, cand)
+    cid = routing.candidate_id(cand)
+    decision = routing.route({"role": "executor", "run_gear": "S", "size_class": "S", "runs_db": str(db_path),
+                              "candidates": [cand], "user_policies": [], "allow_free_models": True,
+                              "manual_route": True, "declared_route": cid, "exact_route": cid})
+    assert (decision["status"] == "selected") is selected, decision
+    if not selected:
+        assert [(r["category"], r["reason"]) for r in decision["rejected"]] == [("role-deny", route_policy.HELIUM_PROBE_ONLY)]
 
 
 @pytest.mark.parametrize("size,effort,ok", [
@@ -343,11 +364,27 @@ def test_an_explicit_as_pin_dispatches_for_helium_and_hydrogen_alike_after_a_pro
 
 
 @pytest.mark.parametrize("model,prefix", [("gemini-helium", "helium"), ("gemini-4-hydrogen", "hydrogen")])
-def test_pin_refusals_carry_the_model_in_their_code(home, monkeypatch, model, prefix):
+@pytest.mark.parametrize("effort", EXECUTOR_EFFORTS)
+def test_an_xl_pin_is_refused_with_the_models_own_code(home, monkeypatch, model, prefix, effort):
     _size(monkeypatch, "XL")
     with pytest.raises(Refused) as xl:
-        _decide(f"agy/{model}@high")
+        _decide(f"agy/{model}@{effort}")
     assert xl.value.category == f"{prefix}-xl-excluded"
+
+
+def test_a_pin_without_an_effort_is_refused_for_both_models_with_the_models_own_code(home, monkeypatch):
+    _size(monkeypatch, "S")
+    with pytest.raises(Refused) as helium:
+        candidates.declared_candidate("agy", "gemini-helium", None, role="executor")
+    assert helium.value.category == "helium-effort-missing" and "Hydrogen" not in helium.value.message
+    named = candidates.declared_candidate("agy", "gemini-4-hydrogen", None, role="executor")
+    assert named["effort"] == "none"  # Hydrogen's gate refuses it as hydrogen-effort-missing
+    code, _, _ = h.executor_refusal(named, size="S", manual=True)
+    assert code == "hydrogen-effort-missing"
+
+
+@pytest.mark.parametrize("model,prefix", [("gemini-helium", "helium"), ("gemini-4-hydrogen", "hydrogen")])
+def test_pin_refusals_carry_the_model_in_their_code(home, monkeypatch, model, prefix):
     _size(monkeypatch, "S")
     with pytest.raises(Refused) as unprobed:
         _decide(f"agy/{model}@medium")
@@ -596,3 +633,117 @@ def test_doctors_stale_probe_list_includes_helium(home, monkeypatch):
     assert len(lines) == 1, lines
     assert lines[0].startswith("stale probe agy/gemini-helium@medium (allowed for executor): ")
     assert lines[0].endswith("re-probe: office doctor --probe-route agy/gemini-helium@medium")
+
+
+# ------------------------------------------------------------------ trial fallbacks, window, route_role canary, route policy view
+
+@pytest.mark.parametrize("candidate_route,fallback_route,expected", [
+    (ROUTE, "claude/claude-sonnet-5-5", None),
+    (ROUTE, ROUTE, "fallback-must-be-known-working-non-helium"),
+    (ROUTE, HYDROGEN, "fallback-must-be-known-working-non-helium"),
+    (HYDROGEN, HYDROGEN, "fallback-must-be-known-working-non-hydrogen"),
+    (HYDROGEN, ROUTE, "fallback-must-be-known-working-non-hydrogen"),
+    (HYDROGEN, "claude/claude-sonnet-5-5", None)])
+def test_a_gated_trials_fallback_must_be_a_known_working_non_gated_route(monkeypatch, candidate_route, fallback_route, expected):
+    monkeypatch.setattr(route_probe, "status", lambda con, cand, **k: {"result": "pass"})
+    monkeypatch.setattr(executor_slates, "benchmark_gate", lambda *a, **k: None)
+    candidate = _spec_cand(candidate_route, "medium")
+    fallback = {"status": "selected", "selected": "x", "candidate": _spec_cand(fallback_route, "medium")}
+    refusal = h.trial_refusal(None, _run(), {"id": "T1", "descriptor": DESC}, candidate, fallback, PINNED_ON)
+    assert refusal == expected
+
+
+def test_the_window_is_shared_so_old_trials_age_out_of_it_whichever_model_ran_them(tmp_path):
+    with db.connect(tmp_path / "runs.db") as con:
+        _warm(con)
+        assert _book(con, "he-first", h.HELIUM)["experimental"]
+        for i in range(2):
+            assert _book(con, f"hy-{i}", h.MODEL)["experimental"]
+        assert h.snapshot(con, h.HELIUM) == {**h.snapshot(con, h.HELIUM), "previous": 19, "trial_used": 1, "cold_start": False}
+        # Ordinary launches of any route slide the last-19 window: Helium's first trial leaves it before Hydrogen's two.
+        for i in range(16):
+            _book(con, f"later-{i}", None, experiment=False)
+        assert (h.snapshot(con, h.HELIUM)["trial_used"], h.snapshot(con, h.MODEL)["trial_used"]) == (1, 2)
+        _book(con, "later-16", None, experiment=False)
+        assert (h.snapshot(con, h.HELIUM)["trial_used"], h.snapshot(con, h.MODEL)["trial_used"]) == (0, 2)
+        _book(con, "later-17", None, experiment=False)
+        assert (h.snapshot(con, h.HELIUM)["trial_used"], h.snapshot(con, h.MODEL)["trial_used"]) == (0, 1)
+
+
+def test_a_legacy_row_with_no_model_spends_hydrogens_cap_in_book_and_not_heliums(tmp_path):
+    with db.connect(tmp_path / "runs.db") as con:
+        _warm(con)
+        with db.transaction(con):
+            for i in range(3):
+                con.execute("INSERT INTO hydrogen_trial_opportunities(id, run_id, task_id, selected_route, experimental, "
+                            "created_at) VALUES (?,?,?,?,1,?)", (f"legacy{i}", f"L{i}", "T", OTHER, now_iso()))
+        assert _book(con, "new-he", h.HELIUM)["experimental"]
+        assert _book(con, "new-hy", h.MODEL)["blocked"] == "rolling-cap"
+        assert _book(con, "new-none", None)["experimental"] is False  # an ordinary launch is never a trial
+
+
+class _Routed(Exception):
+    pass
+
+
+def _canary_request(monkeypatch, allowed, *, budget=10, hydrogen_spent=0):
+    """The request route_role hands to routing.route for a safe S executor task, captured at the routing seam."""
+    policy = {"denied": [], "role_rules": [{"role": "executor", "route": f"{route}@medium", "state": "allow"}
+                                           for route in allowed],
+              "strict_roles": [], "ceilings": {}, "ceiling_sources": {}, "overkill": [], "sources": {"role_rules": "user"}}
+    monkeypatch.setattr(candidates, "required_user_policies", lambda *_: [policy])
+    monkeypatch.setattr(candidates.state, "get_task", lambda *_a, **_k: {"scope": ["a.py"], "descriptor": {}})
+    monkeypatch.setattr(candidates, "_effective_task_descriptor", lambda *_a, **_k: dict(DESC))
+    monkeypatch.setattr(h, "live_budget", lambda run: budget)
+    seen = {}
+
+    def capture(request, **_kwargs):
+        seen["request"] = request
+        raise _Routed
+
+    monkeypatch.setattr(routing, "route", capture)
+    run = {"id": "r1", "gear": "S", "risk": RISK, "gates": {"code_review": True}}
+    with db.connect() as con:
+        for i in range(hydrogen_spent):
+            with db.transaction(con):
+                h.book_canary(con, f"old{i}", "T", OTHER, budget, h.MODEL)
+        with pytest.raises(_Routed):
+            candidates.route_role(con, PINNED_ON, run, "executor", task_id="T1", probe=False)
+    return seen["request"]
+
+
+def test_route_role_gives_the_canary_to_the_model_whose_route_the_user_allowed(home, monkeypatch):
+    # Hydrogen has canary room but no allowed route here: it must not hide Helium's canary.
+    request = _canary_request(monkeypatch, [ROUTE])
+    assert request["hydrogen_canary"] == {"budget": 10, "spent": 0, "remaining": 10, "complete": False, "model": "gemini-helium"}
+
+
+def test_route_role_prefers_hydrogens_canary_while_it_has_room_and_then_helium(home, monkeypatch):
+    both = [ROUTE, HYDROGEN]
+    first = _canary_request(monkeypatch, both)
+    assert "model" not in first["hydrogen_canary"]  # Hydrogen, exactly as before
+    spent = _canary_request(monkeypatch, both, budget=3, hydrogen_spent=3)
+    assert spent["hydrogen_canary"]["model"] == "gemini-helium" and spent["hydrogen_canary"]["spent"] == 0
+
+
+def test_route_role_adds_no_canary_when_no_gated_route_is_allowed(home, monkeypatch):
+    assert "hydrogen_canary" not in _canary_request(monkeypatch, [])
+
+
+def test_route_policy_shows_heliums_own_rules_and_leaves_hydrogens_text_alone(home):
+    from office import routecmd
+    rows = {r["route"]: r for r in routecmd.policy(role="executor", effective=True, size="S").data["effective"]}
+    helium = rows[f"{ROUTE}@medium"]
+    assert helium["dispatches"] is False and helium["technical_dispatchable"] is False
+    assert helium["dispatch_reason"].startswith("automatic Helium canary is disabled pending exact qualification; "
+                                                "Helium executes XS-L tasks as an executor only")
+    assert "never XL, a reviewer, a planner or a worker" in helium["dispatch_reason"]
+    assert "(counted per model)" in helium["dispatch_reason"] and "Hydrogen" not in helium["dispatch_reason"]
+    assert rows[f"{ROUTE}@xhigh"]["dispatches"] is False
+    hydrogen = rows[f"{HYDROGEN}@medium"]["dispatch_reason"]
+    assert hydrogen.startswith("automatic Hydrogen canary is disabled pending exact qualification; "
+                               "Hydrogen executes XS-L tasks and reviews code and plans (@high) and visuals (@low) only as the exact "
+                               "user-allowed agy/gemini-4-hydrogen route for that role; never XL; ")
+    assert "Helium" not in hydrogen
+    reviewer = {r["route"]: r for r in routecmd.policy(role="code_reviewer", effective=True).data["effective"]}
+    assert reviewer[f"{ROUTE}@high"]["state"] == "deny" and reviewer[f"{ROUTE}@high"]["dispatches"] is False

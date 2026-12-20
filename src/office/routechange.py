@@ -64,8 +64,9 @@ def change_route(con, run: dict, target: str | None, as_route: str | None, quote
     effort = want["effort"] or d.get("effort")
     _require_known(harness, want["model_id"], effort)
     ceiling = dispatch.enforce_effort_ceiling(task, as_route, quote, flag="amend route --as", effort=effort)
+    # The task as scope, so a gated model's size boundary (Helium never runs an XL task) holds on a live dispatch too.
     cand = candidates.declared_candidate(harness, want["model_id"], effort, repo_root=run.get("repo_root"),
-                                         run_id=run["id"])
+                                         run_id=run["id"], scope=tid)
     after = routing.candidate_id(cand)
     before = d.get("triple")
     if after == before:

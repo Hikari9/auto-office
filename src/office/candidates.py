@@ -1063,10 +1063,11 @@ def declared_candidate(harness: str, model: str, effort: str | None = None, *, r
     # Helium executes only as an executor at low, medium or high, never XL: the executor gate (hydrogen_trials) then
     # decides the task, like Hydrogen's. Every other pin stays held.
     if route_policy.is_helium(named):
-        xl = (hydrogen_trials.executor_refusal(named, size=task_size, manual=True)
-              if role == "executor" and task_size == "XL" else None)
-        if xl:  # the gate's own XL refusal, so the code names the model
-            raise Refused(xl[0], xl[1], scope=role, next_step=xl[2])
+        # The gate's own refusal for an XL task or a missing effort, so the code names the model.
+        gate = hydrogen_trials.executor_refusal(named, size=task_size or "S", manual=True) if role == "executor" and (
+            task_size == "XL" or named["effort"] in (None, "", "none")) else None
+        if gate:
+            raise Refused(gate[0], gate[1], scope=role, next_step=gate[2])
         if block := route_policy.hard_model_block(named, role, task_size):
             raise Refused("route-denied", block, scope=role,
                           next_step="route this role or task elsewhere; Helium covers XS-L executors at low, medium or high")
@@ -1501,8 +1502,13 @@ def route_role(con: sqlite3.Connection, config: dict, run: dict, role: str, *,
         # Budget from the live config (a global runs.db cap); enabled and the user allow stay pinned.
         # Spend and the one-per-run limit are each model's own: the first model with canary left is preferred.
         budget = hydrogen_trials.live_budget(run)
+        # Only a model whose route the user allowed (an available candidate) can take the preference: a model with
+        # canary room and no allowed route must not hide the next model's.
+        allowed = {model for c in candidates if (model := hydrogen_trials.gated_model(c))
+                   and c.get("route_status", "available") == "available"}
         for model in hydrogen_trials.GATED_MODELS if budget else ():
-            if hydrogen_trials.canary_active(con, config, run, {"descriptor": descriptor_for_route}, budget, model):
+            if model in allowed and hydrogen_trials.canary_active(
+                    con, config, run, {"descriptor": descriptor_for_route}, budget, model):
                 request["hydrogen_canary"] = {**hydrogen_trials.canary_progress(con, budget, model),
                                               **({"model": model} if model != hydrogen_trials.MODEL else {})}
                 break

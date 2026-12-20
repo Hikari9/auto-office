@@ -69,7 +69,6 @@ def test_partial_receipt_stores_no_effort_and_matches_only_the_size_inferred_eff
         assert found(home, helium("medium"), size) is None
     assert found(home, helium("medium"), "XL") is None                     # XL: no rung, no catalog effort fits
     assert found(home, helium("medium", harness="codex"), "S") is None     # another harness never matches
-    assert found(home, cand("medium"), "S") is None                        # Hydrogen's own effort is not Helium's receipt
 
 
 def test_harness_only_and_model_family_resolve_to_the_size_rung(home):

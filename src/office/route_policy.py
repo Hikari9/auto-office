@@ -376,11 +376,12 @@ def fable_role_block(cand: dict, role: str) -> str | None:
 
 
 def is_helium(cand: dict) -> bool:
-    """Recognize canonical, aliased and explicit Antigravity invocation names."""
-    return any(str(cand.get(field) or "").lower().split(":")[-1] in {
-        "gemini-helium", "gemini-helium-low", "gemini-helium-medium",
-        "gemini-helium-high", "gemini-helium-xhigh", "gemini-helium-minimal",
-    } for field in ("model_id", "invocation_model_id", "alias_resolved_to"))
+    """Recognize canonical, aliased, provider-qualified and explicit Antigravity invocation names."""
+    return cand.get("lineage_key") == "google/gemini-helium" or any(
+        str(cand.get(field) or "").lower().split(":")[-1].split("/")[-1] in {
+            "gemini-helium", "gemini-helium-low", "gemini-helium-medium",
+            "gemini-helium-high", "gemini-helium-xhigh", "gemini-helium-minimal",
+        } for field in ("model_id", "invocation_model_id", "alias_resolved_to"))
 
 
 HELIUM_PROBE_ONLY = ("Gemini Helium is probe-only outside the executor slots: it executes XS-L tasks at low, medium or "
