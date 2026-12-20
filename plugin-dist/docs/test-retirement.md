@@ -193,6 +193,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_amend_contract_edits.py` | keep |  |
 | `tests/test_amend_requirements_delivery.py` | keep |  |
 | `tests/test_amendments.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
+| `tests/test_atomic_reinstall.py` | keep |  |
 | `tests/test_budget.py` | keep |  |
 | `tests/test_catalog_archival.py` | keep |  |
 | `tests/test_check_ecosystem.py` | keep |  |
@@ -659,7 +660,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1644_visual_capture_recovery.py` | keep |  |
 | `tests/v31/test_takeover_advice_1643.py` | keep |  |
 
-Totals: {'keep': 413, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 414, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 
