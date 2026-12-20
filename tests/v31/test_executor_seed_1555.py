@@ -254,14 +254,16 @@ def test_size_scoped_allow_and_seed_never_make_subfloor_route_a_fallback():
     assert any(r["candidate"] == routing.candidate_id(low) and r["stage"] == 4 for r in fallback["rejected"])
 
 
+@pytest.mark.parametrize("model", ["gemini-helium", "gemini-4-hydrogen"])
 @pytest.mark.parametrize("size,effort", [("XS", "low"), ("S", "medium"), ("M", "high")])
-def test_equal_peer_preference_never_activates_hydrogen_without_its_gate(size, effort):
-    hydrogen = candidate("agy", "gemini-4-hydrogen", effort)
-    result = decision(size, [hydrogen])
+def test_equal_peer_preference_never_activates_helium_or_hydrogen_without_its_gate(size, effort, model):
+    gemini = candidate("agy", model, effort)
+    result = decision(size, [gemini])
     assert result["status"] == "no_qualifying_candidate"
     assert any(row.get("category") == "hydrogen-safety" for row in result["rejected"])
+    # Helium holds the conditional executor rung since the 2026-12-20 cutover; Hydrogen has none.
     conditional = [row for row in executor_slates.POLICY["executor_preferred"][size] if row.get("conditional")]
-    assert len(conditional) == 1 and conditional[0]["model_id"] == "gemini-4-hydrogen"
+    assert len(conditional) == 1 and conditional[0]["model_id"] == "gemini-helium"
 
 
 def test_xl_high_peers_share_one_rung_and_each_can_survive_the_others_quota_exhaustion():

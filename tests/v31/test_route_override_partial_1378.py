@@ -16,6 +16,7 @@ from office import candidates, db, route_override, routecmd
 from office.state import Refused, Usage
 
 HYDROGEN = "agy/gemini-4-hydrogen"
+HELIUM = "agy/gemini-helium"  # holds the XS-M executor rungs since the 2026-12-20 cutover; Hydrogen has none
 QUOTE = "Run hydrogen for this task, pick the effort from its size"
 
 
@@ -53,33 +54,35 @@ def found(con, candidate, size, role="executor"):
 
 
 def test_partial_receipt_stores_no_effort_and_matches_only_the_size_inferred_effort(home):
-    receipt = quoted(home)
-    assert (receipt["route"], receipt["effort_source"]) == (HYDROGEN, "size")
+    receipt = quoted(home, route=HELIUM)
+    assert (receipt["route"], receipt["effort_source"]) == (HELIUM, "size")
     stored = route_override.list_receipts(home, "run-aaaa1111")[0]
-    assert (stored["route"], stored["effort_source"]) == (HYDROGEN, "size")
-    assert found(home, cand("medium"), "S")["id"] == receipt["id"]       # S rung: hydrogen@medium
-    assert found(home, cand("high"), "M")["id"] == receipt["id"]         # M rung: hydrogen@high
-    assert found(home, cand("medium"), "L")["id"] == receipt["id"]       # no L rung: lowest effort meeting the L floor
+    assert (stored["route"], stored["effort_source"]) == (HELIUM, "size")
+    helium = lambda effort, **kw: cand(effort, model="gemini-helium", **kw)  # noqa: E731
+    assert found(home, helium("medium"), "S")["id"] == receipt["id"]       # S rung: helium@medium
+    assert found(home, helium("high"), "M")["id"] == receipt["id"]         # M rung: helium@high
+    assert found(home, helium("medium"), "L")["id"] == receipt["id"]       # no L rung: lowest effort meeting the L floor
     for effort in ("low", "high", "xhigh"):                                # never another effort at S
-        assert found(home, cand(effort), "S") is None, effort
-    assert found(home, cand("medium"), "M") is None
+        assert found(home, helium(effort), "S") is None, effort
+    assert found(home, helium("medium"), "M") is None
     for size in (None, "unsized"):                                         # an unsized task infers nothing
-        assert found(home, cand("medium"), size) is None
-    assert found(home, cand("medium"), "XL") is None                       # XL: no rung, no catalog effort fits
-    assert found(home, cand("medium", harness="codex"), "S") is None       # another harness never matches
+        assert found(home, helium("medium"), size) is None
+    assert found(home, helium("medium"), "XL") is None                     # XL: no rung, no catalog effort fits
+    assert found(home, helium("medium", harness="codex"), "S") is None     # another harness never matches
+    assert found(home, cand("medium"), "S") is None                        # Hydrogen's own effort is not Helium's receipt
 
 
 def test_harness_only_and_model_family_resolve_to_the_size_rung(home):
     agy = quoted(home, route="agy")
     assert (agy["route"], agy["effort_source"]) == ("agy/*", "size")
-    assert found(home, cand("medium"), "S")["id"] == agy["id"]
-    assert found(home, cand("high"), "S") is None
+    assert found(home, cand("medium", model="gemini-helium"), "S")["id"] == agy["id"]
+    assert found(home, cand("high", model="gemini-helium"), "S") is None
     assert found(home, cand("medium", model="claude-sonnet-5-5"), "S") is None  # not the S rung for agy
     route_override.revoke(home, agy["id"])
     family = quoted(home, route="gemini")
     assert (family["route"], family["effort_source"]) == ("*/gemini", "size")
-    assert found(home, cand("medium"), "S")["id"] == family["id"]
-    assert found(home, cand("high"), "S") is None
+    assert found(home, cand("medium", model="gemini-helium"), "S")["id"] == family["id"]
+    assert found(home, cand("high", model="gemini-helium"), "S") is None
     route_override.revoke(home, family["id"])
     # `claude` is a harness first: the S rung for the claude harness is Haiku xhigh (Rico 2026-12-04 13:46)
     claude = quoted(home, route="claude")
@@ -99,8 +102,10 @@ def test_an_ambiguous_or_missing_rung_is_refused_with_the_choices():
 
 
 @pytest.mark.parametrize("size, harness, model, effort", [
-    ("S", "agy", "gemini-4-hydrogen", "medium"),    # S rung 3 (conditional) still gives its effort
-    ("M", "agy", "gemini-4-hydrogen", "high"),
+    ("S", "agy", "gemini-helium", "medium"),        # S rung 2 (conditional) still gives its effort
+    ("M", "agy", "gemini-helium", "high"),
+    ("S", "agy", "gemini-4-hydrogen", "medium"),    # no executor rung since the Helium cutover: lowest catalog effort meeting the floor
+    ("M", "agy", "gemini-4-hydrogen", "medium"),
     ("L", "agy", "claude-sonnet-5-5", "high"),      # L rung 3
     ("S", "agy", "claude-sonnet-5-5", "medium"),    # no S rung: lowest catalog effort meeting the S floor
     ("S", "claude", "claude-haiku-5-5", "xhigh"),   # S rung 1

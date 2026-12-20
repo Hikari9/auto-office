@@ -113,8 +113,8 @@ def test_december_comparison_clears_the_floors_with_no_exception_and_hydrogens_s
         hydrogen = rows[("gemini-4-hydrogen", effort)]
         assert hydrogen["benchmark_indexes"][index] == {"XS": 32, "S": 44, "M": 52}[size]
     assert not [x for x in executor_slates.POLICY["floor_exceptions"] if x["model_id"] == "gemini-helium"]
-    assert "(2026-11)" not in "".join(rows[("gemini-helium", e)].get("benchmark_indexes", {}).keys().__repr__()
-                                      for e in ("low", "medium", "high", "xhigh"))
+    for effort in ("low", "medium", "high", "xhigh"):  # no November score is borrowed or mixed in
+        assert set(rows[("gemini-helium", effort)]["benchmark_indexes"]) == {index}
 
 
 def test_executor_slates_moved_to_helium_and_everything_else_is_unchanged():
@@ -256,8 +256,8 @@ def test_the_size_effort_table_is_hydrogens_for_helium_executors(tmp_path, size,
     cand = _spec_cand(ROUTE, effort)
     decision = _route(tmp_path, cand, _policy(f"{ROUTE}@{effort}"), size=size)
     assert (decision["status"] == "selected") is ok, decision
-    hydrogen = _route(tmp_path / "h", _spec_cand(HYDROGEN, effort), _policy(f"{HYDROGEN}@{effort}"), size=size) \
-        if (tmp_path / "h").mkdir() is None else None
+    (tmp_path / "hydrogen").mkdir()
+    hydrogen = _route(tmp_path / "hydrogen", _spec_cand(HYDROGEN, effort), _policy(f"{HYDROGEN}@{effort}"), size=size)
     assert (hydrogen["status"] == "selected") is ok
 
 
@@ -556,12 +556,12 @@ def _canary_route(tmp_path, canary, specs):
 
 def test_the_canary_prefers_the_model_it_was_counted_for(tmp_path):
     both = (ROUTE, HYDROGEN)
-    decision, cands = _canary_route(tmp_path / "a", {"budget": 10, "spent": 0, "model": "gemini-helium"}, both) \
-        if (tmp_path / "a").mkdir() is None else None
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    decision, cands = _canary_route(tmp_path / "a", {"budget": 10, "spent": 0, "model": "gemini-helium"}, both)
     helium = routing.candidate_id(cands[0])
     assert decision["selected"] == helium and decision["slate"][0]["reason"] == "helium canary 1/10"
     assert decision["hydrogen_canary"]["route"] == helium and decision["hydrogen_canary"]["model"] == "gemini-helium"
-    (tmp_path / "b").mkdir()
     decision, cands = _canary_route(tmp_path / "b", {"budget": 10, "spent": 0}, both)
     assert decision["selected"] == routing.candidate_id(cands[1])  # no model key: Hydrogen's, as before
     assert decision["slate"][0]["reason"] == "hydrogen canary 1/10" and "model" not in decision["hydrogen_canary"]
