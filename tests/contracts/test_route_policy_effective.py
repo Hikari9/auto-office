@@ -6,12 +6,12 @@ import pytest
 
 from office import adapters, route_policy, routecmd
 
-GATE = "(conditional, not dispatching without the Hydrogen gate (hydrogen_trials))"
-# #1555: equal advisory rungs are rendered explicitly; Hydrogen retains its conditional gate.
+GATE = "(conditional, not dispatching without the Helium gate (hydrogen_trials))"
+# #1555: equal advisory rungs are rendered explicitly; Helium (which took Hydrogen's executor rungs) keeps the conditional gate.
 EXECUTOR_SLATES = {
-    "XS": f"1 codex/gpt-6.1-terra@low > 1 claude/claude-haiku-5-5@high > 1 agy/gemini-4-hydrogen@low {GATE}",
-    "S": f"1 codex/gpt-6.1-terra@medium > 1 claude/claude-haiku-5-5@xhigh > 2 agy/gemini-4-hydrogen@medium {GATE}",
-    "M": f"1 codex/gpt-6.1-terra@high > 1 claude/claude-sonnet-5-5@high > 1 agy/gemini-4-hydrogen@high {GATE}",
+    "XS": f"1 codex/gpt-6.1-terra@low > 1 claude/claude-haiku-5-5@high > 1 agy/gemini-helium@low {GATE}",
+    "S": f"1 codex/gpt-6.1-terra@medium > 1 claude/claude-haiku-5-5@xhigh > 2 agy/gemini-helium@medium {GATE}",
+    "M": f"1 codex/gpt-6.1-terra@high > 1 claude/claude-sonnet-5-5@high > 1 agy/gemini-helium@high {GATE}",
     "L": "1 claude/claude-sonnet-5-5@high > 2 agy/gemini-4-neon@medium > 2 codex/gpt-6.2-sol@medium > 3 claude/claude-opus-5-5@medium (escalation: only for frontend-heavy, integration_risk high or migration tasks)",
     "XL": "1 codex/gpt-6.2-sol@high > 1 claude/claude-opus-5-5@high > 1 agy/gemini-4-neon@high",
 }
@@ -96,11 +96,11 @@ def test_the_slate_view_is_absent_without_the_executor_role_or_the_effective_fla
     assert "executor_slates" not in plain.data
 
 
-def test_the_xs_slate_data_names_each_route_and_marks_only_the_hydrogen_rung_conditional(fresh_install):
+def test_the_xs_slate_data_names_each_route_and_marks_only_the_helium_rung_conditional(fresh_install):
     rows = routecmd.policy(role="executor", effective=True, size="XS").data["executor_slates"]["XS"]
     assert [(r["rung"], r["route"], r["conditional"]) for r in rows] == [
         (1, "codex/gpt-6.1-terra@low", False), (1, "claude/claude-haiku-5-5@high", False),
-        (1, "agy/gemini-4-hydrogen@low", True)]
+        (1, "agy/gemini-helium@low", True)]
 
 
 

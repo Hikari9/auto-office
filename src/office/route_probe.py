@@ -399,8 +399,10 @@ def _denial(cand: dict, run: dict | None, config: dict) -> tuple[str, str] | Non
 def _static_refusal(cand: dict, adapter: dict | None, fp: dict, ctx: dict, config: dict,
                     run: dict | None = None) -> tuple[str, str] | None:
     """Refusals that need no database state: denied, archived, unsupported, not installed."""
-    if route_policy.is_helium(cand) and ctx["origin"] != "manual":
-        return "route-denied", route_policy.HELIUM_PROBE_ONLY
+    if (route_policy.is_helium(cand) and ctx["origin"] != "manual"
+            and (block := route_policy.hard_model_block(cand, ctx.get("role") or "executor"))):
+        # An automatic probe serves the executor slots (low, medium, high); doctor's manual probe gathers any effort.
+        return "route-denied", block
     denial = _denial(cand, run, config)
     if denial:
         return denial

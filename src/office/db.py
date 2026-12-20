@@ -130,7 +130,8 @@ SHARED_COLUMNS = {
     # older runtime has none and keeps that runtime's pid liveness rule.
     "outbox": ["claim_token TEXT"],
     # #1168: 1 = a counted S canary dispatch, 0 = a canary-path launch over budget, NULL = a trial-path opportunity.
-    "hydrogen_trial_opportunities": ["canary INTEGER"],
+    # 2026-12-20: the gated model (Hydrogen or Helium) a trial or canary row counts against. NULL predates Helium and is Hydrogen's.
+    "hydrogen_trial_opportunities": ["canary INTEGER", "model TEXT"],
 }
 
 OFFICE_DDL = """

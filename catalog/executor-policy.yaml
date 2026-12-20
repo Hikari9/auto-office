@@ -1,6 +1,6 @@
 # #871: Mutable executor/planner policy data. Runtime catalog route facts remain in TSV files.
 schema_version: 1
-policy_version: owner-xs-xl-peers-2026-12-19-ei-repin
+policy_version: owner-xs-xl-peers-2026-12-20-helium-executor
 # 2026-12-19 re-pin: AA rescaled its Engineering Index (mean 4.37 lower on the 28 of the 29 scored model-efforts that also have a November score), so each
 # floor is the November floor minus 4 (XS 31, S 37, M 40, L 45, XL 52 in the 2026-11 snapshot). The qualifying set per size is unchanged.
 # A run pinned before this change keeps the (2026-11) index and those floors with its pinned runtime.
@@ -11,7 +11,10 @@ floors: {XS: 27, S: 33, M: 36, L: 41, XL: 48}
 # adaptive peers. Arrow fallbacks are soft, never eligibility guarantees.
 # Rico 2026-12-10 (#1555): final executor-only XS-XL preferences. This supersedes
 # the #1356/#1414/#1454 ordering and #1442's Opus-medium-first XL preference.
-# Hydrogen stays conditional on its existing exact qualification/trial gate.
+# 2026-12-20: Gemini Helium took over the three conditional Hydrogen executor rows (XS low rung 1, S medium rung 2, M high rung 1, same
+# harness and flag). Helium clears XS 27, S 33 and M 36 on its own 2026-12-19 scores (34, 47, 55) with no floor exception, and runs
+# behind the same exact qualification/trial gate (hydrogen_trials), counted per model. Hydrogen keeps its reviewer allows, `--as` pins and
+# worker rows, and is the rollback: restore these rows to gemini-4-hydrogen.
 # Frontend bias moves the existing Gemini row for this task only; it adds no route.
 # These entries do not grant conformance, trust, quota, or a size-floor exemption.
 # Haiku xhigh S clears S 33 on its published 2026-12-19 score (36); its explicit missing-score exception below is retained
@@ -21,15 +24,15 @@ executor_preferred:
   XS:
     - {rung: 1, model_id: gpt-6.1-terra, effort: low, harness: codex}
     - {rung: 1, model_id: claude-haiku-5-5, effort: high, harness: claude}
-    - {rung: 1, model_id: gemini-4-hydrogen, effort: low, harness: agy, conditional: true}
+    - {rung: 1, model_id: gemini-helium, effort: low, harness: agy, conditional: true}
   S:
     - {rung: 1, model_id: gpt-6.1-terra, effort: medium, harness: codex}
     - {rung: 1, model_id: claude-haiku-5-5, effort: xhigh, harness: claude}
-    - {rung: 2, model_id: gemini-4-hydrogen, effort: medium, harness: agy, conditional: true}
+    - {rung: 2, model_id: gemini-helium, effort: medium, harness: agy, conditional: true}
   M:
     - {rung: 1, model_id: gpt-6.1-terra, effort: high, harness: codex}
     - {rung: 1, model_id: claude-sonnet-5-5, effort: high, harness: claude}
-    - {rung: 1, model_id: gemini-4-hydrogen, effort: high, harness: agy, conditional: true}
+    - {rung: 1, model_id: gemini-helium, effort: high, harness: agy, conditional: true}
   L:
     - {rung: 1, model_id: claude-sonnet-5-5, effort: high, harness: claude}
     - {rung: 2, model_id: gemini-4-neon, effort: medium, harness: agy}

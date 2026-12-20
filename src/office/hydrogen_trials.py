@@ -1,9 +1,13 @@
-"""Owner-approved Hydrogen executor canary: a separate fail-closed dispatch gate.
+"""Owner-approved Hydrogen and Helium executor canary: a separate fail-closed dispatch gate.
 
 This is deliberately independent of ordinary model discovery and adaptive exploration.
 An opportunity is an actual, classified, low-risk S/M executor launch. Entries are
 append-only, and booking happens under runs.db's BEGIN IMMEDIATE transaction. A
 reserved attempt is spent even if its launch subsequently fails or is abandoned.
+
+Gemini Helium took over Hydrogen's executor slots (2026-12-20) behind this same gate: one size/effort table,
+exact-probe veto, safe-task rule, enabled flag and canary limits. The limits are counted per model: a Hydrogen
+opportunity row never spends Helium's budget, and the reverse. Hydrogen alone keeps its reviewer roles.
 """
 from __future__ import annotations
 
@@ -11,6 +15,9 @@ import uuid
 from office.util import now_iso
 
 MODEL = "gemini-4-hydrogen"
+HELIUM = "gemini-helium"
+GATED_MODELS = (MODEL, HELIUM)
+_LABELS = {MODEL: "Hydrogen", HELIUM: "Helium"}
 WINDOW = 20
 CAP = 3
 MAX_PER_RUN = 1
@@ -32,6 +39,23 @@ HIGH_RISK = frozenset((
 def is_hydrogen(c: dict | None) -> bool:
     c = c or {}
     return MODEL in (c.get("model_id"), c.get("alias_resolved_to")) or str(c.get("invocation_model_id") or "").startswith(MODEL + "-")
+
+
+def gated_model(c: dict | None) -> str | None:
+    """The gated model (Hydrogen or Helium) a candidate names, else None."""
+    from office import route_policy
+    if is_hydrogen(c):
+        return MODEL
+    return HELIUM if c and route_policy.is_helium(c) else None
+
+
+def label(model: str) -> str:
+    return _LABELS[model]
+
+
+def code(model: str, tail: str) -> str:
+    """A refusal code that names its model: hydrogen-xl-excluded, helium-xl-excluded."""
+    return f"{_LABELS[model].lower()}-{tail}"
 
 
 def settings(config: dict | None) -> dict:
@@ -83,48 +107,51 @@ def user_allowed(rule: dict | None) -> bool:
 def executor_refusal(candidate: dict, *, size: str | None, manual: bool, config: dict | None = None,
                      risk: dict | None = None, descriptor: dict | None = None,
                      user_allowed: bool = False) -> tuple[str, str, str] | None:
-    """(code, message, next_step) of the first reason Hydrogen cannot execute this task, else None.
+    """(code, message, next_step) of the first reason this gated model cannot execute this task, else None.
 
     Every cause has its own code, so an operator is never sent to re-probe for a size or effort problem (#1282).
     A user's explicit `--as` (`manual`) accepts any effort for an XS-L task; automatic routing and a role
-    allow keep the effort the table names for the size. The exact probe is checked by `manual_denial`."""
+    allow keep the effort the table names for the size. The exact probe is checked by `manual_denial`.
+    Codes and messages name the model that was refused (Hydrogen or Helium)."""
+    model = gated_model(candidate) or MODEL
+    name = label(model)
     if size is None:
-        return ("hydrogen-no-task-size", "Hydrogen needs the task's size and this task has none",
+        return (code(model, "no-task-size"), f"{name} needs the task's size and this task has none",
                 "classify the task (its descriptor task_size) and retry, or route it to another harness")
     if size == "XL":
-        return ("hydrogen-xl-excluded", "Hydrogen is excluded for XL tasks even with --as or a user allow",
-                "route the XL task to an Opus, Sol or Neon route; Hydrogen covers XS-L only")
+        return (code(model, "xl-excluded"), f"{name} is excluded for XL tasks even with --as or a user allow",
+                f"route the XL task to an Opus, Sol or Neon route; {name} covers XS-L only")
     if size not in _USER_ALLOW_EFFORT:
-        return ("hydrogen-no-task-size", f"Hydrogen does not know task size {size!r}",
+        return (code(model, "no-task-size"), f"{name} does not know task size {size!r}",
                 "classify the task as XS, S, M or L and retry")
     if candidate.get("harness") != "agy":
-        return ("hydrogen-wrong-harness", f"Hydrogen runs only through agy, not {candidate.get('harness')}",
-                f"use agy/{MODEL}@<effort>")
+        return (code(model, "wrong-harness"), f"{name} runs only through agy, not {candidate.get('harness')}",
+                f"use agy/{model}@<effort>")
     if manual:
         if candidate.get("effort") in (None, "", "none"):
-            return ("hydrogen-effort-missing", f"--as {MODEL} names no effort, and Hydrogen has no default effort",
-                    f"name one, e.g. --as agy/{MODEL}@low, @medium or @high (each needs its own exact probe pass)")
+            return (code(model, "effort-missing"), f"--as {model} names no effort, and {name} has no default effort",
+                    f"name one, e.g. --as agy/{model}@low, @medium or @high (each needs its own exact probe pass)")
         return None  # exact conformance is checked separately; --as picks the effort
     want = (_USER_ALLOW_EFFORT if user_allowed else _AUTOMATIC_EFFORT).get(size)
     if candidate.get("effort") != want:
         if want is None:
-            return ("hydrogen-effort-mismatch",
-                    f"Hydrogen has no automatic effort for {size} tasks (got @{candidate.get('effort')})",
-                    f"use --as agy/{MODEL}@<effort> with a fresh exact probe pass for that effort")
-        return ("hydrogen-effort-mismatch",
-                f"Hydrogen runs automatically at @{want} for {size} tasks, not @{candidate.get('effort')}",
-                f"use agy/{MODEL}@{want}, or name this effort with --as after its exact probe passes")
+            return (code(model, "effort-mismatch"),
+                    f"{name} has no automatic effort for {size} tasks (got @{candidate.get('effort')})",
+                    f"use --as agy/{model}@<effort> with a fresh exact probe pass for that effort")
+        return (code(model, "effort-mismatch"),
+                f"{name} runs automatically at @{want} for {size} tasks, not @{candidate.get('effort')}",
+                f"use agy/{model}@{want}, or name this effort with --as after its exact probe passes")
     if user_allowed:
         return None
     if size not in ("S", "M"):
-        return ("hydrogen-manual-required", f"Hydrogen {size} requires explicit manual selection after conformance",
-                f"use --as agy/{MODEL}@{want} or add the user's exact allow of it")
+        return (code(model, "manual-required"), f"{name} {size} requires explicit manual selection after conformance",
+                f"use --as agy/{model}@{want} or add the user's exact allow of it")
     if not settings(config)["enabled"]:
-        return ("hydrogen-canary-disabled", "automatic Hydrogen canary is disabled pending exact qualification",
-                "use --as agy/" + MODEL + "@<effort> or enable routing.hydrogen_trials")
+        return (code(model, "canary-disabled"), f"automatic {name} canary is disabled pending exact qualification",
+                f"use --as agy/{model}@<effort> or enable routing.hydrogen_trials")
     if not safe_task(size, risk, descriptor):
-        return ("hydrogen-task-not-safe", "automatic Hydrogen requires a bounded, reversible, low-risk S/M task",
-                "use --as agy/" + MODEL + "@<effort> or route the task elsewhere")
+        return (code(model, "task-not-safe"), f"automatic {name} requires a bounded, reversible, low-risk S/M task",
+                f"use --as agy/{model}@<effort> or route the task elsewhere")
     return None
 
 
@@ -134,8 +161,11 @@ def route_refusal(candidate: dict, *, role: str, size: str | None, manual: bool,
     """Hard veto even when a user allow, benchmark bypass or adaptive exploration exists.
 
     `user_allowed` (see `user_allowed()`) skips only the automatic-canary checks, like `manual`."""
-    if not is_hydrogen(candidate):
+    model = gated_model(candidate)
+    if model is None:
         return None
+    if model == HELIUM and role != "executor":
+        return f"{label(model)} is an executor only (never a worker, planner or reviewer)"
     if role in REVIEW_ROLES:
         # H3 (#1168) code reviewer, H5 (Rico 2026-11-15) plan reviewer; Rico 2026-11-19: also the first visual reviewer,
         # through agy's plan-mode vision profile. Only the one exact effort the role runs at, only under the user's exact
@@ -176,27 +206,30 @@ def safe_task(size: str | None, risk: dict | None, descriptor: dict | None) -> b
 
 def manual_denial(con, candidate: dict, *, role: str, size: str | None,
                   user_allowed: bool = False) -> tuple[str, str, str] | None:
-    """(code, message, next_step) when a manual Hydrogen route is refused, else None.
+    """(code, message, next_step) when a manual Hydrogen or Helium route is refused, else None.
 
     Manual XS-L (and a manual or allowed review) needs a fresh *exact* model+effort probe receipt.
     A plan or visual review also needs the user's exact allow (`user_allowed`); manual selection alone is not one."""
-    if is_hydrogen(candidate) and role == "executor":
+    model = gated_model(candidate) or MODEL
+    name = label(model)
+    if gated_model(candidate) and role == "executor":
         denial = executor_refusal(candidate, size=size, manual=True)
     else:
         message = route_refusal(candidate, role=role, size=size, manual=True, user_allowed=user_allowed)
-        denial = (("hydrogen-role-refused", message, "route this role to a non-Hydrogen route or add the user's exact allow")
+        denial = ((code(model, "role-refused"), message,
+                   f"route this role to a non-{name} route" + ("" if model == HELIUM else " or add the user's exact allow"))
                   if message else None)
     if denial:
         return denial
     if con is None:
-        return ("hydrogen-no-probe", "Hydrogen conformance requires durable runs.db evidence",
+        return (code(model, "no-probe"), f"{name} conformance requires durable runs.db evidence",
                 "run the command against the live Office state")
     from office import route_probe
     receipt = route_probe.status(con, candidate)
     if not receipt or receipt.get("result") != "pass":
-        return ("hydrogen-no-probe",
-                "Hydrogen manual route needs a fresh exact harness/model/effort conformance receipt",
-                f"run office doctor --probe-route agy/{MODEL}@{candidate.get('effort')}, then retry")
+        return (code(model, "no-probe"),
+                f"{name} manual route needs a fresh exact harness/model/effort conformance receipt",
+                f"run office doctor --probe-route agy/{model}@{candidate.get('effort')}, then retry")
     return None
 
 
@@ -217,11 +250,14 @@ def run_safe(config: dict, run: dict, task: dict) -> bool:
     return safe_task(desc.get("task_size"), run.get("risk"), desc)
 
 
-def canary_spent(con) -> int:
-    """Booked S canary dispatches (#1168). Append-only rows, so the count never goes down."""
+def canary_spent(con, model: str = MODEL) -> int:
+    """Booked S canary dispatches of one gated model (#1168). Append-only rows, so the count never goes down.
+
+    A row with no `model` predates Helium and is Hydrogen's."""
     if con is None:
         return 0
-    return int(con.execute("SELECT COUNT(*) FROM hydrogen_trial_opportunities WHERE canary=1").fetchone()[0])
+    return int(con.execute("SELECT COUNT(*) FROM hydrogen_trial_opportunities WHERE canary=1 AND COALESCE(model, ?)=?",
+                           (MODEL, model)).fetchone()[0])
 
 
 def live_budget(run: dict | None = None) -> int:
@@ -243,75 +279,82 @@ def live_budget(run: dict | None = None) -> int:
     return settings(live)["canary_tasks"]
 
 
-def canary_progress(con, budget: int) -> dict:
-    spent = canary_spent(con) if budget else 0
+def canary_progress(con, budget: int, model: str = MODEL) -> dict:
+    spent = canary_spent(con, model) if budget else 0
     return {"budget": budget, "spent": min(spent, budget) if budget else spent,
             "remaining": max(0, budget - spent), "complete": bool(budget) and spent >= budget}
 
 
-def _run_canaries(con, run_id: str | None) -> int:
-    return con.execute("SELECT COUNT(*) FROM hydrogen_trial_opportunities WHERE run_id=? AND canary=1",
-                       (run_id,)).fetchone()[0]
+def _run_canaries(con, run_id: str | None, model: str = MODEL) -> int:
+    return con.execute("SELECT COUNT(*) FROM hydrogen_trial_opportunities WHERE run_id=? AND canary=1 "
+                       "AND COALESCE(model, ?)=?", (run_id, MODEL, model)).fetchone()[0]
 
 
-def canary_active(con, config: dict | None, run: dict, task: dict | None, budget: int) -> bool:
-    """Whether this S task should prefer the user-allowed Hydrogen route (#1168).
+def canary_active(con, config: dict | None, run: dict, task: dict | None, budget: int, model: str = MODEL) -> bool:
+    """Whether this S task should prefer this model's user-allowed route (#1168).
 
     `config` is the run's pinned config: its `enabled` flag must be true. `budget` is
     `live_budget(run)`. The canary only reorders an already admitted user allow; every
     hard veto and exact-probe check still runs. At the budget it reverts to ordinary
-    scoring. One canary per run keeps the evidence spread over independent runs."""
+    scoring. One canary per run keeps the evidence spread over independent runs. Spend and the per-run
+    limit are counted per model."""
     if con is None or not settings(config)["enabled"] or not budget:
         return False
     task = task or {}
     desc = task.get("descriptor") or {}
     if desc.get("task_size") != "S" or not run_safe(config or {}, run, task):
         return False
-    return canary_spent(con) < budget and _run_canaries(con, run.get("id")) < MAX_PER_RUN
+    return canary_spent(con, model) < budget and _run_canaries(con, run.get("id"), model) < MAX_PER_RUN
 
 
-def book_canary(con, run_id: str, task_id: str, selected_route: str, budget: int) -> dict:
+def book_canary(con, run_id: str, task_id: str, selected_route: str, budget: int, model: str = MODEL) -> dict:
     """Book a canary dispatch under the caller's dispatch transaction.
 
-    The live budget and per-run limit are re-checked under the writer lock. A lost race
-    still launches (the user allow already permits Hydrogen) but books canary=0: it is
+    The live budget and per-run limit are re-checked under the writer lock, per model. A lost race
+    still launches (the user allow already permits the model) but books canary=0: it is
     not spent budget, and like every canary-path row the trial path never reads it."""
     if not con.in_transaction:
         raise RuntimeError("Hydrogen canary booking requires a BEGIN IMMEDIATE dispatch transaction")
-    used_run = _run_canaries(con, run_id)
-    spent = canary_spent(con)
+    used_run = _run_canaries(con, run_id, model)
+    spent = canary_spent(con, model)
     counted = bool(budget) and spent < budget and used_run < MAX_PER_RUN
     event_id = "HO" + uuid.uuid4().hex
     con.execute("INSERT INTO hydrogen_trial_opportunities(id, run_id, task_id, selected_route, experimental, "
-                "created_at, canary) VALUES (?,?,?,?,?,?,?)",
-                (event_id, run_id, task_id, selected_route, 1, now_iso(), 1 if counted else 0))
+                "created_at, canary, model) VALUES (?,?,?,?,?,?,?,?)",
+                (event_id, run_id, task_id, selected_route, 1, now_iso(), 1 if counted else 0, model))
     return {"id": event_id, "canary": counted, "spent": spent + int(counted), "budget": budget,
             "blocked": None if counted else ("canary-complete" if spent >= budget else "one-canary-per-run")}
 
 
-def snapshot(con) -> dict:
-    """Last nineteen eligible opportunities, plus this pending opportunity."""
+def snapshot(con, model: str = MODEL) -> dict:
+    """Last nineteen eligible opportunities, plus this pending opportunity, with this model's trials counted.
+
+    The window is shared (every eligible launch is an opportunity); only the trial count is the model's own."""
     # Canary-path rows (#1168, canary NOT NULL) are their own ledger; the trial window ignores them.
-    rows = con.execute("SELECT experimental FROM hydrogen_trial_opportunities WHERE canary IS NULL "
+    rows = con.execute("SELECT experimental, model FROM hydrogen_trial_opportunities WHERE canary IS NULL "
                        "ORDER BY seq DESC LIMIT ?", (WINDOW - 1,)).fetchall()
-    count = sum(int(r[0]) for r in rows)
+    count = sum(int(r[0]) for r in rows if (r[1] or MODEL) == model)
     return {"previous": len(rows), "trial_used": count, "trial_remaining": max(0, CAP - count),
             "window": WINDOW, "limit": CAP, "cold_start": len(rows) < WINDOW - 1}
 
 
 def book(con, run_id: str, task_id: str, selected_route: str, *, experiment: bool,
-         fallback_route: str | None = None) -> dict:
+         fallback_route: str | None = None, model: str | None = None) -> dict:
     """Caller MUST already hold the same SQLite writer tx that will create the dispatch.
 
     Records all eligible opportunities, including non-trials, so a failed trial
     cannot vanish from the 20-entry denominator. No updates/deletes of prior rows.
+    `model` is the gated model the opportunity concerns (None for an ordinary launch): the rolling cap and the
+    per-run cap count that model's trials only.
     """
     if not con.in_transaction:
         raise RuntimeError("Hydrogen reservation requires a BEGIN IMMEDIATE dispatch transaction")
-    before = snapshot(con)
+    counted = model or MODEL
+    before = snapshot(con, counted)
     if experiment:
         used_run = con.execute("SELECT COUNT(*) FROM hydrogen_trial_opportunities WHERE run_id=? "
-                               "AND experimental=1 AND canary IS NULL", (run_id,)).fetchone()[0]
+                               "AND experimental=1 AND canary IS NULL AND COALESCE(model, ?)=?",
+                               (run_id, MODEL, counted)).fetchone()[0]
         if used_run >= MAX_PER_RUN:
             experiment = False
             blocked = "one-trial-per-run"
@@ -329,14 +372,14 @@ def book(con, run_id: str, task_id: str, selected_route: str, *, experiment: boo
         selected_route = fallback_route
     event_id = "HO" + uuid.uuid4().hex
     con.execute("INSERT INTO hydrogen_trial_opportunities(id, run_id, task_id, selected_route, experimental, "
-                "created_at) VALUES (?,?,?,?,?,?)", (event_id, run_id, task_id, selected_route,
-                                                      int(experiment), now_iso()))
+                "created_at, model) VALUES (?,?,?,?,?,?,?)", (event_id, run_id, task_id, selected_route,
+                                                              int(experiment), now_iso(), model))
     return {"id": event_id, "experimental": experiment, "blocked": blocked, "route": selected_route, "prior": before,
-            "after": snapshot(con)}
+            "after": snapshot(con, counted)}
 
 
 def trial_refusal(con, run: dict, task: dict, candidate: dict, fallback: dict, config: dict) -> str | None:
-    """Additional Hydrogen gate, after generic probe+quota checks, inside the dispatch transaction."""
+    """Additional Hydrogen or Helium gate, after generic probe+quota checks, inside the dispatch transaction."""
     desc = task.get("descriptor") or {}
     size = desc.get("task_size")
     denial = route_refusal(candidate, role="executor", size=size, manual=False,
@@ -349,8 +392,8 @@ def trial_refusal(con, run: dict, task: dict, candidate: dict, fallback: dict, c
     if not fallback or fallback.get("status") != "selected" or not fallback.get("candidate"):
         return "no-fallback"
     known = fallback["candidate"]
-    if is_hydrogen(known) or known.get("route_status", "available") != "available":
-        return "fallback-must-be-known-working-non-hydrogen"
+    if gated_model(known) or known.get("route_status", "available") != "available":
+        return f"fallback-must-be-known-working-non-{label(gated_model(candidate) or MODEL).lower()}"
     if executor_slates.benchmark_gate(known, size):
         return "fallback-not-qualified-for-same-size"
     exact = route_probe.status(con, candidate)

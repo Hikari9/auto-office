@@ -19,7 +19,7 @@ from pathlib import Path
 
 import yaml
 
-from office import adapters, executor_slates, greenfield, harness_preference, model_lineages, paths, portable, route_policy, routing, shipped_catalog, state, task_sizing
+from office import adapters, executor_slates, greenfield, harness_preference, hydrogen_trials, model_lineages, paths, portable, route_policy, routing, shipped_catalog, state, task_sizing
 from office import config as office_config
 
 KIND_FOR_ROLE = {
@@ -669,7 +669,7 @@ def build_candidates(con: sqlite3.Connection, role: str, *, probe: bool = True,
                      quota_snapshot: dict[str, dict] | None = None,
                      discovery: dict | None = None,
                      user_policies: list[dict] | None = None,
-                     allow_policies: list[dict] | None = None, manual_hydrogen: bool = False,
+                     allow_policies: list[dict] | None = None, manual_models: frozenset[str] = frozenset(),
                      task_size: str | None = None, vision_probe: bool = False) -> tuple[list[dict], list[dict]]:
     """Return (candidates, skipped). Every active catalog row lands in exactly one of
     them: `skipped` names each row that is not a candidate, with a `category`
@@ -706,7 +706,7 @@ def build_candidates(con: sqlite3.Connection, role: str, *, probe: bool = True,
         label = f"{harness}/{row.get('model_id')}@{row.get('effort')}"
         state = route_policy.row_status(row)
         # A generic user allow or discovery cannot promote a planner-only model.
-        if block := route_policy.hard_model_block(row, role):
+        if block := route_policy.hard_model_block(row, role, task_size):
             skipped.append({"candidate": label, "category": "role-deny", "reason": block})
             continue
         is_free_model = route_policy.is_free_model(row)
@@ -727,11 +727,10 @@ def build_candidates(con: sqlite3.Connection, role: str, *, probe: bool = True,
         if (row.get("dispatchable") is False or floor) and allow_pols and adapter and adapters.installed(adapter):
             identity["harness_version"] = adapters.route_version(harness, adapter, sources)
             allowed = route_policy.user_allows(identity, role, allow_pols)
-        if row.get("model_id") == "gemini-4-hydrogen":
-            from office import hydrogen_trials
-            if role == "executor" and manual_hydrogen:
+        if gated := hydrogen_trials.gated_model(row):
+            if role == "executor" and gated in manual_models:
                 allowed = {"source": "hydrogen-manual", "rule": label}
-            elif (vision_probe and role == "visual_reviewer"
+            elif (gated == hydrogen_trials.MODEL and vision_probe and role == "visual_reviewer"
                   and row.get("effort") == hydrogen_trials.REVIEW_EFFORTS["visual_reviewer"]):
                 allowed = {"source": "vision-probe", "rule": label}
             else:
@@ -1056,14 +1055,21 @@ def declared_candidate(harness: str, model: str, effort: str | None = None, *, r
              "generation_version": (row or {}).get("generation_version")}
     # Do not let direct --as, --review-as or a signed ordinary deny override
     # bypass a planner-only technical qualification boundary.
-    if route_policy.is_helium(named):
-        raise Refused("route-denied", route_policy.HELIUM_PROBE_ONLY, scope=role,
-                      next_step="qualify the exact effort with office doctor --probe-route agy/gemini-helium@<effort>")
     if block := route_policy.fable_role_block(named, role):
         raise Refused("route-denied", block, scope=role,
                       next_step="complete exact Claude Code planner-role qualification before Fable activation")
     # The task's size, so a size-scoped allow or deny reads here as it does at routing time (#850, #1428).
     task_size = _recorded_task_size(run_id, scope)
+    # Helium executes only as an executor at low, medium or high, never XL: the executor gate (hydrogen_trials) then
+    # decides the task, like Hydrogen's. Every other pin stays held.
+    if route_policy.is_helium(named):
+        xl = (hydrogen_trials.executor_refusal(named, size=task_size, manual=True)
+              if role == "executor" and task_size == "XL" else None)
+        if xl:  # the gate's own XL refusal, so the code names the model
+            raise Refused(xl[0], xl[1], scope=role, next_step=xl[2])
+        if block := route_policy.hard_model_block(named, role, task_size):
+            raise Refused("route-denied", block, scope=role,
+                          next_step="route this role or task elsewhere; Helium covers XS-L executors at low, medium or high")
     active_policy = route_policy.effective_role_state(named, role, required_user_policies(repo_root), task_size)
     policy_override = None
     if active_policy["state"] == "deny":
@@ -1169,16 +1175,17 @@ def declared_decision(text: str, *, flag: str = "--as", role: str | None = None,
     cand = declared_candidate(want["harness"], want["model_id"], want["effort"], repo_root=repo_root, role=role or "executor",
                           run_id=run_id, scope=scope, claim=claim)
     # #1143 is a hard exception to the legacy #845 quoted allow: even the
-    # user's --as cannot skip exact Hydrogen identity qualification or
+    # user's --as cannot skip exact Hydrogen (or Helium) identity qualification or
     # select XL. No run/scope means there is no trustworthy size classification.
     # #1282: --as picks the effort for an XS-L task; every refusal names its own cause and next step.
-    if cand.get("model_id") == "gemini-4-hydrogen" or cand.get("alias_resolved_to") == "gemini-4-hydrogen":
+    if model := hydrogen_trials.gated_model(cand):
         from contextlib import closing
-        from office import db, hydrogen_trials
+        from office import db
         # A pinned Hydrogen reviewer has no task size (H4, #1178; H5): dispatch --review-as, review --as, rerun and the
         # gate's pin checks name only the run. An executor still needs the task that classifies its size.
         if not run_id or (not scope and (role or "executor") not in hydrogen_trials.REVIEW_ROLES):
-            raise Refused("hydrogen-no-task-size", "Hydrogen manual routing needs a run and task that classify its size",
+            raise Refused(hydrogen_trials.code(model, "no-task-size"),
+                          f"{hydrogen_trials.label(model)} manual routing needs a run and task that classify its size",
                           next_step="name the run and task so its size is known, or route it to another harness")
         with closing(db.connect()) as proof_con:
             pinned = state.get_run(proof_con, run_id)
@@ -1410,12 +1417,12 @@ def route_role(con: sqlite3.Connection, config: dict, run: dict, role: str, *,
     # A role allow, or an exact entry of the role's preferred list, makes a route dispatchable (#845).
     allow_policies = [route_policy.preferred_seed_policy(role, policy_cfg.get("preferred_seed") if seed else None),
                       *live]
-    manual_hydrogen = bool(manual and ("gemini-4-hydrogen" in (exact or "")
-                                       or "gemini-4-hydrogen" in (override or "")))
+    manual_models = frozenset(model for model in hydrogen_trials.GATED_MODELS
+                              if manual and (model in (exact or "") or model in (override or "")))
     candidates, skipped = build_candidates(con, role, probe=probe, family_floors=floors,
                                            quota_snapshot=quota_snapshot,
                                            discovery=settings if discovering else None, user_policies=[],
-                                           allow_policies=allow_policies, manual_hydrogen=manual_hydrogen,
+                                           allow_policies=allow_policies, manual_models=manual_models,
                                            task_size=effective_task_size)
     for entry in seed or []:
         if not any(routing.preferred_rank(c, [entry]) is not None for c in candidates):
@@ -1491,15 +1498,18 @@ def route_role(con: sqlite3.Connection, config: dict, run: dict, role: str, *,
     if (prefs := harness_preference.settings(config)) and harness_preference.applies_to(config, role):
         request["harness_preference"] = prefs
     if role == "executor" and not override:
-        from office import hydrogen_trials
         # Budget from the live config (a global runs.db cap); enabled and the user allow stay pinned.
+        # Spend and the one-per-run limit are each model's own: the first model with canary left is preferred.
         budget = hydrogen_trials.live_budget(run)
-        if budget and hydrogen_trials.canary_active(con, config, run, {"descriptor": descriptor_for_route}, budget):
-            request["hydrogen_canary"] = hydrogen_trials.canary_progress(con, budget)
+        for model in hydrogen_trials.GATED_MODELS if budget else ():
+            if hydrogen_trials.canary_active(con, config, run, {"descriptor": descriptor_for_route}, budget, model):
+                request["hydrogen_canary"] = {**hydrogen_trials.canary_progress(con, budget, model),
+                                              **({"model": model} if model != hydrogen_trials.MODEL else {})}
+                break
     if seed and _uses_size_slate(policy_cfg, run, effective_task_size, role, executor_policy):
         # A user's own flat or per-size seed keeps the ordinary advisory scoring.
         request["slate_anchor"] = True
-    if manual and exact and manual_hydrogen:
+    if manual and exact and manual_models:
         request["declared_route"] = exact
     if declared:
         request["declared_route"] = declared
