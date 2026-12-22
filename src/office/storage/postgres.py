@@ -39,7 +39,7 @@ from office.storage.base import Backend
 CONFIG_KEYS = ("backend", "host", "port", "database", "role")
 DEFAULT_PORT = 5432
 DEFAULT_LOCK_WAIT = 30.0   # the total a transaction waits for its locks, machine-wide included
-QUEUE_SLICE = 0.2          # the longest a machine-wide request stays queued, holding back every new shared one
+QUEUE_SLICE = 0.5          # the longest a machine-wide request stays queued, holding back every new shared one
 CONNECT_TIMEOUT = 10
 MIN_CONNECT_BUDGET = 0.5
 
