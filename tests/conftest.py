@@ -214,21 +214,24 @@ def _postgres_provisioner(request, tmp_path_factory):
 
     copytree, copying = shutil.copytree, threading.local()
 
+    first_open = threading.RLock()
+
     def read_config(db_path=None):
-        config = original(db_path)
-        db = Path(db_path or storage.default_db_path()).resolve()
-        beside = storage.config_path(db)
-        if db.name == "runs.db":
-            if config is None:
-                provisioner.provision(beside, db)
-                return original(db_path)
-        elif config is None or beside in provisioner.owners:
-            # storage.json names one database for its directory; a test's second file needs its own.
-            if db not in provisioner.owners:
-                provisioner.provision(db, db)
-            if db in provisioner.owners:
-                return cluster.config(provisioner.owners[db])
-        return config
+        with first_open:  # threads racing to a new file must get one database, not one each
+            config = original(db_path)
+            db = Path(db_path or storage.default_db_path()).resolve()
+            beside = storage.config_path(db)
+            if db.name == "runs.db":
+                if config is None:
+                    provisioner.provision(beside, db)
+                    return original(db_path)
+            elif config is None or beside in provisioner.owners:
+                # storage.json names one database for its directory; a test's second file needs its own.
+                if db not in provisioner.owners:
+                    provisioner.provision(db, db)
+                if db in provisioner.owners:
+                    return cluster.config(provisioner.owners[db])
+            return config
 
     def copy_tree(src, dst, *args, **kwargs):
         outer = not getattr(copying, "active", False)  # copytree calls itself for every directory

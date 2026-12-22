@@ -494,8 +494,8 @@ class Connection:
     def _execute_one(self, cursor: Cursor, sql: str, params, returning_rowid: bool) -> None:
         params = _bind(params if params is not None else ())
         statement = pg_dialect.translate(sql, pg_dialect.number_positions(params), bool(params),
-                                         pg_dialect.text_positions(params),
-                                         self._column_types() if "json_" in sql.lower() else ())
+                                         pg_dialect.text_positions(params), self.types_for(sql),
+                                         pg_dialect.null_positions(params), pg_dialect.empty_positions(params))
         cursor._fill(None, [], -1)
         if statement.kind not in ("begin", "commit", "rollback"):
             self._traced(sql)
@@ -584,6 +584,10 @@ class Connection:
             self._tables[name] = (tuple(c for c in columns if c != pg_dialect.ROWID), pg_dialect.ROWID in columns,
                                   identity[0][0] if identity else None)
         return self._tables[name]
+
+    def types_for(self, sql: str) -> tuple:
+        """The column types a statement's translation needs: only one that reads JSON compares by them."""
+        return self._column_types() if "json_" in sql.lower() else ()
 
     def _column_types(self) -> tuple:
         if not self._types:

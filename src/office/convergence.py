@@ -3123,7 +3123,7 @@ def _review_stalled(con, t: dict, spec: str, pin: dict | None) -> list[str]:
         for role in roles:
             candidates.declared_decision(pin["as"], flag="--as", role=role, config=state.pinned_config(run),
                                          run_id=run["id"])
-    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
+    with db.transaction(con, t["run"]["id"], rules=storage_rules.DISPATCHING):
         now = _review_only_targets(con, t["run"]["id"], spec, pin)
         if not now.get("recompose") or now["seen"] != t["seen"]:
             raise Refused("review-state-changed", f"{scope['id']}: its reviews or composition changed while this command "

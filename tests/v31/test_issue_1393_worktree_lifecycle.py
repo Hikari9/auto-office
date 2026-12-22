@@ -87,7 +87,7 @@ def _clone_runs(env, rid: str, n: int) -> list[str]:
     ids = []
     for i in range(n):
         new = f"{i:08d}" + rid[8:]
-        values = dict(zip(cols, con.execute("SELECT * FROM runs WHERE id=?", (rid,)).fetchone()))
+        values = dict(zip(cols, con.execute(f"SELECT {','.join(cols)} FROM runs WHERE id=?", (rid,)).fetchone()))
         values.update(id=new, terminal_at=(datetime.now(timezone.utc) - timedelta(days=10 - i)).isoformat())
         con.execute(f"INSERT INTO runs({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
                     [values[c] for c in cols])

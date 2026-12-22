@@ -953,8 +953,8 @@ def _deliver(con, run: dict, amendment_id: str, task_ids: list[str], text: str, 
         d = state.get_dispatch(con, task["current_dispatch_id"])
         applied = d.get("applied_plan_version") or 0
         older = con.execute("SELECT id, content FROM deliveries WHERE run_id=? AND task_id=? AND status IN ('queued','delivered') "
-                            f"AND (? OR {dispatch.NOT_REQUIREMENTS_DELIVERY}) ORDER BY target_version",
-                            (run["id"], tid, requirements)).fetchall()
+                            f"AND (?=1 OR {dispatch.NOT_REQUIREMENTS_DELIVERY}) ORDER BY target_version",
+                            (run["id"], tid, int(requirements))).fetchall()
         combined = [r["content"] for r in older] + [f"{amendment_id} (p{target_version}): {text}"]
         did = f"{run['id'][:8]}:{amendment_id}:{tid}"
         for r in older:

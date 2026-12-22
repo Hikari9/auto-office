@@ -28,7 +28,6 @@ own reply never carries identity the probe may trust.
 """
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 import time
@@ -62,7 +61,9 @@ if cfg.get("count_file"):
     with open(cfg["count_file"], "a") as f:
         f.write(f"launch {attempt} {model} {effort}\n")
 if cfg.get("db"):
-    con = sqlite3.connect(cfg["db"])
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+    from office import db  # whichever engine holds the database
+    con = db.connect_plain(Path(cfg["db"]))
     row = con.execute("SELECT status FROM route_probe_reservations WHERE id=?", (attempt,)).fetchone()
     con.close()
     with open(cfg["count_file"], "a") as f:

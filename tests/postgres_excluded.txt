@@ -32,14 +32,21 @@ tests/test_route_audit_index_retention.py::test_ensure_schema_inside_a_transacti
 tests/test_route_audit_index_retention.py::test_db_connect_builds_the_indexes_once_outside_any_transaction | reads SQLite query plans, or opens the database file with sqlite3 directly
 tests/test_route_audit_index_retention.py::test_a_budgeted_connection_never_builds_the_indexes | reads SQLite query plans, or opens the database file with sqlite3 directly
 tests/test_route_audit_index_retention.py::test_compaction_query_walks_the_created_at_index | reads SQLite query plans, or opens the database file with sqlite3 directly
+tests/test_route_audit_index_retention.py::test_a_locked_database_postpones_the_build_instead_of_raising | holds SQLite's write lock by opening the database file with sqlite3 directly
 
 # tests/test_hook_bounded_lock_wait.py
 tests/test_hook_bounded_lock_wait.py::test_connect_takes_a_busy_timeout_and_other_callers_keep_thirty_seconds | SQLite busy_timeout and lock-record behaviour; the Postgres wait budget is tested in tests/postgres
 tests/test_hook_bounded_lock_wait.py::test_transaction_on_a_budgeted_connection_gives_up_while_another_process_holds_the_write_lock | SQLite busy_timeout and lock-record behaviour; the Postgres wait budget is tested in tests/postgres
 tests/test_hook_bounded_lock_wait.py::test_a_marker_is_kept_when_its_write_times_out_and_applied_by_the_supervisor_tick | SQLite busy_timeout and lock-record behaviour; the Postgres wait budget is tested in tests/postgres
+tests/test_hook_bounded_lock_wait.py::test_hook_returns_within_budget_while_another_process_holds_the_runs_db_write_lock | SQLite busy_timeout and lock-record behaviour; the Postgres wait budget is tested in tests/postgres
+tests/test_hook_bounded_lock_wait.py::test_deferred_cursor_advance_is_applied_by_the_next_hook_and_not_shown_twice | SQLite busy_timeout and lock-record behaviour; the Postgres wait budget is tested in tests/postgres
 
 # tests/test_db_connect.py
-tests/test_db_connect.py | the SQLite write-ahead-log switch; Postgres has none
+tests/test_db_connect.py::test_a_locked_wal_switch_is_retried_until_it_succeeds | the SQLite write-ahead-log switch; Postgres has none
+tests/test_db_connect.py::test_a_database_that_stays_locked_raises_after_a_bounded_number_of_tries | the SQLite write-ahead-log switch; Postgres has none
+tests/test_db_connect.py::test_a_database_that_will_not_switch_to_wal_raises_runtime_error | the SQLite write-ahead-log switch; Postgres has none
+tests/test_db_connect.py::test_an_unrelated_error_is_not_retried | the SQLite write-ahead-log switch; Postgres has none
+tests/test_db_connect.py::test_a_database_already_in_wal_mode_is_not_switched_again | the SQLite write-ahead-log switch; Postgres has none
 
 # tests/web/test_observer.py
 tests/web/test_observer.py::test_open_readonly_uses_ro_uri_and_query_only | the SQLite read-only URI and PRAGMA query_only; a Postgres read-only connection is tested in tests/postgres
@@ -51,6 +58,8 @@ tests/test_review_only_short_tx.py::test_the_dispatch_history_scan_no_longer_pro
 # tests/test_route_probe.py
 tests/test_route_probe.py::test_reserve_and_expire_stale_work_on_plain_sqlite_connection_without_row_factory | hands route_probe a plain sqlite3 connection to the database file
 tests/test_route_probe.py::test_reserve_and_expire_stale_read_reservations_with_dict_row_factory | hands route_probe a plain sqlite3 connection to the database file
+tests/test_route_probe.py::test_status_reads_probe_cache_on_plain_sqlite_connection_without_row_factory | hands route_probe a plain sqlite3 connection to the database file
+tests/test_route_probe.py::test_status_reads_same_record_with_dict_row_factory | hands route_probe a plain sqlite3 connection to the database file
 
 # tests/test_issue_1156_hydrogen_rerun.py
 tests/test_issue_1156_hydrogen_rerun.py::test_manual_conformance_plain_connection_without_and_with_seeded_pass | opens the database file with sqlite3 directly

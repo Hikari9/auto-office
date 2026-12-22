@@ -172,7 +172,7 @@ def test_landed_externally_close_cancels_a_claimed_check_job_and_never_restarts_
             if sql.startswith("begin "):
                 tx_id[0] += 1
                 tx_id[1] = tx_id[0]
-            elif sql.startswith("update runs set") and "phase='closed'" in sql:
+            elif sql.startswith("update runs set") and ("phase='closed'" in sql or "phase=?" in sql):  # Postgres traces the placeholder
                 transitions.append(("closed", tx_id[1]))
             elif sql.startswith("update outbox set status='cancelled'"):
                 transitions.append(("cancelled", tx_id[1]))

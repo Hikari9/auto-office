@@ -63,19 +63,21 @@ No rule beyond X1 to X12 was needed. `storage_rules.py` adds three combinations 
 
 Transactions are READ COMMITTED and take advisory locks: the machine lock, then the run's lock, then each rule's lock. A machine-wide request stays queued for at most 500 ms, holding back new writers, then steps out and tries again until its wait limit (30 s by default), where it stops with nothing written.
 
-`OFFICE_PG_SERIALIZABLE=1` is a test mode: the locks are taken for the session before a SERIALIZABLE transaction begins, so a serialization failure means two transactions that should have shared a lock did not. `tests/postgres/test_rule_races.py` runs its no-lock cases in the default mode, because SERIALIZABLE would refuse the second writer before the damage the case is there to show.
+`OFFICE_PG_SERIALIZABLE=1` is a test mode: the locks are taken for the session before a SERIALIZABLE transaction begins, so a serialization failure points at two transactions that did not share a lock. It is not proof of a missing one: Postgres tracks what a serializable transaction read by page and by table, not by row, so runs that write at the same moment can cancel each other while touching only their own rows. Two tests therefore run in the default mode. `tests/postgres/test_load.py` keeps 12 runs writing at once, where the job claim, the launch and the task update were cancelled this way. Each of those reads and writes is keyed by its own run or row id. `tests/postgres/test_rule_races.py` runs its no-lock cases there because SERIALIZABLE would refuse the second writer before the damage the case is there to show.
 
-### JSON comparisons
+### JSON values
 
-SQLite compares a `json_extract` or `json_each` value with another operand by rules Postgres does not have. Office translates them from the column types in the catalog. Where it cannot know the answer it raises `function json_needs_cast(...) does not exist` instead of returning a different one:
+SQLite compares and sorts a `json_extract` or `json_each` value by its own type, which Postgres cannot do on text. Office translates each comparison from what is on the other side, using the column types in the catalog. Where it cannot know the answer it raises an error naming `json_needs_cast` (`function json_needs_cast(...) does not exist`) instead of returning a different one:
 
-- `json_extract(j, '$.n') BETWEEN a AND b` when the two bounds need different conversions.
-- `<`, `<=`, `>`, `>=` or `BETWEEN` between two JSON values.
-- A comparison of a JSON value with an expression whose type cannot be told from its form or its column.
+- A comparison with an expression whose type cannot be told from its form or its column, such as `coalesce(?, '5')` or a scalar subquery.
+- A JSON value handed on by `coalesce`, `ifnull`, `nullif`, `iif`, a `CASE` or a subquery column and then compared, and the `CASE value WHEN ...` form.
+- `<`, `<=`, `>`, `>=` or `BETWEEN` between two JSON values, against an empty string, or against text the statement computes.
+- `BETWEEN` when the two bounds need different conversions.
+- `ORDER BY`, `MIN` and `MAX` over a JSON value.
 
-Write a cast, which means the same on both: `CAST(json_extract(j, '$.n') AS INTEGER) BETWEEN 1 AND 10`.
+Write a cast, which means the same on both: `CAST(json_extract(j, '$.n') AS INTEGER) BETWEEN 1 AND 10`, `ORDER BY CAST(json_extract(j, '$.n') AS REAL)`.
 
-One difference does not raise: `ORDER BY`, `MIN` and `MAX` over a bare `json_extract` order as text on Postgres. Cast there too when the values are numbers. No statement in `src/office` does this.
+Two differences do not raise. Ordering by the alias or position of a selected `json_extract` sorts numbers by value, but puts strings below numbers and sorts them by the database's collation. `GROUP BY` a `json_extract` that is not selected groups by its text, so `1` and `"1"` fall together. No statement in `src/office` does either.
 
 ## Lock waits under load
 

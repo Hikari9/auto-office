@@ -9,14 +9,17 @@ import sqlite3
 
 import pytest
 
+from office.storage import query
+
 from tests.postgres.conftest import configure
 
 pytestmark = pytest.mark.integration
 
 DOCS = ('{"n": 5}', '{"n": 5.0}', '{"n": "5"}', '{"n": " 5 "}', '{"n": "abc"}', '{"n": ""}', '{"n": 6}', '{"n": 4}',
         '{"n": true}', '{"n": null}', "{}", '{"n": {"a": 1}}', '{"n": [5]}', '{"n": 5e0}', '{"n": "1e3"}', '{"n": 1000}',
-        '{"n": 1e3}', None)
-NUMS = ((5, "5"), (1, "one"), (1000, "abc"), (None, None))  # an INTEGER and a TEXT column, with a NULL row
+        '{"n": 1e3}', '{"n": 1.50}', '{"n": 0.00001}', '{"n": 1e20}', None)
+# an INTEGER and a TEXT column, with a NULL row and the texts SQLite gives the real numbers above
+NUMS = ((5, "5"), (1, "one"), (1000, "abc"), (None, None), (None, "1.5"), (None, "1.0e-05"), (None, "1.0e+20"))
 
 J = "json_extract(d.j, '$.n')"
 EACH = "json_each(CASE WHEN json_valid(d.j) THEN d.j ELSE '{}' END)"
@@ -25,10 +28,16 @@ PAIRS = f"SELECT d.id, k.k FROM docs d, nums k WHERE "
 OPERATORS = ("=", "!=", "<", "<=", ">", ">=")
 
 
+class Both(list):
+    paths: list
+
+
 @pytest.fixture
 def both(pg_path, tmp_path, connections):
     """The same rows on SQLite and on Postgres."""
-    cons = [connections(configure(tmp_path / "lite", {"backend": "sqlite"})), connections(pg_path)]
+    paths = [configure(tmp_path / "lite", {"backend": "sqlite"}), pg_path]
+    cons = Both(connections(path) for path in paths)
+    cons.paths = paths
     for con in cons:
         con.execute("CREATE TABLE docs(id INTEGER PRIMARY KEY, j TEXT)")
         con.execute("CREATE TABLE nums(k INTEGER, label TEXT)")
@@ -43,10 +52,24 @@ def rows(con, sql, params=()) -> list:
     return sorted((tuple(r) for r in con.execute(sql, params).fetchall()), key=repr)
 
 
-def same(cons, sql, params=()) -> list:
-    lite, pg = (rows(con, sql, params) for con in cons)
+def same(cons, sql, params=(), ordered=False) -> list:
+    read = (lambda con, *a: [tuple(r) for r in con.execute(*a).fetchall()]) if ordered else rows
+    lite, pg = (read(con, sql, params) for con in cons)
     assert pg == lite, sql
     return lite
+
+
+def same_or_refused(cons, sql, params=()) -> list:
+    """The rows both give, or [] where Postgres refuses: only an order against a string that may be empty may."""
+    lite, pg = cons
+    expected = rows(lite, sql, params)
+    try:
+        found = rows(pg, sql, params)
+    except sqlite3.OperationalError as exc:
+        assert "json_needs_cast" in str(exc) and any(f" {op} " in sql for op in ("<", "<=", ">", ">=")), sql
+        return []
+    assert found == expected, sql
+    return expected
 
 
 def compared(left: str, other: str, source: str = "docs d, nums k"):
@@ -57,16 +80,18 @@ def compared(left: str, other: str, source: str = "docs d, nums k"):
 
 
 @pytest.mark.parametrize("other, params", [
-    ("k.k", ()), ("k.label", ()), ("5", ()), ("'5'", ()), ("'abc'", ()), ("?", (5,)), ("?", ("5",)),
+    ("k.k", ()), ("k.label", ()), ("5", ()), ("'5'", ()), ("'abc'", ()), ("?", (5,)), ("?", ("5",)), ("?", (None,)),
+    ("lower(k.label)", ()), ("k.label || ''", ()), ("+k.k", ()), ("k.k + 0", ()), ("''", ()),
+    ("?", ("",)),
 ])
 def test_json_extract_compares_as_sqlite_does(both, other, params):
-    found = [same(both, sql, params) for sql in compared(J, other)]
-    assert any(found)
+    found = [same_or_refused(both, sql, params) for sql in compared(J, other)]  # every one, then whether any matched
+    assert any(found) or params == (None,)
 
 
 @pytest.mark.parametrize("other", ["k.k", "k.label", "5", "'5'"])
 def test_a_json_each_value_compares_as_sqlite_does(both, other):
-    found = [same(both, sql) for sql in compared("e.value", other, f"docs d, nums k, {EACH} e")]
+    found = [same_or_refused(both, sql) for sql in compared("e.value", other, f"docs d, nums k, {EACH} e")]
     assert any(found)
 
 
@@ -97,8 +122,8 @@ def test_a_json_each_value_compares_as_sqlite_does(both, other):
 ])
 def test_other_forms_give_the_same_rows(both, sql):
     found = same(both, sql)
-    everything = rows(both[0], "SELECT id FROM docs")
-    assert found and found != everything, "the case must both match and miss"
+    unfiltered = sql.split(" WHERE ")[0].replace("JOIN nums k ON", "CROSS JOIN nums k --")
+    assert found and len(found) < len(rows(both[0], unfiltered)), "the case must both match and miss"
 
 
 @pytest.mark.parametrize("value", [5, "5", "abc", 4.0, None])
@@ -128,3 +153,100 @@ def test_the_cast_form_works_for_what_has_no_translation(both):
     number = f"CAST({J} AS INTEGER)"
     assert same(both, PAIRS + f"{number} BETWEEN k.k AND 10")
     assert same(both, f"SELECT d.id FROM docs d, docs o WHERE {number} < CAST(json_extract(o.j, '$.n') AS INTEGER)")
+
+
+@pytest.mark.parametrize("sql, params", [
+    ("SELECT d.id FROM docs d WHERE " + J + " IN (:x, :y)", {"x": "5", "y": "abc"}),
+    ("SELECT d.id FROM docs d WHERE " + J + " IN (:x, :y)", {"x": 5, "y": 6}),
+    ("SELECT d.id FROM docs d WHERE " + J + " = :x", {"x": "5"}),
+    ("SELECT d.id FROM docs d WHERE " + J + " BETWEEN :lo AND :hi", {"lo": 4, "hi": 5}),
+    ("SELECT d.id FROM docs d WHERE " + J + " IN (?, ?)", ("5", None)),
+    ("SELECT d.id FROM docs d WHERE " + J + " IS NOT DISTINCT FROM '5'", ()),
+    ("SELECT d.id FROM docs d WHERE " + J + " IS DISTINCT FROM 5", ()),
+    (PAIRS + J + " = k.label", ()),
+    (PAIRS + J + " = k.label AND k.k IS NULL", ()),
+    ("SELECT d.id, CAST(json_extract(d.j, '$.n') AS INTEGER), CAST(json_extract(d.j, '$.n') AS REAL) FROM docs d", ()),
+    ("SELECT d.id, CAST(CASE WHEN json_valid(d.j) THEN json_extract(d.j, '$.n') END AS INTEGER) FROM docs d", ()),
+    ("SELECT d.id, CAST(e.value AS INTEGER) FROM docs d, " + EACH + " e", ()),
+    ("SELECT d.id, json_extract(d.j, '$.n') || '' FROM docs d", ()),
+    ("SELECT d.id, CAST(json_extract(d.j, '$.n') AS TEXT) FROM docs d", ()),
+])
+def test_parameters_and_real_numbers_give_the_same_rows(both, sql, params):
+    assert same(both, sql, params)
+
+
+@pytest.mark.parametrize("where", [
+    f"coalesce({J}, '') = '5'",
+    f"{J} = coalesce(?, '5')",
+    f"{J} = (SELECT '5')",
+    f"(SELECT '5') = {J}",
+    f"CASE {J} WHEN '5' THEN 1 ELSE 0 END",
+    f"CASE WHEN d.id > 0 THEN {J} ELSE '' END = '5'",
+    f"{J} IN (label)",
+    f"{J} IN (5, '5')",
+    f"ifnull({J}, 0) > 4",
+    f"{J} > ''",
+    "(SELECT count(*) FROM (SELECT json_extract(c.j, '$.n') AS n FROM docs c) q WHERE q.n = '5') > 0",
+    "(SELECT count(*) FROM (SELECT json_extract(c.j, '$.n') n FROM docs c) q WHERE n = '5') > 0",
+    f"EXISTS (WITH q AS (SELECT e.value FROM docs d, {EACH} e) "
+    "SELECT 1 FROM q WHERE q.value = '5')",
+])
+def test_a_value_handed_on_or_compared_with_the_unknown_raises(both, where):
+    lite, pg = both
+    sql = f"SELECT d.id FROM docs d, nums k WHERE {where}"
+    params = ("5",) if "?" in where else ()
+    lite.execute(sql, params).fetchall()
+    with pytest.raises(sqlite3.OperationalError, match="json_needs_cast"):
+        pg.execute(sql, params)
+
+
+def test_setting_columns_from_json_compares_nothing(both):
+    """The second `=` of a SET follows a comma, as a compared column would. Read as a comparison, it would turn a
+    value that is no number into Infinity and store it in a number column without a word."""
+    for con in both:
+        con.execute("CREATE TABLE copies(id INTEGER PRIMARY KEY, label TEXT, other TEXT, r REAL)")
+        con.execute("INSERT INTO copies VALUES(1, 'x', 'x', 0)")
+        con.execute("UPDATE copies SET label='y', other=json_extract(?, '$.s') WHERE id=1", ('{"s": "abc"}',))
+    lite, pg = (rows(con, "SELECT label, other, r FROM copies") for con in both)
+    assert pg == lite == [("y", "abc", 0.0)]
+    for sql in ("UPDATE copies SET label='z', r=json_extract(?, '$.s') WHERE id=1",
+                "INSERT INTO copies(id, r) VALUES(1, 0) ON CONFLICT(id) DO UPDATE SET label='z', "
+                "r=json_extract(?, '$.s')"):
+        with pytest.raises(sqlite3.Error):
+            both[1].execute(sql, ('{"s": "abc"}',))
+        assert rows(both[1], "SELECT label, r FROM copies") == [("y", 0.0)]
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT id FROM docs WHERE json_extract(j, '$.n') IN (SELECT k FROM nums) ORDER BY id",
+    "SELECT d.id FROM docs d JOIN nums k ON json_extract(d.j, '$.n') = k.k ORDER BY d.id",
+    "SELECT count(*) FROM docs, nums WHERE json_extract(j, '$.n') = k",
+])
+def test_office_db_query_compares_by_the_column_types_too(both, sql):
+    """`office db query` translates apart from a connection, and an outside user met `text = bigint` there."""
+    lite, pg = (query.run(path, sql)["rows"] for path in both.paths)
+    assert pg == lite and lite
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT id FROM docs ORDER BY json_extract(j, '$.n'), id",
+    "SELECT id FROM docs ORDER BY coalesce(json_extract(j, '$.n'), '') DESC, id",
+    "SELECT max(json_extract(j, '$.n')) FROM docs",
+    "SELECT min(json_extract(j, '$.n')) FROM docs",
+    "SELECT q.n FROM (SELECT json_extract(j, '$.n') AS n FROM docs) q ORDER BY q.n",
+])
+def test_sorting_a_json_value_raises_on_postgres(both, sql):
+    """Sorted as text, 10 would come before 9."""
+    lite, pg = both
+    lite.execute(sql).fetchall()
+    with pytest.raises(sqlite3.OperationalError, match="json_needs_cast"):
+        pg.execute(sql)
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT id FROM docs ORDER BY CAST(json_extract(j, '$.n') AS REAL), id",
+    "SELECT max(CAST(json_extract(j, '$.n') AS INTEGER)) FROM docs",
+    "SELECT json_extract(j, '$.n') AS n FROM docs WHERE json_type(j, '$.n') IN ('integer', 'real') ORDER BY n",
+])
+def test_a_cast_or_a_selected_alias_sorts_the_same(both, sql):
+    assert same(both, sql, ordered=True)
