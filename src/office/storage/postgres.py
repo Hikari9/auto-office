@@ -385,7 +385,7 @@ class Connection:
 
     # -- running one statement
 
-    def _run(self, sql: str, params: tuple = ()) -> tuple:
+    def _run(self, sql: str, params: tuple = (), aliases: tuple = ()) -> tuple:
         """Run Postgres SQL. Inside a transaction it runs under a savepoint, so an error a caller catches
         leaves the transaction usable, as on SQLite. Returns (description, rows, rowcount)."""
         pg = self._alive()
@@ -400,7 +400,8 @@ class Connection:
                     cur.nextset()
                 if cur.description is None:
                     return None, [], cur.rowcount
-                names = tuple(column.name for column in cur.description)
+                written = dict(aliases)
+                names = tuple(written.get(column.name, column.name) for column in cur.description)
                 rows = cur.fetchall()
         except psycopg.Error as exc:
             error = _translate_error(exc, pg.closed)
@@ -455,7 +456,7 @@ class Connection:
             self._control(statement)
             return
         if statement.kind == "read":
-            cursor._fill(*self._run(statement.sql, params)[:2], -1)
+            cursor._fill(*self._run(statement.sql, params, statement.aliases)[:2], -1)
             if self._scope is not None:
                 self._scope.has_read = True
             return

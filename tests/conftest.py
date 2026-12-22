@@ -2,6 +2,7 @@
 
 Tests outside tests/v31 exercise the helper scripts under scripts/ (hooks, monitor, reports).
 """
+import json
 import os
 import shutil
 import sys
@@ -10,6 +11,8 @@ from pathlib import Path
 import pytest
 import yaml
 from hypothesis import HealthCheck, settings
+
+from tests import pg_cluster
 
 # Subprocesses spawned by tests resolve `python3` through PATH. Put the interpreter running pytest first
 # so they get its dependencies (jsonschema, ...) even when the invoking shell has not activated the venv.
@@ -141,6 +144,80 @@ def _clean_office_identity(request, monkeypatch, _empty_office_user_config):
     yield
 
 
+# `--backend postgres` runs the suite on a throwaway cluster (tests/pg_cluster.py): every runs.db under this
+# session's temp directory gets a storage.json naming its own database, so subprocesses follow. A test that
+# writes its own storage.json keeps it, and a database file that already exists stays SQLite.
+
+
+class _Provisioner:
+    def __init__(self, cluster, base: Path):
+        self.cluster, self.base = cluster, base.resolve()
+        self.owners: dict[Path, str] = {}  # storage.json -> the database made for it
+
+    def provision(self, path: Path, db_path: Path, config: dict | None) -> None:
+        if not path.is_relative_to(self.base):
+            return
+        if config is None:
+            if db_path.exists():
+                return
+            template = None
+        elif path not in self.owners and config.get("database") in self.owners.values():
+            template = config["database"]  # a copied tree (a restored snapshot) gets its own copy of the data
+        else:
+            return
+        name = self.cluster.create_database(template)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(self.cluster.config(name)), encoding="utf-8")
+        self.owners[path] = name
+
+    def drop_since(self, before: set[Path]) -> None:
+        with self.cluster.admin() as con:
+            for path in set(self.owners) - before:
+                con.execute(f'DROP DATABASE IF EXISTS "{self.owners.pop(path)}" WITH (FORCE)')
+
+
+def _wants_postgres(config) -> bool:
+    return config.getoption("--backend") == "postgres"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _postgres_provisioner(request, tmp_path_factory):
+    if not _wants_postgres(request.config) or pg_cluster.unavailable_reason():
+        yield None
+        return
+    from office import storage
+    cluster = pg_cluster.Cluster()
+    cluster.start()
+    provisioner = _Provisioner(cluster, tmp_path_factory.getbasetemp())
+    original = storage.read_config
+
+    def read_config(db_path=None):
+        config = original(db_path)
+        db = Path(db_path or storage.default_db_path()).resolve()
+        provisioner.provision(storage.config_path(db), db, config)
+        return original(db_path)
+
+    storage.read_config = read_config
+    try:
+        yield provisioner
+    finally:
+        storage.read_config = original
+        cluster.destroy()
+
+
+@pytest.fixture(autouse=True)
+def _postgres_databases(request, _postgres_provisioner, _clean_office_identity, monkeypatch):
+    """Drop the databases one test made, and keep the SERIALIZABLE test mode past the environment scrub."""
+    if _postgres_provisioner is None:
+        yield
+        return
+    if request.config.office_pg_serializable:
+        monkeypatch.setenv("OFFICE_PG_SERIALIZABLE", "1")
+    before = set(_postgres_provisioner.owners)
+    yield
+    _postgres_provisioner.drop_since(before)
+
+
 # Tiers: the default run is unit-only. integration, legacy, slow and e2e are deselected unless --all is
 # given or the user passes their own -m expression. --all still leaves out slow and e2e (the long tail
 # measured in tests/slow_tests.txt); --slow adds them back. See docs/validation.md.
@@ -170,6 +247,8 @@ def load_slow_manifest(path: Path = _SLOW_MANIFEST) -> dict[str, str]:
 
 
 def pytest_addoption(parser):
+    parser.addoption("--backend", choices=("sqlite", "postgres"), default="sqlite",
+                     help="the database engine the suite runs on; postgres starts a throwaway cluster")
     parser.addoption("--all", action="store_true", default=False,
                      help="run every integration, legacy and unit test; slow and e2e stay out unless --slow is also given")
     parser.addoption("--slow", action="store_true", default=False,
@@ -177,6 +256,10 @@ def pytest_addoption(parser):
 
 
 def pytest_configure(config):
+    # Read here: every test drops OFFICE_* from its environment.
+    config.office_pg_serializable = os.environ.get("OFFICE_PG_SERIALIZABLE") == "1"
+    if _wants_postgres(config) and pg_cluster.required() and (reason := pg_cluster.unavailable_reason()):
+        raise pytest.UsageError(f"--backend postgres with OFFICE_REQUIRE_POSTGRES=1: {reason}")
     # Opt-in per-test coverage recording for scripts/coverage_compare.py. Nothing registers unless that tool set COVCMP_LEDGER.
     if os.environ.get("COVCMP_LEDGER"):
         import coverage_compare
@@ -184,6 +267,9 @@ def pytest_configure(config):
 
 
 def pytest_collection_modifyitems(config, items):
+    if _wants_postgres(config) and (reason := pg_cluster.unavailable_reason()):
+        for item in items:
+            item.add_marker(pytest.mark.skip(reason=f"--backend postgres: {reason}"))
     sys.path.insert(0, str(Path(__file__).resolve().parent / "v31"))
     from windows_limits import windows_skip_reason  # documented Windows limits, skipped there only
     manifest = load_slow_manifest()

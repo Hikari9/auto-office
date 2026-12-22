@@ -95,6 +95,7 @@ class Statement(NamedTuple):
     immediate: bool = False  # BEGIN IMMEDIATE or EXCLUSIVE
     positional: bool = False  # INSERT without a column list
     returning: bool = False
+    aliases: tuple = ()     # (folded, written) result names: Postgres folds an unquoted alias, SQLite keeps it
 
 
 def _control(tokens: list[Token], words: list[str]) -> Statement | None:
@@ -208,6 +209,11 @@ def _rewrite(tokens: list[Token], number_params: frozenset[int], escape_percent:
                 if stop:
                     break
                 j += 1
+        elif word == "JSON_VALID" and _word(tokens, i + 1) == "(":
+            end = _close(tokens, i + 1)
+            if _word(tokens, i - 1) in ("WHEN", "WHERE", "AND", "OR", "NOT", "ON") and _word(tokens, end + 1) not in _COMPARISONS:
+                insert(i, "(")
+                insert(end + 1, "<> 0)")  # SQLite takes any number as a truth value
         elif word == "JSON_EXTRACT" and _word(tokens, i + 1) == "(":
             end = _close(tokens, i + 1)
             compared = _word(tokens, end + 1)
@@ -319,7 +325,9 @@ def translate(sql: str, number_params: frozenset[int] = frozenset(), has_params:
         name = tokens[at].text
         positional = _word(tokens, at + 1) == "VALUES"
     text = _join(_rewrite(tokens, number_params, has_params))
-    return Statement(text, kind, name=name, positional=positional, returning="RETURNING" in words)
+    aliases = tuple((t.text.lower(), t.text) for i, t in enumerate(tokens)
+                    if t.kind == "word" and i and words[i - 1] == "AS" and not t.text.islower())
+    return Statement(text, kind, name=name, positional=positional, returning="RETURNING" in words, aliases=aliases)
 
 
 # ------------------------------------------------------------------ functions SQLite has and Postgres lacks
