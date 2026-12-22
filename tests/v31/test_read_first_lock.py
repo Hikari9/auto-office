@@ -19,6 +19,8 @@ from test_issue_1554_lane_stall import _approved_lane, _lane_jobs, _stuck
 from test_issue_704_repository_root import _linked, _start
 from test_job_ownership import _submitted
 
+from tests import portable_db
+
 _TRANSACTION = db.transaction  # the real one, before any test counts it
 
 EXTERNAL = {"OFFICE_WORKER_LAUNCHER": "external"}
@@ -413,7 +415,8 @@ def test_an_optional_write_gives_up_quickly_when_another_connection_holds_the_lo
     holder.execute("ROLLBACK")
     with db.try_transaction(con, 0.05):  # the budget is gone with the attempt: the next write waits as usual
         con.execute("CREATE TABLE IF NOT EXISTS probe(x)")
-    assert con.execute("PRAGMA busy_timeout").fetchone()[0] == int(db.DEFAULT_BUSY_TIMEOUT * 1000)
+    if portable_db.is_sqlite(con):
+        assert con.execute("PRAGMA busy_timeout").fetchone()[0] == int(db.DEFAULT_BUSY_TIMEOUT * 1000)
     con.close()
     holder.close()
 

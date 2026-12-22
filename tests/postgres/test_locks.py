@@ -106,6 +106,7 @@ def test_locks_are_taken_machine_then_run_then_rules_in_the_fixed_order(con, mon
         return lock(self, function, key, *args, **kwargs)
 
     monkeypatch.setattr(postgres.Connection, "_lock", spy)
+    monkeypatch.delenv("OFFICE_PG_SERIALIZABLE", raising=False)  # the test mode takes session locks: see below
     wanted = (storage_rules.WEB_COMMANDS, storage_rules.ROUTE_COOLDOWNS, storage_rules.QUEUE, storage_rules.QUEUE)
     with db.transaction(con, "a", wanted):
         granted = con.execute("SELECT COUNT(*) FROM pg_locks WHERE locktype='advisory' AND granted "

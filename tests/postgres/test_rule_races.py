@@ -26,7 +26,9 @@ PAUSE = 1.5  # how long the first racer inside waits for the second
 
 
 @pytest.fixture(params=["locked", "unlocked"])
-def held(request):
+def held(request, monkeypatch):
+    if request.param == "unlocked":  # without its lock the damage is the claim; SERIALIZABLE would refuse it first
+        monkeypatch.delenv("OFFICE_PG_SERIALIZABLE", raising=False)
     return request.param == "locked"
 
 

@@ -43,6 +43,13 @@ def test_an_acquisition_that_did_not_wait_is_not_a_wait_and_giving_up_is_counted
     assert sum(found["count"] for found in result["waits"].values()) == 1 and result["waits"]["same run"]["count"] == 1
 
 
+def test_outside_a_source_checkout_it_says_what_it_needs(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(storage_bench, "FAKE_AGENT", tmp_path / "fake_agent.py")
+    with pytest.raises(SystemExit) as stopped:
+        storage_bench.main(["--runs", "2"])
+    assert stopped.value.code == 2 and "source checkout" in capsys.readouterr().err
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(sys.platform == "win32", reason="the fake harnesses of the bench are shebang scripts")
 def test_a_round_on_sqlite_drives_two_runs_through_dispatch():
