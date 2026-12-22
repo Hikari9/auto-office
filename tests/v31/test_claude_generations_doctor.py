@@ -4,13 +4,14 @@ Fake `pi` binaries stand in for the harness; no test calls a real model.
 """
 from __future__ import annotations
 
+import os
 import sys
 import textwrap
 from pathlib import Path
 
 import pytest
 
-from host_tools import write_launcher  # noqa: E402
+from host_tools import host_tool_dirs, write_launcher  # noqa: E402
 from office import claude_generations as gen, doctor, model_lineages
 
 PI = {"invocation": {"executable": "pi"}, "model_source": {"command": ["pi", "--offline", "--list-models"]}}
@@ -48,7 +49,7 @@ def _pi_on_path(tmp_path: Path, monkeypatch, *, listing: str = "", exit_code: in
             import sys
             {body}
             """))
-    monkeypatch.setenv("PATH", str(directory))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(directory), *host_tool_dirs()]))
 
 
 # ------------------------------------------------------------ parsing: exact ids only
@@ -188,7 +189,7 @@ def test_non_utf8_output_is_read_past_its_bad_bytes(tmp_path, monkeypatch):
         import sys
         sys.stdout.buffer.write({listing!r})
         """))
-    monkeypatch.setenv("PATH", str(directory))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(directory), *host_tool_dirs()]))
     lines = gen.check(REGISTRY, adapter=PI)
     assert any(line.startswith("claude generations: pi lists claude-opus-5-7, newer than") for line in lines), lines
 
