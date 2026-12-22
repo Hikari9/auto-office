@@ -329,6 +329,7 @@ def test_locks_asked_for_together_still_share_one_time_limit(pg_path, connection
             with db.transaction(mine, "a", (Q,)):
                 pytest.fail("got the locks")
         waited = time.monotonic() - started
+        assert run_lock.is_set()  # the run lock was had, so the limit ran out on the rule's
         first_freed.join()
     assert 2.7 <= waited < 4.5  # two limits in turn would be five seconds
     assert not mine.in_transaction
@@ -386,3 +387,63 @@ def test_a_table_another_run_made_after_the_names_were_read_is_not_made_again(pg
         con.execute("CREATE TABLE IF NOT EXISTS theirs(name TEXT)")
         con.execute("INSERT INTO theirs VALUES('x')")
     assert [row[0] for row in con.execute("SELECT name FROM theirs")] == ["x"]
+
+
+@pytest.mark.parametrize("serial", [False, True])
+def test_row_and_table_locks_get_what_the_advisory_locks_left_of_the_wait(pg_path, connections, con, monkeypatch,
+                                                                          serial):
+    if serial:
+        monkeypatch.setenv("OFFICE_PG_SERIALIZABLE", "1")
+    else:
+        monkeypatch.delenv("OFFICE_PG_SERIALIZABLE", raising=False)
+    mine = connections(pg_path)
+    mine.lock_wait = 6.0
+    with held(pg_path, "a") as run_lock:
+        freed = threading.Timer(2.0, run_lock.set)
+        freed.start()
+        with db.transaction(mine, "a"):
+            left = int(mine.execute("SELECT setting FROM pg_settings WHERE name='lock_timeout'").fetchone()[0])
+        freed.join()
+    assert 0 < left <= 4200  # six seconds, two of them spent waiting
+
+
+def test_a_table_this_connection_has_not_written_is_read_as_it_is_now(pg_path, connections, con):
+    con.execute("CREATE TABLE IF NOT EXISTS more(name TEXT)")
+    other_connection = connections(pg_path)
+    with db.transaction(con, "a"):
+        con.execute("INSERT INTO marks VALUES('x')")  # reads every table's shape, `more` among them
+    other_connection.execute("ALTER TABLE more ADD COLUMN extra TEXT")
+    with db.transaction(con, "a"):
+        con.execute("INSERT INTO more VALUES('y', 'z')")
+    assert list(con.execute("SELECT name, extra FROM more").fetchone()) == ["y", "z"]
+
+
+def test_a_column_undone_to_a_savepoint_is_not_written(con):
+    with db.transaction(con, "a"):
+        con.execute("SAVEPOINT s")
+        con.execute("ALTER TABLE marks ADD COLUMN extra TEXT")
+        con.execute("INSERT INTO marks VALUES('x', 'y')")
+        con.execute("ROLLBACK TO s")
+        con.execute("RELEASE s")
+        con.execute("INSERT INTO marks VALUES('z')")
+    assert [row[0] for row in con.execute("SELECT name FROM marks")] == ["z"]
+
+
+@pytest.mark.parametrize("scope", ["machine-wide", "deferred"])
+def test_a_transaction_that_does_not_share_the_database_reads_the_names_each_time(con, monkeypatch, scope):
+    """A move changes the schema past this connection's statements, inside its own machine-wide transaction."""
+    read = _names_read(monkeypatch)
+    if scope == "machine-wide":
+        with db.transaction(con):
+            db.table_names(con), db.table_names(con)
+    else:
+        con.execute("BEGIN")
+        db.table_names(con), db.table_names(con)
+        con.commit()
+    assert len(read) == 2
+
+
+def test_a_quoted_table_name_still_reports_the_inserted_row(con):
+    con.execute("CREATE TABLE IF NOT EXISTS ids(name TEXT)")
+    with db.transaction(con, "a"):
+        assert con.execute('INSERT INTO "ids" VALUES(?)', ("x",)).lastrowid == 1

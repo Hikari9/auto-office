@@ -324,6 +324,7 @@ class Connection:
         self._tables: dict[str, tuple[tuple[str, ...], bool, str | None]] = {}
         self._types: tuple = ()  # (table, column, is numeric), read for statements that compare JSON
         self._names: dict[str, list[tuple[str, str]]] = {}  # catalog names by kind, for the open transaction
+        self._shapes: dict = {}  # every table's shape, as read in the open transaction
         self._closed = False
         self._trace = None
         self._pg = None
@@ -384,6 +385,7 @@ class Connection:
         """Drop what was read about the schema: it may have changed, or a change to it may have been undone."""
         self._tables.clear()
         self._names.clear()
+        self._shapes = {}
         self._types = ()
 
     def close(self) -> None:
@@ -582,21 +584,26 @@ class Connection:
         self._names.clear()  # another connection may have made something while this one waited
 
     def _table(self, name: str) -> tuple[tuple[str, ...], bool, str | None]:
-        """(columns a positional INSERT fills, whether the table has a rowid column, its identity column).
-        Every table is read at once: a transaction that writes several then asks the server once, not twice each."""
-        name = name.lower()
+        """(columns a positional INSERT fills, whether the table has a rowid column, its identity column)."""
+        name = name.lower().strip('"')
         if name not in self._tables:
-            columns: dict[str, list[str]] = {}
-            identities: dict[str, str] = {}
-            for table, column, identity in self._run(_SHAPES)[1]:
-                columns.setdefault(table, []).append(column)
-                if identity:
-                    identities[table] = column
-            for table, found in columns.items():
-                self._tables[table] = (tuple(c for c in found if c != pg_dialect.ROWID), pg_dialect.ROWID in found,
-                                       identities.get(table))
-            self._tables.setdefault(name, ((), False, None))
+            if name not in self._shapes:
+                self._shapes = self._read_shapes()
+            self._tables[name] = self._shapes.get(name, ((), False, None))
         return self._tables[name]
+
+    def _read_shapes(self) -> dict[str, tuple[tuple[str, ...], bool, str | None]]:
+        """Every table's shape in one query: a transaction that writes several then asks the server once, not twice
+        each. Another connection may change a table this one has not written, so the reading lasts one
+        transaction; what was written from it stays, as sqlite3 keeps a schema it has used."""
+        columns: dict[str, list[str]] = {}
+        identities: dict[str, str] = {}
+        for table, column, identity in self._run(_SHAPES)[1]:
+            columns.setdefault(table, []).append(column)
+            if identity:
+                identities[table] = column
+        return {table: (tuple(c for c in found if c != pg_dialect.ROWID), pg_dialect.ROWID in found,
+                        identities.get(table)) for table, found in columns.items()}
 
     def types_for(self, sql: str) -> tuple:
         """The column types a statement's translation needs: only one that reads JSON compares by them."""
@@ -679,14 +686,12 @@ class Connection:
         started = time.monotonic()
         while True:
             try:
-                locks = self._take_locks(scope, deadline)
-                # What is left of the wait also bounds the row and table locks its statements take.
-                rest = _lock_timeout(max(1, int((deadline - time.monotonic()) * 1000)), local=True)
                 if serializable():  # the locks come before the snapshot
-                    self._raw(locks)
-                    self._raw(f"BEGIN ISOLATION LEVEL SERIALIZABLE; {rest}")
+                    self._raw(self._take_locks(scope, deadline))
+                    self._raw(f"BEGIN ISOLATION LEVEL SERIALIZABLE; {_rest_of_wait(deadline)}")
                 else:
-                    self._raw(f"BEGIN ISOLATION LEVEL READ COMMITTED; {locks}; {rest}")
+                    locks = self._take_locks(scope, deadline)
+                    self._raw(f"BEGIN ISOLATION LEVEL READ COMMITTED; {locks}; {_rest_of_wait(deadline)}")
                 break
             except psycopg.errors.LockNotAvailable as exc:
                 self._abandon()
@@ -739,6 +744,7 @@ class Connection:
         psycopg = _driver()
         scope, self._scope = self._scope, None
         self._names.clear()
+        self._shapes = {}
         if how != "COMMIT":
             self._forget()
         if self._pg.closed:
@@ -767,6 +773,11 @@ def _lock_timeout(wait: int, *, local: bool) -> str:
     message taking several locks waits no longer in all than one taking one."""
     left = f"{wait} - (extract(epoch FROM clock_timestamp() - statement_timestamp()) * 1000)::int"
     return f"SELECT set_config('lock_timeout', greatest(1, {left})::text, {'true' if local else 'false'})"
+
+
+def _rest_of_wait(deadline: float) -> str:
+    """What is left of the wait also bounds the row and table locks a transaction's statements take."""
+    return _lock_timeout(max(1, int((deadline - time.monotonic()) * 1000)), local=True)
 
 
 def _within(connect, seconds: float):
