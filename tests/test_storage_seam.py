@@ -389,7 +389,7 @@ def test_a_drift_check_reads_each_table_once(tmp_path):
     con = db.connect(tmp_path / "runs.db")
     seen: list[str] = []
     con.set_trace_callback(seen.append)
-    assert not db._drifted(con)
+    assert not storage.backend_of(con).drifted(con)
     con.set_trace_callback(None)
     reads = [s for s in seen if "table_info" in s]
     assert len(reads) == len(set(reads)) == len(db.SHARED_COLUMNS)
