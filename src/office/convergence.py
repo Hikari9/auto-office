@@ -1186,7 +1186,7 @@ def scope_gates(con, run: dict, scope_id: str, *, commit: str | None = None) -> 
     if commit:
         q += " AND input_key=?"
         args += (f"{scope_id}:{commit}",)
-    return [dict(r) for r in con.execute(q + " ORDER BY created_at", args).fetchall()]
+    return [dict(r) for r in con.execute(q + " ORDER BY created_at NULLS FIRST", args).fetchall()]
 
 
 def _latest(con, run: dict, scope_id: str, commit: str) -> dict[str, dict]:

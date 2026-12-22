@@ -949,8 +949,8 @@ def gc(con, *, dry_run: bool = False, older_than: float | None = None, skip_run:
         "AND (c.status IS NULL OR c.status<>'declined') ORDER BY " +
         # The budgeted pass starts with the runs swept longest ago, so runs
         # that keep unmerged work do not starve the rest.
-        ("(c.updated_at IS NOT NULL), c.updated_at, r.terminal_at DESC" if budget is not None
-         else "r.terminal_at DESC")))
+        ("(c.updated_at IS NOT NULL), c.updated_at, r.terminal_at DESC NULLS LAST" if budget is not None
+         else "r.terminal_at DESC NULLS LAST")))
     receipts = {r["run_id"]: r["status"] for r in con.execute("SELECT run_id, status FROM cleanup_runs")}
     fetched: set[str] = set()
     for row in rows:

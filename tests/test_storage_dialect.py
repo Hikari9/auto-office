@@ -11,7 +11,8 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from office import convergence, db, economics, gates, route_learning, route_override, routing, sql_dialect, state
+from office import convergence, db, economics, gates, route_learning, route_override, routing, state
+from office.state import Usage
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,37 +21,59 @@ _FRAGMENT = re.compile(r"\b(SELECT |WHERE |GROUP BY |ORDER BY |ON CONFLICT|DO UP
                        r"|\bAND [\w.]+\s*(=|<|>|IS |IN \(|LIKE |NOT GLOB|GLOB )")
 
 
+def _dialect():
+    """Imported in the test that needs it, so that a tree without the list fails there and not at collection."""
+    from office import sql_dialect
+    return sql_dialect
+
+
 def _sources() -> list[Path]:
     office = ROOT / "src" / "office"
     return sorted(p for p in office.rglob("*.py") if "storage" not in p.relative_to(office).parts) \
         + sorted((ROOT / "scripts").glob("*.py"))
 
 
+def _texts(node) -> list[str]:
+    """What an expression that builds a string can read as; a part that is not a literal reads as `{}`."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value]
+    if isinstance(node, ast.JoinedStr):
+        return ["".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return [a + b for a in _texts(node.left) for b in _texts(node.right)]
+    if isinstance(node, ast.IfExp):
+        return _texts(node.body) + _texts(node.orelse)
+    return ["{}"]
+
+
 @lru_cache(maxsize=None)
 def _statements(path: Path) -> tuple[tuple[int, str], ...]:
-    """(line, text) of every string literal in `path` that holds SQL; an f-string's holes read as `{}`."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    nested = {id(c) for n in ast.walk(tree) if isinstance(n, ast.JoinedStr) for c in n.values}
-    prose = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}
-    found = []
-    for node in ast.walk(tree):
-        if id(node) in nested or id(node) in prose:
+    """(line, text) of every string in `path` that holds SQL, concatenated parts read as one."""
+    covered, found = set(), []
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):  # parents come before their parts
+        if isinstance(node, ast.Expr):
+            covered.add(id(node.value))  # a docstring is prose
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "table" and node.args:
+            # web/observer.py's Snapshot.table builds its statement from these
+            for order in (k.value for k in node.keywords if k.arg == "order"):
+                found += [(node.lineno, f"SELECT * FROM {name} ORDER BY {by}")
+                          for name in _texts(node.args[0]) for by in _texts(order)]
+        parts = ([node.left, node.right] if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add)
+                 else [node.body, node.orelse] if isinstance(node, ast.IfExp)
+                 else node.values if isinstance(node, ast.JoinedStr) else [])
+        covered.update(id(p) for p in parts if not isinstance(p, ast.FormattedValue))
+        if id(node) in covered:
             continue
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            text = node.value
-        elif isinstance(node, ast.JoinedStr):
-            text = "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)
-        else:
-            continue
-        if _STATEMENT.match(text) or _FRAGMENT.search(text):
-            found.append((node.lineno, " ".join(text.split())))
-    return tuple(found)
+        for text in _texts(node):
+            if _STATEMENT.match(text) or _FRAGMENT.search(text):
+                found.append((node.lineno, " ".join(text.split())))
+    return tuple(dict.fromkeys(found))
 
 
 def _call_sites():
     for path in _sources():
         name = path.relative_to(ROOT).as_posix()
-        if name not in sql_dialect.OTHER_DATABASES and name != "src/office/sql_dialect.py":
+        if name not in _dialect().OTHER_DATABASES and name != "src/office/sql_dialect.py":
             for line, text in _statements(path):
                 yield name, line, text
 
@@ -77,6 +100,7 @@ _FORBIDDEN = {
     "IS column": re.compile(r"\bIS (?:NOT )?(?!NOT\b|NULL\b|TRUE\b|FALSE\b|DISTINCT\b|\?)[A-Za-z_(]"),
     "boolean context": re.compile(r"\b(?:WHERE|AND|OR) [01](?=$|\)| AND | OR | ORDER | GROUP | LIMIT )"),
     "AUTOINCREMENT": re.compile(r"\bAUTOINCREMENT\b"),
+    "untyped parameter": re.compile(r"(?:\?|(?<![:\w]):[a-z]\w*) IS (?:NOT )?NULL\b"),
 }
 
 
@@ -106,14 +130,31 @@ def _is_boolean(expression: str) -> bool:
     return bool(re.search(r"<|>|=|\bNOT\b|\bAND\b|\bOR\b|\bIS\b|\bIN\b|\bLIKE\b", bare))
 
 
+def _unselected_order(sql: str) -> list[str]:
+    """The ORDER BY terms of a SELECT DISTINCT that it does not select, which Postgres rejects."""
+    flat = _top_level(sql)
+    select = re.search(r"\bSELECT DISTINCT (.*?) FROM .* ORDER BY (.*?)(?= LIMIT |$)", flat)
+    if not select:
+        return []
+    selected = set()
+    for item in _arguments(sql[select.start(1):select.end(1)], 0):
+        expression, _, alias = item.strip().partition(" AS ")
+        selected |= {expression, alias}
+    terms = (re.sub(r"( ASC| DESC)?( NULLS (FIRST|LAST))?$", "", t.strip())
+             for t in _arguments(sql[select.start(2):select.end(2)], 0))
+    return [t for t in terms if t not in selected]
+
+
 def constructs(sql: str) -> set[str]:
     """Every construct of `sql` that is neither portable nor on the translated list."""
     code = _LITERAL.sub("''", sql)
     used = {name for name, pattern in _FORBIDDEN.items() if pattern.search(code)
-            and name not in sql_dialect.TRANSLATED}
+            and name not in _dialect().TRANSLATED}
     if _ungrouped(sql):
         used.add("ungrouped column")
-    translated = {name.lower() for name in sql_dialect.TRANSLATED}
+    if _unselected_order(code):
+        used.add("DISTINCT ORDER BY")
+    translated = {name.lower() for name in _dialect().TRANSLATED}
     for call in _CALL.finditer(code):
         name = call.group(1).lower()
         args = _arguments(code, call.end())
@@ -130,7 +171,7 @@ def constructs(sql: str) -> set[str]:
 def test_no_call_site_uses_sqlite_wording_outside_the_translated_list():
     offending = []
     for name, line, text in _call_sites():
-        allowed = sql_dialect.SQLITE_ONLY.get(name, ("", frozenset()))[1]
+        allowed = _dialect().SQLITE_ONLY.get(name, ("", frozenset()))[1]
         if extra := constructs(text) - allowed:
             offending.append(f"{name}:{line}: {sorted(extra)}: {text[:120]}")
     assert not offending, "\n".join(offending)
@@ -154,6 +195,8 @@ def test_no_call_site_uses_sqlite_wording_outside_the_translated_list():
     ("SELECT name FROM sqlite_master", "PRAGMA"),
     ("SELECT code, level FROM findings GROUP BY code", "ungrouped column"),
     ("SELECT x FROM (SELECT a, b, COUNT(*) AS x FROM t GROUP BY a) y", "ungrouped column"),
+    ("SELECT DISTINCT f.code FROM findings f ORDER BY f.disposition_at NULLS FIRST", "DISTINCT ORDER BY"),
+    ("UPDATE t SET a=1 WHERE (? IS NULL OR id=?)", "untyped parameter"),
 ])
 def test_the_scanner_sees_each_sqlite_construct(sql, construct):
     assert construct in constructs(sql)
@@ -171,9 +214,9 @@ def test_the_scanner_accepts_portable_and_translated_wording(sql):
 
 
 def test_exemptions_name_files_that_still_need_them():
-    for name in sql_dialect.OTHER_DATABASES:
+    for name in _dialect().OTHER_DATABASES:
         assert (ROOT / name).is_file(), name
-    for name, (_, allowed) in sql_dialect.SQLITE_ONLY.items():
+    for name, (_, allowed) in _dialect().SQLITE_ONLY.items():
         used = set().union(*(constructs(text) for _, text in _statements(ROOT / name)))
         assert used == set(allowed), f"{name} uses {sorted(used)}, allows {sorted(allowed)}"
 
@@ -200,7 +243,7 @@ def test_every_statement_that_names_rowid_reads_a_listed_table(schema_db):
         named |= set(re.findall(r"\.table\(\s*\"(\w+)\"", source))
         for names in re.findall(r"for table in \(([^)]*)\):\s+grouped", source):
             named |= set(re.findall(r"\w+", names))
-    assert named & db.table_names(schema_db) == set(sql_dialect.ROWID_TABLES)
+    assert named & db.table_names(schema_db) == set(_dialect().ROWID_TABLES)
 
 
 # ------------------------------------------------------------------ GROUP BY and NULL order
@@ -278,7 +321,7 @@ def test_order_by_a_column_that_can_be_null_says_where_the_nulls_go(schema_db):
                 for t in db.table_names(schema_db)}
     offending = []
     for name, line, text in _call_sites():
-        if name in sql_dialect.SQLITE_ONLY:
+        if name in _dialect().SQLITE_ONLY:
             continue
         aliases = {a: t for t, a in re.findall(r"\b(?:FROM|JOIN) (\w+) (?:AS )?([a-z]\w*)\b", text)}
         tables = [t for t in re.findall(r"\b(?:FROM|JOIN) (\w+)", text) if t in nullable]
@@ -290,6 +333,8 @@ def test_order_by_a_column_that_can_be_null_says_where_the_nulls_go(schema_db):
                 if not column or f"{term.strip().split()[0]} IS NOT NULL" in text:
                     continue
                 owners = [aliases.get(column[1], column[1])] if column[1] else tables
+                # a clause built apart from its FROM names no table here: then any table's column counts
+                owners = [t for t in owners if t in nullable] or list(nullable)
                 if any(column[2] in nullable.get(t, ()) for t in owners):
                     offending.append(f"{name}:{line}: {term.strip()}: {text[:100]}")
     assert not offending, "\n".join(offending)
@@ -312,6 +357,11 @@ def _fill(columns, seed: str, choices: dict) -> dict:
                         else 2.5 * n if "REAL" in c["type"] else f"{seed}-{c['name']}") for c in columns}
 
 
+def _choices(ddl: str) -> dict:
+    return {col: tuple(re.findall(r"'([^']*)'", allowed))[:2]
+            for col, allowed in re.findall(r"CHECK\s*\(\s*(\w+) IN \(([^)]*)\)", ddl)}
+
+
 def _rows(con, table: str) -> list[tuple]:
     return [tuple(r) for r in con.execute(f"SELECT * FROM {table}")]
 
@@ -330,8 +380,7 @@ def test_an_upsert_leaves_the_row_insert_or_replace_left(tmp_path, schema_db, ta
     for sql in _upsert(table):
         named = re.match(rf"INSERT INTO {table}\(([^)]*)\)", sql)[1].replace(" ", "").split(",")
         oracle = f"INSERT OR REPLACE INTO {table}({','.join(named)}) " + sql[sql.index("VALUES"):sql.index(" ON CONFLICT")]
-        choices = {col: tuple(re.findall(r"'([^']*)'", allowed))[:2]
-                   for col, allowed in re.findall(r"CHECK\s*\(\s*(\w+) IN \(([^)]*)\)", ddl)}
+        choices = _choices(ddl)
         new = _fill(columns, "new", choices)
         new[key] = f"old-{key}"
         values = _arguments(sql, sql.index("(", sql.index("VALUES")) + 1)
@@ -349,11 +398,40 @@ def test_an_upsert_leaves_the_row_insert_or_replace_left(tmp_path, schema_db, ta
         assert len(results[1]) == 1
 
 
+def _insert(con, table: str, sql: str, row: dict) -> None:
+    """Run the source statement `sql` with `row`'s values for its `?` placeholders."""
+    if table == "route_override_claims":  # INSERT ... SELECT from the receipt being claimed
+        con.execute("CREATE TABLE IF NOT EXISTS route_override_receipts(id TEXT, revoked_at TEXT, expires_at TEXT)")
+        con.execute("INSERT INTO route_override_receipts VALUES(?, NULL, '2')", (row["receipt_id"],))
+        con.execute(sql, (row["scope"], row["claimed_at"], row["receipt_id"], "1"))
+        return
+    named = re.match(rf"INSERT INTO {table}\(([^)]*)\)", sql)[1].replace(" ", "").split(",")
+    values = _arguments(sql, sql.index("(", sql.index("VALUES")) + 1)
+    con.execute(sql, [row[c] for c, value in zip(named, values) if value.strip() == "?"])
+
+
 @pytest.mark.parametrize("table", ["outbox", "root_wake_intents", "route_cooldown_resets", "route_override_claims",
                                    "outcome_labels"])
 def test_a_conflicting_insert_is_still_ignored(schema_db, table):
-    for sql in [text for text in _upsert(table) if "DO NOTHING" in text]:
-        assert sql.endswith("ON CONFLICT DO NOTHING"), sql
+    ddl = schema_db.execute("SELECT sql FROM sqlite_master WHERE name=?", (table,)).fetchone()[0]
+    columns = list(schema_db.execute(f"PRAGMA table_info({table})"))
+    unique = {c["name"] for c in columns if c["pk"]}
+    for index in schema_db.execute(f"PRAGMA index_list({table})").fetchall():
+        if index["unique"]:
+            unique |= {c["name"] for c in schema_db.execute(f"PRAGMA index_info({index['name']})")}
+    statements = [text for text in _upsert(table) if "DO NOTHING" in text]
+    assert statements
+    for sql in statements:
+        old = _fill(columns, "old", _choices(ddl))
+        new = {name: old[name] if name in unique else value
+               for name, value in _fill(columns, "new", _choices(ddl)).items()}
+        con = sqlite3.connect(":memory:")
+        con.execute(ddl)
+        _insert(con, table, sql, old)
+        first = _rows(con, table)
+        _insert(con, table, sql, new)
+        assert first and _rows(con, table) == first
+        con.close()
 
 
 def test_a_job_with_a_taken_dedup_key_is_not_queued_again(tmp_path):
@@ -454,3 +532,17 @@ def test_the_tried_reviewer_routes_are_listed_once_in_the_order_first_tried(tmp_
         con.execute("INSERT INTO dispatches(id, run_id, gate_id, triple, started_at) VALUES(?, 'r', 'g', ?, ?)",
                     (f"d{n}", triple, _minute(n)))
     assert gates.tried_reviewer_routes(con, "g.id=?", ("g",)) == ["c", "b", "a"]
+
+
+def test_disposing_an_unknown_finding_sends_no_empty_in_list(findings_db, monkeypatch):
+    """`IN ()` is a syntax error on Postgres."""
+    monkeypatch.delenv("OFFICE_DISPATCH_ID", raising=False)
+    monkeypatch.setattr(state, "get_run", lambda con, run_id: {"id": run_id})
+    seen: list[str] = []
+    findings_db.set_trace_callback(seen.append)
+    try:
+        with pytest.raises(Usage):
+            convergence.disposition(findings_db, {"id": "r"}, "T1:NOPE", "dismissed", "n")
+    finally:
+        findings_db.set_trace_callback(None)
+    assert seen and not [sql for sql in seen if "IN ()" in sql]

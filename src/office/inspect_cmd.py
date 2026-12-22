@@ -204,7 +204,7 @@ def _gate(con, run, gid) -> Result:
 def _evidence(con, run, ident) -> Result:
     q = "SELECT * FROM evidence WHERE run_id=?" + (" AND (task_id=? OR gate_id=? OR revision_id=?)" if ident else "")
     args = (run["id"], ident, ident, ident) if ident else (run["id"],)
-    rows = con.execute(q + " ORDER BY created_at DESC LIMIT 40", args).fetchall()
+    rows = con.execute(q + " ORDER BY created_at DESC NULLS LAST LIMIT 40", args).fetchall()
     lines = [f"{e['id']} {e['kind']} {e['task_id'] or ''} {e['revision_id'] or ''} {(e['sha256'] or '')[:19]} {e['path'] or ''}"
              for e in rows]
     return Result(lines=lines or ["no evidence"], data={"evidence": [dict(e) for e in rows]})
