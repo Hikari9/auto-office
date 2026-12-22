@@ -18,7 +18,9 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from office import adapters, candidates, contract, db, dispatch, gates, jobs, paths, portable, routing, state
+from office import (
+    adapters, candidates, contract, db, dispatch, gates, jobs, paths, portable, routing, state, storage_rules,
+)
 from office.result import Result
 from office.state import Refused, Usage
 from office.util import parse_iso, pid_alive, sha256_obj
@@ -785,7 +787,7 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
                                + "; resolve conflicts inside your scope, commit each merge, then run checks and submit. "
                                "Read the updated brief for every required merge; do not rebase or force-push")
             extra["resume"]["findings"] = "; ".join(x for x in (instruction, extra["resume"]["findings"]) if x)
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         if decision:
             dispatch._record_routing(con, run, decision)
             dispatch.note_route(con, run, task, decision)

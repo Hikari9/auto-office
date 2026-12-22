@@ -312,7 +312,7 @@ def _record(con, run: dict, d: dict, q: dict, act: dict) -> bool:
     if act.get("text") is not None:
         tail = paths.run_dir(run["id"]) / "dispatches" / d["id"] / "question.txt"
         atomic_write_text(tail, "\n".join(_clean(act.get("text") or "")[-TAIL_LINES:]) + "\n")
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.emit(con, run, EVENT, f"{_who(d)} asked: {q['question'][:160]}", audience="runtime",
                    task_id=d.get("task_id"), dispatch_id=d["id"], payload=q)
     return True
@@ -333,7 +333,7 @@ def scan(con, run: dict) -> tuple[list[str], list[str], dict]:
         if q is None:
             last = _last(con, run["id"], d["id"])
             if last and last["kind"] == EVENT:
-                with db.transaction(con):
+                with db.transaction(con, run["id"]):
                     state.emit(con, run, CLEARED, f"{_who(d)} question no longer showing", audience="runtime",
                                task_id=d.get("task_id"), dispatch_id=d["id"])
             continue
@@ -441,7 +441,7 @@ def _answer_ended(con, run: dict, d: dict, who: str, text: str) -> Result | None
         q = json.loads(f.read_text())
     except ValueError:
         return None
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.emit(con, run, ANSWERED, f"{who} {d['id']}: question answered (recorded for the rerun)", audience="runtime",
                    task_id=tid, dispatch_id=d["id"],
                    payload={"fingerprint": q.get("fingerprint"), "question": q.get("question"), "answer": text,
@@ -515,7 +515,7 @@ def answer(con, run: dict, target: str | None, text: str, *, keys: str | None = 
         res = prompting.prompt(con, run, d["id"], text)
         took, how = True, "sent as a prompt" + (" after Esc dismissed the dialog" if q["kind"] != "text" else "")
         res_lines = res.lines
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.emit(con, run, ANSWERED, f"{who} {d['id']}: question answered ({how})", audience="runtime",
                    task_id=d.get("task_id"), dispatch_id=d["id"],
                    payload={"fingerprint": q["fingerprint"], "answer": text, "taken": took})

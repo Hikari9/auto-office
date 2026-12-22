@@ -320,7 +320,7 @@ def _bound(event: str, harness: str, payload: dict, bound_files: list[Path], wor
                     shown = text.count("\n") + 1
                     through = events[min(shown, len(events)) - 1]["seq"]
                     try:
-                        with db.transaction(con):
+                        with db.transaction(con, run["id"]):
                             state.advance_cursor(con, run["id"], "orchestrator", through)
                     except sqlite3.OperationalError:
                         if deadline is None:

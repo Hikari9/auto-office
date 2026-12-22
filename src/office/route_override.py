@@ -32,7 +32,7 @@ import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 
-from office import db, paths, portable, route_policy
+from office import db, paths, portable, route_policy, storage_rules
 from office.state import Refused, Usage
 from office.util import now_iso
 
@@ -193,7 +193,7 @@ def issue(con: sqlite3.Connection, *, run_id: str, role: str, route: str, reason
     if not quoted and not confirm(summary):
         raise Refused("override-declined", "the override was not confirmed")
     receipt["mac"] = _mac(receipt)
-    with db.transaction(con):
+    with db.transaction(con, run_id, rules=(storage_rules.OVERRIDE_RECEIPTS,)):
         ensure_schema(con)
         con.execute("INSERT INTO route_override_receipts(id, nonce, run_id, role, route, reason, issued_at, expires_at, mac, "
                     "quote, quoted_at, issuer, pane, effort_source) "
@@ -261,8 +261,11 @@ def effort_note(receipt: dict, role: str) -> str:
 
 
 def revoke(con: sqlite3.Connection, receipt_id: str) -> bool:
-    with db.transaction(con):
-        ensure_schema(con)
+    ensure_schema(con)
+    owner = con.execute("SELECT run_id FROM route_override_receipts WHERE id=?", (receipt_id,)).fetchone()
+    if owner is None:
+        return False
+    with db.transaction(con, owner[0], rules=(storage_rules.OVERRIDE_RECEIPTS,)):
         cur = con.execute("UPDATE route_override_receipts SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
                           (now_iso(), receipt_id))
     return cur.rowcount > 0

@@ -578,7 +578,7 @@ def _signal_next(task_id: str, dispatch_id: str, reason: str) -> str:
 def _signal(con, run: dict, task_id: str | None, d: dict, verdict: str, reasons: list[str]) -> None:
     """Preflight's one side effect: an orchestrator event per distinct reason it stopped for. The
     worktree is never touched."""
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         for reason in reasons:
             state.signal_orchestrator(con, run, source=f"preflight {verdict}", task_id=task_id, dispatch_id=d["id"],
                                       reason=reason, next_step=_signal_next(task_id or "<task>", d["id"], reason))

@@ -76,7 +76,7 @@ def settings(con, run: dict) -> dict:
         return current
     carried = {k: v for k, v in current.items() if k not in ("enabled", "reason", "transient")}
     detected = {**_detect(con, run), **carried}
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         landing = dict(state.get_run(con, run["id"]).get("landing") or {})
         if (landing.get("prs") or {}) != current:
             return landing.get("prs") or {}
@@ -327,7 +327,7 @@ def ensure_pr(con, run: dict, task: dict, dispatch: dict) -> dict:
         # before, but do not edit remote title/body without ownership proof.
     pr = {k: v for k, v in (task.get("pr") or {}).items() if k != "push_refused"}
     pr.update(number=found["number"], url=found["url"], base=base, branch=dispatch["branch"])
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.update_task(con, run["id"], task["id"], pr=pr)
     if pr["number"] != (task.get("pr") or {}).get("number"):
         try:
@@ -359,7 +359,7 @@ def job_pr_sync(con, run: dict, job: dict) -> dict:
     try:
         return _sync(con, run, task, p["event"], p["ref"])
     except Exception as exc:  # GitHub trouble is a notice, never a lifecycle failure
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.emit(con, run, "pr.error", f"{task['id']} PR {p['event']}: {exc}"[:300], task_id=task["id"])
         return {"error": str(exc)[:300]}
 
@@ -413,7 +413,7 @@ def _publish(con, run: dict, task: dict, rev_id: str) -> tuple[dict, dict]:
                 "remote tip is not a recorded previous task revision")):
             pr = {**(task.get("pr") or {}), "push_refused": {"revision": rev["id"],
                   "branch": dispatch["branch"], "reason": err}}
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 state.update_task(con, run["id"], task["id"], pr=pr)
         raise RuntimeError(f"push of {dispatch['branch']} failed: {err}"[:300])
     return rev, ensure_pr(con, run, task, dispatch)

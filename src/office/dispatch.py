@@ -32,7 +32,9 @@ try:
 except ImportError:  # not POSIX: a pane's terminal mode cannot be read
     termios = None
 
-from office import adapters, briefs, candidates, contract, cooldowns, db, executor_slates, frontdoor, hc, jobs, pane_labels, paths, planfile, planner_eligibility, planpath, portable, read_scope, review_submit, route_policy, route_probe, routing, scoring, state, task_sizing, version, worktree_setup, hermes_access
+from office import (
+    adapters, briefs, candidates, contract, cooldowns, db, executor_slates, frontdoor, hc, hermes_access, jobs, pane_labels, paths, planfile, planner_eligibility, planpath, portable, read_scope, review_submit, route_policy, route_probe, routing, scoring, state, storage_rules, task_sizing, version, worktree_setup,
+)
 from office import config as office_config
 from office.result import Result
 from office.state import Refused, Usage
@@ -276,7 +278,7 @@ def _planner_continuation(con, run: dict, d: dict, payload: dict) -> dict | None
     if handoff:
         payload["context_handoff"] = handoff
     kind = PLANNER_RESUMED if resume else PLANNER_FRESH
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         if resume:
             from office import rerun
             rerun._set_resumed_from(con, d["id"], parent["id"], resume["session_id"])
@@ -363,7 +365,7 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
         if routes[tid].get("status") == "selected":
             _apply_execution_mode(con, run, task, routes[tid], launch_prefs, explicit=bool(as_model or route or cli or external))
     res = Result()
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         run = state.get_run(con, run["id"])
         graph = {t["id"]: t["depends"] for t in state.tasks(con, run["id"])}
         if len(task_ids) > 1:
@@ -1913,7 +1915,7 @@ def _revoke_task(con, run: dict, task_id: str, reason: str, only: str | None = N
     """Revoke the task's lease and stop its live dispatches; `only` (a revoked
     dispatch id) stops that one and leaves any other live session alone. An accepted task whose accepted
     revision is still current stays accepted and its lease is released instead (`_revoke_standing`)."""
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         task = state.get_task(con, run["id"], task_id)
         if task is None:
             raise Usage("unknown-task", f"no task {task_id}")
@@ -1993,7 +1995,7 @@ def _end_inline(con, run: dict, d: dict, reason: str) -> bool:
     Office cannot stop them and their revoked lease already fences their submits."""
     if not is_inline(d) or d.get("ended_at") or d["status"] not in ("launching", "running"):
         return False
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.emit(con, run, REVOKED_KIND, f"{d['id']} {d['role']} revoked: {reason}", audience="runtime",
                    task_id=d.get("task_id"), dispatch_id=d["id"])
     _finish(d["id"], None, None, "revoked", 0.0, only_if_open=True)
@@ -2026,7 +2028,7 @@ def _cancel_pending_launch(con, run: dict, d: dict, reason: str) -> bool:
     if d["status"] != "launching" or d.get("launcher") or d.get("pid"):
         return False
     key = (run["id"], f"launch:{d['id']}")
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.TRIAL_EVENTS):
         if not con.execute("SELECT 1 FROM outbox WHERE run_id=? AND kind='launch_agent' AND dedup_key=? "
                            "AND status='queued'", key).fetchone():
             return False
@@ -2067,7 +2069,7 @@ def _end_dispatch(con, run: dict, d: dict, classification: str, why: str, *, sto
     if classification == "revoked":
         # Recorded before the stop: stop_dispatch records the end itself (a signal exit), and the reviewer's own job
         # must still read this end as the orchestrator's revoke, never as a route failure to fall back from (#1007).
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.emit(con, run, REVOKED_KIND, f"{d['id']} {d['role']} revoked: {why}", audience="runtime",
                        task_id=d.get("task_id"), dispatch_id=d["id"])
             if d.get("lease_id") and d.get("kind") == "reviewer":
@@ -2078,7 +2080,7 @@ def _end_dispatch(con, run: dict, d: dict, classification: str, why: str, *, sto
         stop_dispatch(run, d, notes=notes)  # stops what is still alive and records the end itself
     if d.get("kind") in ("planner", "executor") and not state.get_dispatch(con, d["id"]).get("ended_at"):
         _finish(d["id"], None, None, classification, 0.0)  # a worker end has its own after-exit steps
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
         # The end and the gate close commit together: a crash between them would
         # leave a running gate with nothing to finish it. `repair_orphaned_gates`
         # covers an end recorded elsewhere (stop_dispatch, an older Office).
@@ -2150,7 +2152,7 @@ def revoke_dispatch(con, run: dict, d: dict, reason: str) -> Result:
 def _fence_integrate_jobs(con, run: dict, reason: str) -> list[str]:
     """Stop and cancel the integrate jobs that own the integration reviews, so
     ending a reviewer cannot make a live job start a fallback or retry."""
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         # The integrate job, and the supervise job of a launched integration reviewer: either would record a result
         # (or queue a fallback) for a review the orchestrator just ended.
         jobs_ = [dict(r) for r in con.execute(
@@ -2185,7 +2187,7 @@ def revoke_integration(con, run: dict, reason: str) -> Result:
     for d in rows:
         if d["id"] in ended:  # no supervise job is left to settle these reviewers
             gates.release_launched_review(con, run, d["gate_id"], d["id"])
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
         stale = [r["id"] for r in con.execute("SELECT id FROM gates WHERE run_id=? AND subject='integration' "
                                               "AND status IN ('queued','running','waiting')", (run["id"],)).fetchall()]
         for gid in stale:
@@ -2228,7 +2230,7 @@ def reap_orphans(con, run: dict) -> list[str]:
         if note:
             notes.append(note)
     if orphaned_review_gates(con, run):  # almost never: every status and wait asks, so no write lock to find out (#1699)
-        with db.transaction(con):
+        with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
             notes += [f"gate {g} closed: its reviewer had ended" for g in repair_orphaned_gates(con, run)]
     return notes
 
@@ -2674,7 +2676,7 @@ def job_launch_agent(con, run: dict, job: dict) -> dict:
             restack = rerun._restack(con, run, task, str(wt))
         if restack:
             if restack.get("base"):
-                with db.transaction(con):
+                with db.transaction(con, run["id"]):
                     con.execute("UPDATE dispatches SET base_commit=? WHERE id=? AND status='launching'",
                                 (restack["base"], dispatch["id"]))
                 dispatch = state.get_dispatch(con, dispatch["id"])
@@ -2682,7 +2684,7 @@ def job_launch_agent(con, run: dict, job: dict) -> dict:
                 prior = payload.get("restack") or {}
                 payload["restack"] = {k: restack.get(k) or prior.get(k)
                                     for k in ("merged", "conflict", "unmerged", "reopened")}
-                with db.transaction(con):
+                with db.transaction(con, run["id"]):
                     state.emit(con, run, "task.restacked", f"{task['id']} {restack['line']}",
                                task_id=task["id"], dispatch_id=dispatch["id"])
         if created and not recorded and not (restack or {}).get("merged") and not (restack or {}).get("conflict"):
@@ -2723,7 +2725,7 @@ def job_launch_agent(con, run: dict, job: dict) -> dict:
     (ddir / "brief.md").write_text(brief, encoding="utf-8")
     # The deliveries this brief rendered: they are confirmed once its prompt lands.
     atomic_write_json(ddir / "brief-deliveries.json", carried)
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         con.execute("UPDATE dispatches SET packet_hash=?, packet_path=?, log_path=? WHERE id=?",
                     (packet["packet_hash"], str(ddir / "packet.json"), str(ddir / "output.log"), dispatch["id"]))
     current = state.get_dispatch(con, dispatch["id"])
@@ -2734,7 +2736,7 @@ def job_launch_agent(con, run: dict, job: dict) -> dict:
     if lease and lease["revoked_at"]:
         # Revoked while its worktree was being set up: this job owns the claim, so it ends the
         # dispatch itself instead of starting an agent whose submits are fenced (R3-4).
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             con.execute("UPDATE dispatches SET status='cancelled', terminal_classification='revoked', ended_at=? "
                         "WHERE id=? AND ended_at IS NULL AND status='launching'", (now_iso(), dispatch["id"]))
             state.emit(con, run, "dispatch.ended", f"{dispatch.get('task_id')} {role} ended: revoked before its agent "
@@ -2966,7 +2968,7 @@ def launch(run: dict, dispatch: dict, kind: str, ddir: Path, *, cwd: Path, wait:
     write_launch_spec(run, dispatch["id"], spec)
     con = db.connect()
     try:
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             con.execute("UPDATE dispatches SET log_path=COALESCE(log_path, ?) WHERE id=?", (spec["log_path"], dispatch["id"]))
     finally:
         con.close()
@@ -3194,7 +3196,7 @@ def _hc_supervise(run: dict, dispatch: dict, spec: dict, sup: list[str], extra: 
         # Before the supervisor can be waited on or revoked: a revoke must find the launcher and the terminal.
         con = db.connect()
         try:
-            with db.transaction(con):
+            with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
                 con.execute("UPDATE dispatches SET launcher='hc', pane_id=? WHERE id=? AND ended_at IS NULL", (address, dispatch["id"]))
         finally:
             con.close()
@@ -3919,7 +3921,7 @@ def _herdr_agent_start(run: dict, dispatch: dict, spec: dict, env: dict, inter: 
         # Not a launch failure: the agent runs. Recorded where `office inspect` shows it.
         con = db.connect()
         try:
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 state.emit(con, run, "launch.session", f"{dispatch.get('task_id') or dispatch['id']}: no session id "
                            f"was reported by herdr, the agent's startup banner or its transcript for {name}; "
                            "office rerun --resume will refuse it", audience="runtime",
@@ -4491,7 +4493,7 @@ def _record_account_answer(run: dict, dispatch: dict | None, pane: str, step: st
     try:
         con = db.connect()
         try:
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 state.emit(con, run, "account.auto_answered",
                            f"{who}: Office answered Claude Code's account-switch {step} screen with '{label}' "
                            f"in pane {pane}", audience="runtime", task_id=dispatch.get("task_id"),
@@ -4558,7 +4560,7 @@ def _record_auto_trust(run: dict, dispatch: dict, pane: str, folder: str, prompt
     try:
         con = db.connect()
         try:
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 state.emit(con, run, "trust.auto_answered",
                            f"{tid}: Office answered Claude Code's {prompt} trust prompt for {folder} in pane {pane} "
                            "(claude.auto_trust)", audience="runtime", task_id=dispatch.get("task_id"),
@@ -4926,7 +4928,7 @@ def _launch_notice(run: dict, dispatch: dict, text: str) -> None:
     """Record a launch problem where `office status` shows it."""
     con = db.connect()
     try:
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.emit(con, run, "launch", f"{dispatch.get('task_id') or dispatch['id']}: {text}",
                        task_id=dispatch.get("task_id"), dispatch_id=dispatch["id"])
     finally:
@@ -5689,7 +5691,7 @@ def record_session(con, run: dict, dispatch_id: str, session: str, *, harness: s
         return "ignored"
     if d.get("session_id") == session:
         return "same"
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
         recorded = state.get_dispatch(con, dispatch_id).get("session_id")  # re-read under the write lock
         if not recorded:
             con.execute("UPDATE dispatches SET session_id=? WHERE id=?", (session, dispatch_id))
@@ -5784,7 +5786,12 @@ def _record_session(run: dict, dispatch: dict, session: str, *, source: str) -> 
 def _set_dispatch(dispatch_id: str, **cols) -> None:
     con = db.connect()
     try:
-        with db.transaction(con):
+        d = state.get_dispatch(con, dispatch_id)
+        if d is None:
+            return
+        # A session or pane belongs to one run, across runs.
+        rules = (storage_rules.SESSION_BINDING,) if {"session_id", "pane_id"} & cols.keys() else ()
+        with db.transaction(con, d["run_id"], rules=rules):
             sets = ", ".join(f"{k}=?" for k in cols)
             con.execute(f"UPDATE dispatches SET {sets} WHERE id=?", (*cols.values(), dispatch_id))
     finally:
@@ -5948,7 +5955,7 @@ def reclaim_pane(run: dict, dispatch_id: str, *, explicit: bool = False) -> str:
 def _record_launch(run: dict, dispatch_id: str, *, launcher: str, pid: int | None = None, pane_id: str | None = None) -> None:
     con = db.connect()
     try:
-        with db.transaction(con):
+        with db.transaction(con, run["id"], rules=(storage_rules.TRIAL_LIMITS, storage_rules.SESSION_BINDING, storage_rules.ROUTE_LEARNING)):
             con.execute("UPDATE dispatches SET launcher=?, pid=COALESCE(?, pid), pane_id=?, launched_at=?, "
                         "status=CASE WHEN status='launching' THEN 'running' ELSE status END WHERE id=?",
                         (launcher, pid, pane_id, now_iso(), dispatch_id))
@@ -6289,7 +6296,7 @@ def _claim_supervisor(run: dict, dispatch_id: str) -> bool:
     me = os.getpid()
     con = db.connect()
     try:
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             d = state.get_dispatch(con, dispatch_id)
             if d.get("ended_at") or d["status"] in ("exited", "failed", "cancelled"):
                 return False
@@ -6307,7 +6314,8 @@ def _claim_supervisor(run: dict, dispatch_id: str) -> bool:
 def _mark(dispatch_id: str, pid_child: int) -> None:
     con = db.connect()
     try:
-        with db.transaction(con):
+        owner = (state.get_dispatch(con, dispatch_id) or {}).get("run_id")
+        with db.transaction(con, owner, rules=storage_rules.TRIAL_EVENTS):
             con.execute("UPDATE dispatches SET pid=?, status=CASE WHEN status='launching' THEN 'running' ELSE status END, "
                         "last_seen_at=? WHERE id=?", (os.getpid(), now_iso(), dispatch_id))
             _trial_launched(con, dispatch_id)
@@ -6339,7 +6347,8 @@ def _finish(dispatch_id: str, code, sig, classification: str, wall: float, *, em
                 if _quota_wall(state.get_run(con, before["run_id"]), before):
                     walled, reset = True, _wall_reset(before)
         version.current()  # as in _end_dispatch: resolved before the write lock
-        with db.transaction(con):
+        owner = (state.get_dispatch(con, dispatch_id) or {}).get("run_id")
+        with db.transaction(con, owner, rules=storage_rules.DISPATCHING):
             d = state.get_dispatch(con, dispatch_id)
             if only_if_open and d.get("ended_at"):
                 return  # another process recorded the end first; a recovery never overwrites it
@@ -6611,7 +6620,7 @@ def job_route_fallback(con, run: dict, job: dict) -> dict:
         why = None if fresh.get("status") == "selected" else _route_failure(tid, fresh)
     except Refused as refused:
         fresh, why = None, refused.message
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         run = state.get_run(con, run["id"])
         task = state.get_task(con, run["id"], tid)
         if task["current_dispatch_id"] != d["id"] or task["status"] not in ("running", "launching") or state.is_terminal(run):
@@ -6693,7 +6702,7 @@ def bench_wait(con, decision: dict | None) -> datetime | None:
 def queue_route_wait(con, run: dict, kind: str, payload: dict, wake: datetime, *, task_id: str, dedup: str) -> bool:
     """Queue `kind` to run at `wake`, unless one is already queued for the task. True when queued. The caller
     holds the transaction or passes none (the job's own attempt is `claimed`, so it never blocks its successor)."""
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         if con.execute("SELECT 1 FROM outbox WHERE run_id=? AND kind=? AND status='queued' "
                        "AND json_extract(payload_json,'$.task_id')=?", (run["id"], kind, task_id)).fetchone():
             return False
@@ -7160,7 +7169,7 @@ def _recovery_blocked(con, run: dict, d: dict, trial: dict, status: str, reason:
     a next step. Nothing is launched and no lease moves. A dispatch whose worker is confirmed gone is ended,
     so it does not stay a live session for the next dispatch to refuse on; one whose exit is not confirmed is
     left as it is."""
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.TRIAL_EVENTS):
         task = state.get_task(con, run["id"], d["task_id"])
         if exited:
             _end_failed_dispatch(con, run, d["id"], "launch_failed")
@@ -7249,7 +7258,7 @@ def _trial_recovery(con, run: dict, job: dict, progress: dict) -> dict:
         return {"skipped": "not an open trial"}
     task = state.get_task(con, run["id"], d["task_id"])
     if task is None or task["current_dispatch_id"] != d["id"] or task["status"] not in ("running", "launching"):
-        with db.transaction(con):
+        with db.transaction(con, run["id"], rules=storage_rules.TRIAL_EVENTS):
             abandon_trial(con, d["id"], "the task no longer belongs to this dispatch")
         return {"skipped": "superseded"}
     tid = task["id"]
@@ -7271,7 +7280,7 @@ def _trial_recovery(con, run: dict, job: dict, progress: dict) -> dict:
                                  f"The worker is gone and no work started; route it again: office dispatch {tid} --reroute",
                                  exited=True)
     from office import plans, queuecmd
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         run = state.get_run(con, run["id"])
         task = state.get_task(con, run["id"], tid)
         cur = state.get_dispatch(con, d["id"])
@@ -7424,7 +7433,7 @@ def release_recovered_cooldowns(con, now: datetime | None = None) -> list[str]:
         if reading.get("status") == "ok" and isinstance(percent, (int, float)) and percent > 0:
             recovered.append(key)
     if recovered:
-        with db.transaction(con):
+        with db.transaction(con, rules=(storage_rules.ROUTE_COOLDOWNS,)):
             cooldowns.release(con, recovered)
     return recovered
 
@@ -7495,7 +7504,7 @@ def job_notify_worker(con, run: dict, job: dict) -> dict:
         with fenced_pane(run, d) as pane:
             landed = submit_prompt(pane, text, pane=pane)
     except PaneMismatch as exc:
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.emit(con, run, "prompt", f"{d.get('task_id') or d['id']} {d['id']}: native nudge refused, pane "
                        f"{d['pane_id']} is not this dispatch's: {exc}", audience="runtime",
                        task_id=d.get("task_id"), dispatch_id=d["id"])
@@ -7505,7 +7514,7 @@ def job_notify_worker(con, run: dict, job: dict) -> dict:
     if unblock:
         if landed == "landed":
             from office import submit
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 task = state.get_task(con, run["id"], payload["task_id"])
                 # Still this dispatch's own block (a revoke or newer owner since keeps its blocker).
                 current = con.execute("SELECT amendment_id FROM deliveries WHERE run_id=? AND task_id=? AND dispatch_id=? "
@@ -7529,7 +7538,7 @@ def _amendment_undelivered(con, run: dict, payload: dict, d: dict) -> None:
     from office import db
     from office import submit
     tid = payload["task_id"]
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         task = state.get_task(con, run["id"], tid)
         current = con.execute("SELECT amendment_id FROM deliveries WHERE run_id=? AND task_id=? AND dispatch_id=? "
                               "AND status IN ('queued','delivered') ORDER BY target_version DESC LIMIT 1",

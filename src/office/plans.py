@@ -41,7 +41,9 @@ import re
 import uuid
 from pathlib import Path
 
-from office import briefs, candidates, contract, db, jobs, planfile, planpath, review_parse, risk, routing, state
+from office import (
+    briefs, candidates, contract, db, jobs, planfile, planpath, review_parse, risk, routing, state, storage_rules,
+)
 from office.result import Result
 from office.state import Refused, Usage
 from office.util import dumps, loads, now_iso, sha256_bytes, short
@@ -93,7 +95,7 @@ def submit_plan(con, run: dict, plan_path: Path, *, submitter: str, dispatch_id:
                       data={"errors": visual_errors})
     parsed.warnings[:0] = visual_warnings
     res = Result()
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         run = state.get_run(con, run["id"])
         # #420/#424, recomputed under the tx so an authorization landing meanwhile is seen: the risk this plan
         # classifies (after authorization only a raise applies) and a lightweight declaration checked against it.
@@ -208,7 +210,7 @@ def show_diagram(con, run: dict, version: int, tasks: list[dict], plan_path: Pat
     quota), store it, and show the diagram, or only its delta on a revision."""
     from office import plan_view
     pv = plan_view.preview(con, run, tasks)
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.ROUTE_LEARNING,)):
         plan_view.store(con, run, version, pv)
     for tid, entry in pv["tasks"].items():
         problem = (entry.get("route_plan") or {}).get("planner_error")
@@ -674,7 +676,7 @@ def job_plan_review(con, run: dict, job: dict) -> dict:
         return {"supervise": outcome["supervise_queued"], "dispatch_id": outcome["dispatch_id"]}
     if outcome.get("fallback_queued"):
         return {"fallback": outcome["fallback_queued"]}  # the gate stays open for the queued re-run
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         ingest_plan_review(con, state.get_run(con, run["id"]), gate["id"], outcome)
     return {"verdict": outcome.get("verdict")}
 
@@ -1083,7 +1085,7 @@ def request_review(con, run: dict, quote: str | None, rounds: int | None = None,
         raise Usage("user-quote-required", "another plan review is the user's request; record their words",
                     next_step='office review plan --quote "<user\'s words>" [--rounds N]')
     rounds = check_round_cap(contract.MAX_ROUNDS if rounds is None else rounds)
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
         run = state.get_run(con, run["id"])
         if not run["plan_version"]:
             raise Refused("no-plan", "there is no plan to review", next_step="office submit the plan first")
@@ -1163,7 +1165,7 @@ def _repin_open_review(con, run: dict, pin: dict) -> Result:
     fresh plan-review attempt. Only a completed review spends a round, so an attempt that returned no verdict
     (unavailable, unreadable reply) costs none. A running attempt is left to finish; an open attempt whose reviewer
     already ended with no verdict is closed as superseded, with no round spent (#1516)."""
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
         run = state.get_run(con, run["id"])
         pr = _pr(run)
         gates = plan_gates(con, run["id"])

@@ -11,12 +11,13 @@ or `queue auto on` turns it back on.
 """
 from __future__ import annotations
 
+import contextlib
 import re
 import sqlite3
 import uuid
 from datetime import datetime, timezone
 
-from office import commands, config as cfg, db, scheduler, state
+from office import commands, config as cfg, db, scheduler, state, storage_rules
 from office.result import Result
 from office.state import Refused, Usage
 from office.util import now_iso
@@ -131,6 +132,31 @@ def resume_command(item: dict) -> str:
     return f"office queue resume --run {item['run_id'][:8]}" + (f" --task {item['task_id']}" if item["task_id"] else "")
 
 
+def _item_run(con, item: str | None, run_arg: str | None) -> str | None:
+    """The run the named item belongs to, read before the transaction so it can lock that run."""
+    if item:
+        rows = con.execute("SELECT id, run_id FROM sched_items WHERE id=? OR id LIKE ?", (item, item + "%")).fetchall()
+        exact = [r for r in rows if r["id"] == item]
+        if exact or len(rows) == 1:
+            return (exact or rows)[0]["run_id"]
+        named = re.fullmatch(r"run:(\S+)", item)
+        run_arg = named.group(1) if named else None
+    run = state.find_run(con, run_arg) if run_arg else None
+    return run["id"] if run else None
+
+
+@contextlib.contextmanager
+def _item_transaction(con, item: str | None, run_arg: str | None, task: str | None, *, create: bool):
+    """One write to a queue item, under its run and the queue rule. Yields the item."""
+    run_id = _item_run(con, item, run_arg)
+    with db.transaction(con, run_id, rules=(storage_rules.QUEUE,)):
+        it = _resolve(con, item, run_arg, task, create=create)
+        if it["run_id"] != run_id:
+            raise Usage("queue-changed", "the queue changed while this command ran; run it again",
+                        next_step="office queue list")
+        yield it
+
+
 def paused_block(con: sqlite3.Connection, run_id: str, task_id: str | None) -> dict | None:
     """The operator-paused item that holds this run or task, if any."""
     ids = [_item_id(run_id, None)] + ([_item_id(run_id, task_id)] if task_id else [])
@@ -160,8 +186,7 @@ def _hold_integration(con, run_id: str, held: bool) -> int:
 
 def pause(con, *, item: str | None = None, run_arg: str | None = None, task: str | None = None,
           reason: str | None = None) -> Result:
-    with db.transaction(con):
-        it = _resolve(con, item, run_arg, task, create=True)
+    with _item_transaction(con, item, run_arg, task, create=True) as it:
         at = now_iso()
         con.execute("UPDATE sched_items SET paused=1, pause_reason=?, paused_at=?, demoted_seq=?, updated_at=? "
                     "WHERE id=?", (reason or "operator", at, _next_demotion(con), at, it["id"]))
@@ -182,8 +207,7 @@ def pause(con, *, item: str | None = None, run_arg: str | None = None, task: str
 
 
 def resume(con, *, item: str | None = None, run_arg: str | None = None, task: str | None = None) -> Result:
-    with db.transaction(con):
-        it = _resolve(con, item, run_arg, task, create=False)
+    with _item_transaction(con, item, run_arg, task, create=False) as it:
         con.execute("UPDATE sched_items SET paused=0, pause_reason=NULL, paused_at=NULL, updated_at=? WHERE id=?",
                     (now_iso(), it["id"]))
         # Resume undoes the pause's own auto-pause; an operator's `auto off` stays off.
@@ -205,8 +229,7 @@ def resume(con, *, item: str | None = None, run_arg: str | None = None, task: st
 def set_priority(con, item: str | None, level: str | None, *, run_arg=None, task=None) -> Result:
     if level not in PRIORITIES:
         raise Usage("usage", f"priority must be one of {', '.join(PRIORITIES)}")
-    with db.transaction(con):
-        it = _resolve(con, item, run_arg, task, create=True)
+    with _item_transaction(con, item, run_arg, task, create=True) as it:
         con.execute("UPDATE sched_items SET priority=?, updated_at=? WHERE id=?", (level, now_iso(), it["id"]))
         _emit(con, it["run_id"], "queue.priority", f"queue: {it['id']} priority {level}",
               {"item": it["id"], "priority": level})
@@ -214,8 +237,7 @@ def set_priority(con, item: str | None, level: str | None, *, run_arg=None, task
 
 
 def demote(con, item: str | None, *, run_arg=None, task=None) -> Result:
-    with db.transaction(con):
-        it = _resolve(con, item, run_arg, task, create=True)
+    with _item_transaction(con, item, run_arg, task, create=True) as it:
         con.execute("UPDATE sched_items SET demoted_seq=?, updated_at=? WHERE id=?",
                     (_next_demotion(con), now_iso(), it["id"]))
         _emit(con, it["run_id"], "queue.demoted", f"queue: demoted {it['id']}", {"item": it["id"]})
@@ -235,7 +257,7 @@ def auto(con, mode: str | None, *, run_arg: str | None = None) -> Result:
                       data={"scope": _scope(run_id), "auto_mode": current})
     if mode not in ("on", "off"):
         raise Usage("usage", "office queue auto [on|off|status] [--run <id>]")
-    with db.transaction(con):
+    with db.transaction(con, run_id, rules=(storage_rules.QUEUE,)):
         _set_auto(con, run_id, mode, "operator")
         _emit(con, run_id, "queue.auto", f"queue: auto mode {mode}", {"auto_mode": mode})
     return Result(lines=[f"auto mode {mode}" + (f" (run {run_id[:8]})" if run_id else "")],
@@ -258,7 +280,7 @@ def add(con, ref: str | None, *, title: str | None = None, priority: str = "norm
                       data={"item": _get(con, item_id), "receipt": receipt})
     commands.transition(con, command_id, "running")
     try:
-        with db.transaction(con):
+        with db.transaction(con, rules=(storage_rules.QUEUE,)):
             at = now_iso()
             con.execute("INSERT INTO sched_items(id, kind, ref, title, priority, enqueued_at, updated_at) "
                         "VALUES(?,'issue',?,?,?,?,?)", (item_id, ref, title, priority, at, at))

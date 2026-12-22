@@ -12,7 +12,9 @@ import re
 import os
 from pathlib import Path
 
-from office import amend, contract, paths, planner_eligibility, planpath, plans, portable, route_learning, state
+from office import (
+    amend, contract, paths, planner_eligibility, planpath, plans, portable, route_learning, state, storage_rules,
+)
 from office import oversize as oversize_signal
 from office import hermes_access
 from office.result import Result
@@ -512,7 +514,7 @@ def status(con, run: dict, *, resumed: bool = False, verbose: bool = False,
         printed = in_episode | {v["gate"]["id"] for v in shown}
         read = [v for v in verdicts if v["gate"]["id"] in printed]
         if read or watchdog.unrecorded(con, run, episodes):  # a stall already on record is only shown again
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 watchdog.record_review_episodes(con, run, episodes)
                 watchdog.mark_review_verdicts_read(con, run, read)
     # Right after the header: a caller that truncates the output (session hooks) never loses a marked-read verdict.
@@ -527,7 +529,7 @@ def status(con, run: dict, *, resumed: bool = False, verbose: bool = False,
         res.add(f"· {e['summary']}")
     if events:
         from office import db
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.consume_events(con, run["id"], events)
     # A successful check result is never evidence that the undispatched pytest
     # tiers passed. Keep the omission visible even after its original event was read.
@@ -872,7 +874,7 @@ def _idle_executors(con, run: dict, acts: dict | None = None, *, lock_wait: floa
             out.append(_usage_limit_stall(con, run, d, act, limit, who))
             continue
         if any(d.get(k) for k in ("stall_kind", "resets_at", "limit_label", "limit_fingerprint")):
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 con.execute("UPDATE dispatches SET stall_kind=NULL, resets_at=NULL, limit_label=NULL, "
                             "limit_fingerprint=NULL WHERE id=?", (d["id"],))
         changed = act["hash"] is not None and d.get("idle_hash") not in (None, act["hash"])
@@ -985,7 +987,7 @@ def _usage_limit_stall(con, run: dict, d: dict, act: dict, limit: dict, who: str
         return updates, changed, episode, episode or reset_resolved, stored if passed else None, now
     updates, changed, episode, cooldown, passed_reset, now = judge()
     if changed or cooldown:  # a poll that sees the stored episode again takes no write lock (#1699)
-        with db.transaction(con):
+        with db.transaction(con, run["id"], rules=(storage_rules.ROUTE_COOLDOWNS,)):
             updates, changed, episode, cooldown, passed_reset, now = judge()
             if changed:
                 con.execute("UPDATE dispatches SET stall_kind=?, resets_at=?, limit_label=?, limit_fingerprint=? "
@@ -1222,7 +1224,7 @@ def wait(con, run: dict, *, timeout: float, poll: float = 10.0) -> Result:
         if asked or fresh_stall or changed or news or review_news or pending or your_move or terminal or now() >= deadline:
             res = status(con, run)
             if pending:
-                with db.transaction(con):
+                with db.transaction(con, run["id"]):
                     state.emit(con, run, WAIT_ACTION_KIND, "orchestrator action reported by office wait",
                                audience="runtime", payload={"signature": action_signature})
             if news:
@@ -1231,13 +1233,13 @@ def wait(con, run: dict, *, timeout: float, poll: float = 10.0) -> Result:
                 # now, rather than wake every subsequent wait with the same news.
                 res.lines[1:1] = [f"· {e['summary']}" for e in news[-6:]
                                   if f"· {e['summary']}" not in res.lines]
-                with db.transaction(con):
+                with db.transaction(con, run["id"]):
                     state.consume_events(con, run["id"], news)
             if signals:
-                with db.transaction(con):
+                with db.transaction(con, run["id"]):
                     state.advance_cursor(con, run["id"], state.SIGNAL_CONSUMER, signals_seq)
             if fresh_stall:
-                with db.transaction(con):
+                with db.transaction(con, run["id"]):
                     state.emit(con, run, WAIT_STALL_KIND, "worker stall reported by office wait",
                                audience="runtime", payload={"signature": stall_signature})
                 res.lines[1:1] = [f"stall: {s}" for s in stuck]
@@ -1341,7 +1343,7 @@ def piggyback(con, run: dict, res: Result) -> None:
     shown = _notice_batch([e for e in unread if e["seq"] not in held], limit=4)
     if shown:
         res.notices.extend(f"· {e['summary']}" for e in shown)
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             _consume(con, run["id"], unread, held | {e["seq"] for e in shown})
             signals = [e["seq"] for e in shown if e["kind"] == state.SIGNAL_KIND]
             if signals:

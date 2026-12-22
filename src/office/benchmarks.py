@@ -83,7 +83,7 @@ def brief(con, run: dict) -> Result:
     path = target.with_name(f"brief-{n}.md")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(_brief_text(rows, target), encoding="utf-8")
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.update_run(con, run["id"], benchmark_refresh={**c, "used": n, "started_at": now_iso(), "brief": str(path)})
         state.emit(con, run, "benchmarks.refresh_started", f"benchmark refresh {n} started for {len(rows)} rows",
                    audience="runtime")
@@ -180,7 +180,7 @@ def submit(con, run: dict, path: str) -> Result:
         raise Usage("bad-delta", f"cannot read {file}: {exc}", next_step=SUBMIT_FORM)
     rows, problems = validate(delta)
     if problems:
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.update_run(con, run["id"], benchmark_refresh={**c, "failed": problems[:8], "failed_at": now_iso()})
             state.emit(con, run, "benchmarks.refresh_failed", f"benchmark refresh rejected: {problems[0][:160]}")
         raise Refused("benchmark-delta-invalid", "; ".join(problems[:6]), scope="benchmarks",
@@ -191,7 +191,7 @@ def submit(con, run: dict, path: str) -> Result:
     digest = sha256_obj(body)
     snap = paths.run_dir(run["id"]) / "benchmarks" / f"snapshot-{digest[:12].replace(':', '-')}.json"  # no ":" in Windows names
     atomic_write_json(snap, {**body, "hash": digest})
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.update_run(con, run["id"], benchmark_refresh={**c, "snapshot": digest, "snapshot_path": str(snap),
                                                              "accepted_at": now_iso(), "failed": None})
         state.emit(con, run, "benchmarks.refreshed", f"benchmark snapshot {digest[:12]} accepted: {len(rows)} new scores "

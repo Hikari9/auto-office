@@ -17,7 +17,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-from office import ctx_alert, db, paths, state
+from office import ctx_alert, db, paths, state, storage_rules
 from office.result import Result
 from office.state import Refused, Usage
 from office.util import atomic_write_json, dumps, loads, now_iso
@@ -216,7 +216,7 @@ def check(dispatch_id: str) -> bool:
         tokens = session_tokens(current[1])
         if tokens is None:
             return False
-        with db.transaction(con):
+        with db.transaction(con, current[0]["id"]):
             current = _current(con, dispatch_id)
             if current is None:
                 return False
@@ -243,7 +243,10 @@ def check(dispatch_id: str) -> bool:
 
 
 def _clear_episode(con, dispatch_id: str) -> None:
-    with db.transaction(con):
+    d = state.get_dispatch(con, dispatch_id)
+    if d is None:
+        return
+    with db.transaction(con, d["run_id"]):
         handoff = _load(state.get_dispatch(con, dispatch_id) or {})
         if handoff.get("phase") in _EPISODE_PHASES:
             con.execute("UPDATE dispatches SET context_handoff_json=NULL WHERE id=?", (dispatch_id,))
@@ -326,7 +329,7 @@ def _set_threshold(con, run: dict, task_id: str, value: str | None) -> Result:
         raise Refused("context-disabled", "executor_context.enabled is false for this run; set it true in config first",
                       scope=task_id)
     note = " (rotation disabled for this task)" if not tokens else ""
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.emit(con, run, "executor.threshold", f"{task_id} executor context threshold {tokens:,} tokens{note}",
                    task_id=task_id, payload={"threshold_tokens": tokens})
     return _with_next(Result().add(f"{task_id} executor context threshold: {tokens:,} tokens{note}"))
@@ -338,7 +341,7 @@ def _with_next(res: Result) -> Result:
 
 
 def _acknowledge(con, run: dict, task_id: str) -> Result:
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         _, dispatch, _ = _writer(con, run, task_id)
         handoff = _load(dispatch)
         if handoff.get("phase") != SIGNALLED:
@@ -359,7 +362,7 @@ def _rotate(con, run: dict, task_id: str) -> Result:
     _, dispatch, _ = _writer(con, run, task_id)
     did = dispatch["id"]
     snapshot = _handoff(con, run, dispatch, session_tokens(dispatch), cap)  # git reads: outside the transaction
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         _, live, _ = _writer(con, run, task_id)
         if live["id"] != did:  # the writer changed while the snapshot was taken
             raise Refused("writer-changed", f"{task_id} executor changed during the handoff snapshot; decide again",
@@ -386,7 +389,7 @@ def _rotate(con, run: dict, task_id: str) -> Result:
 
 def _skip(con, run: dict, did: str, reason: str) -> dict:
     """A requested rotation that cannot proceed is not left pending: the orchestrator decides again."""
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         prior = state.get_dispatch(con, did)
         handoff = _load(prior)
         if handoff.get("phase") == REQUESTED:
@@ -415,7 +418,7 @@ def job_rotate(con, run: dict, job: dict) -> dict:
     # gone (a detached helper may still hold the worktree). Always verify.
     confirmed, reason = dispatch.stop_worker_tree(run, prior)
     if not confirmed:
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.update_task(con, run["id"], task["id"], status="blocked",
                               pause_reason="executor context handoff blocked: " + reason[:180])
             handoff["phase"], handoff["error"] = BLOCKED, reason[:300]
@@ -428,7 +431,7 @@ def job_rotate(con, run: dict, job: dict) -> dict:
     # deliberately skips the normal failed-worker relaunch for a requested rotation.
     if not state.get_dispatch(con, did).get("ended_at"):
         dispatch._finish(did, None, None, "context_cap", 0, only_if_open=True)
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         prior = state.get_dispatch(con, did)
         task = state.get_task(con, run["id"], prior["task_id"])
         if task["current_dispatch_id"] != did or task["status"] not in _LIVE_TASK:

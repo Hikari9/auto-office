@@ -13,7 +13,7 @@ import subprocess
 import uuid
 from pathlib import Path
 
-from office import db, gates, integration, jobs, land, paths, prs, state, verification_coverage
+from office import db, gates, integration, jobs, land, paths, prs, state, storage_rules, verification_coverage
 from office.state import Refused
 from office.util import now_iso, sha256_obj
 
@@ -87,7 +87,7 @@ def _task_prs(con, run: dict, selected: dict, tasks: list[dict], *, equal_tree: 
 def _checks(con, run: dict, commit: str, commands: list[str], snapshot: dict) -> dict:
     token = uuid.uuid4().hex[:12]
     gid, rid, name = "G" + token, "L" + token, "landing-verify-" + token
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         con.execute("INSERT INTO gates(id, run_id, subject, revision_id, plan_version, kind, input_key, status, "
                     "created_at, started_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (gid, run["id"], "landing-recovery", rid, run["plan_version"], "checks",
@@ -119,7 +119,7 @@ def job_verify(con, run: dict, job: dict) -> dict:
     gid, commit, rid, name = (payload[k] for k in ("gate_id", "commit", "revision_id", "checkout"))
     checkout = paths.run_dir(run["id"]) / "checkouts" / name
     outcome = {"verdict": "UNAVAILABLE", "summary": "landing verification interrupted", "results": []}
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         if sha256_obj(_snapshot(con, run)) != payload["proof_key"]:
             raise Refused("landing-proof-stale", "accepted work changed before the landing checks started")
         changed = con.execute("UPDATE gates SET status='running', started_at=? WHERE id=? AND status='queued'",
@@ -131,7 +131,7 @@ def job_verify(con, run: dict, job: dict) -> dict:
         outcome = gates.run_commands(con, run, payload["commands"], checkout,
                                      {"id": rid, "commit_sha": commit, "dispatch_id": None}, {"id": gid})
     finally:
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             con.execute("UPDATE gates SET status='done', verdict=?, summary=?, finished_at=? "
                         "WHERE id=? AND status='running'", (outcome["verdict"], outcome["summary"], now_iso(), gid))
         with contextlib.suppress(OSError):
@@ -140,7 +140,7 @@ def job_verify(con, run: dict, job: dict) -> dict:
 
 
 def _reclaim_checks(con, run: dict) -> None:
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         jobs.reclaim(con, run["id"])
         pending = [state.get_job(con, r["id"]) for r in con.execute(
             "SELECT id FROM outbox WHERE run_id=? AND kind='landing_verify' AND status IN ('queued','claimed')",
@@ -181,7 +181,7 @@ def prove(con, run: dict, selected: dict) -> tuple[dict, dict] | None:
     A failed fetch or failed checks refuses rather than trusting stale evidence.
     """
     _reclaim_checks(con, run)
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         run = state.get_run(con, run["id"])
         snapshot = _snapshot(con, run)
         integrated = snapshot["integration"]["commit"]

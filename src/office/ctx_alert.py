@@ -167,7 +167,7 @@ def _notice(con, run: dict, *, now: float | None = None) -> str | None:
             state["checked_at"] = checked_at
             if line:
                 from office import fastlane
-                with db.transaction(con):
+                with db.transaction(con, run["id"]):
                     # #1297: with a live orchestrator-led task the same line carries the fastlane handoff.
                     line, overflow = fastlane.on_context_high(con, run, line, tokens, threshold)
                     office_state.emit(con, run, "ctx.high", line, payload={"session_id": session_id,

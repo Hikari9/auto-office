@@ -13,7 +13,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from office import paths, portable
+from office import paths, portable, storage_rules
 from office.state import NoRun, Refused, Usage, find_run, get_dispatch, get_run, get_task, TERMINAL_PHASES
 from office.util import now_iso, short
 
@@ -190,7 +190,7 @@ def _end_stale_bindings(con, keys: list[tuple[str, str]], run: dict, d: dict) ->
         "SELECT 1 FROM session_bindings WHERE harness=? AND session_id=? AND run_id=? AND ended_at IS NULL",
         (h, s, run["id"])).fetchone()]
     if live:
-        with db.transaction(con):
+        with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
             for h, s in live:
                 con.execute("UPDATE session_bindings SET ended_at=? WHERE harness=? AND session_id=? AND run_id=?",
                             (now_iso(), h, s, run["id"]))

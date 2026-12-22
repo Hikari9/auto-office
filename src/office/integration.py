@@ -300,7 +300,7 @@ def _integrate(con, run: dict, job: dict) -> dict:
     stale = stale_composition(run, tasks, revs)
     if stale:
         # A merge would only report this as a conflict (or compose a tree no one reviewed): name the task to restack.
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             _set_integration(con, run, key=key, status="stale", detail=stale)
             state.emit(con, run, "integration.stale", f"INTEGRATION stale: {stale}")
         return {"status": "stale"}
@@ -312,7 +312,7 @@ def _integrate(con, run: dict, job: dict) -> dict:
         # `worktree add -B` refuses a branch checked out elsewhere; say where.
         detail = (f"{branch} is checked out in another worktree: {holder}; remove it "
                   f"(git worktree remove {holder}), then office resume retries integration")
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             _set_integration(con, run, key=key, status="blocked", detail=detail, branch=branch)
             state.emit(con, run, "integration.failed", f"INTEGRATION blocked: {detail}")
         return {"status": "blocked"}
@@ -320,7 +320,7 @@ def _integrate(con, run: dict, job: dict) -> dict:
         paths.git(repo, "worktree", "add", "-B", branch, str(wt), compose_base(run))
     except paths.GitError as exc:
         detail = f"could not create the integration worktree: {exc.stderr[:200]}; fix it, then office resume"
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             _set_integration(con, run, key=key, status="blocked", detail=detail, branch=branch)
             state.emit(con, run, "integration.failed", f"INTEGRATION blocked: {detail}")
         return {"status": "blocked"}
@@ -338,7 +338,7 @@ def _integrate(con, run: dict, job: dict) -> dict:
             conflicted = paths.git(wt, "diff", "--name-only", "--diff-filter=U", check=False)
             subprocess.run(["git", "-C", str(wt), "merge", "--abort"], capture_output=True)
             detail = f"{t['id']} conflicts with earlier tasks on {conflicted.replace(chr(10), ', ') or 'files'}"
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 _set_integration(con, run, key=key, status="conflict", detail=detail, branch=branch)
                 state.emit(con, run, "integration.conflict", f"INTEGRATION CONFLICT: {detail}")
             return {"status": "conflict"}
@@ -348,7 +348,7 @@ def _integrate(con, run: dict, job: dict) -> dict:
                 previous, env=genv)
         except SharedAppendUnsafe as exc:
             detail = f"{t['id']}: shared append integrity unverified: {exc}; {shared_append_next(t, previous)}"
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 _set_integration(con, run, key=key, status="conflict", detail=detail, branch=branch)
                 state.emit(con, run, "integration.conflict", f"INTEGRATION CONFLICT: {detail}")
             return {"status": "conflict", "detail": detail}
@@ -366,7 +366,7 @@ def _integrate(con, run: dict, job: dict) -> dict:
     run_checks = list((run.get("landing") or {}).get("run_checks") or [])
     integ_rev = {"id": "I" + commit[:7], "commit_sha": commit, "tree_sha": tree, "base_commit": compose_base(run),
                  "dispatch_id": None}
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         _set_integration(con, run, key=key, status="verifying", detail=why, branch=branch, commit=commit,
                          review=needs_review)
     results = {}
@@ -394,7 +394,7 @@ def _integrate(con, run: dict, job: dict) -> dict:
             if base_failures:
                 summary = (f"{len(base_failures)} integration check(s) fail identically on pinned base "
                            f"{base[:12]}: pre-existing" + (", NONBLOCKING (not green)" if passed_run_check else ""))
-                with db.transaction(con):
+                with db.transaction(con, run["id"]):
                     state.emit(con, run, "integration.preexisting", summary,
                                payload={"commit": commit, "base_commit": base, "checks": base_failures})
                 if failures and failures <= proven and passed_run_check:
@@ -405,7 +405,7 @@ def _integrate(con, run: dict, job: dict) -> dict:
                 else:
                     outcome = {**outcome, "summary": f"{outcome['summary']}; {summary}; introduced failures BLOCK"}
         check_outcome = outcome
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             con.execute("UPDATE gates SET status='done', verdict=?, summary=?, finished_at=? WHERE id=?",
                         (outcome["verdict"], outcome.get("summary"), now_iso(), gid))
         results["checks"] = outcome["verdict"]
@@ -422,7 +422,7 @@ def _integrate(con, run: dict, job: dict) -> dict:
             # re-check there before calling the work blocked. The accepted
             # revisions are kept either way.
             onto = moved_base(con, run) if outcome["verdict"] == "CHANGES_REQUIRED" else None
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 if onto and state.enqueue(con, run, "auto_rebase", {"onto": onto},
                                           dedup_key=f"auto_rebase:{run['id']}:{onto}", max_attempts=1):
                     _set_integration(con, run, status="pending",
@@ -459,7 +459,7 @@ def job_integration_review(con, run: dict, job: dict) -> dict:
     integ = (run.get("landing") or {}).get("integration") or {}
     ctx = integ.get("review_ctx")
     if not ctx or integ.get("commit") != ctx["commit"] or compose_base(run) != ctx["base"]:
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             con.execute("UPDATE gates SET status='stale', stale_reason='integration recomposed', finished_at=? WHERE id=?",
                         (now_iso(), gid))
         return {"skipped": "integration recomposed"}
@@ -484,7 +484,7 @@ def _review_composed(con, run: dict, job: dict, gid: str, ctx: dict) -> dict:
     else:
         diff = gates.cap_diff(paths.git(repo, "diff", ctx["base"], commit))
         checkout = gates.detached_checkout(run, commit, f"integration-{gid}", purpose="review")
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             _set_integration(con, run, review_ctx=ctx)
         try:
             brief = briefs.code_review_brief(run, None, ctx["integ_rev"], diff,
@@ -498,11 +498,11 @@ def _review_composed(con, run: dict, job: dict, gid: str, ctx: dict) -> dict:
     if gates.review_launched(outcome):
         # The gate stays open: the review_supervise job re-enters this review once the reviewer ends and finishes the
         # integration from its verdict, so nothing here finalizes the gate.
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             _set_integration(con, run, status="verifying", detail="integration review: the reviewer is running")
         return {"supervise": outcome["supervise_queued"], "dispatch_id": outcome["dispatch_id"]}
     if outcome.get("fallback_queued"):
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             _set_integration(con, run, status="verifying",
                              detail="integration review: no reviewer returned a verdict; re-running it on the next route")
         return {"fallback": outcome["fallback_queued"]}
@@ -510,7 +510,7 @@ def _review_composed(con, run: dict, job: dict, gid: str, ctx: dict) -> dict:
     if outcome["verdict"] != "PASS":
         findings = (outcome.get("parsed").findings if outcome.get("parsed") else [])
         detail = "; ".join(f"{f['code']} {f['location']} {f['summary'][:80]}" for f in findings[:3]) or outcome.get("summary", "")
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             _finish_review_gate(con, gid, outcome)
             _set_integration(con, run, status="unavailable" if outcome["verdict"] in ("UNAVAILABLE", "REVOKED") else "blocked",
                              detail=f"integration review {outcome['verdict']}: {detail[:200]}", review_ctx=None)
@@ -538,7 +538,7 @@ def _accept_composed(con, run: dict, ctx: dict, review: tuple[str, dict] | None 
               "composed result verified with SCOPED PR TESTS (not full-suite)"
               if coverage and coverage[0] == verification_coverage.SCOPED
               else "composed result verified")
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         if review:
             _finish_review_gate(con, *review)
         if compose_base(state.get_run(con, run["id"])) != base:
@@ -575,7 +575,7 @@ def missing_deps_hint(outcome: dict) -> str | None:
 
 def _gate(con, run, rev, kind, commit) -> str:
     gid = "G" + uuid.uuid4().hex[:8]
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         con.execute("INSERT INTO gates(id, run_id, subject, revision_id, plan_version, kind, input_key, status, created_at, started_at) "
                     "VALUES(?,?,?,?,?,?,?,?,?,?)", (gid, run["id"], "integration", rev["id"], run["plan_version"], kind,
                                                    f"integration:{commit}", "running", now_iso(), now_iso()))

@@ -124,7 +124,7 @@ def upgrade(con, run: dict, *, to: str | None = None, apply: bool = False) -> Re
     if not apply:
         return Result(lines=["dry run; nothing changed", *plan], next=f"office upgrade {rid} --to {dest} --apply", data=data)
     ver = version.current()
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         if blockers(con, run["id"]):  # re-check under the write lock
             raise Refused("live-dispatches", f"run {rid} gained a live dispatch; nothing was changed",
                           next_step=f"office upgrade {rid} --apply once it finishes")

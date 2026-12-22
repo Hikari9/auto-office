@@ -682,7 +682,7 @@ def _safe_candidate(con, run: dict, wt: Path, registered: dict[Path, dict],
 
 
 def _record(con, run: dict, status: str, report: dict) -> None:
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         con.execute("INSERT INTO cleanup_runs(run_id, status, receipt_json, updated_at) VALUES(?,?,?,?) "
                     "ON CONFLICT(run_id) DO UPDATE SET status=excluded.status, "
                     "receipt_json=excluded.receipt_json, updated_at=excluded.updated_at",

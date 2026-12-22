@@ -11,7 +11,7 @@ import signal
 import subprocess
 from pathlib import Path
 
-from office import config as cfg, portable
+from office import config as cfg, portable, storage_rules
 from office import db, discovery, jobs, paths, planpath, root_wake, scoring, state, version
 from office.result import Result
 from office.state import Refused, Usage
@@ -317,7 +317,7 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
             gates["planner_eligibility"]["planner_choice_reason"] = (
                 f"{gates['planner_eligibility']['planner_choice_reason']}; no qualifying planner route, so inline")
     try:
-        with root_wake.rebind_fence(con, discovery.session_keys(harness, session)), db.transaction(con):
+        with root_wake.rebind_fence(con, discovery.session_keys(harness, session)), db.transaction(con, run_id, rules=storage_rules.DISPATCHING + (storage_rules.REPOSITORY,)):
             now = now_iso()
             con.execute(
                 "INSERT INTO runs(id, family_id, created_at, plugin_commit, policy_hash, catalog_hash, adapter_hash, "
@@ -360,17 +360,20 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
                 state.emit(con, run, "run.derived", f"derived from run {short(source['id'])} "
                            f"({contract.of(source)}); review state starts fresh under {gates['review_contract']}",
                            payload={"source": source["id"]})
-                # Appended to the source run's own history; nothing there is rewritten.
-                state.emit(con, state.get_run(con, source["id"]), "run.successor",
-                           f"successor run {short(run_id)} carries this work under the {gates['review_contract']} "
-                           f"review contract; this run keeps its {contract.of(source)} records",
-                           payload={"successor": run_id})
             bound = discovery.bind(con, run, discovery.session_keys(harness, session), "start")
             planner_note = "plan inline"
             if planner_mode == "dedicated":
                 from office import dispatch
                 dispatch.create_planner_task(con, run, decision=planner_decision)
                 planner_note = "planner P1 queued"
+        if source:
+            from office import contract
+            # Appended to the source run's own history, under that run's lock; nothing there is rewritten.
+            with db.transaction(con, source["id"]):
+                state.emit(con, state.get_run(con, source["id"]), "run.successor",
+                           f"successor run {short(run_id)} carries this work under the {gates['review_contract']} "
+                           f"review contract; this run keeps its {contract.of(source)} records",
+                           payload={"successor": run_id})
         _ensure_local_exclude(common)
         state.write_projection(con, run_id)
         # The run on its display-only board card (docs/board-card.md); None without one.
@@ -460,7 +463,7 @@ def resume(con, target: discovery.Target, *, harness: str | None = None, session
         by_session = discovery.executor_session_dispatch(con, keys)
         if by_session:
             raise discovery.refuse_executor_binding(by_session[0], by_session[1], "this session")
-    with root_wake.rebind_fence(con, [] if worker else keys), db.transaction(con):
+    with root_wake.rebind_fence(con, [] if worker else keys), db.transaction(con, run["id"], rules=storage_rules.DISPATCHING + (storage_rules.REPOSITORY,)):
         # Binding writes repository-local indexes. Verify/recover the Git
         # root before those writes can recreate a deleted directory (#704).
         reconcile(con, run)
@@ -524,7 +527,7 @@ def settle(con, run: dict) -> list[str]:
     if not reconcile_due(con, run):
         return []
     version.current()  # every event names it; a source checkout asks git the first time
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING + (storage_rules.REPOSITORY,)):
         return reconcile(con, run)
 
 
@@ -532,7 +535,7 @@ def settle_repository(con, run: dict) -> None:
     """`reconcile_repository` for a caller that holds no transaction."""
     if _repository_lost(run):
         anchor = _anchor(run)
-        with db.transaction(con):
+        with db.transaction(con, run["id"], rules=(storage_rules.REPOSITORY,)):
             reconcile_repository(con, state.get_run(con, run["id"]), anchor=anchor)
 
 
@@ -630,7 +633,7 @@ def close(con, run: dict, *, handoff: str | None = None) -> Result:
             # merge record for another integration tree keeps the handoff path.
             merged = gates.landing_state(con, run, None)
             if merged["status"] == "landed":
-                with db.transaction(con):
+                with db.transaction(con, run["id"]):
                     current = state.get_run(con, run["id"])
                     landing = {**(current.get("landing") or {}), **merged, "handoff": None}
                     state.update_run(con, run["id"], landing=landing)
@@ -662,7 +665,7 @@ def close(con, run: dict, *, handoff: str | None = None) -> Result:
         landing = {**landing, "integration_composed_by_hand": {"handoff": handoff, "settled": by_hand}}
     from office import deploy_artifacts
     deploy_artifacts.preserve_interrupted(run)
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.RUN_END):
         current = state.get_run(con, run["id"])
         if state.is_terminal(current):
             # A concurrent closer finished the transition. Never fake cleanup.
@@ -841,7 +844,7 @@ def _close_landed_externally(con, run: dict, ref: str, quote: str | None = None)
     if state.is_terminal(run):
         # Previously closed handoff now has a proven merged PR. Keep the
         # original terminal receipt and record the new verified landing proof.
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             current = state.get_run(con, run["id"])
             if current["phase"] != "closed":
                 raise Refused("run-terminal", "terminal run is not closed")
@@ -853,7 +856,7 @@ def _close_landed_externally(con, run: dict, ref: str, quote: str | None = None)
         return res
     from office import deploy_artifacts
     deploy_artifacts.preserve_interrupted(run)
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.RUN_END):
         current = state.get_run(con, run["id"])
         if state.is_terminal(current):
             return Result(lines=[f"{short(run['id'])} already {current['phase']}"], next=None,
@@ -930,7 +933,7 @@ def _finish_terminal(con, run: dict, live: list, cancelled_jobs: list[dict]) -> 
 def abandon(con, run: dict, reason: str) -> Result:
     if not reason or not reason.strip():
         raise Usage("missing-reason", "abandoning needs a reason", next_step='office close --abandon "<reason>"')
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.RUN_END):
         current = state.get_run(con, run["id"])
         if state.is_terminal(current):
             return Result(lines=[f"{short(run['id'])} already {current['phase']}"])

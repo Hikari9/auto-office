@@ -33,7 +33,9 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from office import briefs, candidates, contract, db, jobs, paths, planfile, portable, review_parse, routing, state, verification_coverage, version, worktree_setup
+from office import (
+    briefs, candidates, contract, db, jobs, paths, planfile, portable, review_parse, routing, state, storage_rules, verification_coverage, version, worktree_setup,
+)
 from office.result import Result
 from office.state import Refused, Usage
 from office.util import atomic_write_json, dumps, now_iso, pid_alive, sha256_bytes, sha256_obj
@@ -390,7 +392,7 @@ def orchestrator_task_review(con, run: dict, tid: str, report: Path) -> Result:
     if not parsed.valid or not parsed.verdict:
         raise Refused("report-invalid", "the report is not a valid review: " + "; ".join(parsed.errors[:3] or ["no verdict"]),
                             next_step="rewrite it in the review format, then retry")
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         run = state.get_run(con, run["id"])
         if state.is_terminal(run):
             raise Refused("run-terminal", f"{run['id'][:8]} is {run['phase']}; nothing to review")
@@ -474,7 +476,7 @@ def review_only(con, run: dict, target: str, *, review_as: str | None = None, re
 
         seen_run, seen_task, seen_code = blocked_review()
         tried = review_rerun_exclusions(con, seen_run, seen_task, seen_code, pin=pin)
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             run, task, code = blocked_review()
             if fingerprint(task, code) != fingerprint(seen_task, seen_code):
                 raise Refused("review-state-changed", f"{tid}: its blocked review or reviewer pin changed while this "
@@ -546,7 +548,7 @@ def job_run_checks(con, run: dict, job: dict) -> dict:
     task = state.get_task(con, run["id"], gate["task_id"])
     rev = dict(con.execute("SELECT * FROM revisions WHERE id=?", (gate["revision_id"],)).fetchone())
     d = state.get_dispatch(con, rev["dispatch_id"])
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         cur = con.execute("UPDATE gates SET status='running', started_at=? WHERE id=? AND status IN ('queued','running')",
                           (now_iso(), gate["id"]))
         if cur.rowcount == 0:
@@ -578,7 +580,7 @@ def job_run_checks(con, run: dict, job: dict) -> dict:
                 con, run, rev, gate, outcome, exclude_commands=newer)
         except Exception:  # a failure to classify must not lose the checks result: it counts against the task
             outcome["preexisting"] = []
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         ingest_task_gate(con, state.get_run(con, run["id"]), gate["id"], outcome)
     return {"verdict": outcome["verdict"]}
 
@@ -675,7 +677,7 @@ def preexisting_failures(con, run: dict, rev: dict, gate: dict, outcome: dict, *
                 os.chmod(log, 0o600)
                 same = (code == r["exit"] and not runner_timeout(out)
                         and failure_signature(out, _roots(checkout)) == failure_signature(head, _roots(Path(r["cwd"]))))
-                with db.transaction(con):
+                with db.transaction(con, run["id"]):
                     state.record_evidence(con, run["id"], "preexisting_check_output", log, task_id=gate.get("task_id"),
                                           revision_id=rev["id"], gate_id=gate["id"],
                                           meta={"command": r["command"], "exit": code, "base_commit": base,
@@ -829,7 +831,7 @@ def _run_commands(con, run: dict, commands: list[str], cwd: Path, rev: dict, gat
         passed = code == 0
         results.append({"command": command, "exit": code, "seconds": round(time.time() - started, 2), "log": str(log),
                         "cwd": str(cwd)})
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.record_evidence(con, run["id"], "check_output", log, task_id=gate.get("task_id"),
                                   revision_id=rev["id"], gate_id=gate["id"], meta={"command": command, "exit": code})
             con.execute("INSERT INTO validations(id, dispatch_id, kind, command, passed, known_bad_proven, evidence_hash, created_at) "
@@ -848,7 +850,7 @@ def _run_commands(con, run: dict, commands: list[str], cwd: Path, rev: dict, gat
         if changed_paths:
             detail = (f"check {command!r} mutated tracked files: {', '.join(changed_paths)}; "
                       "gate is stale. Make the check read-only or commit intentional generated outputs")
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 state.emit(con, run, "gate.check_mutated_tree", detail, task_id=gate.get("task_id"),
                            payload={"gate": gate["id"], "revision": rev["id"],
                                     "command": command, "paths": changed_paths})
@@ -1240,7 +1242,7 @@ def queue_review_fallback(con, run: dict, gate: dict, job: dict, reason: str, *,
     origin_payload = {k: v for k, v in job["payload"].items() if k not in ("review_fallback", SETTLE_KEY)}
     how = "redispatch" if redispatch else "commit" if commit_retry else "next"
     scope = gate.get("task_id") or gate.get("scope") or gate.get("subject") or "plan"
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         job_id = state.enqueue(con, run, "review_fallback",
                                {"gate_id": job["payload"].get("gate_id") or gate["id"],
                                 "origin": {"kind": job["kind"], "payload": origin_payload},
@@ -1265,7 +1267,7 @@ def queue_review_supervise(con, run: dict, gate: dict, job: dict, dispatch_id: s
     job. Returns the job id."""
     origin_payload = {k: v for k, v in job["payload"].items() if k != SETTLE_KEY}
     scope = gate.get("task_id") or gate.get("scope") or gate.get("subject") or "plan"
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         job_id = state.enqueue(con, run, "review_supervise",
                                {"gate_id": gate["id"], "dispatch_id": dispatch_id,
                                 "origin": {"kind": job["kind"], "payload": origin_payload}},
@@ -1287,7 +1289,7 @@ def release_launched_review(con, run: dict, gate_id: str, dispatch_id: str) -> N
     snapshot = _launch_spec_file(ddir / ATTEMPT_FILE).get("snapshot")
     if snapshot and Path(snapshot).exists():
         _drop_review_snapshot(Path(run["repo_root"]), Path(snapshot))
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         con.execute("UPDATE leases SET released_at=? WHERE dispatch_id=? AND released_at IS NULL AND revoked_at IS NULL",
                     (now_iso(), dispatch_id))
 
@@ -1416,7 +1418,7 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
         # A harness whose launch profile caps the images one reviewer reads does not take a bigger set (#1501).
         excluded |= capped
         if first:
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 state.emit(con, run, "review.image_cap", f"{gate.get('task_id') or gate.get('scope') or 'plan'} {role}: "
                            f"{len(images or [])} screenshots exceed the max_images of "
                            f"{', '.join(sorted(c.split(':', 1)[1] for c in capped))}; those harnesses are skipped",
@@ -1472,7 +1474,7 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
                                          exact=same_route)
         if decision.get("status") != "selected":
             if resume:
-                with db.transaction(con):
+                with db.transaction(con, run["id"]):
                     notify_fallback(con, run, resume["parent"], f"its route {same_route} cannot run now "
                                     f"({decision.get('status')})", None, gate_id=gate["id"])
             resume = None
@@ -1508,7 +1510,7 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
              if redispatchable and not pinned else None)
     cand = decision["candidate"]
     triple = routing.candidate_id(cand)
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.ROUTE_CONCURRENCY,)):
         # The gate may have closed since this attempt was queued (a re-pin superseded it, #1516): no reviewer launches
         # into it and it is never set back to running.
         closed = con.execute("SELECT status FROM gates WHERE id=? AND status NOT IN ('queued', 'running')",
@@ -1520,7 +1522,7 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
                         (triple, dumps(decision.get("selection_disclosure")), now_iso(), gate["id"]))
     if closed is not None:
         return None, {"closed": closed["status"]}
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         from office import dispatch as dispatch_budget
         dispatch_budget.note_daily_budget(con, run, cand, task_id=gate.get("task_id"))
         if last_failed and last_failed[0] != triple:
@@ -1543,7 +1545,7 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
     if resume:
         # The resumed reviewer continues its parent's session: it records that
         # id, so the next RECHECK round can resume it again.
-        with db.transaction(con):
+        with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
             con.execute("UPDATE dispatches SET resumed_from=?, session_id=COALESCE(session_id, ?) WHERE id=?",
                         (resume["parent"], resume["session_id"], dispatch_id))
     guard = _worktree_guard(d, profile_kind, cwd)
@@ -1565,7 +1567,7 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
         # the next route runs.
         reason = (f"{triple}: no isolated snapshot of the reviewed commit could be created, and a reviewer on a "
                   "harness with no read-only sandbox does not run in the shared worktree")
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             dispatch_mod._end_failed_dispatch(con, run, dispatch_id, "launch_failed")
             con.execute("UPDATE leases SET released_at=? WHERE id=? AND released_at IS NULL AND revoked_at IS NULL",
                         (now_iso(), d.get("lease_id")))
@@ -1688,7 +1690,7 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
     output = ddir / "reply.txt"
     try:
         d = state.get_dispatch(con, dispatch_id)
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             con.execute("UPDATE leases SET released_at=? WHERE id=? AND released_at IS NULL AND revoked_at IS NULL",
                         (now_iso(), d.get("lease_id")))
         with contextlib.suppress(Exception):  # a session probe never costs a review its reply
@@ -1711,7 +1713,7 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
     def failed(cls: str, reason: str, **kw) -> tuple[dict | None, dict]:
         """This attempt did not settle the review: record why on its dispatch, then the next route runs (a pinned
         reviewer never substitutes another: the review ends unavailable)."""
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             _record_failure(con, gate, dispatch_id, cls, reason, **kw)
         if pinned:
             return _unavailable(con, convergence, gate, [*failures, reason], cooled_pin), None
@@ -1723,7 +1725,7 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
         reason = (f"{triple}: degraded, the worktree changed during the review ({changed}); the check ran on "
                   "the reviewer's own snapshot, so the reviewer made the change")
         dispatch_mod.reclaim_pane(run, dispatch_id)
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.emit(con, run, "review.worktree_changed", f"{gate.get('task_id') or gate.get('scope') or 'plan'} "
                        f"{role} {dispatch_id} on {triple}: {changed}", task_id=gate.get("task_id"),
                        dispatch_id=dispatch_id, payload={"route": triple, "gate": gate["id"], "changed": changed})
@@ -1746,7 +1748,7 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
         it runs once more, in a fresh session, before any fallback route is taken. Once per route and gate."""
         if pointer_retried_on(attempts, triple) or not _launch_spec(ddir).get("retry_same_route"):
             return None
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.emit(con, run, "review.retry_same_route", f"{gate.get('task_id') or gate.get('scope') or 'plan'} "
                        f"{role} {dispatch_id}: its brief pointer never landed; re-running once on the same route "
                        f"{triple} before any fallback", task_id=gate.get("task_id"), dispatch_id=dispatch_id,
@@ -1772,7 +1774,7 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
                 return failed("wall", canary + _quota_tag(quota, evidence), harness_wide=True)
             summary = (f"{canary}; no route cooldown or fallback; run office resume once load drops to retry the "
                        "independent review")
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 state.emit(con, run, "review.canary_deferred", summary, task_id=gate.get("task_id"),
                            dispatch_id=dispatch_id, payload={"route": triple, "gate": gate["id"], **sample})
             return reviewer_outcome(convergence, "deferred", summary=summary, route=triple,
@@ -1786,7 +1788,7 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
         # No verdict is accepted without the brief's nonce (#1516): a reviewer that left a reply, readable or not, but
         # never acknowledged its brief failed to launch, so the next route runs and nothing is re-prompted. One that
         # left nothing at all falls under the empty-reply rule below.
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.emit(con, run, "review.canary_failed", f"{gate.get('task_id') or gate.get('scope') or 'plan'} {role} "
                        f"{dispatch_id}: {late}; the next reviewer route runs", task_id=gate.get("task_id"),
                        dispatch_id=dispatch_id, payload={"route": triple, "gate": gate["id"], "at_end": True,
@@ -1797,7 +1799,7 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
         # The reviewer ended with no reply file and no reply text (#1516): it never worked (a brief it could not read,
         # a startup dialog, a quota wall the harness did not report). That is a failed launch: no re-prompt goes to
         # the ended session and the next route runs, for every harness and every contract.
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.emit(con, run, "review.empty_reply", f"{gate.get('task_id') or gate.get('scope') or 'plan'} {role} "
                        f"{dispatch_id} on {triple} ended: {d.get('terminal_classification')} with an empty reply: "
                        "no reply file was written", task_id=gate.get("task_id"), dispatch_id=dispatch_id,
@@ -1832,7 +1834,7 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
             total = len(screenshots or [])
             reason = (f"{triple}: its reply described {total - len(parsed.missing_observations)} of {total} screenshots "
                       f"({'; '.join(parsed.errors[:1])})")
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 state.emit(con, run, "review.coverage_miss", f"{gate.get('task_id') or gate.get('scope') or 'plan'} "
                            f"{role} {dispatch_id}: {reason}; the next reviewer route runs", task_id=gate.get("task_id"),
                            dispatch_id=dispatch_id, payload={"route": triple, "gate": gate["id"], "screenshots": total,
@@ -1840,7 +1842,7 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
             dispatch_mod.reclaim_pane(run, dispatch_id)
             return failed("coverage", reason, environment=False, count=False)
         if attention:
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 state.record_evidence(con, run["id"], "review_output", output if output.is_file() else None,
                                       task_id=gate.get("task_id"), revision_id=gate.get("revision_id"),
                                       gate_id=gate["id"], meta={"route": triple, "exit": d.get("exit_code")},
@@ -1857,7 +1859,7 @@ def _settle_review(con, a: _Attempt, *, guard, before, snapshot: Path | None) ->
         # file and no `-o` to write one, #399). Keep it as the reply file:
         # later steps (an INTAKE_GAP's decision) re-read the evidence path.
         output.write_text(text, encoding="utf-8")
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.record_evidence(con, run["id"], "review_output", output if output.is_file() else None,
                               task_id=gate.get("task_id"), revision_id=gate.get("revision_id"), gate_id=gate["id"],
                               meta={"route": triple, "exit": d.get("exit_code")},
@@ -1909,7 +1911,7 @@ def _record_quota_wall(con, run: dict, dispatch_id: str, ddir: Path, *, known: b
     found = dispatch_mod.silent_quota_wall(run, d, tail=_saved_tail(ddir))
     if not found and not known:
         return False, None
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.ROUTE_COOLDOWNS,)):
         dispatch_mod._record_route_cooldown(con, run, d, reset=found[1] if found else None)
     return True, found[0] if found else None
 
@@ -2401,11 +2403,11 @@ def await_canary(con, run: dict, dispatch_id: str, ddir: Path) -> str | None:
     tail = _persist_canary_tail(d, ddir)  # before the pane is stopped and reclaimed
     with contextlib.suppress(Exception):  # a failed stop still records the end below
         dispatch_mod.stop_dispatch(run, d)
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         dispatch_mod._end_failed_dispatch(con, run, dispatch_id, "canary")
     with contextlib.suppress(Exception):
         dispatch_mod.reclaim_pane(run, dispatch_id, explicit=True)
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.emit(con, run, "review.canary_failed", f"{d.get('task_id') or 'plan'} {d['role']} {dispatch_id}: {reason}; " +
                    ("checking provider evidence before attributing this timeout" if busy else
                     "the next reviewer route runs"), task_id=d.get("task_id"), dispatch_id=dispatch_id,
@@ -2497,7 +2499,7 @@ def _reprompt_until_valid(con, run: dict, d: dict, ddir: Path, output: Path, par
                 got = dispatch_mod.submit_prompt(name, prompt, pane=pane,
                                                  max_enter_tries=1 if d.get("harness") == "codex" else None)
         except dispatch_mod.PaneMismatch as exc:
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 state.emit(con, run, "review.reprompt", f"{d.get('task_id') or 'plan'} {d['role']} {d['id']}: re-prompt "
                            f"refused, {exc}", audience="runtime", task_id=d.get("task_id"), dispatch_id=d["id"])
             return text, parsed, (f"reviewer {d['id']} ({d.get('triple')}): {exc}; Office did not re-prompt it. Inspect the pane, "
@@ -2515,7 +2517,7 @@ def _reprompt_until_valid(con, run: dict, d: dict, ddir: Path, output: Path, par
                     got = "landed"
         sent += 1
         unsent = " (typed but unsubmitted)" if got == "held" else ""
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.emit(con, run, "review.reprompt", f"{d.get('task_id') or 'plan'} {d['role']} {d['id']}: re-prompted "
                        f"{n}/{limit}{unsent} ({'; '.join(errors[:2])})", audience="runtime", task_id=d.get("task_id"),
                        dispatch_id=d["id"])
@@ -2558,7 +2560,7 @@ def _note_headless_reviewer(con, run: dict, d: dict, profile_kind: str) -> None:
     if not adapters.pane_capable(adapter, profile_kind):
         return
     why = "the Herdr pane could not start" if d["launcher"] == "process-fallback" else "Herdr was not usable"
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.emit(con, run, "launch", f"{d.get('task_id') or d['id']}: {d['role']} {d['id']} on {d.get('triple')} ran "
                    f"headless (CLI fallback): {why}", task_id=d.get("task_id"), dispatch_id=d["id"],
                    payload={"launcher": d["launcher"], "profile": profile_kind})
@@ -2706,7 +2708,7 @@ def _reviewer_resume(con, run: dict, parent_id: str, profile_kind: str, cwd: Pat
         if rerun.agent_alive(parent) is not False:
             why = "its agent may still be running"
     if why:
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             notify_fallback(con, run, parent_id, why, same_route, gate_id=gate_id)
         return None, same_route
     return {"parent": parent_id, "session_id": parent["session_id"], "argv": argv[0], "herdr_kind": argv[1]}, same_route
@@ -2767,7 +2769,7 @@ def _record_reviewer_packet(con, run: dict, gate: dict, role: str, d: dict, ddir
         **state.size_record(run, gate_task_sizes(con, run, gate, role))})
     state.check_packet(run, packet)
     atomic_write_json(ddir / "packet.json", packet)
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         con.execute("UPDATE dispatches SET packet_hash=?, packet_path=? WHERE id=?",
                     (packet["packet_hash"], str(ddir / "packet.json"), d["id"]))
 
@@ -2873,7 +2875,7 @@ def _finish_review_job(con, run: dict, gate: dict, outcome: dict) -> dict:
         return {"supervise": outcome["supervise_queued"], "dispatch_id": outcome["dispatch_id"]}
     if outcome.get("fallback_queued"):
         return {"fallback": outcome["fallback_queued"]}  # the gate stays open for the queued re-run
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         ingest_task_gate(con, state.get_run(con, run["id"]), gate["id"], outcome)
     return {"verdict": outcome["verdict"]}
 
