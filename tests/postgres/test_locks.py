@@ -178,13 +178,14 @@ def test_a_waiting_machine_wide_transaction_does_not_hold_back_other_runs(pg_pat
 
 
 def test_a_machine_wide_transaction_gives_up_after_its_total_limit(pg_path, connections, con):
+    opened = time.monotonic()  # the limit counts from the connection's opening, not from the transaction
     budgeted = connections(pg_path, busy_timeout=1.0)
     with held(pg_path, "a"):
         started = time.monotonic()
         with pytest.raises(db.LockBusy, match="machine-wide lock"):
             with db.transaction(budgeted):
                 pytest.fail("got the lock")
-        assert 0.9 <= time.monotonic() - started < 2.5
+        assert 0.9 <= time.monotonic() - opened and time.monotonic() - started < 2.5
         started = time.monotonic()
         with pytest.raises(db.LockBusy):  # the budget is the connection's: it is spent
             budgeted.execute("INSERT INTO marks VALUES('x')")
