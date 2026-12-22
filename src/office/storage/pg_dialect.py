@@ -409,7 +409,8 @@ def translate(sql: str, number_params: frozenset = frozenset(), has_params: bool
         name = tokens[at].text
         positional = _word(tokens, at + 1) == "VALUES"
         if _word(tokens, at + 1) == "(":
-            columns = tuple(t.text.lower() for t in tokens[at + 2:_close(tokens, at + 1)] if t.kind == "word")
+            names = (t.text.lower() for t in tokens[at + 2:_close(tokens, at + 1)] if t.kind == "word")
+            columns = tuple(ROWID if name == "rowid" else name for name in names)
     text = _join(_rewrite(tokens, number_params, has_params))
     aliases = tuple((t.text.lower(), t.text) for i, t in enumerate(tokens)
                     if t.kind == "word" and i and words[i - 1] == "AS" and not t.text.islower())

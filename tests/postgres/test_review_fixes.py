@@ -91,6 +91,10 @@ def test_ids_written_out_are_not_handed_out_again(engine, connections):
     con.execute("INSERT INTO seqs VALUES(?, 'ten')", (10,))
     con.execute("INSERT INTO seqs(name) VALUES('eleven')")
     assert rows(con, "SELECT seq, name FROM seqs ORDER BY seq") == [(1, "one"), (2, "two"), (10, "ten"), (11, "eleven")]
+    con.execute("CREATE TABLE copied(name TEXT)")
+    con.execute("INSERT INTO copied(rowid, name) VALUES(?, 'moved')", (5,))
+    con.execute("INSERT INTO copied(name) VALUES('next')")
+    assert rows(con, "SELECT rowid, name FROM copied ORDER BY rowid") == [(5, "moved"), (6, "next")]
 
 
 def test_copying_every_column_does_not_copy_rowids(engine, connections):
