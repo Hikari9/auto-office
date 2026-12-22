@@ -5,12 +5,12 @@ Each test also saves a screenshot per viewport (OFFICE_WEB_SHOTS, else the test'
 from __future__ import annotations
 
 import os
-import sqlite3
 import threading
 from pathlib import Path
 
 import pytest
 
+from office import db
 from office.web import fixtures, server
 
 VIEWPORTS = [(1100, 800), (1440, 900), (1920, 1080)]
@@ -225,7 +225,7 @@ def settle(page, selector, quiet_ms=700):
 
 
 def add_item(svc, item_id, title, ref="synth-org-0/repo-00#3"):
-    con = sqlite3.connect(svc.db_path, timeout=30)
+    con = db.connect_plain(svc.db_path, timeout=30)
     try:
         con.execute("INSERT INTO sched_items(id, kind, ref, title, priority, enqueued_at, updated_at) VALUES"
                     "(?,'issue',?,?,'normal','2026-09-01T00:00:00+00:00','2026-09-01T00:00:00+00:00')", (item_id, ref, title))

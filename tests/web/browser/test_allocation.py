@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import threading
 import time
 
 import pytest
 
+from office import db
 from office.web import server
 
 LEGACY_RUN = "4d146f9a5ff05d85-synthetic0003"  # a 3.0 run in the fixture: read-only controls
@@ -28,7 +28,7 @@ def served(tmp_path, monkeypatch):
 
 
 def write(svc, sql: str, args=()):
-    con = sqlite3.connect(svc.db_path, timeout=30)
+    con = db.connect_plain(svc.db_path, timeout=30)
     try:
         con.execute(sql, args)
         con.commit()
@@ -114,7 +114,7 @@ def test_scheduler_rows_panels_and_no_fabricated_values(page, served):
 
 def test_queue_order_groups_and_critical_path_follow_the_server(page, served):
     url, svc = served
-    con = sqlite3.connect(svc.db_path, timeout=30)
+    con = db.connect_plain(svc.db_path, timeout=30)
     deps = con.execute("SELECT id FROM tasks WHERE run_id=? ORDER BY id", (RUN,)).fetchall()
     con.close()
     first, second = deps[0][0], deps[1][0]

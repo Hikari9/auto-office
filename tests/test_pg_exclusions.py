@@ -54,6 +54,9 @@ def run(tmp_path: Path, listed: str, select: str) -> subprocess.CompletedProcess
     ("", "test_skips", False, "not in tests/postgres_excluded.txt"),
     ("test_sample.py | the whole module\n", "test_passes", False, "XPASS"),
     ("", "test_passes", True, "1 passed"),
+    ("test_sample.py::test_skips | host: needs Windows\n", "test_skips", True, "1 skipped"),
+    ("test_sample.py::test_passes | host: needs Windows\n", "test_passes", True, "1 passed"),
+    ("test_sample.py::test_fails | host: needs Windows\n", "test_fails", False, "1 failed"),
 ])
 def test_a_listed_test_must_fail_or_skip_and_an_unlisted_skip_fails(tmp_path, listed, select, passes, says):
     proc = run(tmp_path, listed, select)

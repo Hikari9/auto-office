@@ -4,6 +4,9 @@ tests/postgres_excluded.txt is the one list: `<node id> | <why>` a line. A node 
 a parametrized test (no `[...]`), or a whole module. Under --backend postgres a listed test still runs, as a
 strict xfail: one that passes fails the run, so an entry cannot outlive its reason. A skip that is not listed fails
 the run too.
+
+An entry whose reason starts with `host:` is for a test this host cannot run at all, whatever the backend: its own
+skip condition keeps it out. It is not made an xfail, so it runs as usual on a host that can run it.
 """
 from __future__ import annotations
 
@@ -12,6 +15,7 @@ from pathlib import Path
 import pytest
 
 LIST = Path(__file__).resolve().parent / "postgres_excluded.txt"
+HOST = "host:"
 
 
 def load(path: Path = LIST) -> dict[str, str]:
@@ -46,7 +50,8 @@ class Exclusions:
 
     def pytest_collection_modifyitems(self, items):
         for item in items:
-            if reason := reason_for(item.nodeid, self.entries):
+            reason = reason_for(item.nodeid, self.entries)
+            if reason and not reason.startswith(HOST):
                 item.add_marker(pytest.mark.xfail(reason=f"--backend postgres: {reason}", strict=True))
 
     def _note(self, report) -> None:
