@@ -37,12 +37,18 @@ from pathlib import Path
 # Run from a checkout, its own src/ comes first: an older installed `office` lacks what this report calls.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 try:
-    from office import db, route_learning
+    from office import db, route_learning, storage  # noqa: F401  (storage: an older office lacks it)
 except ImportError:
     # A different `office` that was already imported (another checkout, a stale wheel) must not shadow it.
     for _name in [n for n in sys.modules if n == "office" or n.startswith("office.")]:
         del sys.modules[_name]
-    from office import db
+    try:
+        from office import db, storage  # noqa: F401
+    except ImportError as exc:  # installed as a uv tool, say: this python cannot import office
+        if __name__ != "__main__":
+            raise
+        import _office_python
+        _office_python.rerun(__file__, exc)
     try:
         from office import route_learning
     except ImportError:  # the episodes section then reports itself unavailable

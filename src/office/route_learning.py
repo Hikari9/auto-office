@@ -30,7 +30,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 
-from office import scoring, task_descriptors
+from office import db, scoring, task_descriptors
 
 LEARNER_VERSION = "route-learner-2-task"
 
@@ -93,7 +93,7 @@ def _ts(value) -> datetime | None:
 
 
 def _cols(con, table: str) -> set[str]:
-    return {r[1] for r in con.execute(f"PRAGMA table_info({table})").fetchall()}
+    return db.column_names(con, table)
 
 
 def route_key(harness, model, effort) -> str:
@@ -120,7 +120,7 @@ def _split_triple(triple: str) -> tuple[str | None, str | None, str | None, str 
 # ------------------------------------------------------------------ discovery trials (#494)
 
 def _table(con, name: str) -> bool:
-    return con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+    return name in db.table_names(con)
 
 
 def _dicts(cursor) -> list[dict]:
@@ -678,14 +678,14 @@ def ensure_schema(con: sqlite3.Connection) -> None:
 
 
 def _has_table(con: sqlite3.Connection, name: str) -> bool:
-    return con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+    return name in db.table_names(con)
 
 
 def audit_indexes_missing(con: sqlite3.Connection) -> bool:
-    """True when route_audit exists but lacks one of AUDIT_INDEXES. A cheap sqlite_master read."""
+    """True when route_audit exists but lacks one of AUDIT_INDEXES. A cheap catalog read."""
     if not _has_table(con, "route_audit"):
         return False
-    have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='route_audit'")}
+    have = db.index_names(con, "route_audit")
     return any(m.group(1) not in have for m in (re.search(r"EXISTS (\w+) ON", ddl) for ddl in AUDIT_INDEXES))
 
 

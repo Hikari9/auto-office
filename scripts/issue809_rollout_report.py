@@ -20,7 +20,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from office import db, gear_rollout, route_learning  # noqa: E402
+try:
+    from office import db, gear_rollout, route_learning, storage  # noqa: F401  (storage: an older office lacks it)
+except ImportError as exc:  # installed as a uv tool, say: this python cannot import office
+    if __name__ != "__main__":
+        raise
+    import _office_python
+    _office_python.rerun(__file__, exc)
 
 
 def main() -> int:

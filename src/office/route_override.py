@@ -71,7 +71,7 @@ _PLACEHOLDER = re.compile(r"<[^>]*>|\[[^\]]*\]|\b(?:placeholder|quote here|words
 def ensure_schema(con: sqlite3.Connection) -> None:
     for ddl in _DDL:
         con.execute(ddl)
-    have = {row[1] for row in con.execute("PRAGMA table_info(route_override_receipts)")}
+    have = db.column_names(con, "route_override_receipts")
     for column in _LATER_COLUMNS:
         if column not in have:
             try:

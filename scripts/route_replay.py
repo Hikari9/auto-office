@@ -47,6 +47,13 @@ from pathlib import Path
 
 # Run from a checkout, its own src/ comes first: an older installed `office` lacks what this script calls.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+try:
+    from office import db, paths, storage  # noqa: F401  (paths needs PyYAML, storage a new enough office)
+except ImportError as exc:  # installed as a uv tool, say: this python cannot import office
+    if __name__ != "__main__":
+        raise
+    import _office_python
+    _office_python.rerun(__file__, exc)
 
 ROLES = ("executor", "worker")
 ALLOCATING_PHASES = ("dispatch", "reroute")  # a plan-phase row is a preview: it launches nothing, so it spends no cap

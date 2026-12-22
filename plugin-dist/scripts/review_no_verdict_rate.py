@@ -14,7 +14,7 @@ no verdict, split by why:
 
 A gate counts once, under the first matching reason in that order. Every reason is in the no-verdict share.
 
-The file is opened through a SQLite URI with mode=ro and PRAGMA query_only=ON; it is never created or written.
+The file is opened with `office.db.connect_readonly`; it is never created or written.
 Nothing free-text, id or path is read into the output: only counts and the window.
 
   scripts/review_no_verdict_rate.py --db runs.db [--since 2026-11-01] [--until 2026-11-15] [--format text|json]
@@ -26,10 +26,20 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sqlite3
 import sys
 from pathlib import Path
+
+# Run from a checkout, its own src/ comes first: an older installed `office` lacks what this script calls.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+try:
+    from office import db, storage  # noqa: F401  (storage: an older office lacks it)
+except ImportError as exc:  # installed as a uv tool, say: this python cannot import office
+    if __name__ != "__main__":
+        raise
+    import _office_python
+    _office_python.rerun(__file__, exc)
 
 REVIEW_KINDS = ("plan_review", "code_review", "visual", "convergence_review", "integration_review")
 LAUNCH_CLASSES = ("launch", "wall", "pointer", "silent")
@@ -54,9 +64,7 @@ _LAUNCH_FAILED = (
 
 
 def connect_read_only(path: Path) -> sqlite3.Connection:
-    con = sqlite3.connect(f"{Path(os.path.abspath(path)).as_uri()}?mode=ro", uri=True, timeout=30)
-    con.execute("PRAGMA query_only=ON")
-    return con
+    return db.connect_readonly(path)
 
 
 def measure(con: sqlite3.Connection, since: str | None = None, until: str | None = None) -> dict:
@@ -103,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
     ns = ap.parse_args(argv)
     try:
         report = measure(connect_read_only(ns.db), ns.since, ns.until)
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, db.StorageError) as exc:
         print(f"cannot read {ns.db} as a runs.db: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(report, sort_keys=True, indent=2) if ns.format == "json" else render_text(report))

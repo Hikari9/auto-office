@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from office import adaptive, candidates, contract, harness_preference, paths, plans, planner_eligibility, route_learning, route_policy, routing, state
+from office import adaptive, candidates, contract, db, harness_preference, paths, plans, planner_eligibility, route_learning, route_policy, routing, state
 from office import risk as risk_mod
 from office.result import Result
 from office.state import Usage
@@ -13,7 +13,7 @@ from office.util import loads, short
 
 def _optional_cols(con) -> str:
     """Optional dispatch columns, or NULL stand-ins on earlier schemas."""
-    have = {r[1] for r in con.execute("PRAGMA table_info(dispatches)")}
+    have = db.column_names(con, "dispatches")
     return ", ".join(c if c in have else f"NULL AS {c}" for c in ("session_id", "resumed_from", "harness", "pane_id"))
 
 

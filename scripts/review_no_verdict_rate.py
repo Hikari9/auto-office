@@ -33,7 +33,13 @@ from pathlib import Path
 # Run from a checkout, its own src/ comes first: an older installed `office` lacks what this script calls.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from office import db  # noqa: E402
+try:
+    from office import db, storage  # noqa: F401  (storage: an older office lacks it)
+except ImportError as exc:  # installed as a uv tool, say: this python cannot import office
+    if __name__ != "__main__":
+        raise
+    import _office_python
+    _office_python.rerun(__file__, exc)
 
 REVIEW_KINDS = ("plan_review", "code_review", "visual", "convergence_review", "integration_review")
 LAUNCH_CLASSES = ("launch", "wall", "pointer", "silent")
