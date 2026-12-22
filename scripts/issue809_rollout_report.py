@@ -42,7 +42,7 @@ def main() -> int:
             evidence = gear_rollout.collect_run_evidence(con, eligible)
         finally:
             con.close()
-    except sqlite3.DatabaseError as exc:
+    except (sqlite3.DatabaseError, db.StorageError) as exc:
         parser.error(f"cannot read the database COPY: {exc}")
     result = gear_rollout.summarize(outcomes, evidence)
     result["new_gear_runs_in_copy"] = len(eligible)

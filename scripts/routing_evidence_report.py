@@ -29,20 +29,19 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import sqlite3
 import sys
 from pathlib import Path
 
+# Run from a checkout, its own src/ comes first: an older installed `office` lacks what this report calls.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 try:
     from office import db, route_learning
 except ImportError:
-    # Run straight from a checkout, the package is under src/ and not on the path. A different `office` that
-    # was already imported (another checkout, a stale wheel) must not shadow it.
+    # A different `office` that was already imported (another checkout, a stale wheel) must not shadow it.
     for _name in [n for n in sys.modules if n == "office" or n.startswith("office.")]:
         del sys.modules[_name]
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
     from office import db
     try:
         from office import route_learning
@@ -910,6 +909,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         report = build_report(args.db)
+    except db.StorageError as exc:
+        print(f"routing_evidence_report: {exc.message}", file=sys.stderr)
+        return 2
     except sqlite3.Error as exc:
         hint = ("; a WAL-mode database needs a writable directory or existing -wal and -shm files: copy the .db, "
                 "-wal and -shm files to a writable directory" if "readonly" in str(exc) or "unable to open" in str(exc) else "")

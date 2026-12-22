@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import ast
+import importlib
 import json
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -16,7 +18,20 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from office import cli, db, db_lock, storage, storage_rules  # noqa: E402
+from office import cli, db, db_lock  # noqa: E402
+
+
+class _Lazy:
+    """A module imported when first used, so that over an older source these tests fail instead of not loading."""
+
+    def __init__(self, name: str):
+        self._name = name
+
+    def __getattr__(self, attr):
+        return getattr(importlib.import_module(self._name), attr)
+
+
+storage, storage_rules = _Lazy("office.storage"), _Lazy("office.storage_rules")
 
 
 @pytest.fixture(autouse=True)
@@ -352,3 +367,79 @@ def test_the_wait_log_stays_small_and_keeps_the_newest(monkeypatch):
     waits = [w["waited_seconds"] for w in _waits()]
     assert waits[-1] == 99.0 and waits == sorted(waits) and len(waits) > 3
     assert not list(db_lock.waits_path().parent.glob("*.tmp"))
+
+
+# ------------------------------------------------------------------ the backend interface and its callers
+
+
+def test_every_backend_method_the_callers_use_is_declared_on_the_interface():
+    base = importlib.import_module("office.storage.base")
+    used = set()
+    for name in ("db.py", "db_lock.py"):
+        for node in ast.walk(ast.parse((ROOT / "src" / "office" / name).read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Attribute):
+                owner = ast.unparse(node.value)
+                if owner == "backend" or owner.startswith(("storage.active(", "storage.backend_of(")):
+                    used.add(node.attr)
+    assert "lock_state" in used and len(used) > 8
+    assert used <= set(dir(base.Backend)), f"undeclared: {sorted(used - set(dir(base.Backend)))}"
+
+
+def test_a_drift_check_reads_each_table_once(tmp_path):
+    con = db.connect(tmp_path / "runs.db")
+    seen: list[str] = []
+    con.set_trace_callback(seen.append)
+    assert not db._drifted(con)
+    con.set_trace_callback(None)
+    reads = [s for s in seen if "table_info" in s]
+    assert len(reads) == len(set(reads)) == len(db.SHARED_COLUMNS)
+
+
+def test_a_refused_trim_leaves_no_temporary_file(monkeypatch):
+    monkeypatch.setattr(db_lock, "WAITS_LIMIT", 200)
+
+    def refuse(*a, **k):
+        raise PermissionError("in use")
+    monkeypatch.setattr(os, "replace", refuse)
+    for i in range(10):
+        db_lock.note_wait(None, float(i), active_runs=1, gave_up=False)
+    assert db_lock.waits_path().exists()
+    assert not list(db_lock.waits_path().parent.glob("*.tmp"))
+
+
+def test_a_running_web_service_reports_an_unusable_storage_json(tmp_path):
+    from office.web.service import Service
+    path = tmp_path / "data" / "runs.db"
+    db.connect(path).close()
+    service = Service(path, tmp_path / "state", host_probe=lambda: {}, config=lambda: {}).start()
+    try:
+        service.observer.close()  # as after an earlier read error: the next poll opens the database again
+        _config(path, "not json")
+        service.poll()
+        assert service.last_error and "StorageError" in service.last_error[1]
+    finally:
+        service.close()
+
+
+# ------------------------------------------------------------------ the report scripts
+
+
+@pytest.mark.parametrize("script", ["review_no_verdict_rate.py", "routing_evidence_report.py"])
+def test_a_report_script_beats_an_older_installed_office_and_names_a_bad_storage_json(tmp_path, script):
+    stale = tmp_path / "stale" / "office"
+    stale.mkdir(parents=True)
+    (stale / "__init__.py").write_text("")
+    (stale / "db.py").write_text("")  # an older release: no connect_readonly
+    (stale / "route_learning.py").write_text("")
+    path = tmp_path / "data" / "runs.db"
+    db.connect(path).close()
+
+    def run():
+        return subprocess.run([sys.executable, str(ROOT / "scripts" / script), "--db", str(path)],
+                              env={**os.environ, "PYTHONPATH": str(stale.parent)}, capture_output=True,
+                              text=True, timeout=120)
+    proc = run()
+    assert proc.returncode == 0, proc.stderr
+    _config(path, "not json")
+    proc = run()
+    assert proc.returncode == 2 and "is not valid JSON" in proc.stderr, proc.stderr

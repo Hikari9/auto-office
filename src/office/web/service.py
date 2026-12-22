@@ -366,7 +366,7 @@ class Service:
             try:
                 marker = self._marker()
                 self.last_ok, self.last_error = self.clock(), None
-            except (sqlite3.Error, OSError) as exc:
+            except (sqlite3.Error, OSError, db.StorageError) as exc:
                 self.last_error = (self.clock(), f"runs.db unreadable: {type(exc).__name__}")
                 self.observer.close()
                 marker = None

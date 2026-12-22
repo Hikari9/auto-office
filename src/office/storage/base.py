@@ -64,6 +64,10 @@ class Backend:
         raise NotImplementedError
 
     # -- diagnostics
+    def lock_state(self, db_path: Path) -> str:
+        """'held' or 'free' for the write lock of an existing database, 'missing' when there is none."""
+        raise NotImplementedError
+
     def data_version(self, con) -> int:
         """A number that changes when another connection commits."""
         raise NotImplementedError

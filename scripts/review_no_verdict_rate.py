@@ -30,11 +30,10 @@ import sqlite3
 import sys
 from pathlib import Path
 
-try:
-    from office import db
-except ImportError:  # run from a checkout without the package installed
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-    from office import db
+# Run from a checkout, its own src/ comes first: an older installed `office` lacks what this script calls.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from office import db  # noqa: E402
 
 REVIEW_KINDS = ("plan_review", "code_review", "visual", "convergence_review", "integration_review")
 LAUNCH_CLASSES = ("launch", "wall", "pointer", "silent")
@@ -106,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
     ns = ap.parse_args(argv)
     try:
         report = measure(connect_read_only(ns.db), ns.since, ns.until)
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, db.StorageError) as exc:
         print(f"cannot read {ns.db} as a runs.db: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(report, sort_keys=True, indent=2) if ns.format == "json" else render_text(report))

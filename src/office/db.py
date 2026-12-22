@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Iterator
 
 from office import db_lock, storage, version  # standard library only: a script with no packages can open a database
-from office.storage import LockBusy, StorageError
+from office.storage import LockBusy, StorageError  # noqa: F401  (callers catch these as db.LockBusy, db.StorageError)
 from office.storage.schema import (  # noqa: F401  (callers and tests read the schema through db)
     DISCOVERY_TRIGGERS, HYDROGEN_TRIGGERS, LEGACY_DDL, OFFICE_DDL, SCHEMA_VERSION, SHARED_COLUMNS, TRIGGERS,
 )

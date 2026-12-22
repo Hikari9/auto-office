@@ -93,8 +93,11 @@ def note_wait(db_path: Path | None, seconds: float, *, active_runs: int | None, 
                     break
                 kept.append(old)
             tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-            tmp.write_bytes(b"".join(reversed(kept)))
-            os.replace(tmp, path)
+            try:
+                tmp.write_bytes(b"".join(reversed(kept)))
+                os.replace(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)  # a refused replace (Windows) or a full disk must not leave one per process
     except Exception:  # noqa: BLE001 - recording must never fail a command
         pass
 

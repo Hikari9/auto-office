@@ -45,10 +45,8 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-try:
-    import office  # noqa: F401  (probe only: is the package importable)
-except ImportError:  # run from a checkout without the package installed
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+# Run from a checkout, its own src/ comes first: an older installed `office` lacks what this script calls.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 ROLES = ("executor", "worker")
 ALLOCATING_PHASES = ("dispatch", "reroute")  # a plan-phase row is a preview: it launches nothing, so it spends no cap

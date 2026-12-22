@@ -200,8 +200,11 @@ class SqliteBackend(Backend):
             return True
         if not self._names(con, "trigger").issuperset(schema._ROUTE_TRIGGERS):
             return True
-        return any(col.split()[0] not in self.column_names(con, table)
-                   for table, columns in schema.SHARED_COLUMNS.items() for col in columns)
+        for table, columns in schema.SHARED_COLUMNS.items():
+            have = self.column_names(con, table)  # once a table: every connect runs this, hooks included
+            if any(col.split()[0] not in have for col in columns):
+                return True
+        return False
 
     def _names(self, con, kind: str, table: str | None = None) -> set[str]:
         sql, params = "SELECT name FROM sqlite_master WHERE type=?", [kind]
