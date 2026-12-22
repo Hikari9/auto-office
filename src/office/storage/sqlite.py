@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Iterator
 
 from office import db_lock
-from office.storage import LockBusy, schema
+from office.storage import LockBusy, StorageError, schema
 from office.storage.base import Backend
 
 DEFAULT_BUSY_TIMEOUT = 30.0
@@ -171,6 +171,8 @@ class SqliteBackend(Backend):
             return
         if getattr(con, "lock_deadline", None) is not None:
             return  # a budgeted connection (a hook's) never takes the migration's write lock: the next unbudgeted open does
+        if "office_fence" in self.table_names(con):
+            raise StorageError("this database is being moved, or was moved, to Postgres", next_step="run the command again")
         with db.transaction(con):
             if schema.schema_version(con) >= schema.SCHEMA_VERSION and not self.drifted(con):
                 return
@@ -184,10 +186,8 @@ class SqliteBackend(Backend):
             con.execute(schema.TRIGGERS)
             for trigger in schema.DISCOVERY_TRIGGERS + schema.HYDROGEN_TRIGGERS:
                 con.execute(trigger)
-            con.execute("CREATE INDEX IF NOT EXISTS runs_repo ON runs(git_common_dir, phase)")
-            con.execute("CREATE INDEX IF NOT EXISTS findings_task ON findings(run_id, task_id, state)")
-            con.execute("CREATE INDEX IF NOT EXISTS dispatches_run ON dispatches(run_id, task_id)")
-            con.execute("CREATE INDEX IF NOT EXISTS dispatches_route_concurrency ON dispatches(harness, model, status, ended_at)")
+            for index in schema.INDEXES:
+                con.execute(index)
             schema.repair_historical_plan_review_routes(con)
             # Never lower a stamp a newer runtime wrote; drift repair runs below it.
             con.execute("INSERT OR REPLACE INTO schema_meta(key, value) VALUES('office_schema', ?)",

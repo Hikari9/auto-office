@@ -15,6 +15,9 @@ dependencies = [
   "jsonschema>=4.18",
   # Windows ships no IANA time-zone database; zoneinfo reads it from this package there.
   "tzdata; sys_platform == 'win32'",
+  # The optional Postgres backend (storage.json), imported only there. Core, so that a reinstall cannot drop it
+  # from a machine whose database has moved; the markers name the platforms psycopg-binary ships wheels for.
+  "psycopg[binary]>=3.3.10; platform_python_implementation == 'CPython' and python_version < '3.16' and ((sys_platform == 'darwin' and (platform_machine == 'arm64' or platform_machine == 'x86_64')) or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64' or platform_machine == 'ppc64le' or platform_machine == 'riscv64')) or (sys_platform == 'win32' and platform_machine == 'AMD64'))",
 ]
 
 [project.optional-dependencies]
