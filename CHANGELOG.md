@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.53.0
+
+- `office doctor` prints a `claude generations:` line for each Opus, Sonnet or Haiku id that pi's local `anthropic` model list serves and the registry does not hold yet, naming the id and `docs/route-discovery.md`. It says "registry current" when none is newer. `src/office/claude_generations.py` runs `pi --offline --list-models` once with a 20 s bound. A missing pi, a timeout, a non-zero exit or unparseable output reads as "not checked", never as current, and nothing fails doctor. Dated, bedrock, regional and variant ids are ignored. Only `office doctor` calls the check, never the hook fast path or routing, and it never edits the catalog or changes a route.
+
 ## 3.52.0
 
 - Claude Opus 5.6 and Sonnet 5.6 are registered and are the Opus and Sonnet defaults on Claude Code and Hermes. `catalog/lineages.yaml`, `routes.tsv`, `provenance.yaml` and `benchmarks.tsv` carry them (Artificial Analysis Engineering Index (2026-12-19) scores read 2026-12-22, comparison in `docs/benchmarks/aa-engineering-index-check-2026-12-22.md`; no Intelligence Index v4.3.2 score exists for 5.6 and none is written). Each automatic claude route passed an exact `office doctor --probe-route`. agy lists only 5.5, so agy rows and defaults stay on 5.5.
