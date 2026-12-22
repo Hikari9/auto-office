@@ -490,6 +490,23 @@ def cancel_run_jobs(con, run_id: str, reason: str = "its run is closed") -> dict
 
 # ------------------------------------------------------------------ starting jobs
 
+def _serves(pinned: str | None) -> bool:
+    """Whether this runtime may run a job of a run pinned to `pinned` (none recorded: the attempt itself refuses it)."""
+    return not pinned or version.serves(pinned, version.current())
+
+
+def _unserved(con, run_id: str | None) -> tuple[str, list[str]]:
+    """SQL that leaves out the queued jobs of runs this runtime may not operate, and its arguments. An older release's
+    supervisor outlives an upgrade: those jobs stay queued for the release the run moved to (#1712)."""
+    q, args = ("SELECT DISTINCT o.run_id, r.office_version FROM outbox o JOIN runs r ON r.id=o.run_id "
+               "WHERE o.status='queued'"), []
+    if run_id:
+        q += " AND o.run_id=?"
+        args.append(run_id)
+    skip = [r["run_id"] for r in con.execute(q, args).fetchall() if not _serves(r["office_version"])]
+    return (f" AND run_id NOT IN ({','.join('?' * len(skip))})" if skip else ""), skip
+
+
 def kick(con, run_id: str | None = None) -> int:
     """Start processes for runnable queued jobs. Safe to call from any command."""
     if mode() == "manual":
@@ -504,6 +521,8 @@ def kick(con, run_id: str | None = None) -> int:
     if run_id:
         q += " AND run_id=?"
         args.append(run_id)
+    clause, skip = _unserved(con, run_id)
+    q, args = q + clause, args + skip
     if con.execute(q + " LIMIT 1", args).fetchone() is None and not reclaim_due(con, run_id):
         return 0
     version.current()  # a recovery writes events, which name it; a source checkout asks git the first time
@@ -558,7 +577,8 @@ def run_pending(con, run_id: str | None = None, limit: int = 200) -> int:
         if run_id:
             q += " AND run_id=?"
             args.append(run_id)
-        row = con.execute(q + " ORDER BY created_at LIMIT 1", args).fetchone()
+        clause, skip = _unserved(con, run_id)
+        row = con.execute(q + clause + " ORDER BY created_at LIMIT 1", args + skip).fetchone()
         if row is None:
             break
         execute(con, row["id"])
@@ -590,6 +610,11 @@ def execute(con, job_id: str, *, token: str | None = None, lock_fd: int | None =
     try:
         claimant = claim_identity(os.getpid())  # the start time tells this process from a later one with its pid
         with db.transaction(con):
+            pinned = con.execute("SELECT office_version FROM runs WHERE id=?", (row["run_id"],)).fetchone()
+            if pinned and not _serves(pinned["office_version"]):  # the run moved on after this process was started
+                _note(row["run_id"], job_id, f"left queued: runtime {version.current()} may not operate a run pinned to "
+                      f"{pinned['office_version']}")
+                return 0
             cur = con.execute("UPDATE outbox SET status='claimed', claimed_pid=?, claimed_by=?, claimed_at=?, claim_token=?, "
                               "attempts=attempts+1 WHERE id=? AND status='queued'",
                               (os.getpid(), claimant, now_iso(), token, job_id))
