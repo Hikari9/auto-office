@@ -68,6 +68,13 @@ def test_rowid_is_selectable_and_star_does_not_show_it(con):
     assert con.execute("SELECT rowid AS _rowid, * FROM things").fetchone().keys()[0] == "_rowid"
 
 
+def test_named_parameters_and_the_empty_list(con):
+    row = con.execute("SELECT id, :text, '10:30' FROM things WHERE n=:n AND id=:id", {"n": 10, "id": "a", "text": "5%"})
+    assert tuple(row.fetchone()) == ("a", "5%", "10:30")
+    assert ids(con, "WHERE id IN ()") == []
+    assert ids(con, "WHERE id NOT IN () AND n = 10") == ["a"]
+
+
 def test_row_access_by_name_index_and_unpacking(con):
     row = con.execute("SELECT id, n AS Total FROM things WHERE id='a'").fetchone()
     assert (row["id"], row["ID"], row["total"], row[1], len(row)) == ("a", "a", 10, 10, 2)
@@ -167,6 +174,9 @@ def test_rowcount_lastrowid_and_upsert(con):
     con.execute("INSERT INTO things(id, n) VALUES('e', 3) ON CONFLICT(id) DO UPDATE SET n=excluded.n")
     assert tuple(con.execute("SELECT rowid, n FROM things WHERE id='e'").fetchone()) == (before, 3)
     assert con.executemany("UPDATE things SET n=? WHERE id=?", [(1, "a"), (2, "b")]).rowcount == 2
+    con.execute("INSERT INTO things(id, n, tag) VALUES('a', 5, 'new') ON CONFLICT(id) DO UPDATE SET "
+                "n=n+excluded.n, tag=COALESCE(excluded.tag, tag), label=label || '!' WHERE n < ?", (100,))
+    assert tuple(con.execute("SELECT n, tag, label FROM things WHERE id='a'").fetchone()) == (6, "new", "a side!")
     cur = con.execute("INSERT INTO events(run_id,kind,audience,summary,office_version,created_at) "
                       "VALUES('r','k','a','s','v','t')")
     assert cur.lastrowid == con.execute("SELECT seq FROM events").fetchone()[0] == 1

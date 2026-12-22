@@ -148,6 +148,17 @@ def test_an_older_database_is_migrated_additively(cluster, tmp_path, connections
     assert db._schema_version(con) == 99  # a stamp a newer runtime wrote is never lowered
 
 
+def test_a_plain_connection_can_create_a_table_in_a_new_database(engine):
+    plain = db.connect_plain(engine)
+    try:
+        plain.execute("CREATE TABLE IF NOT EXISTS early(x TEXT)")
+        plain.execute("INSERT INTO early VALUES('a')")
+        plain.commit()
+        assert [tuple(r) for r in plain.execute("SELECT * FROM early")] == [("a",)]
+    finally:
+        plain.close()
+
+
 def test_a_budgeted_connection_leaves_the_migration_to_the_next_open(pg_path, connections):
     con = connections(pg_path, busy_timeout=5)
     assert db.table_names(con) == set()

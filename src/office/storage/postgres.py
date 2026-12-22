@@ -138,29 +138,29 @@ def _loaders() -> tuple:
     return ("bool", Boolean), ("numeric", Numeric), ("jsonb", JsonValue)
 
 
-def _bind(params) -> tuple:
+def _bind_one(position, value):
+    if value is None:
+        return None
+    if isinstance(value, int):  # bool included
+        if not -(2 ** 63) <= value < 2 ** 63:
+            raise OverflowError("Python int too large to convert to SQLite INTEGER")
+        return int(value)
+    if isinstance(value, float):
+        return None if math.isnan(value) else float(value)
+    if isinstance(value, str):
+        return str.__str__(value)
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat(" ") if isinstance(value, datetime) else value.isoformat()
+    raise sqlite3.ProgrammingError(f"Error binding parameter {position} - probably unsupported type.")
+
+
+def _bind(params) -> tuple | dict:
     """`params` as sqlite3 would store them; its errors for what it would refuse."""
     if isinstance(params, dict):
-        raise sqlite3.ProgrammingError("named parameters are not supported on Postgres")
-    out = []
-    for position, value in enumerate(params, 1):
-        if value is None:
-            out.append(None)
-        elif isinstance(value, int):  # bool included
-            if not -(2 ** 63) <= value < 2 ** 63:
-                raise OverflowError("Python int too large to convert to SQLite INTEGER")
-            out.append(int(value))
-        elif isinstance(value, float):
-            out.append(None if math.isnan(value) else float(value))
-        elif isinstance(value, str):
-            out.append(str.__str__(value))
-        elif isinstance(value, (bytes, bytearray, memoryview)):
-            out.append(bytes(value))
-        elif isinstance(value, (datetime, date)):
-            out.append(value.isoformat(" ") if isinstance(value, datetime) else value.isoformat())
-        else:
-            raise sqlite3.ProgrammingError(f"Error binding parameter {position} - probably unsupported type.")
-    return tuple(out)
+        return {name: _bind_one(name, value) for name, value in params.items()}
+    return tuple(_bind_one(position, value) for position, value in enumerate(params, 1))
 
 
 class Row(tuple):
@@ -483,6 +483,8 @@ class Connection:
             if not self._scope.exclusive:
                 self._lock("pg_advisory_xact_lock", DDL_LOCK)
             self._tables.clear()
+            if statement.exists == "table":  # a database this connection opened as it is may have no schema yet
+                self._run(f"CREATE SCHEMA IF NOT EXISTS {pg_dialect.SCHEMA}")
             self._run(statement.sql, params)
             return
         sql, returns = statement.sql, False

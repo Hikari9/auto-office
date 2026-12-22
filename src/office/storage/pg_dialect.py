@@ -14,9 +14,9 @@ SCHEMA = "office"
 ROWID = "office_rowid"  # the column that stands in for SQLite's rowid; hidden from `SELECT *` results
 
 TRANSLATED = (
-    "?", "%", "rowid", "IS", "IS NOT", "LIKE", "==", "ORDER BY (NULL placement)", "CAST AS INTEGER/REAL",
+    "?", ":name", "%", "IN ()", "rowid", "IS", "IS NOT", "LIKE", "==", "ORDER BY (NULL placement)", "CAST AS INTEGER/REAL",
     "BEGIN", "SAVEPOINT", "CREATE TABLE", "ALTER TABLE ADD COLUMN", "CREATE INDEX", "CREATE TRIGGER",
-    "INSERT without a column list", "json_extract", "json_valid", "json_each", "json_type", "instr", "group_concat",
+    "INSERT without a column list", "bare columns in ON CONFLICT DO UPDATE", "json_extract", "json_valid", "json_each", "json_type", "instr", "group_concat",
 )
 
 _TOKEN = re.compile(r"""
@@ -149,7 +149,28 @@ def _numeric(value) -> bool:
     return isinstance(value, (int, float))
 
 
-def _rewrite(tokens: list[Token], number_params: frozenset[int], escape_percent: bool) -> list[str]:
+def _qualify_upsert(tokens: list[Token], depths: list[int], out: list[str]) -> None:
+    """In `ON CONFLICT DO UPDATE SET`, SQLite reads a bare column as the existing row's; Postgres calls it
+    ambiguous with `excluded`'s. Qualify the columns the statement names with the table."""
+    words = [t.upper for t in tokens]
+    start = next((i + 3 for i in range(len(tokens) - 2) if words[i:i + 3] == ["DO", "UPDATE", "SET"]), None)
+    if start is None or "INTO" not in words:
+        return
+    into = words.index("INTO") + 1
+    table = tokens[into].text
+    end = next((i for i in range(start, len(tokens)) if words[i] == "RETURNING"), len(tokens))
+    targets = {i for i in range(start, end) if _word(tokens, i + 1) == "=" and depths[i] == depths[start]
+               and (i == start or tokens[i - 1].text == ",")}
+    columns = {words[i] for i in targets}
+    if _word(tokens, into + 1) == "(":
+        columns |= {words[i] for i in range(into + 2, _close(tokens, into + 1)) if tokens[i].kind == "word"}
+    for i in range(start, end):
+        if (tokens[i].kind == "word" and i not in targets and words[i] in columns
+                and _word(tokens, i - 1) != "." and _word(tokens, i + 1) not in (".", "(")):
+            out[i] = f"{table}.{tokens[i].text}"
+
+
+def _rewrite(tokens: list[Token], number_params: frozenset, escape_percent: bool) -> list[str]:
     depths = _depths(tokens)
     out = [t.text for t in tokens]
     before: dict[int, list[str]] = {}
@@ -158,7 +179,9 @@ def _rewrite(tokens: list[Token], number_params: frozenset[int], escape_percent:
         before.setdefault(at, []).append(text)
 
     params = [i for i, t in enumerate(tokens) if t.text == "?"]
-    numbers = {params[n] for n in number_params if n < len(params)}
+    named = {i: tokens[i + 1].text for i, t in enumerate(tokens[:-1]) if t.text == ":" and tokens[i + 1].kind == "word"}
+    numbers = {params[n] for n in number_params if isinstance(n, int) and n < len(params)}
+    numbers |= {i for i, name in named.items() if name in number_params}
     whole_items = {}  # first token of an item that is one column or one call, optionally aliased
     for start, end in _select_items(tokens, depths):
         last = end
@@ -170,6 +193,10 @@ def _rewrite(tokens: list[Token], number_params: frozenset[int], escape_percent:
         word = t.upper
         if t.text == "?":
             out[i] = "%s"
+        elif i in named:
+            out[i], out[i + 1] = f"%({named[i]})s", ""
+        elif word == "IN" and _word(tokens, i + 1) == "(" and _word(tokens, i + 2) == ")":
+            insert(i + 2, "SELECT NULL WHERE FALSE")  # SQLite takes an empty list
         elif t.text == "==":
             out[i] = "="
         elif t.kind == "word" and word == "ROWID":
@@ -223,8 +250,9 @@ def _rewrite(tokens: list[Token], number_params: frozenset[int], escape_percent:
             elif whole_items.get(i) == end + 1:
                 out[i] = "json_extract_value"  # selected as it is: the caller gets the value's own type
 
+    _qualify_upsert(tokens, depths, out)
     if escape_percent:
-        out = [text if text == "%s" else text.replace("%", "%%") for text in out]
+        out = [text if text == "%s" or text.startswith("%(") else text.replace("%", "%%") for text in out]
     merged: list[str] = []
     for i, text in enumerate(out):
         merged.extend(before.get(i, ()))
@@ -273,7 +301,7 @@ def _create_table(tokens: list[Token]) -> tuple[str, str]:
 
 
 _TRIGGER = re.compile(
-    r"\s*CREATE\s+TRIGGER\s+IF\s+NOT\s+EXISTS\s+(\w+)\s+BEFORE\s+(INSERT|UPDATE|DELETE)\s+ON\s+(\w+)\s+"
+    r"\s*CREATE\s+TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)\s+BEFORE\s+(INSERT|UPDATE|DELETE)\s+ON\s+(\w+)\s+"
     r"(?:WHEN\s+(.*?)\s+)?BEGIN\s+SELECT\s+RAISE\s*\(\s*ABORT\s*,\s*'((?:[^']|'')*)'\s*\)\s*;\s*END\s*;?\s*",
     re.I | re.S)
 
@@ -295,12 +323,14 @@ def _create_trigger(sql: str) -> Statement:
         f"EXECUTE FUNCTION {SCHEMA}.trigger_{name}()", "ddl", name=name, exists="trigger")
 
 
-def number_positions(params) -> frozenset[int]:
-    return frozenset(i for i, value in enumerate(params) if _numeric(value))
+def number_positions(params) -> frozenset:
+    """Which parameters are numbers: positions, or names for a mapping."""
+    items = params.items() if isinstance(params, dict) else enumerate(params)
+    return frozenset(key for key, value in items if _numeric(value))
 
 
 @lru_cache(maxsize=1024)
-def translate(sql: str, number_params: frozenset[int] = frozenset(), has_params: bool = False) -> Statement:
+def translate(sql: str, number_params: frozenset = frozenset(), has_params: bool = False) -> Statement:
     """`sql` as Postgres takes it. With `has_params` the result is in the driver's `%s` style."""
     tokens = tokenize(sql)
     while tokens and tokens[-1].text == ";" and "TRIGGER" not in (t.upper for t in tokens[:3]):

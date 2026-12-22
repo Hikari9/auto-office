@@ -2,6 +2,7 @@
 
 Tests outside tests/v31 exercise the helper scripts under scripts/ (hooks, monitor, reports).
 """
+import contextlib
 import json
 import os
 import shutil
@@ -153,17 +154,22 @@ def _clean_office_identity(request, monkeypatch, _empty_office_user_config):
 class _Provisioner:
     def __init__(self, cluster, base: Path):
         self.cluster, self.base = cluster, base.resolve()
-        self.owners: dict[Path, str] = {}  # storage.json -> the database made for it
+        # The database made for a storage.json, or for a database file that is not the one it sits beside.
+        self.owners: dict[Path, str] = {}
 
-    def provision(self, path: Path, db_path: Path, template: str | None = None) -> None:
-        """Make a database for the storage.json at `path`, a copy of `template` when one is given."""
-        if not path.is_relative_to(self.base) or (template is None and db_path.exists()):
+    def provision(self, key: Path, db_path: Path, template: str | None = None) -> None:
+        """Make a database for `key`, a copy of `template` when one is given. A storage.json key is written."""
+        if not key.is_relative_to(self.base) or (template is None and db_path.exists()):
             return
         name = self.cluster.create_database(template)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(self.cluster.config(name)), encoding="utf-8")
-        self.drop([path])  # the database an earlier tree at this path had
-        self.owners[path] = name
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        if key != db_path:
+            key.write_text(json.dumps(self.cluster.config(name)), encoding="utf-8")
+        with contextlib.suppress(FileExistsError), db_path.open("x") as placeholder:
+            # As after a move: a file that is not a database, for code that asks whether runs.db exists.
+            placeholder.write("this database is on Postgres\n")
+        self.drop([key])  # the database an earlier tree at this path had
+        self.owners[key] = name
 
     def copied(self, tree: Path) -> None:
         """A copied tree (a snapshot, or its restore) gets its own copy of each database it names."""
@@ -185,7 +191,7 @@ class _Provisioner:
 
 
 def _wants_postgres(config) -> bool:
-    return config.getoption("--backend") == "postgres"
+    return getattr(getattr(config, "option", None), "backend", None) == "postgres"  # tests pass stand-in configs
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -203,11 +209,19 @@ def _postgres_provisioner(request, tmp_path_factory):
 
     def read_config(db_path=None):
         config = original(db_path)
-        if config is not None:
-            return config
         db = Path(db_path or storage.default_db_path()).resolve()
-        provisioner.provision(storage.config_path(db), db)
-        return original(db_path)
+        beside = storage.config_path(db)
+        if db.name == "runs.db":
+            if config is None:
+                provisioner.provision(beside, db)
+                return original(db_path)
+        elif config is None or beside in provisioner.owners:
+            # storage.json names one database for its directory; a test's second file needs its own.
+            if db not in provisioner.owners:
+                provisioner.provision(db, db)
+            if db in provisioner.owners:
+                return cluster.config(provisioner.owners[db])
+        return config
 
     def copy_tree(src, dst, *args, **kwargs):
         outer = not getattr(copying, "active", False)  # copytree calls itself for every directory
