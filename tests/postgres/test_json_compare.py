@@ -215,6 +215,11 @@ def test_setting_columns_from_json_compares_nothing(both):
         with pytest.raises(sqlite3.Error):
             both[1].execute(sql, ('{"s": "abc"}',))
         assert rows(both[1], "SELECT label, r FROM copies") == [("y", 0.0)]
+    for con in both:  # the `=` of the WHERE does compare, in the same statement
+        con.execute("UPDATE copies SET label='w', other=json_extract(?, '$.s') WHERE id = json_extract(?, '$.id')",
+                    ('{"s": "def"}', '{"id": 1}'))
+    lite, pg = (rows(con, "SELECT label, other FROM copies") for con in both)
+    assert pg == lite == [("w", "def")]
 
 
 @pytest.mark.parametrize("sql", [
