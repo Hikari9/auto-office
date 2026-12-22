@@ -76,6 +76,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_harness_preference.py` | keep |
 | `tests/test_helium_qualification.py` | keep |
 | `tests/test_hermes_adapter.py` | keep |
+| `tests/test_hermes_auth_cache.py` | keep |
 | `tests/test_hermes_catalog.py` | keep |
 | `tests/test_hooks.py` | keep |
 | `tests/test_hydrogen_shadow_scorecard.py` | keep |
@@ -121,6 +122,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_trust_conformance.py` | retire |
 | `tests/test_v3_instruction_contract.py` | keep |
 | `tests/test_version_serves.py` | keep |
+| `tests/test_txn_subprocess_guard.py` | keep |
 | `tests/test_version_single_source.py` | keep |
 | `tests/test_worktree.py` | retire |
 | `tests/v31/test_adaptive_dispatch.py` | keep |
@@ -365,6 +367,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_quota_reserve_by_role.py` | keep |
 | `tests/v31/test_quota_routing.py` | keep |
 | `tests/v31/test_raise.py` | keep |
+| `tests/v31/test_read_first_lock.py` | keep |
 | `tests/v31/test_refused_submit_scope.py` | keep |
 | `tests/v31/test_request_scope_paths.py` | keep |
 | `tests/v31/test_rerun.py` | keep |
@@ -436,6 +439,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_visual_preflight.py` | keep |
 | `tests/v31/test_visual_session.py` | keep |
 | `tests/v31/test_wait.py` | keep |
+| `tests/v31/test_wake_claim_lock.py` | keep |
 | `tests/v31/test_wake_coalesce.py` | keep |
 | `tests/v31/test_worktree_setup.py` | keep |
 | `tests/web/browser/test_agents.py` | historical-diagnostic |

@@ -16,7 +16,7 @@ from pathlib import Path as _P
 _sys.path.insert(0, str(_P(__file__).resolve().parent / 'v31'))
 from host_tools import write_launcher  # noqa: E402
 
-from office import adapters, candidates, route_policy, routecmd, shipped_catalog
+from office import adapters, candidates, hermes_access, route_policy, routecmd, shipped_catalog
 from tests.v31.host_tools import host_tool_dirs
 
 AUTH_WITHOUT_OPENAI = textwrap.dedent("""\
@@ -35,6 +35,8 @@ def _fake_hermes(tmp_path, monkeypatch, auth: str):
     exe = write_launcher(exe, f"#!/bin/sh\nif [ \"$1\" = auth ]; then cat <<'EOF'\n{auth}EOF\nelse echo 'Hermes Agent v0.23.3'; fi\n")
     monkeypatch.setenv("PATH", os.pathsep.join([str(exe.parent), "/usr/bin", "/bin", *host_tool_dirs()]))
     monkeypatch.setenv("OFFICE_USER_ADAPTERS", str(tmp_path / "no-user-adapters"))
+    monkeypatch.setenv("OFFICE_STATE_HOME", str(tmp_path / "state"))
+    hermes_access.refresh(hermes=str(exe), force=True)  # the stored result these routes read (#1700)
     route_policy.reset_provider_cache()
     yield
     route_policy.reset_provider_cache()

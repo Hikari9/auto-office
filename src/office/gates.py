@@ -3489,14 +3489,17 @@ def required_gates(con, run: dict, task: dict, rev_id: str) -> list[dict]:
     return list(latest.values())
 
 
+_CANCELLED_BY_CHECKS = ("run_id=? AND task_id=? AND revision_id=? AND kind IN ('code_review','visual') "
+                        "AND status='cancelled' AND stale_reason IN ('checks failed','checks unavailable')")
+
+
 def _requeue_reviews_cancelled_by_checks(con, run: dict, task_id: str, rev_id: str) -> bool:
     """A failed or unavailable checks gate cancels the waiting reviews of its
     revision. Waiving checks lifts that reason, so those reviews run now: a
     waiver of checks never accepts a task with no independent review. Caller
     holds the tx."""
-    cur = con.execute("UPDATE gates SET status='waiting', stale_reason=NULL WHERE run_id=? AND task_id=? AND revision_id=? "
-                      "AND kind IN ('code_review','visual') AND status='cancelled' "
-                      "AND stale_reason IN ('checks failed','checks unavailable')", (run["id"], task_id, rev_id))
+    cur = con.execute(f"UPDATE gates SET status='waiting', stale_reason=NULL WHERE {_CANCELLED_BY_CHECKS}",
+                      (run["id"], task_id, rev_id))
     if cur.rowcount == 0:
         return False
     start_waiting(con, run, task_id, rev_id)
@@ -3505,27 +3508,29 @@ def _requeue_reviews_cancelled_by_checks(con, run: dict, task_id: str, rev_id: s
     return True
 
 
-def evaluate_acceptance(con, run: dict, task_id: str) -> bool:
-    """The one acceptance evaluator. Caller holds the tx."""
-    from office import dispatch as dispatch_mod, plans
+def _acceptance_outlook(con, run: dict, task_id: str) -> tuple | None:
+    """What evaluating the task's acceptance would write now, or None. Reads only, so a caller can ask before it takes
+    the write lock (#1699): ("requeue",), ("restack", why) or ("accept", revision row, basis, waived kinds)."""
+    from office import plans
     task = state.get_task(con, run["id"], task_id)
     rev_id = task["current_revision_id"]
     if not rev_id or task["status"] in ("accepted", "cancelled", "paused", "blocked"):
-        return False
+        return None
     rev = con.execute("SELECT * FROM revisions WHERE id=?", (rev_id,)).fetchone()
     if rev is None or rev["status"] != "current":
-        return False
+        return None
     from office import authority
     convergence = contract.is_convergence(run)
     waived = authority.waived(con, run["id"], task_id) if not convergence else set()
-    if "checks" in waived and _requeue_reviews_cancelled_by_checks(con, run, task_id, rev_id):
-        return False
+    if "checks" in waived and con.execute(f"SELECT 1 FROM gates WHERE {_CANCELLED_BY_CHECKS} LIMIT 1",
+                                          (run["id"], task_id, rev_id)).fetchone():
+        return ("requeue",)
     if acknowledged_no_change(con, rev_id):
         # #1138: nothing changed, so checks prove nothing about the accept criteria. Only an independent code
         # review PASS on this revision accepts it, whatever the contract, waiver or gate policy says.
         review = next((g for g in required_gates(con, run, task, rev_id) if g["kind"] == "code_review"), None)
         if review is None or review["status"] != "done" or review["verdict"] != "PASS":
-            return False
+            return None
     gates_now = [g for g in required_gates(con, run, task, rev_id) if g["kind"] not in waived]
     basis = "all required gates PASS"
     if convergence:
@@ -3533,7 +3538,7 @@ def evaluate_acceptance(con, run: dict, task_id: str) -> bool:
         basis = "checks APPROVED; lane convergence pending" if gates_now else "no checks declared; lane convergence pending"
         for g in gates_now:
             if g["kind"] == "checks" and (g["status"] != "done" or g["verdict"] != "APPROVED"):
-                return False
+                return None
         gates_now = []
     elif not gates_now and not waived:
         # A revision with no gate is accepted only when policy explicitly
@@ -3542,35 +3547,50 @@ def evaluate_acceptance(con, run: dict, task_id: str) -> bool:
         from office import visual
         explicit_none = task["checks"] == [] and not (run.get("gates") or {}).get("code_review")
         if not explicit_none or visual.applicability(con, run, task, [])["status"] != "not_applicable":
-            return False
+            return None
         basis = "no gate required by policy (checks: none; gear funds no review)"
     for g in gates_now:
         if g["status"] != "done" or g["verdict"] != "PASS":
-            return False
+            return None
         if g["kind"] == "visual" and g.get("evidence_status") not in ("COMPARABLE", "NOT_APPLICABLE"):
-            return False
-    d = state.get_dispatch(con, rev["dispatch_id"])
+            return None
     if (rev["applied_version"] or 0) < task["contract_version"]:
-        return False
+        return None
     if con.execute("SELECT 1 FROM deliveries WHERE run_id=? AND task_id=? AND status IN ('queued','delivered')",
                    (run["id"], task_id)).fetchone():
-        return False
+        return None
     for dfct in plans.open_defects(con, run["id"]) if not convergence else plans.blocking_findings(con, run):
         ids = plans._task_ids_in(dfct.get("location") or "")
         if not ids or task_id in ids:
-            return False
+            return None
     for dep in task["depends"]:
         dt = state.get_task(con, run["id"], dep)
         if not dt or dt["status"] != "accepted":
-            return False
+            return None
     stale = stale_dependency(con, run, task)
     if stale:
         # Built on a dependency revision that was superseded before acceptance:
         # say so once per revision, or the task sits at `submitted` unexplained.
-        if not con.execute("SELECT 1 FROM events WHERE run_id=? AND kind='task.restack_needed' AND task_id=? "
-                           "AND summary LIKE ?", (run["id"], task_id, f"{task_id} {rev_id} %")).fetchone():
-            state.emit(con, run, "task.restack_needed", f"{task_id} {rev_id} {stale}", task_id=task_id)
+        said = con.execute("SELECT 1 FROM events WHERE run_id=? AND kind='task.restack_needed' AND task_id=? "
+                           "AND summary LIKE ?", (run["id"], task_id, f"{task_id} {rev_id} %")).fetchone()
+        return None if said else ("restack", f"{task_id} {rev_id} {stale}")
+    return "accept", rev, basis, waived
+
+
+def evaluate_acceptance(con, run: dict, task_id: str) -> bool:
+    """The one acceptance evaluator. Caller holds the tx."""
+    from office import dispatch as dispatch_mod
+    outlook = _acceptance_outlook(con, run, task_id)
+    if outlook is None:
         return False
+    if outlook[0] == "restack":
+        state.emit(con, run, "task.restack_needed", outlook[1], task_id=task_id)
+        return False
+    if outlook[0] == "requeue":
+        _requeue_reviews_cancelled_by_checks(con, run, task_id, state.get_task(con, run["id"], task_id)["current_revision_id"])
+        return False
+    _, rev, basis, waived = outlook
+    rev_id = rev["id"]
     state.update_task(con, run["id"], task_id, status="accepted", accepted_revision_id=rev_id,
                       accepted_producer_dispatch_id=rev["dispatch_id"], pause_reason=None)
     con.execute("UPDATE leases SET released_at=? WHERE run_id=? AND task_id=? AND released_at IS NULL AND revoked_at IS NULL",
@@ -3587,7 +3607,7 @@ def evaluate_acceptance(con, run: dict, task_id: str) -> bool:
     for other in state.tasks(con, run["id"]):
         if task_id in other["depends"] and other["status"] == "submitted":
             evaluate_acceptance(con, run, other["id"])
-    if convergence:
+    if contract.is_convergence(run):
         from office import convergence as convergence_mod
         convergence_mod.on_task_accepted(con, state.get_run(con, run["id"]), task_id)
         return True
@@ -3630,19 +3650,25 @@ def reopen_stale_dependents(con, run: dict, task_id: str, rev) -> None:
                 clean_restack.queue(con, run, t["id"])
 
 
+def _settled_submissions(con, run: dict) -> list[str]:
+    return [t["id"] for t in con.execute(
+        "SELECT t.id FROM tasks t WHERE t.run_id=? AND t.status='submitted' AND t.current_revision_id IS NOT NULL "
+        "AND NOT EXISTS (SELECT 1 FROM gates g WHERE g.revision_id=t.current_revision_id "
+        "AND g.status IN ('queued','running','waiting'))", (run["id"],)).fetchall()]
+
+
+def acceptance_due(con, run: dict) -> bool:
+    """Whether `reevaluate_submitted` would write anything. Reads only."""
+    return any(_acceptance_outlook(con, run, tid) for tid in _settled_submissions(con, run))
+
+
 def reevaluate_submitted(con, run: dict) -> list[str]:
     """Re-run acceptance for every submitted task whose current revision has no
     gate still pending. Acceptance is otherwise evaluated only when a gate ends,
     so a revision whose gates all ended while a plan review, blocking finding or
     pause held it would sit at `submitted` forever once that hold lifts.
     Returns the tasks accepted. Caller holds the tx."""
-    accepted = []
-    for t in con.execute("SELECT t.id FROM tasks t WHERE t.run_id=? AND t.status='submitted' AND t.current_revision_id IS NOT NULL "
-                         "AND NOT EXISTS (SELECT 1 FROM gates g WHERE g.revision_id=t.current_revision_id "
-                         "AND g.status IN ('queued','running','waiting'))", (run["id"],)).fetchall():
-        if evaluate_acceptance(con, run, t["id"]):
-            accepted.append(t["id"])
-    return accepted
+    return [tid for tid in _settled_submissions(con, run) if evaluate_acceptance(con, run, tid)]
 
 
 def stale_dependency(con, run: dict, task: dict) -> str | None:
@@ -3681,9 +3707,7 @@ def stale_dependency(con, run: dict, task: dict) -> str | None:
 
 
 def _is_ancestor(run: dict, ancestor: str, descendant: str) -> bool:
-    proc = subprocess.run(["git", "-C", run["repo_root"], "merge-base", "--is-ancestor", ancestor, descendant],
-                          capture_output=True)
-    return proc.returncode == 0
+    return paths.is_ancestor(run["repo_root"], ancestor, descendant)
 
 
 def derive_status(con, run: dict, task: dict) -> str:

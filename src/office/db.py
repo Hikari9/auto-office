@@ -15,12 +15,14 @@ import json
 import random
 import re
 import sqlite3
+import sys
+import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Iterator
 
-from office import db_lock, paths
+from office import db_lock, paths, version
 
 # Bump when SHARED_COLUMNS or the DDL changes. The version is a record, not the
 # gate: every open also runs the additive column pass (see `migrate`), so a
@@ -392,14 +394,71 @@ def _statements(ddl: str):
             yield stmt
 
 
+# The function that opened this thread's outermost write transaction, while one is open. It follows `transaction`, not
+# the database handle, so it means the same under any engine.
+_WRITER = threading.local()
+
+
+def in_write_transaction() -> str | None:
+    """`module.function` that holds this thread's open write transaction, else None. Every other writer waits while
+    one is open, so no subprocess, network or pane call belongs inside it (#1698)."""
+    return getattr(_WRITER, "owner", None)
+
+
+@contextmanager
+def _owned_by(frame) -> Iterator[None]:
+    while frame.f_back is not None and (frame.f_globals.get("__name__") == "contextlib"
+                                        or frame.f_code is _TRY_TRANSACTION_CODE):
+        frame = frame.f_back  # past the context manager plumbing, to the function that opened the transaction
+    _WRITER.owner = f"{frame.f_globals.get('__name__', '?')}.{frame.f_code.co_qualname}"
+    try:
+        yield
+    finally:
+        _WRITER.owner = None
+
+
+class LockBusy(sqlite3.OperationalError):
+    """Another writer held the database for the whole wait a caller allowed; nothing was written."""
+
+
+@contextmanager
+def _bounded(con: sqlite3.Connection, wait: float) -> Iterator[None]:
+    """Give the connection a lock budget of `wait` seconds, or less when it already has a tighter one."""
+    held, ends = con.lock_deadline, time.monotonic() + wait
+    timeout = con.execute("PRAGMA busy_timeout").fetchone()[0]
+    con.lock_deadline = ends if held is None else min(held, ends)
+    con.execute("PRAGMA busy_timeout=0")  # `transaction` does the waiting, clipped to the budget (see `connect`)
+    try:
+        yield
+    finally:
+        con.lock_deadline = held
+        con.execute(f"PRAGMA busy_timeout={int(timeout)}")
+
+
+@contextmanager
+def try_transaction(con: sqlite3.Connection, wait: float) -> Iterator[sqlite3.Connection]:
+    """`transaction` for a write the caller can do without: raises `LockBusy` when no write lock is free in `wait` seconds."""
+    if con.in_transaction:
+        yield con
+        return
+    with _bounded(con, wait), transaction(con):
+        yield con
+
+
+_TRY_TRANSACTION_CODE = try_transaction.__wrapped__.__code__
+
+
 @contextmanager
 def transaction(con: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     """One semantic transition. BEGIN IMMEDIATE serializes writers up front,
-    so preconditions read inside the block cannot change before commit."""
+    so preconditions read inside the block cannot change before commit.
+    Compute anything slow (git, a pane, the network) before entering it."""
     if con.in_transaction:
         # Nested call inside an outer transition: the outer block commits.
         yield con
         return
+    with suppress(ImportError, OSError, RuntimeError):  # an event that names the version reports the failure itself
+        version.current()  # every event names it, and a source checkout asks git the first time: never under the lock
     delay = 0.05
     deadline = getattr(con, "lock_deadline", None)
     for attempt in range(40 if deadline is None else 10_000):
@@ -412,7 +471,7 @@ def transaction(con: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
             if deadline is not None:
                 left = deadline - time.monotonic()
                 if left <= 0:
-                    raise sqlite3.OperationalError("runs.db stayed locked past this connection's lock budget") from exc
+                    raise LockBusy("runs.db stayed locked past this connection's lock budget") from exc
                 time.sleep(min(delay, left))
                 delay = min(delay * 2, 0.25)
                 continue
@@ -424,7 +483,8 @@ def transaction(con: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     db_lock.begin(record)  # one small write, now that BEGIN IMMEDIATE has succeeded
     try:
         _check_fence(con)
-        yield con
+        with _owned_by(sys._getframe(1)):
+            yield con
     except BaseException:
         db_lock.end(record)
         con.execute("ROLLBACK")
