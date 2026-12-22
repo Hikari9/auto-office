@@ -810,7 +810,7 @@ def main(argv: list[str] | None = None) -> int:
         # orchestrator would launch, wake and prompt as if it sat in a herdr pane that no longer exists.
         from office import hc
         hc.drop_stale_herdr_env()
-    from office.state import OfficeError
+    from office.state import OfficeError, Refused
     parser = _parser()
     args, unknown = parser.parse_known_args(argv)
     # Before Python 3.13, argparse leaves the words after `--` unparsed instead of giving them to the trailing
@@ -834,8 +834,12 @@ def main(argv: list[str] | None = None) -> int:
         from office import planfile
         print(PRIMARY.format(ver=version.current()).rstrip())
         return 0 if args.cmd is None and (args.help or not argv) else 2
+    from office.storage import StorageError
     try:
-        return _run(args, unknown)
+        try:
+            return _run(args, unknown)
+        except StorageError as exc:
+            raise Refused(exc.category, exc.message, preserved=exc.preserved, next_step=exc.next_step) from exc
     except OfficeError as err:
         if args.cmd == "close":  # every office close path ends with its report line
             from office import closeout

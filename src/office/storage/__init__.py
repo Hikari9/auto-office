@@ -13,28 +13,36 @@ import json
 import sqlite3
 from pathlib import Path
 
-from office import paths
-from office.state import Refused
-
 CONFIG_NAME = "storage.json"
 
 
-class StorageError(Refused):
-    """storage.json cannot be honoured. Nothing was opened."""
+class StorageError(Exception):
+    """storage.json cannot be honoured. Nothing was opened. The CLI reports it as a refusal."""
+
+    category = "storage-config"
+    preserved = "no database was opened; Office does not fall back to SQLite"
+
+    def __init__(self, message: str, *, next_step: str | None = None):
+        super().__init__(message)
+        self.message = message
+        self.next_step = next_step
 
 
 class LockBusy(sqlite3.OperationalError):
     """Another writer held the database for the whole wait a caller allowed; nothing was written."""
 
 
+def default_db_path() -> Path:
+    from office import paths  # needs PyYAML, which a caller that names its database can do without
+    return paths.runs_db()
+
+
 def config_path(db_path: Path | None = None) -> Path:
-    return Path(db_path or paths.runs_db()).resolve().parent / CONFIG_NAME
+    return Path(db_path or default_db_path()).resolve().parent / CONFIG_NAME
 
 
 def _stop(path: Path, why: str) -> StorageError:
-    return StorageError("storage-config", f"{path} {why}",
-                        preserved="no database was opened; Office does not fall back to SQLite",
-                        next_step=f"fix {path}")
+    return StorageError(f"{path} {why}", next_step=f"fix {path}")
 
 
 def read_config(db_path: Path | None = None) -> dict | None:

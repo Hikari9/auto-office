@@ -101,13 +101,14 @@ def test_older_runtime_drift_check_passes_on_a_v6_file(tmp_path, monkeypatch):
     """A v5 runtime checks only its own tables; a v6 file is a superset, so it neither
     re-migrates nor lowers the stamp."""
     db = _db()
+    from office.storage import schema
     path = tmp_path / "runs.db"
     db.connect(path).close()
     v5_tables = re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", _v5_ddl(db))
     assert not set(NEW_TABLES) & set(v5_tables)
     current = db.SCHEMA_VERSION
-    monkeypatch.setattr(db, "_TABLES", v5_tables)
-    monkeypatch.setattr(db, "SCHEMA_VERSION", 5)
+    monkeypatch.setattr(schema, "_TABLES", v5_tables)
+    monkeypatch.setattr(schema, "SCHEMA_VERSION", 5)
     old = db.connect(path)
     try:
         assert not db._drifted(old)

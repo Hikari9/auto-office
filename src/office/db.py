@@ -22,7 +22,7 @@ from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import Iterator
 
-from office import db_lock, paths, storage, version
+from office import db_lock, storage, version  # standard library only: a script with no packages can open a database
 from office.storage import LockBusy, StorageError
 from office.storage.schema import (  # noqa: F401  (callers and tests read the schema through db)
     DISCOVERY_TRIGGERS, HYDROGEN_TRIGGERS, LEGACY_DDL, OFFICE_DDL, SCHEMA_VERSION, SHARED_COLUMNS, TRIGGERS,
@@ -37,7 +37,7 @@ def connect(path: Path | None = None, *, busy_timeout: float | None = None) -> s
     """Open runs.db, migrated. `busy_timeout` (seconds) is a *total* budget for lock waits through this
     connection: once spent, a locked database raises `sqlite3.OperationalError`. A hook that must answer within
     its host's timeout passes one; None keeps the default 30 s wait."""
-    db_path = Path(path) if path else paths.runs_db()
+    db_path = Path(path) if path else storage.default_db_path()
     con = storage.active(db_path).connect(db_path, busy_timeout=busy_timeout)
     migrate(con)
     # One-time route_audit index build: autocommit, outside any caller transaction (see route_learning); a
@@ -57,7 +57,7 @@ def connect_plain(path: Path, *, timeout: float = 5.0, isolation_level: str | No
 def connect_readonly(path: Path | None = None, *, timeout: float = 30.0,
                      check_same_thread: bool = True) -> sqlite3.Connection:
     """Open runs.db so that it cannot be written, without creating or migrating it. Rows are `sqlite3.Row`."""
-    db_path = Path(path) if path else paths.runs_db()
+    db_path = Path(path) if path else storage.default_db_path()
     return storage.active(db_path).connect_readonly(db_path, timeout=timeout, check_same_thread=check_same_thread)
 
 

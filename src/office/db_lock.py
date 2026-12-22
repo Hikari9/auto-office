@@ -18,7 +18,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from office import paths, portable, storage
+from office import portable, storage
 
 ARGV_LIMIT = 300
 SLOW_WAIT = 1.0  # seconds
@@ -29,6 +29,7 @@ WAITS_LIMIT = 64 * 1024  # bytes; past it, the older half is dropped
 def record_path(db_path: Path) -> Path:
     """The record file for one database: one per resolved database path, under the state home."""
     digest = hashlib.sha256(str(Path(db_path).resolve()).encode("utf-8")).hexdigest()[:16]
+    from office import paths
     return paths.state_home() / f"runs-db-lock-{digest}.json"
 
 
@@ -69,6 +70,7 @@ def _command() -> str:
 
 
 def waits_path() -> Path:
+    from office import paths
     return paths.state_home() / WAITS_NAME
 
 
@@ -131,7 +133,7 @@ def inspect(db_path: Path | None = None, *, now: float | None = None) -> dict:
     """The lock state and its holder. `holder` and `held_seconds` are set only while the lock is held and the
     record names a live process. A record that names a dead pid, or any record while the lock is free, is
     `stale_record`: reported, never counted as the holder."""
-    db = Path(db_path or paths.runs_db()).resolve()
+    db = Path(db_path or storage.default_db_path()).resolve()
     return storage.active(db).inspect_lock(db, time.time() if now is None else now)
 
 
