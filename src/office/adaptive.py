@@ -394,12 +394,14 @@ def recommend(candidates: list[dict], request: dict, *, config: dict | None = No
         while end + 1 < len(rows) and rows[end + 1]["route"] in predecessors and sonnet_on(rows[end + 1], "claude"):
             end += 1
         alt = next((r for r in rows if sonnet_on(r, "agy") and by_id[r["route"]].get("effort") == effort), None)
-        if alt is None or pos >= limit or rows.index(alt) <= end + 1:
+        if alt is None or pos >= limit or rows.index(alt) < pos:
+            continue
+        if end > pos and pos + 1 < limit:  # a predecessor must not push the failover off the slate
+            limit = min(len(RANK_LABELS), max(limit, end + 2))
+        if rows.index(alt) == end + 1:
             continue
         rows.remove(alt)
         rows.insert(end + 1, alt)
-        if end > pos and pos + 1 < limit:
-            limit = min(len(RANK_LABELS), max(limit, end + 2))
         self_fallbacks.append({"from": item["route"], "to": alt["route"],
                                "why": "same Sonnet lineage and effort; agy harness failover"})
     for i, r in enumerate(rows):
