@@ -176,21 +176,247 @@ def _operand_end(tokens: list[Token], i: int) -> int:
         i += 1
 
 
-def _is_number(tokens: list[Token], i: int, numbers: set) -> bool:
-    if _word(tokens, i) in ("-", "+"):
-        i += 1
-    return 0 <= i < len(tokens) and (tokens[i].kind == "number" or i in numbers)
+# -- what a JSON value is compared with
+#
+# A JSON value reaches Postgres as text, and SQLite compares it by its own type. So each comparison picks the form of
+# the JSON side from the other side: a number, a string, or a numeric column (SQLite then reads number-like text as a
+# number). A side that cannot be classified is left alone. A wrong or missing classification puts numeric against
+# text, which Postgres refuses, so it is an error and never a different answer.
+
+# What may stand right before or after a column for it to be a whole operand: `n + 1` is not a column.
+_BEFORE_COLUMN = {"", "(", ",", "WHERE", "AND", "OR", "NOT", "ON", "HAVING", "WHEN", "THEN", "ELSE", "SELECT",
+                  "DISTINCT", "BY"}
+_AFTER_COLUMN = {"", ")", ",", ";", "AND", "OR", "THEN", "ELSE", "END", "WHEN", "GROUP", "ORDER", "LIMIT", "OFFSET",
+                 "WHERE", "JOIN", "LEFT", "INNER", "CROSS", "ON", "UNION", "EXCEPT", "INTERSECT", "HAVING", "AS",
+                 "FROM", "WINDOW", "RETURNING"}
+_NOT_AN_ALIAS = _AFTER_COLUMN | {"SET", "VALUES", "SELECT", "OUTER", "NATURAL", "USING", "INDEXED", "NOT", "DO"}
+_EQUALITY = {"=", "==", "!=", "<>", "IS", "IN"}
+_EACH = ("each", "")
 
 
-def _compared_with_number(tokens: list[Token], start: int, end: int, numbers: set) -> bool:
-    """Whether the call spanning start..end is compared with a number on either side."""
-    after = end + 2 if _word(tokens, end + 1) == "NOT" else end + 1
-    word = _word(tokens, after)
-    if word in _COMPARISONS or word == "BETWEEN":
-        return _is_number(tokens, after + 1, numbers)
-    if word == "IN" and _word(tokens, after + 1) == "(":
-        return _is_number(tokens, after + 2, numbers)
-    return _word(tokens, start - 1) in _COMPARISONS and _is_number(tokens, start - 2, numbers)
+class Operand(NamedTuple):
+    kind: str = ""   # number | string | numcol | textcol | json | each
+    calls: tuple = ()  # json: the (name, closing parenthesis) token spans of its json_extract calls
+    at: tuple = ()     # each: the (first, last) tokens of the `value` reference
+
+
+class _Comparisons:
+    def __init__(self, tokens, numbers: set, strings: set, columns: tuple):
+        self.tokens, self.numbers, self.strings = tokens, numbers, strings
+        self.columns: dict[str, dict[str, bool]] = {}
+        for table, column, numeric in columns:
+            self.columns.setdefault(table, {})[column] = numeric
+        self.sources = self._sources()
+        self.aliases = {tokens[i + 1].text.lower() for i, t in enumerate(tokens[:-1]) if t.upper == "AS"}
+
+    def _sources(self) -> dict[str, set]:
+        """Every name a column may be qualified with, and what it stands for anywhere in the statement."""
+        tokens, found = self.tokens, {}
+        ctes = {tokens[i].upper for i in range(1, len(tokens))
+                if _word(tokens, i + 1) == "AS" and _word(tokens, i + 2) == "(" and
+                _word(tokens, i - 1) in ("WITH", "RECURSIVE", ",")}
+        for i, t in enumerate(tokens):
+            if t.upper not in ("FROM", "JOIN", "UPDATE", "INTO") or _word(tokens, i - 1) == "DISTINCT":
+                continue
+            j = i + 1
+            while j < len(tokens):
+                name, source = "", ("other", "")
+                if _word(tokens, j) == "(":
+                    end = _close(tokens, j) + 1
+                elif tokens[j].kind == "word" and _word(tokens, j) not in _NOT_AN_ALIAS:
+                    name, end = tokens[j].text.lower(), j + 1
+                    if _word(tokens, end) == ".":
+                        name, end = tokens[end + 1].text.lower(), end + 2
+                    if _word(tokens, end) == "(" and t.upper != "INTO":
+                        source = _EACH if name == "json_each" else source
+                        end = _close(tokens, end) + 1
+                    elif name.upper() not in ctes:
+                        source = ("table", name)
+                else:
+                    break
+                end += _word(tokens, end) == "AS"
+                if end < len(tokens) and tokens[end].kind == "word" and _word(tokens, end) not in _NOT_AN_ALIAS:
+                    name, end = tokens[end].text.lower(), end + 1
+                if name:
+                    found.setdefault(name, set()).add(source)
+                if t.upper != "FROM" or _word(tokens, end) != ",":
+                    break
+                j = end + 1
+        return found
+
+    def _column(self, first: int, last: int) -> Operand:
+        tokens = self.tokens
+        if _word(tokens, first - 1) not in _BEFORE_COLUMN | _COMPARISONS | {"IN", "IS", "BETWEEN"} \
+                or _word(tokens, last + 1) not in _AFTER_COLUMN | _COMPARISONS | {"IN", "IS", "NOT", "BETWEEN"}:
+            return Operand()
+        column = tokens[last].text.lower()
+        column = ROWID if column == "rowid" else column
+        if first != last:
+            entries = self.sources.get(tokens[first].text.lower(), set())
+            if column == "value" and entries == {_EACH}:
+                return Operand("each", at=(first, last))
+            owners = [name for kind, name in entries] if all(kind == "table" for kind, _ in entries) else []
+        else:
+            if column in self.aliases:
+                return Operand()
+            named = [name for entries in self.sources.values() for kind, name in entries if kind == "table"]
+            owners = [name for name in named if column in self.columns.get(name, {})]
+            if not owners and column == "value" and any(_EACH in entries for entries in self.sources.values()):
+                return Operand("each", at=(first, last))
+        kinds = {self.columns.get(name, {}).get(column) for name in owners}
+        return Operand("numcol" if kinds == {True} else "textcol" if kinds == {False} else "")
+
+    def _value(self, i: int) -> str:
+        """number | string | "" for the literal or parameter at token i."""
+        if not 0 <= i < len(self.tokens):
+            return ""
+        if self.tokens[i].kind == "number" or i in self.numbers:
+            return "number"
+        return "string" if self.tokens[i].kind == "string" or i in self.strings else ""
+
+    def _case(self, first: int, last: int) -> Operand:
+        """A CASE whose every result is a json_extract or NULL is a JSON value."""
+        tokens, calls, depth = self.tokens, [], 0
+        for i in range(first + 1, last):
+            word = _word(tokens, i)
+            depth += {"CASE": 1, "END": -1, "(": 1, ")": -1}.get(word, 0)
+            if depth or word not in ("THEN", "ELSE"):
+                continue
+            end = i + 1
+            if _word(tokens, i + 1) == "JSON_EXTRACT" and _word(tokens, i + 2) == "(":
+                end = _close(tokens, i + 2)
+                calls.append((i + 1, end))
+            elif _word(tokens, i + 1) != "NULL":
+                return Operand()
+            if _word(tokens, end + 1) not in ("WHEN", "ELSE", "END"):
+                return Operand()
+        return Operand("json", calls=tuple(calls)) if calls else Operand()
+
+    def starting(self, i: int) -> tuple[Operand, int]:
+        """The operand that starts at token i, and its last token."""
+        tokens = self.tokens
+        sign = _word(tokens, i) in ("-", "+")
+        i += sign
+        word = _word(tokens, i)
+        if kind := self._value(i):
+            return Operand(kind), i
+        if i >= len(tokens) or sign:
+            return Operand(), i
+        if word == ":":
+            return Operand(), i + 1
+        if word == "(":
+            close = _close(tokens, i)
+            operand, end = self.starting(i + 1)
+            return (operand if end == close - 1 else Operand()), close
+        if word == "CASE":
+            depth, end = 0, i
+            while end < len(tokens) - 1:
+                depth += {"CASE": 1, "END": -1}.get(_word(tokens, end), 0)
+                if not depth:
+                    break
+                end += 1
+            return self._case(i, end), end
+        if _word(tokens, i + 1) == "(":
+            end = _close(tokens, i + 1)
+            return (Operand("json", calls=((i, end),)) if word == "JSON_EXTRACT" else Operand()), end
+        end = i + 2 if _word(tokens, i + 1) == "." else i
+        return self._column(i, end), end
+
+    def ending(self, i: int) -> Operand:
+        """The operand whose last token is i."""
+        tokens = self.tokens
+        if i < 0:
+            return Operand()
+        if tokens[i].text == ")":
+            depth, opening = 0, i
+            while opening >= 0:
+                depth += {")": 1, "(": -1}.get(tokens[opening].text, 0)
+                if not depth:
+                    break
+                opening -= 1
+            if _word(tokens, opening - 1) == "JSON_EXTRACT":
+                return Operand("json", calls=((opening - 1, i),))
+            if opening and tokens[opening - 1].kind == "word" and _word(tokens, opening - 1) not in _BEFORE_COLUMN:
+                return Operand()  # another function's result
+            operand, end = self.starting(opening + 1)
+            return operand if end == i - 1 else Operand()
+        if _word(tokens, i) == "END":
+            depth, first = 0, i
+            while first >= 0:
+                depth += {"END": 1, "CASE": -1}.get(_word(tokens, first), 0)
+                if not depth:
+                    break
+                first -= 1
+            return self._case(first, i)
+        if kind := self._value(i) or (_word(tokens, i - 1) == ":" and self._value(i - 1)):
+            return Operand(kind)
+        if tokens[i].kind != "word":
+            return Operand()
+        return self._column(i - 2 if _word(tokens, i - 1) == "." else i, i)
+
+    def _listed(self, opening: int) -> Operand:
+        """The right side of IN: the column or value a subquery selects, or a list that is all numbers or all
+        strings."""
+        tokens = self.tokens
+        if _word(tokens, opening + 1) == "SELECT":
+            first = opening + 2 + (_word(tokens, opening + 2) in ("DISTINCT", "ALL"))
+            operand, end = self.starting(first)
+            return operand if _word(tokens, end + 1) in ("FROM", ")", "AS") else Operand()
+        kinds, i, close = set(), opening + 1, _close(tokens, opening)
+        while i < close:
+            operand, end = self.starting(i)
+            if _word(tokens, i) != "NULL":
+                kinds.add(operand.kind)
+            i = end + 2
+        return Operand(kinds.pop()) if len(kinds) == 1 and kinds <= {"number", "string"} else Operand()
+
+    def pairs(self):
+        """(operator, left operand, right operand) of every comparison."""
+        tokens = self.tokens
+        for i, t in enumerate(tokens):
+            word = t.upper
+            if word in _COMPARISONS:
+                yield word, self.ending(i - 1), self.starting(i + 1)[0]
+            elif word == "IS" and _word(tokens, i + 1 + (_word(tokens, i + 1) == "NOT")) not in _NOT_A_VALUE:
+                yield word, self.ending(i - 1), self.starting(i + 1 + (_word(tokens, i + 1) == "NOT"))[0]
+            elif word == "IN" and _word(tokens, i + 1) == "(":
+                yield word, self.ending(i - 1 - (_word(tokens, i - 1) == "NOT")), self._listed(i + 1)
+            elif word == "BETWEEN":
+                left = self.ending(i - 1 - (_word(tokens, i - 1) == "NOT"))
+                low, end = self.starting(i + 1)
+                high = self.starting(end + 2)[0] if _word(tokens, end + 1) == "AND" else Operand()
+                if left.kind in ("json", "each") and _form(left, low, word) != _form(left, high, word):
+                    yield "MIXED", left, low  # SQLite converts for each bound on its own; one call cannot
+                else:
+                    yield word, left, low
+
+    def forms(self):
+        """(JSON operand, form) for each side that needs one: number | string | affinity | refused."""
+        for operator, left, right in self.pairs():
+            if operator == "MIXED":
+                yield left, "refused"
+                continue
+            for side, other in ((left, right), (right, left)):
+                if side.kind not in ("json", "each"):
+                    continue
+                if side is right and other.kind in ("json", "each") and operator not in _EQUALITY:
+                    continue  # refusing one side of an order between two JSON values is enough
+                if form := _form(side, other, operator):
+                    yield side, form
+
+
+def _form(side: Operand, other: Operand, operator: str) -> str:
+    """The form the JSON `side` takes against `other`; "" keeps it as the text it is."""
+    if other.kind in ("number", "string"):
+        return other.kind
+    if other.kind == "numcol":
+        return "affinity"
+    if other.kind == "textcol":
+        # SQLite turns a json_extract result into text for a TEXT column, but leaves json_each's `value` its type.
+        return "string" if side.kind == "each" else ""
+    if other.kind in ("json", "each"):
+        return "string" if operator in _EQUALITY else "refused"
+    return ""
 
 
 def _qualify_upsert(tokens: list[Token], depths: list[int], out: list[str]) -> None:
@@ -214,7 +440,8 @@ def _qualify_upsert(tokens: list[Token], depths: list[int], out: list[str]) -> N
             out[i] = f"{table}.{tokens[i].text}"
 
 
-def _rewrite(tokens: list[Token], number_params: frozenset, escape_percent: bool) -> list[str]:
+def _rewrite(tokens: list[Token], number_params: frozenset, escape_percent: bool,
+             text_params: frozenset = frozenset(), types: tuple = ()) -> list[str]:
     depths = _depths(tokens)
     out = [t.text for t in tokens]
     before: dict[int, list[str]] = {}
@@ -224,8 +451,9 @@ def _rewrite(tokens: list[Token], number_params: frozenset, escape_percent: bool
 
     params = [i for i, t in enumerate(tokens) if t.text == "?"]
     named = {i: tokens[i + 1].text for i, t in enumerate(tokens[:-1]) if t.text == ":" and tokens[i + 1].kind == "word"}
-    numbers = {params[n] for n in number_params if isinstance(n, int) and n < len(params)}
-    numbers |= {i for i, name in named.items() if name in number_params}
+    def positions(keys: frozenset) -> set:
+        found = {params[n] for n in keys if isinstance(n, int) and n < len(params)}
+        return found | {i for i, name in named.items() if name in keys}
     whole_items = {}  # first token of an item that is one column or one call, optionally aliased
     returning = next((i for i, t in enumerate(tokens) if t.upper == "RETURNING" and not depths[i]), len(tokens))
     # The first tokens of the outermost RETURNING and SELECT items.
@@ -295,11 +523,41 @@ def _rewrite(tokens: list[Token], number_params: frozenset, escape_percent: bool
                 insert(i, "(")
                 insert(end + 1, "<> 0)")  # SQLite takes any number as a truth value
         elif word == "JSON_EXTRACT" and _word(tokens, i + 1) == "(":
-            end = _close(tokens, i + 1)
-            if _compared_with_number(tokens, i, end, numbers):
-                out[i] = "json_extract_number"  # a number in the document compared with a number
-            elif whole_items.get(i) == end + 1:
+            if whole_items.get(i) == _close(tokens, i + 1) + 1:
                 out[i] = "json_extract_value"  # selected as it is: the caller gets the value's own type
+
+    def wrap(first: int, last: int, function: str, more: str = "") -> None:
+        before.setdefault(first, []).extend((function, "("))
+        before.setdefault(last + 1, []).insert(0, f"{more})")
+
+    def byte_order(last: int) -> None:  # a function's text result takes the database's collation, not SQLite's
+        before.setdefault(last + 1, []).append('COLLATE "C"')
+
+    if any(t.upper in ("JSON_EXTRACT", "JSON_EACH") for t in tokens):
+        done = set()
+        for operand, form in _Comparisons(tokens, positions(number_params), positions(text_params), types).forms():
+            for start, end in operand.calls:
+                if start not in done:
+                    done.add(start)
+                    if form == "affinity":
+                        out[start] = "json_extract"
+                        wrap(start, end, "json_affinity")
+                    else:
+                        out[start] = "json_needs_cast" if form == "refused" else f"json_extract_{form}"
+                        if form == "string":
+                            byte_order(end)
+            if operand.at and operand.at not in done:
+                done.add(operand.at)
+                first, last = operand.at
+                if form == "affinity":
+                    wrap(first, last, "json_affinity")
+                elif form == "refused":
+                    wrap(first, last, "json_needs_cast")
+                else:
+                    qualifier = f"{tokens[first].text}." if first != last else ""
+                    wrap(first, last, f"json_each_{form}", f", {qualifier}type")
+                    if form == "string":
+                        byte_order(last)
 
     _qualify_upsert(tokens, depths, out)
     if escape_percent:
@@ -380,9 +638,16 @@ def number_positions(params) -> frozenset:
     return frozenset(key for key, value in items if _numeric(value))
 
 
+def text_positions(params) -> frozenset:
+    items = params.items() if isinstance(params, dict) else enumerate(params)
+    return frozenset(key for key, value in items if isinstance(value, str))
+
+
 @lru_cache(maxsize=1024)
-def translate(sql: str, number_params: frozenset = frozenset(), has_params: bool = False) -> Statement:
-    """`sql` as Postgres takes it. With `has_params` the result is in the driver's `%s` style."""
+def translate(sql: str, number_params: frozenset = frozenset(), has_params: bool = False,
+              text_params: frozenset = frozenset(), types: tuple = ()) -> Statement:
+    """`sql` as Postgres takes it. With `has_params` the result is in the driver's `%s` style. `types` is
+    (table, column, is numeric) for the columns a statement reading JSON may compare with."""
     tokens = tokenize(sql)
     while tokens and tokens[-1].text == ";" and "TRIGGER" not in (t.upper for t in tokens[:3]):
         tokens.pop()
@@ -411,7 +676,7 @@ def translate(sql: str, number_params: frozenset = frozenset(), has_params: bool
         if _word(tokens, at + 1) == "(":
             names = (t.text.lower() for t in tokens[at + 2:_close(tokens, at + 1)] if t.kind == "word")
             columns = tuple(ROWID if name == "rowid" else name for name in names)
-    text = _join(_rewrite(tokens, number_params, has_params))
+    text = _join(_rewrite(tokens, number_params, has_params, text_params, types))
     aliases = tuple((t.text.lower(), t.text) for i, t in enumerate(tokens)
                     if t.kind == "word" and i and words[i - 1] == "AS" and not t.text.islower())
     return Statement(text, kind, name=name, positional=positional, returning="RETURNING" in words, columns=columns,
@@ -455,7 +720,10 @@ FUNCTIONS = {
            WHEN 'null' THEN NULL
            WHEN 'string' THEN value #>> '{}'
            WHEN 'boolean' THEN CASE value::text WHEN 'true' THEN '1' ELSE '0' END
-           WHEN 'number' THEN value::text
+           -- SQLite reads 1e3 as the real number 1000.0, so its text is not the document's
+           WHEN 'number' THEN CASE WHEN value::text !~ '[eE]' THEN value::text
+                WHEN strpos((value::text)::numeric::text, '.') = 0 THEN (value::text)::numeric::text || '.0'
+                ELSE (value::text)::numeric::text END
            ELSE json_minify(value)
          END""")],
     "json_at": [_function("json_at(doc text, path text)", "json", f"""
@@ -465,10 +733,29 @@ FUNCTIONS = {
   END""", language="plpgsql")],
     "json_extract": [_function("json_extract(doc text, path text)", "text",
                                "SELECT json_text(json_at(doc, path))")],
+    # Against a number: SQLite orders every string above every number, and never calls them equal.
     "json_extract_number": [_function("json_extract_number(doc text, path text)", "numeric", """
   SELECT CASE json_typeof(v) WHEN 'number' THEN (v::text)::numeric
-                             WHEN 'boolean' THEN CASE v::text WHEN 'true' THEN 1 ELSE 0 END END
+                             WHEN 'boolean' THEN CASE v::text WHEN 'true' THEN 1 ELSE 0 END
+                             WHEN 'null' THEN NULL
+                             ELSE CASE WHEN v IS NOT NULL THEN 'Infinity'::numeric END END
   FROM (SELECT json_at(doc, path) AS v) AS found""")],
+    # Against a string: a number is never equal to one, and sorts below it. chr(1) marks it.
+    "json_extract_string": [_function("json_extract_string(doc text, path text)", "text", """
+  SELECT CASE WHEN json_typeof(v) IN ('number', 'boolean') THEN chr(1) || trim_scale(json_text(v)::numeric)::text
+              ELSE json_text(v) END
+  FROM (SELECT json_at(doc, path) AS v) AS found""")],
+    # Against a numeric column: SQLite reads number-like text as a number first.
+    "json_affinity": [_function("json_affinity(value text)", "numeric", r"""
+  SELECT CASE WHEN value IS NULL THEN NULL
+              WHEN value ~ '^\s*[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?\s*$' THEN value::numeric
+              ELSE 'Infinity'::numeric END""")],
+    "json_each_number": [_function("json_each_number(value text, type text)", "numeric", """
+  SELECT CASE WHEN type IN ('integer', 'real', 'true', 'false') THEN value::numeric
+              WHEN value IS NOT NULL THEN 'Infinity'::numeric END""")],
+    "json_each_string": [_function("json_each_string(value text, type text)", "text", """
+  SELECT CASE WHEN type IN ('integer', 'real', 'true', 'false') THEN chr(1) || trim_scale(value::numeric)::text
+              ELSE value END""")],
     # jsonb is used for no column, so the backend reads a jsonb result as "a selected JSON value".
     "json_extract_value": [_function("json_extract_value(doc text, path text)", "jsonb", """
   SELECT CASE WHEN json_typeof(v) IN ('object', 'array') THEN to_jsonb(json_minify(v))  -- jsonb would reorder keys
