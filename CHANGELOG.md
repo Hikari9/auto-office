@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.51.1
+
+- The root wake claim no longer holds the runs.db write lock while it derives the next action (#1698). It computes first, then re-checks the binding, due receipts and run state in a short transaction that only writes. Changed-file and ancestry answers about two fixed commits are kept for the life of the process. A test guard (`tests/txn_guard.py`) fails any test that starts a process or opens a connection inside a write transaction; the older paths that still do are listed there.
+
 ## 3.51.0
 
 - Move the Hydrogen executor slots to Gemini Helium behind the same gate. `catalog/executor-policy.yaml` `executor_preferred` replaces each `gemini-4-hydrogen` row (XS low rung 1, S medium rung 2, M high rung 1) with `gemini-helium` at the same rung, effort, harness and conditional flag (`policy_version` `owner-xs-xl-peers-2026-12-20-helium-executor`; `worker_preferred` is unchanged). `catalog/benchmarks.tsv` carries Helium's Artificial Analysis Engineering Index (2026-12-19) scores, low 34, medium 47, high 55, xhigh 59, from the same dated snapshot as every executor floor. Helium clears XS 27, S 33 and M 36 at the efforts it runs with, so it needs no floor exception, and it has no (2026-11) row: no November score is borrowed or mixed in. Hydrogen's December scores stay.

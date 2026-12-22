@@ -48,7 +48,10 @@ Where the earlier [CLI architecture](office-cli-architecture.md) disagrees, the 
 
 `runs.db` (SQLite, WAL) is the only lifecycle authority. Every semantic transition runs inside
 `db.transaction` (`BEGIN IMMEDIATE`), so preconditions read inside the block cannot change before
-commit. The v3 recorder tables (`runs`, `dispatches`, `findings`, `validations`, `leases`, …) keep
+commit. Every other Office process on the host waits while one is open, so nothing slow runs inside:
+compute git, pane and network facts first, then open the transaction, check that what they were derived
+from has not changed, and write. `tests/txn_guard.py` fails a test that starts a process or opens a
+connection inside one, and lists the older paths that still do (#1698). The v3 recorder tables (`runs`, `dispatches`, `findings`, `validations`, `leases`, …) keep
 their definitions and gain only nullable columns (the retired `compat_calls` table stays, unused). New tables: `requirements`, `authorizations`, `plans`, `tasks`, `revisions`, `gates`,
 `amendments`, `deliveries`, `events`, `cursors`, `outbox`, `evidence`, `session_bindings`,
 `capability_proofs`, `compat_calls`, `visual_refs`, `deviations`, `schema_meta`.

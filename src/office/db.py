@@ -15,6 +15,8 @@ import json
 import random
 import re
 import sqlite3
+import sys
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -392,10 +394,31 @@ def _statements(ddl: str):
             yield stmt
 
 
+# The function that opened this thread's outermost write transaction, while one is open. It follows `transaction`, not
+# the database handle, so it means the same under any engine.
+_WRITER = threading.local()
+
+
+def in_write_transaction() -> str | None:
+    """`module.function` that holds this thread's open write transaction, else None. Every other writer waits while
+    one is open, so no subprocess, network or pane call belongs inside it (#1698)."""
+    return getattr(_WRITER, "owner", None)
+
+
+@contextmanager
+def _owned_by(frame) -> Iterator[None]:
+    _WRITER.owner = f"{frame.f_globals.get('__name__', '?')}.{frame.f_code.co_qualname}"
+    try:
+        yield
+    finally:
+        _WRITER.owner = None
+
+
 @contextmanager
 def transaction(con: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     """One semantic transition. BEGIN IMMEDIATE serializes writers up front,
-    so preconditions read inside the block cannot change before commit."""
+    so preconditions read inside the block cannot change before commit.
+    Compute anything slow (git, a pane, the network) before entering it."""
     if con.in_transaction:
         # Nested call inside an outer transition: the outer block commits.
         yield con
@@ -424,7 +447,8 @@ def transaction(con: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     db_lock.begin(record)  # one small write, now that BEGIN IMMEDIATE has succeeded
     try:
         _check_fence(con)
-        yield con
+        with _owned_by(sys._getframe(2)):  # past contextlib's __enter__: the function with the `with` statement
+            yield con
     except BaseException:
         db_lock.end(record)
         con.execute("ROLLBACK")

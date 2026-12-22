@@ -3681,9 +3681,7 @@ def stale_dependency(con, run: dict, task: dict) -> str | None:
 
 
 def _is_ancestor(run: dict, ancestor: str, descendant: str) -> bool:
-    proc = subprocess.run(["git", "-C", run["repo_root"], "merge-base", "--is-ancestor", ancestor, descendant],
-                          capture_output=True)
-    return proc.returncode == 0
+    return paths.is_ancestor(run["repo_root"], ancestor, descendant)
 
 
 def derive_status(con, run: dict, task: dict) -> str:

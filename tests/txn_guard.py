@@ -1,0 +1,54 @@
+"""Fail a test when Office starts a process or opens a connection inside a runs.db write transaction (#1698).
+
+Every other Office process waits while one is open, so a slow git call there stalls the whole machine. The guard asks
+`db.in_write_transaction` who holds the transaction; it knows nothing about the database engine. It sees this process
+only: an `office` command a test starts as a child is not watched.
+
+COLD names the functions that still do it, by the function that opens the transaction. Take a name out when its function
+is fixed and never add one: compute first, then open the transaction. HOT paths run on every supervisor tick or status
+call and may never be listed. To see every site a test run reaches, listed ones included, set TXN_GUARD_LOG to a file.
+"""
+from __future__ import annotations
+
+import os
+import sys
+
+_EVENTS = frozenset({"subprocess.Popen", "socket.connect"})
+
+COLD: frozenset[str] = frozenset()
+
+HOT = frozenset({
+    "office.root_wake._attach_native",
+    "office.root_wake._claim",
+    "office.root_wake._expire_claims",
+    "office.root_wake._finish",
+    "office.root_wake._hold_busy",
+    "office.root_wake.attach",
+    "office.root_wake.reconcile",
+})
+
+violations: list[str] = []
+_installed = False
+
+
+def _watch(event: str, args: tuple) -> None:
+    if event not in _EVENTS:
+        return
+    db = sys.modules.get("office.db")
+    owner = db.in_write_transaction() if db is not None and hasattr(db, "in_write_transaction") else None
+    if owner is None or not owner.startswith("office."):  # a test may hold its own transaction around a call
+        return
+    what = f"{owner}: {event} {str(args[1])[:160]}"
+    if log := os.environ.get("TXN_GUARD_LOG"):
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(what + "\n")
+    if owner not in COLD:
+        violations.append(what)
+
+
+def install() -> None:
+    """Start watching. An audit hook cannot be removed, so this happens once per process."""
+    global _installed
+    if not _installed:
+        _installed = True
+        sys.addaudithook(_watch)

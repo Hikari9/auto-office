@@ -135,9 +135,7 @@ def _changed(con, run: dict, task: dict) -> set[str]:
     files = set(json.loads(rev["changed_json"] or "[]"))
     # Task ownership is relative to *its* recorded base, not the run's old
     # default base or the newer base used for composed review (#580).
-    files |= set(paths.git(Path(run["repo_root"]), "diff", "--name-only", rev["base_commit"] or run["base_sha"], rev["commit_sha"],
-                           check=False).split())
-    return files
+    return files | paths.changed_files(run["repo_root"], rev["base_commit"] or run["base_sha"], rev["commit_sha"])
 
 
 def shared_scopes(con, run: dict, lane_list: list[dict] | None = None) -> list[dict]:

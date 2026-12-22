@@ -99,6 +99,17 @@ def _no_host_hermes():
 
 
 @pytest.fixture(autouse=True)
+def _no_process_inside_a_write_transaction():
+    """See tests/txn_guard.py. The test fails even when the code under test swallows errors."""
+    from tests import txn_guard
+    txn_guard.install()
+    txn_guard.violations.clear()
+    yield
+    found, txn_guard.violations[:] = sorted(set(txn_guard.violations)), []
+    assert not found, "started inside a runs.db write transaction (compute it first):\n" + "\n".join(found)
+
+
+@pytest.fixture(autouse=True)
 def _clean_office_identity(request, monkeypatch, _empty_office_user_config):
     """Start every test with no Office/herdr identity from the launching shell.
 

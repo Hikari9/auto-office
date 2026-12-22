@@ -257,7 +257,11 @@ def _authoritative_action_signature(con, run: dict) -> str | None:
     action = guide._action_signature(con, run)
     if action is None:
         return None
-    rid = run["id"]
+    return sha256_obj((action, *_review_records(con, run["id"])))
+
+
+def _review_records(con, rid: str) -> tuple:
+    """Finished gates, findings and amendment deliveries of a run, as stored."""
     # A queued or running gate is progress, not a result: its status flips must not re-wake a root whose next
     # action did not change. Every finished gate (a verdict, stale, cancelled) still changes the signature.
     gates = tuple(tuple(r) for r in con.execute(
@@ -269,7 +273,7 @@ def _authoritative_action_signature(con, run: dict) -> str | None:
     deliveries = tuple(tuple(r) for r in con.execute(
         "SELECT id, task_id, amendment_id, status, target_version FROM deliveries "
         "WHERE run_id=? ORDER BY id", (rid,)).fetchall())
-    return sha256_obj((action, gates, findings, deliveries))
+    return gates, findings, deliveries
 
 
 def _agent_in_pane(pane: str) -> tuple[str, str] | None:
@@ -357,13 +361,13 @@ def _attach_native(con, run: dict) -> str:
         raise Refused("wake-hook-missing", "Claude Stop/asyncRewake hook is not installed",
                       next_step="office install --only claude --item turn.stop, then office resume")
     with _native_proc_lock(key), _delivery_lock(run["id"]):
+        baseline = _authoritative_action_signature(con, run)
         with db.transaction(con):
             if not con.execute("SELECT 1 FROM session_bindings WHERE run_id=? AND harness='proc' "
                                "AND session_id=? AND ended_at IS NULL", (run["id"], key)).fetchone():
                 raise Refused("wake-unbound", "this Claude process is not bound to the run as its orchestrator")
             if discovery.executor_session_dispatch(con, [("proc", key)]):
                 raise Refused("wake-worker", "an executor cannot attach root wake")
-            baseline = _authoritative_action_signature(con, run)
             con.execute("INSERT INTO root_wake_bindings(run_id, harness, session_id, pane_id, agent_name, enabled, "
                         "generation, registered_at, last_event_seq, last_action_signature) VALUES(?, 'proc', ?, '', '', 1, 1, ?, "
                         "(SELECT COALESCE(MAX(seq),0) FROM events WHERE run_id=?), ?) "
@@ -615,47 +619,87 @@ def _hold_busy(con, run_id: str, seqs: list[int], token: str) -> str:
     return "busy"
 
 
+# Ticks that may find the run changed while they computed before an actionable batch is claimed anyway (#1698).
+CLAIM_MISSES = 3
+_claim_misses: dict[str, int] = {}
+
+
+def _due_intents(con, run_id: str, now: str) -> list[int]:
+    return [r[0] for r in con.execute(
+        "SELECT event_seq FROM root_wake_intents WHERE run_id=? AND state IN ('pending','retry') "
+        "AND (not_before IS NULL OR not_before<=?) ORDER BY event_seq LIMIT 100", (run_id, now)).fetchall()]
+
+
+def _claim_basis(con, run_id: str) -> str:
+    """What the next action is derived from, read with SQL alone so it can be compared again under the write lock.
+    The newest event seq is part of it: a transition that writes an event always changes it."""
+    from office import guide
+    stall = con.execute("SELECT fingerprint FROM root_wake_stall_state WHERE run_id=?", (run_id,)).fetchone()
+    newest = con.execute("SELECT MAX(seq) FROM events WHERE run_id=?", (run_id,)).fetchone()[0]
+    return sha256_obj((guide._snapshot(con, {"id": run_id}), _review_records(con, run_id), stall and stall[0], newest))
+
+
+def _held_back(con, run_id: str, now: str, urgent: bool) -> bool:
+    """The batch waits: an earlier wake is still unobserved, or another claim is in flight."""
+    # Coalesce: the actionable receipts stay pending (not settled) and go out as one wake when the root
+    # observes the earlier one or the window ends. Settling already dropped non-actionable ones.
+    # A confirmed stall, worker stop signal, context alert or reinstall is its own state, never the same
+    # guidance again, so it is never held.
+    if not urgent and _unobserved_delivery(con, run_id, now):
+        return True
+    # One claimed batch per run. One other supervisor cannot deliver a competing prompt.
+    return con.execute("SELECT 1 FROM root_wake_intents WHERE run_id=? AND state='claimed' "
+                       "AND lease_until>? LIMIT 1", (run_id, now)).fetchone() is not None
+
+
 def _claim(con, run: dict) -> tuple[dict, list[int], str, str, str, bool] | None:
-    binding = _binding(con, run["id"])
-    if not binding:
+    """Claim the due intents as one batch, or settle them when they carry nothing new.
+
+    The next action is slow to derive (it reads git), so it is computed with no transaction open. The transaction
+    then proves nothing it was derived from has changed, and only writes. A tick that lost that race writes nothing
+    and the next one tries again; after CLAIM_MISSES of them an actionable batch is claimed regardless, because
+    the caller derives the action once more right before it delivers. A batch is never settled on a stale answer."""
+    rid = run["id"]
+    binding = _binding(con, rid)
+    if not binding or state.is_terminal(state.get_run(con, rid)):
         return None
     now = now_iso()
+    seqs = _due_intents(con, rid, now)
+    if not seqs:
+        return None
+    basis = _claim_basis(con, rid)
+    actionable = _actionable_now(con, run, seqs)
+    settle = not actionable or actionable[0] == binding["last_action_signature"]
+    urgent = not settle and actionable[0] != _authoritative_action_signature(con, state.get_run(con, rid))
+    if not settle and _held_back(con, rid, now, urgent):
+        return None
     with db.transaction(con):
-        live = _binding(con, run["id"])
-        if not live or live["generation"] != binding["generation"] or state.is_terminal(state.get_run(con, run["id"])):
+        live, now = _binding(con, rid), now_iso()
+        if (not live or live["generation"] != binding["generation"]
+                or live["last_action_signature"] != binding["last_action_signature"]
+                or state.is_terminal(state.get_run(con, rid))
+                or not set(seqs) <= set(_due_intents(con, rid, now))):
             return None
-        pending = con.execute("SELECT event_seq FROM root_wake_intents WHERE run_id=? "
-                              "AND state IN ('pending','retry') AND (not_before IS NULL OR not_before<=?) "
-                              "ORDER BY event_seq LIMIT 100", (run["id"], now)).fetchall()
-        if not pending:
-            return None
-        seqs = [r[0] for r in pending]
-        actionable = _actionable_now(con, run, seqs)
-        if not actionable or actionable[0] == live["last_action_signature"]:
+        if _claim_basis(con, rid) != basis:
+            _claim_misses[rid] = _claim_misses.get(rid, 0) + 1
+            if settle or _claim_misses[rid] <= CLAIM_MISSES:
+                return None
+        _claim_misses.pop(rid, None)
+        if settle:
             # Events may settle before their delayed notification, or be
             # duplicates of guidance the root has already received. Preserve
             # receipts for audit, but do not spend a redundant model turn.
             con.executemany(
                 "UPDATE root_wake_intents SET state='settled', last_error=? "
                 "WHERE run_id=? AND event_seq=? AND state IN ('pending','retry')",
-                [("no new authoritative next action", run["id"], seq) for seq in seqs])
+                [("no new authoritative next action", rid, seq) for seq in seqs])
             return None
-        urgent = actionable[0] != _authoritative_action_signature(con, state.get_run(con, run["id"]))
-        # Coalesce: the actionable receipts stay pending (not settled) and go out as one wake when the root
-        # observes the earlier one or the window ends. Settling above already dropped non-actionable ones.
-        # A confirmed stall, worker stop signal, context alert or reinstall is its own state, never the same
-        # guidance again, so it is never held.
-        if not urgent and _unobserved_delivery(con, run["id"], now):
-            return None
-        # One claimed batch per run. One other supervisor cannot deliver a competing prompt.
-        held = con.execute("SELECT 1 FROM root_wake_intents WHERE run_id=? AND state='claimed' "
-                           "AND lease_until>? LIMIT 1", (run["id"], now)).fetchone()
-        if held:
+        if _held_back(con, rid, now, urgent):
             return None
         token = uuid.uuid4().hex
         con.executemany("UPDATE root_wake_intents SET state='claimed', token=?, "
                         "lease_until=?, attempts=attempts+1 WHERE run_id=? AND event_seq=?",
-                        [(token, (parse_iso(now) + timedelta(seconds=30)).isoformat(), run["id"], seq) for seq in seqs])
+                        [(token, (parse_iso(now) + timedelta(seconds=30)).isoformat(), rid, seq) for seq in seqs])
     return binding, seqs, token, *actionable
 
 
@@ -1029,11 +1073,7 @@ def _supervise_tick(run_id: str) -> bool:
             pass
         # A lost process might have delivered the prompt right before its
         # crash; NEVER automatically replay the ambiguous model turn.
-        with db.transaction(con):
-            con.execute("UPDATE root_wake_intents SET state='awaiting_attachment', token=NULL, "
-                        "lease_until=NULL, last_error='claim lease expired; inspect pane before re-attach' "
-                        "WHERE run_id=? AND state='claimed' AND lease_until<=?",
-                        (run_id, now_iso()))
+        _expire_claims(con, run_id)
         poll(con, run)
         _recover_reinstall(con, run)
         from office import board_card
@@ -1041,6 +1081,16 @@ def _supervise_tick(run_id: str) -> bool:
         return True
     finally:
         con.close()
+
+
+def _expire_claims(con, run_id: str) -> None:
+    expired = "run_id=? AND state='claimed' AND lease_until<=?"
+    args = (run_id, now_iso())
+    if con.execute(f"SELECT 1 FROM root_wake_intents WHERE {expired} LIMIT 1", args).fetchone() is None:
+        return  # every tick asks; only a lost claim needs the write lock (#1699)
+    with db.transaction(con):
+        con.execute("UPDATE root_wake_intents SET state='awaiting_attachment', token=NULL, lease_until=NULL, "
+                    f"last_error='claim lease expired; inspect pane before re-attach' WHERE {expired}", args)
 
 
 def supervise(run_id: str, *, once: bool = False) -> int:
