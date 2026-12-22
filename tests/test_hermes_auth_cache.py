@@ -4,9 +4,12 @@ Fake `hermes` scripts stand in for the CLI, and nothing calls a model. Office st
 """
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 import shlex
 import stat
+import subprocess
 import types
 from pathlib import Path
 
@@ -121,6 +124,9 @@ def test_a_timeout_is_recorded_and_keeps_the_last_good_result(clock, tmp_path, m
     assert hermes_access.refresh(hermes=str(exe)) == "timeout"
     state = hermes_access.stored()
     assert state["outcome"] == "timeout" and state["providers"] == EXPECTED
+    assert state["retry_at"] == clock[0] + hermes_access.BACKOFF_S
+    probes = calls(tmp_path)
+    assert hermes_access.refresh(hermes=str(exe)) == "backoff" and calls(tmp_path) == probes
 
 
 def test_an_absent_hermes_writes_nothing(clock, tmp_path, monkeypatch):
@@ -258,3 +264,222 @@ def test_status_line_says_unknown_until_a_probe_succeeds(clock, tmp_path):
     assert hermes_access.refresh(hermes=str(hermes(tmp_path, listing()))) == "ok"
     clock[0] += 240
     assert hermes_access.status_line() == "hermes providers: anthropic, gemini as of 4m ago"
+
+
+def test_a_result_file_of_the_wrong_shape_reads_as_unknown_and_does_not_crash_a_route_read(clock, tmp_path, monkeypatch):
+    (tmp_path / "state").mkdir(parents=True)
+    stored_file(tmp_path).write_text(json.dumps({"providers": {"anthropic": 1}, "good_at": clock[0]}))
+    exe = hermes(tmp_path, listing())
+    on_path(monkeypatch, exe)
+    assert hermes_access.stored()["providers"] is None
+    assert "openai" in hermes_access.reachable_providers()
+    assert calls(tmp_path) == 0
+
+
+def test_a_hermes_dispatch_refreshes_before_any_launch_form_starts(monkeypatch, tmp_path):
+    from office import dispatch
+
+    class Stop(Exception):
+        pass
+
+    def stop(*_a, **_k):
+        raise Stop()
+    seen = []
+    monkeypatch.setattr(dispatch, "_refresh_hermes_providers", lambda: seen.append("refresh"))
+    monkeypatch.setattr(dispatch, "write_launch_spec", stop)
+    for adapter_id, expected in (("hermes", ["refresh"]), ("codex", [])):
+        seen.clear()
+        with pytest.raises(Stop):
+            dispatch.launch({"id": "R1"}, {"id": "D1", "adapter_id": adapter_id}, "worker", tmp_path, cwd=tmp_path)
+        assert seen == expected, adapter_id
+
+
+def test_a_backward_clock_step_does_not_keep_an_exhausted_provider_blocked(clock, tmp_path, monkeypatch):
+    exe = hermes(tmp_path, listing(EXHAUSTED))
+    assert hermes_access.refresh(hermes=str(exe)) == "ok"
+    on_path(monkeypatch, exe)
+    route_policy.reset_provider_cache()
+    assert "no usable openai" in route_policy.provider_unreachable(OPENAI_ROUTE)
+    clock[0] -= 3600  # the clock stepped back: the result is dated after now, so it is not fresh
+    route_policy.reset_provider_cache()
+    assert route_policy.provider_unreachable(OPENAI_ROUTE) is None
+    probes = calls(tmp_path)
+    assert hermes_access.refresh(hermes=str(exe)) == "ok" and calls(tmp_path) == probes + 1
+
+
+def test_a_retry_time_far_ahead_does_not_hold_back_a_probe(clock, tmp_path):
+    (tmp_path / "state").mkdir(parents=True)
+    stored_file(tmp_path).write_text(json.dumps({"providers": None, "good_at": None, "retry_at": clock[0] + 10 * hermes_access.BACKOFF_S}))
+    assert hermes_access.refresh(hermes=str(hermes(tmp_path, listing()))) == "ok"
+
+
+def test_a_non_finite_or_huge_time_in_the_stored_file_reads_as_no_time(clock, tmp_path, monkeypatch):
+    (tmp_path / "state").mkdir(parents=True)
+    on_path(monkeypatch, hermes(tmp_path, listing()))
+    for raw in ("NaN", str(10 ** 400)):
+        stored_file(tmp_path).write_text('{"providers": ' + json.dumps(EXPECTED) + ', "good_at": ' + raw + ', "retry_at": ' + raw + "}")
+        assert hermes_access.stored()["good_at"] is None
+        assert hermes_access.stored()["retry_at"] is None
+        assert hermes_access.status_line() == "hermes providers: anthropic, gemini as of ?m ago"
+        assert hermes_access.reachable_providers()
+
+def test_output_office_does_not_recognise_keeps_the_last_good_result(clock, tmp_path):
+    assert hermes_access.refresh(hermes=str(hermes(tmp_path, listing()))) == "ok"
+    clock[0] += hermes_access.STALE_AFTER_S + 1
+    busy = hermes(tmp_path, "echo 'Hermes: auth store is busy, try again'")
+    assert hermes_access.refresh(hermes=str(busy)) == "error"
+    assert hermes_access.stored()["providers"] == EXPECTED
+    clock[0] += hermes_access.BACKOFF_S + 1
+    empty = hermes(tmp_path, "")
+    assert hermes_access.refresh(hermes=str(empty)) == "ok"
+    assert hermes_access.stored()["providers"] == {}
+
+def test_a_result_file_of_the_wrong_shape_is_probed_at_the_next_launch(clock, tmp_path):
+    (tmp_path / "state").mkdir(parents=True)
+    stored_file(tmp_path).write_text(json.dumps({"providers": {"anthropic": 1}, "good_at": clock[0]}))
+    assert hermes_access.refresh(hermes=str(hermes(tmp_path, listing()))) == "ok"
+    assert calls(tmp_path) == 1
+    assert hermes_access.stored()["providers"] == EXPECTED
+
+def test_an_empty_hermes_path_is_not_a_live_probe(clock, tmp_path, monkeypatch):
+    on_path(monkeypatch, hermes(tmp_path, listing()))
+    assert hermes_access.reachable_providers(hermes="") == hermes_access.reachable_providers()
+    assert calls(tmp_path) == 0
+
+def test_the_probe_reads_its_output_from_a_file_not_a_pipe(clock, tmp_path, monkeypatch):
+    seen = {}
+    real_run = subprocess.run
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs)
+        return real_run(*args, **kwargs)
+    monkeypatch.setattr(subprocess, "run", spy)
+    assert hermes_access.refresh(hermes=str(hermes(tmp_path, listing()))) == "ok"
+    assert seen["stdout"] is not None and seen["stdout"] is not subprocess.PIPE
+
+def test_onboarding_lists_hermes_as_unknown_not_missing_when_no_probe_has_succeeded(clock, tmp_path, monkeypatch):
+    from office import adapters, onboarding
+    on_path(monkeypatch, hermes(tmp_path, "exit 1"))
+    monkeypatch.setattr(adapters, "installed", lambda a: True)
+    monkeypatch.setattr(adapters, "harness_version", lambda a: "test")
+    monkeypatch.setattr(onboarding, "credentials", lambda aid: (None, None))
+    monkeypatch.setattr(onboarding, "_opencode_free_model", lambda: (None, "test"))
+    row = next(r for r in onboarding.harnesses(({}, False)) if r["harness"] == "hermes")
+    assert row["providers_known"] is False
+
+def test_onboarding_plans_with_the_pinned_providers_while_unknown(clock, tmp_path, monkeypatch):
+    from office import adapters, onboarding
+    on_path(monkeypatch, hermes(tmp_path, "exit 1"))
+    monkeypatch.setattr(adapters, "installed", lambda a: True)
+    unknown = onboarding.harness_overlap(onboarding._hermes_planning(*onboarding._hermes_auth()))
+    pinned = {p: {"credentials": 1, "usable": 1, "exhausted": 0} for p in hermes_access.reachable_providers()}
+    assert unknown == onboarding.harness_overlap(pinned)
+    assert any("|hermes" in pair for entry in unknown.values() for pair in entry["pairs"])
+
+
+def test_the_no_argument_reads_start_no_process_with_hermes_on_path(clock, tmp_path, monkeypatch):
+    on_path(monkeypatch, hermes(tmp_path, listing()))
+    assert hermes_access.refresh() == "ok"
+    probes = calls(tmp_path)
+    assert hermes_access.auth_status() == EXPECTED
+    assert hermes_access.reachable_providers() == ["anthropic", "gemini"]
+    assert calls(tmp_path) == probes
+    stored_file(tmp_path).unlink()
+    assert hermes_access.auth_status() == {}
+    assert calls(tmp_path) == probes
+
+ZETA = "zeta-test (1 credentials):\n  #1  ZETA_KEY  api_key id=1 priority=0 env:ZETA_KEY\n"
+
+
+def test_a_stale_result_adds_the_pinned_providers_to_its_usable_ones(clock, tmp_path, monkeypatch):
+    on_path(monkeypatch, hermes(tmp_path, listing(ZETA)))
+    assert hermes_access.refresh() == "ok"
+    assert hermes_access.reachable_providers() == ["zeta-test"]
+    clock[0] += hermes_access.STALE_AFTER_S
+    assert hermes_access.reachable_providers() == sorted({"zeta-test"} | set(hermes_access._pinned_providers()))
+
+def test_onboarding_refreshes_a_stale_result_before_it_plans(clock, tmp_path, monkeypatch):
+    from office import onboarding
+    exe = hermes(tmp_path, listing())
+    on_path(monkeypatch, exe)
+    assert hermes_access.refresh(hermes=str(exe)) == "ok"
+    probes = calls(tmp_path)
+    clock[0] += hermes_access.STALE_AFTER_S + 1
+    onboarding._hermes_auth()
+    assert calls(tmp_path) == probes + 1
+    assert hermes_access.stored()["good_at"] == clock[0]
+
+def test_onboarding_status_says_hermes_is_unknown_until_a_probe_succeeds(clock, tmp_path, monkeypatch):
+    from office import onboarding
+    exe = hermes(tmp_path, "exit 1")
+    on_path(monkeypatch, exe)
+    assert "hermes providers: unknown, no successful probe yet" in onboarding.status().lines
+    hermes(tmp_path, listing())
+    clock[0] += hermes_access.BACKOFF_S + 1
+    assert "hermes providers: anthropic usable, gemini usable" in onboarding.status().lines
+
+def test_status_line_shows_zero_age_after_a_backward_step_and_names_the_last_failure(clock, tmp_path):
+    assert hermes_access.refresh(hermes=str(hermes(tmp_path, listing()))) == "ok"
+    clock[0] -= 3600
+    assert hermes_access.status_line() == "hermes providers: anthropic, gemini as of 0m ago"
+    clock[0] += 3600 + hermes_access.STALE_AFTER_S + 1
+    assert hermes_access.refresh(hermes=str(hermes(tmp_path, "exit 1"))) == "error"
+    age = int((hermes_access.STALE_AFTER_S + 1) // 60)
+    assert hermes_access.status_line() == f"hermes providers: anthropic, gemini as of {age}m ago; last probe error"
+
+def test_refresh_if_stale_reports_an_unwritable_result_instead_of_raising(clock, monkeypatch):
+    def refuse(*_args, **_kwargs):
+        raise OSError("read-only state home")
+    monkeypatch.setattr(hermes_access, "refresh", refuse)
+    assert hermes_access.refresh_if_stale() == "unwritable"
+
+OPENAI_OK = "openai (1 credentials):\n  #1  OPENAI_API_KEY  api_key id=5064ff priority=0 env:OPENAI_API_KEY\n"
+
+
+def test_a_launch_time_refresh_clears_the_route_policy_cache(clock, tmp_path, monkeypatch):
+    from office import dispatch
+    on_path(monkeypatch, hermes(tmp_path, listing(EXHAUSTED)))
+    assert hermes_access.refresh() == "ok"
+    route_policy.reset_provider_cache()
+    assert route_policy.provider_unreachable(OPENAI_ROUTE)  # blocked, and the answer is cached
+    clock[0] += hermes_access.STALE_AFTER_S + 1
+    hermes(tmp_path, listing(OPENAI_OK))
+    dispatch._refresh_hermes_providers()
+    assert route_policy.provider_unreachable(OPENAI_ROUTE) is None
+
+
+def test_supervise_refreshes_a_hermes_dispatch_before_its_agent_starts(tmp_path, monkeypatch):
+    from office import adapters, dispatch, db, paths, state
+
+    class Halt(BaseException):
+        pass
+
+    class Con:
+        def close(self):
+            pass
+    ddir = tmp_path / "run" / "dispatches" / "D1"
+    ddir.mkdir(parents=True)
+    (ddir / "prompt.txt").write_text("hi")
+    (ddir / "launch.json").write_text(json.dumps({"kind": "worker", "cwd": str(tmp_path), "prompt_file": str(ddir / "prompt.txt"),
+                                                  "log_path": str(ddir / "log.txt")}))
+    monkeypatch.setattr(db, "connect", lambda *a, **k: Con())
+    monkeypatch.setattr(state, "get_run", lambda con, rid: {"id": "R1"})
+    monkeypatch.setattr(paths, "run_dir", lambda rid: tmp_path / "run")
+    monkeypatch.setattr(dispatch, "_claim_supervisor", lambda run, did: True)
+    monkeypatch.setattr(dispatch, "_mark", lambda *a, **k: None)
+    monkeypatch.setattr(adapters, "run_preflight", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(adapters, "build_argv", lambda *a, **k: (["harness"], {}))
+    monkeypatch.setattr(adapters, "load_all", lambda: {"hermes": {"id": "hermes"}, "codex": {"id": "codex"}})
+    monkeypatch.setattr(dispatch, "worker_env", lambda *a, **k: {})
+    monkeypatch.setattr(dispatch, "_harness_env", lambda *a, **k: {})
+    monkeypatch.setattr(adapters, "launch_env", lambda *a, **k: (_ for _ in ()).throw(Halt()))  # the agent never starts
+    seen = []
+    monkeypatch.setattr(dispatch, "_refresh_hermes_providers", lambda: seen.append("refresh"))
+    for adapter_id, expected in (("hermes", ["refresh"]), ("codex", [])):
+        seen.clear()
+        monkeypatch.setattr(state, "get_dispatch", lambda con, did, aid=adapter_id: {
+            "id": "D1", "run_id": "R1", "role": "worker", "adapter_id": aid, "model": "m", "effort": "none",
+            "log_path": str(ddir / "log.txt")})
+        with contextlib.suppress(BaseException):
+            dispatch.supervise("D1")
+        assert seen == expected, adapter_id

@@ -283,5 +283,27 @@ def test_the_first_event_a_watchdog_writes_starts_no_process_inside_the_write_tr
         return real(argv, *a, **kw)
     monkeypatch.setattr(subprocess, "run", spy)
     assert root_wake.watchdog_tick(con, run) == "alerted"
-    assert owners, "the source checkout resolved its version with a git process"
+    if version._is_source_checkout():
+        assert owners, "the source checkout resolved its version with a git process"
+    assert owners == [None] * len(owners), f"a process started inside the write transaction: {owners}"
+
+
+def test_the_supervisor_tick_resolves_the_version_before_its_write_transaction(root, monkeypatch):
+    """#1700: the supervisor's first event resolves the Office version with git, before the write lock opens."""
+    from office import board_card, version
+    con, run, _ = root
+    monkeypatch.setattr(root_wake, "_binding", lambda *a, **kw: True)
+    for name in ("apply_pending", "_expire_claims", "poll", "_recover_reinstall"):
+        monkeypatch.setattr(root_wake, name, lambda *a, **kw: None)
+    monkeypatch.setattr(board_card, "sweep", lambda *a, **kw: None)
+    version.current.cache_clear()
+    owners, real = [], subprocess.run
+
+    def spy(argv, *a, **kw):
+        owners.append(db.in_write_transaction())
+        return real(argv, *a, **kw)
+    monkeypatch.setattr(subprocess, "run", spy)
+    assert root_wake._supervise_tick(run["id"]) is True
+    if version._is_source_checkout():
+        assert owners, "the source checkout resolved its version with a git process"
     assert owners == [None] * len(owners), f"a process started inside the write transaction: {owners}"

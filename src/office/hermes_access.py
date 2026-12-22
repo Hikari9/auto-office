@@ -6,10 +6,12 @@ credential's label, id and source are dropped at the parser.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -50,23 +52,33 @@ def parse_auth_list(text: str) -> dict[str, dict[str, int]]:
 def auth_status(*, hermes: str | None = None) -> dict[str, dict[str, int]]:
     """With `hermes`: `parse_auth_list` of a live `hermes auth list` ({} when it is absent, slow or errors).
     Without: the stored result, which runs no process and is {} while unknown (#1700)."""
-    if hermes is None:
+    if not hermes:
         return stored()["providers"] or {}
     return _probe(hermes)[1] or {}
 
 
 def _probe(exe: str) -> tuple[str, dict[str, dict[str, int]] | None]:
-    """One live `hermes auth list`: ("ok", providers), ("timeout", None) or ("error", None)."""
-    try:
-        proc = subprocess.run([exe, "auth", "list"], capture_output=True, text=True, timeout=AUTH_LIST_TIMEOUT_S,
-                              stdin=subprocess.DEVNULL, env=launch_env(os.environ))
-    except subprocess.TimeoutExpired:
-        return "timeout", None
-    except (OSError, subprocess.SubprocessError):
-        return "error", None
-    if proc.returncode != 0:
-        return "error", None
-    return "ok", parse_auth_list(proc.stdout)
+    """One live `hermes auth list`: ("ok", providers), ("timeout", None) or ("error", None).
+
+    Output goes to an anonymous file, not a pipe: on Windows a timed-out launcher's child can keep a pipe open, and
+    reading it would block past the timeout."""
+    with tempfile.TemporaryFile() as out:
+        try:
+            proc = subprocess.run([exe, "auth", "list"], stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
+                                  timeout=AUTH_LIST_TIMEOUT_S, env=launch_env(os.environ))
+        except subprocess.TimeoutExpired:
+            return "timeout", None
+        except (OSError, subprocess.SubprocessError):
+            return "error", None
+        if proc.returncode != 0:
+            return "error", None
+        out.seek(0)
+        text = out.read().decode("utf-8", "replace")
+        providers = parse_auth_list(text)
+        # Output with no provider heading that is not blank is not an empty store Office understands: keep the last good.
+        if not providers and text.strip():
+            return "error", None
+        return "ok", providers
 
 
 # The last probe, shared by every Office process: provider names with credential counts, the outcome and timestamps.
@@ -87,14 +99,30 @@ def stored() -> dict:
     except (OSError, ValueError):
         data = None
     data = data if isinstance(data, dict) else {}
-    providers = data.get("providers")
-    return {"providers": providers if isinstance(providers, dict) else None,
+    return {"providers": _valid_providers(data.get("providers")),
             "good_at": _number(data.get("good_at")), "outcome": data.get("outcome"),
             "retry_at": _number(data.get("retry_at"))}
 
 
+def _valid_providers(value) -> dict[str, dict[str, int]] | None:
+    """The stored provider counts, or None when the file does not hold the shape this version writes (unknown)."""
+    if not isinstance(value, dict):
+        return None
+    if all(isinstance(info, dict) and all(isinstance(info.get(k), int) for k in ("credentials", "usable", "exhausted"))
+           for info in value.values()):
+        return value
+    return None
+
+
 def _number(value) -> float | None:
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    """A finite number from the stored file, or None: a huge integer or NaN reads as no time."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def refresh(*, hermes: str | None = None, force: bool = False) -> str:
@@ -125,10 +153,16 @@ def refresh(*, hermes: str | None = None, force: bool = False) -> str:
             portable.unlock(fh)
 
 
+def _fresh(state: dict, now: float) -> bool:
+    """A good result this old or younger, with providers that read. A time after `now` (a clock stepped back) is not fresh."""
+    return (state["providers"] is not None and state["good_at"] is not None
+            and 0 <= now - state["good_at"] < STALE_AFTER_S)
+
+
 def _not_due(state: dict, now: float) -> str | None:
-    if state["retry_at"] is not None and now < state["retry_at"]:
+    if state["retry_at"] is not None and now < state["retry_at"] <= now + BACKOFF_S:
         return "backoff"
-    if state["good_at"] is not None and now - state["good_at"] < STALE_AFTER_S:
+    if _fresh(state, now):
         return "fresh"
     return None
 
@@ -159,7 +193,7 @@ def status_line() -> str:
     if state["providers"] is None:
         last = f"; last probe {state['outcome']}" if state["outcome"] else ""
         return f"hermes providers: unknown, no successful probe yet{last}"
-    age = int((time.time() - state["good_at"]) // 60) if state["good_at"] is not None else None
+    age = max(0, int((time.time() - state["good_at"]) // 60)) if state["good_at"] is not None else None
     note = "" if state["outcome"] in (None, "ok") else f"; last probe {state['outcome']}"
     return (f"hermes providers: {', '.join(_usable(state['providers'])) or 'none usable'}"
             f" as of {age if age is not None else '?'}m ago{note}")
@@ -171,7 +205,7 @@ def reachable_providers(*, hermes: str | None = None) -> list[str]:
     With `hermes`, a live probe. With none, the stored result and no process: [] when Hermes is absent. While the
     result is unknown, the providers the catalog's Hermes routes pin, so an unknown result blocks no route. A good
     result older than STALE_AFTER_S no longer proves a missing credential, so its usable providers join the pinned ones until the next Hermes launch refreshes it."""
-    if hermes is not None:
+    if hermes:
         return _usable(auth_status(hermes=hermes))
     if not shutil.which("hermes"):
         return []
@@ -179,9 +213,9 @@ def reachable_providers(*, hermes: str | None = None) -> list[str]:
     if state["providers"] is None:
         return _pinned_providers()
     usable = _usable(state["providers"])
-    if state["good_at"] is None or time.time() - state["good_at"] >= STALE_AFTER_S:
-        return sorted(set(usable) | set(_pinned_providers()))
-    return usable
+    if _fresh(state, time.time()):
+        return usable
+    return sorted(set(usable) | set(_pinned_providers()))
 
 
 def _usable(auth: dict[str, dict[str, int]]) -> list[str]:
