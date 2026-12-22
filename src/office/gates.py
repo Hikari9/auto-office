@@ -3677,14 +3677,13 @@ def reevaluate_submitted(con, run: dict) -> list[str]:
     return [tid for tid in _settled_submissions(con, run) if evaluate_acceptance(con, run, tid)]
 
 
-def stale_dependency(con, run: dict, task: dict) -> str | None:
-    """Why the task's current revision cannot be accepted although its
-    dependencies are: it does not contain a dependency's accepted revision
-    (it was built on, or stacked onto, a revision that review superseded)."""
+def _superseded_dependencies(con, run: dict, task: dict):
+    """(dep, dep task, task revision, dep revision) for each accepted direct dependency whose accepted revision the
+    task's current revision does not contain. Reads only: it builds no recovery hint."""
     rev = con.execute("SELECT commit_sha, base_commit FROM revisions WHERE id=?",
                       (task.get("current_revision_id"),)).fetchone()
     if rev is None:
-        return None
+        return
     for dep in task["depends"]:
         dt = state.get_task(con, run["id"], dep)
         if not dt or dt["status"] != "accepted" or not dt.get("accepted_revision_id"):
@@ -3692,6 +3691,18 @@ def stale_dependency(con, run: dict, task: dict) -> str | None:
         dep_rev = con.execute("SELECT commit_sha FROM revisions WHERE id=?", (dt["accepted_revision_id"],)).fetchone()
         if dep_rev is None or _is_ancestor(run, dep_rev["commit_sha"], rev["commit_sha"]):
             continue
+        yield dep, dt, rev, dep_rev
+
+
+def has_superseded_dependency(con, run: dict, task: dict) -> bool:
+    return next(_superseded_dependencies(con, run, task), None) is not None
+
+
+def stale_dependency(con, run: dict, task: dict) -> str | None:
+    """Why the task's current revision cannot be accepted although its
+    dependencies are: it does not contain a dependency's accepted revision
+    (it was built on, or stacked onto, a revision that review superseded)."""
+    for dep, dt, rev, dep_rev in _superseded_dependencies(con, run, task):
         base = rev["base_commit"]
         if base and _is_ancestor(run, base, rev["commit_sha"]):
             built = con.execute("SELECT id FROM revisions WHERE run_id=? AND task_id=? AND commit_sha=?",

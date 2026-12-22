@@ -96,13 +96,17 @@ def _recovery_route(con, run: dict, task: dict, route: dict) -> tuple[dict | Non
 
 # A dependency in one of these can still be accepted. A paused, blocked, cancelled or superseded one may never be,
 # so it holds nothing.
-_AWAITED = ("pending", "queued", "launching", "running", "submitted", "changes_required")
+_AWAITED = ("planned", "queued", "launching", "running", "submitted", "changes_required")
 
 
 def _restack_only(con, run: dict, task: dict) -> bool:
     """True when the only thing a rerun of `task` would do is restack it: it has no open findings, no
     undelivered amendment and no contract or requirements change since its revision."""
-    if not ((task.get("pause_reason") or "").startswith("restack:") or gates.stale_dependency(con, run, task)):
+    reason = task.get("pause_reason") or ""
+    reopened = task["status"] == "changes_required" and reason.startswith("restack:")
+    # An unreopened stale revision only: a blocked or interrupted session has its own work to rerun.
+    stale = task["status"] in ("accepted", "submitted") and gates.has_superseded_dependency(con, run, task)
+    if not (reopened or stale):
         return False
     rev = con.execute("SELECT applied_version, requirements_version FROM revisions WHERE id=?",
                       (task.get("current_revision_id"),)).fetchone()

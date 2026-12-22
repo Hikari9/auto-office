@@ -135,6 +135,41 @@ def test_a_later_passing_preflight_clears_the_stall_and_a_repeat_stop_is_reporte
 
 @pytest.mark.integration
 @pytest.mark.approved
+def test_an_unread_stall_is_hidden_once_answered_and_a_later_repeat_is_reported(env):
+    from office import db, state
+    wenv, wt, d = _dispatched(env)
+    prior = task_row(env)["status"]
+
+    def stop():
+        _set_task(env, status="blocked", pause_reason="worker ended (crash) without submitting")
+        assert env.office("preflight", cwd=wt, env=wenv)[0] == 4
+        _set_task(env, status=prior, pause_reason=None)
+
+    def events():
+        con = env.con()
+        return [e["summary"] for e in state.unread_events(con, d["run_id"], "orchestrator", ("orchestrator",), limit=None)
+                if "preflight stop" in e["summary"]]
+
+    stop()
+    assert events()
+    assert env.office("preflight", cwd=wt, env=wenv)[0] == 0  # nothing read in between
+    assert events() == []
+    code, out = env.office("status")
+    assert "preflight stop" not in out, out
+    stop()
+    con = env.con()
+    assert events() and state.unread_signals(con, d["run_id"])
+    # A submission answers the stop without a clearing event; the same stop afterwards is still news.
+    env.office("submit", cwd=wt, env=wenv, check=0)
+    with db.transaction(con):
+        run = state.get_run(con, d["run_id"])
+        seq = state.signal_orchestrator(con, run, source="preflight stop", task_id="T1", dispatch_id=d["id"],
+                                        reason="blocked: worker ended (crash) without submitting", next_step="x")
+    assert seq
+
+
+@pytest.mark.integration
+@pytest.mark.approved
 def test_fix_round_without_findings_stops_and_names_the_escalation(env, tmp_path):
     wenv, wt, d = _dispatched(env)
     con = env.con()

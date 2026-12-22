@@ -233,13 +233,15 @@ def signal_orchestrator(con: sqlite3.Connection, run: dict, *, source: str, task
     from office.util import parse_iso
     reason = " ".join("".join(c if c.isprintable() else " " for c in reason).split())[:300]
     summary = f"{task_id or 'run'} {dispatch_id or ''} {source}: {reason}".replace("  ", " ")
-    rows = con.execute("SELECT seq, summary, created_at FROM events WHERE run_id=? AND kind=? AND dispatch_id IS ? "
+    rows = con.execute("SELECT seq, run_id, dispatch_id, payload_json, summary, created_at FROM events WHERE run_id=? AND kind=? AND dispatch_id IS ? "
                        "AND summary=? AND seq>?", (run["id"], SIGNAL_KIND, dispatch_id, summary,
                                                   _cleared_through(con, run["id"], dispatch_id))).fetchall()
     cur = con.execute("SELECT last_seq FROM cursors WHERE run_id=? AND consumer='orchestrator'", (run["id"],)).fetchone()
     read = cur[0] if cur else 0
     now = parse_iso(now_iso())
     for r in rows:
+        if preflight_stall_resolved(con, dict(r)):
+            continue  # answered since: the same stop again is news
         if r["seq"] > read or (now - parse_iso(r["created_at"])).total_seconds() < SIGNAL_REPEAT_S:
             return None
     return emit(con, run, SIGNAL_KIND, summary, task_id=task_id, dispatch_id=dispatch_id,
@@ -311,8 +313,8 @@ def unread_events(con: sqlite3.Connection, run_id: str, consumer: str, audiences
     else:
         query = f"SELECT * FROM events WHERE run_id=? AND seq>? AND audience IN ({marks}) ORDER BY seq LIMIT ?"
         params = (run_id, last, *audiences, limit)
-    rows = con.execute(query, params).fetchall()
-    return [dict(r) for r in rows]
+    rows = [dict(r) for r in con.execute(query, params).fetchall()]
+    return [r for r in rows if not (r["kind"] == SIGNAL_KIND and preflight_stall_resolved(con, r))]
 
 
 def advance_cursor(con: sqlite3.Connection, run_id: str, consumer: str, seq: int) -> None:
