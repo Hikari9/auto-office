@@ -194,6 +194,7 @@ class _Provisioner:
 # These name their backend themselves (both engines side by side, or a move from one to the other): nothing is
 # provisioned for them under --backend postgres, and they run as they do on SQLite.
 _OWN_BACKEND_DIRS = ("postgres", "storage")
+_OWN_BACKEND_FILES = ("test_storage_dialect.py", "test_storage_seam.py")
 
 
 def _wants_postgres(config) -> bool:
@@ -257,7 +258,8 @@ def _postgres_databases(request, _postgres_provisioner, _clean_office_identity, 
     if request.config.office_pg_serializable:
         monkeypatch.setenv("OFFICE_PG_SERIALIZABLE", "1")
     mine = request.getfixturevalue("tmp_path").resolve()
-    _postgres_provisioner.enabled = Path(str(request.fspath)).parent.name not in _OWN_BACKEND_DIRS
+    module = Path(str(request.fspath))
+    _postgres_provisioner.enabled = module.parent.name not in _OWN_BACKEND_DIRS and module.name not in _OWN_BACKEND_FILES
     yield
     _postgres_provisioner.drop([path for path in _postgres_provisioner.owners if path.is_relative_to(mine)])
 

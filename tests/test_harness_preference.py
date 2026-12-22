@@ -80,7 +80,7 @@ def test_unset_key_is_byte_identical_to_today(db):
 
 
 def test_quota_cooled_preferred_harness_falls_back(db):
-    con = sqlite3.connect(db)
+    con = office_db.connect(db)
     expires = (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat()
     con.execute("INSERT INTO route_cooldowns(route, expires_at, updated_at) VALUES (?,?,?)",
                 (routing.cooldown_key("claude", "claude-sonnet-5-5"), expires, expires))

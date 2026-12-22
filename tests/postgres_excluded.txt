@@ -1,1 +1,129 @@
 # Tests --backend postgres leaves out: <node id> | <why>. See tests/pg_exclusions.py and docs/validation.md.
+
+# tests/test_doctor_lock.py
+tests/test_doctor_lock.py::test_office_doctor_lock_json_reports_a_held_lock_past_the_threshold | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_an_interrupt_inside_a_transaction_removes_the_record | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_transaction_records_its_holder_and_removes_the_record_on_commit | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_the_threshold_is_strictly_greater_than_and_uses_the_given_now | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_commit_the_database_refuses_leaves_the_holder_recorded_while_the_transaction_is_open | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_failed_transaction_removes_the_record_and_keeps_the_error | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_the_cli_threshold_defaults_to_sixty_seconds | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_nested_transaction_leaves_the_outer_record_in_place | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_the_record_is_removed_before_commit_and_rollback_while_the_lock_is_held | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_the_recorded_argv_is_cut_to_300_characters | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_missing_database_is_reported_missing_and_not_created | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_malformed_record_reads_as_absent_and_never_as_a_holder | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_lock_held_by_a_process_with_no_record_has_an_unknown_holder | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_recorded_live_holder_reports_its_pid_argv_and_hold_time | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_doctor_lock_exits_nonzero_past_the_threshold_and_zero_below_it | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_record_naming_a_dead_pid_is_stale_and_not_counted_as_held | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_record_naming_a_dead_pid_on_a_free_lock_is_reported_stale | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_live_record_on_a_free_lock_is_stale_not_held | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_liveness_is_probed_through_the_portable_layer | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_pid_we_may_not_signal_still_counts_as_alive | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_an_unreadable_record_is_treated_as_no_record | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_record_path_that_cannot_be_written_does_not_fail_the_transaction | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_an_unusable_state_home_does_not_fail_a_transaction | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_office_doctor_lock_json_on_a_missing_database_creates_nothing | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+
+# tests/test_route_audit_index_retention.py
+tests/test_route_audit_index_retention.py::test_named_queries_use_an_index_not_a_table_scan | reads SQLite query plans, or opens the database file with sqlite3 directly
+tests/test_route_audit_index_retention.py::test_ensure_schema_inside_a_transaction_builds_no_index_on_an_existing_db | reads SQLite query plans, or opens the database file with sqlite3 directly
+tests/test_route_audit_index_retention.py::test_db_connect_builds_the_indexes_once_outside_any_transaction | reads SQLite query plans, or opens the database file with sqlite3 directly
+tests/test_route_audit_index_retention.py::test_a_budgeted_connection_never_builds_the_indexes | reads SQLite query plans, or opens the database file with sqlite3 directly
+tests/test_route_audit_index_retention.py::test_compaction_query_walks_the_created_at_index | reads SQLite query plans, or opens the database file with sqlite3 directly
+
+# tests/test_hook_bounded_lock_wait.py
+tests/test_hook_bounded_lock_wait.py::test_connect_takes_a_busy_timeout_and_other_callers_keep_thirty_seconds | SQLite busy_timeout and lock-record behaviour; the Postgres wait budget is tested in tests/postgres
+tests/test_hook_bounded_lock_wait.py::test_transaction_on_a_budgeted_connection_gives_up_while_another_process_holds_the_write_lock | SQLite busy_timeout and lock-record behaviour; the Postgres wait budget is tested in tests/postgres
+tests/test_hook_bounded_lock_wait.py::test_a_marker_is_kept_when_its_write_times_out_and_applied_by_the_supervisor_tick | SQLite busy_timeout and lock-record behaviour; the Postgres wait budget is tested in tests/postgres
+
+# tests/test_db_connect.py
+tests/test_db_connect.py | the SQLite write-ahead-log switch; Postgres has none
+
+# tests/web/test_observer.py
+tests/web/test_observer.py::test_open_readonly_uses_ro_uri_and_query_only | the SQLite read-only URI and PRAGMA query_only; a Postgres read-only connection is tested in tests/postgres
+tests/web/test_observer.py::test_any_write_through_the_observer_connection_raises | the SQLite read-only URI and PRAGMA query_only; a Postgres read-only connection is tested in tests/postgres
+
+# tests/test_review_only_short_tx.py
+tests/test_review_only_short_tx.py::test_the_dispatch_history_scan_no_longer_probes_the_whole_events_table | reads a SQLite query plan (EXPLAIN QUERY PLAN)
+
+# tests/test_route_probe.py
+tests/test_route_probe.py::test_reserve_and_expire_stale_work_on_plain_sqlite_connection_without_row_factory | hands route_probe a plain sqlite3 connection to the database file
+tests/test_route_probe.py::test_reserve_and_expire_stale_read_reservations_with_dict_row_factory | hands route_probe a plain sqlite3 connection to the database file
+
+# tests/test_issue_1156_hydrogen_rerun.py
+tests/test_issue_1156_hydrogen_rerun.py::test_manual_conformance_plain_connection_without_and_with_seeded_pass | opens the database file with sqlite3 directly
+
+# tests/v31/test_state_core.py
+tests/v31/test_state_core.py::test_migration_keeps_legacy_recorder_writes_working | upgrades an existing SQLite file in place; a Postgres database is created by the move or by setup
+tests/v31/test_state_core.py::test_migration_adds_columns_to_a_db_already_at_the_current_version | upgrades an existing SQLite file in place; a Postgres database is created by the move or by setup
+
+# tests/v31/test_routing_evidence_report.py
+tests/v31/test_routing_evidence_report.py::test_a_failed_integrity_check_is_printed_and_exits_1 | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_dispatch_counts_are_exact_per_role_harness_model_effort_with_terminal_and_pending | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_the_output_names_no_id_path_title_summary_or_prompt[text-old-schema] | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_raw_strict_dispatch_successes_are_counted_apart_from_episodes | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_an_empty_migrated_database_reports_zeros_not_errors | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_the_output_names_no_id_path_title_summary_or_prompt[json-old-schema] | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_first_executor_vs_accepted_producer | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_the_chronological_section_is_labelled_and_matches_the_scenario | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_unexpected_category_values_are_clamped_not_echoed | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_same_route_retries_cross_route_handoffs_and_swap_away_and_back | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_chronological_paths_are_reported_where_recorded_links_are_unknown | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_source_block_prints_hash_size_integrity_schema_and_run_range | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_an_even_count_takes_the_mean_of_the_two_middle_latencies | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_executor_dispatch_links_separate_first_linked_and_unknown | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_chronological_first_final_mismatch_and_intermediate_handoff | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_the_database_is_opened_read_only_and_never_through_office_db | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_missing_cost_is_unknown_never_zero | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_revisions_to_accept_over_accepted_tasks_with_unresolved_shown_apart | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_producer_that_ran_first_leaves_the_later_dispatch_as_an_intermediate_handoff | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_an_order_that_start_times_do_not_settle_is_unknown_not_guessed | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_task_size_run_size_and_the_launch_snapshot_are_labelled_apart | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_task_id_shared_by_two_runs_is_not_merged | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_tag_coverage_counts_declared_apart_from_unknown | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_self_review_receipts_are_split_into_ledger_exemption_and_missing | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_chronological_route_with_an_unknown_part_is_unknown_not_a_mismatch | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_an_old_schema_reads_every_missing_evidence_column_as_unknown | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_lane_exposure_counts_distinct_lane_task_pairs_and_unknown_membership | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_chronological_orders_do_not_cross_runs_that_share_a_task_id | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_findings_count_once_per_gate_and_code_not_once_per_repair_owner | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_latency_is_reported_where_recorded_and_unknown_elsewhere | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_task_with_no_executor_dispatch_has_recorded_links_and_no_handoffs | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_the_script_runs_as_a_program | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_lane_membership_counts_only_arrays_of_text_ids_and_the_two_lane_metrics_agree | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_database_without_the_receipt_column_reports_unknown_not_missing | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_persisted_route_attributions_are_reported_per_exact_route_and_apart_from_strict_success | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_every_metric_runs_on_a_full_schema_and_each_section_uses_only_documented_metrics | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_route_with_an_unknown_effort_is_unknown_not_a_mismatch | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_route_attributions_merge_clamped_routes_and_never_echo_free_text | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_free_text_in_route_phase_and_status_columns_never_reaches_the_output | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_dispatch_is_never_its_own_predecessor | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_an_absent_route_attributions_table_makes_only_that_section_unavailable | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_malformed_row_degrades_one_section_and_never_the_exit_code | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_an_accepted_revision_that_belongs_to_another_task_is_not_credited | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_live_wal_is_read_and_reported | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_revision_and_its_dispatch_must_both_belong_to_the_accepted_task | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_wal_database_in_a_read_only_directory_gets_an_actionable_message | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_route_with_no_recorded_effort_is_one_unknown_route_everywhere | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_self_review_values_outside_the_known_sets_are_clamped | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_section_that_fails_is_unavailable_and_the_rest_of_the_report_stands | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_an_unexpected_attribution_basis_is_clamped | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_path_with_spaces_hashes_and_percent_signs_opens | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_latency_and_cost_keep_their_precision | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_free_text_routes_are_clamped_in_the_episodes_and_merge_with_clamped_phases | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_worker_dispatches_count_and_a_reviewer_that_shares_a_revision_does_not | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_an_explicit_unknown_is_a_declared_value_for_every_tag | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_created_at_that_is_not_a_date_gives_no_day | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_blob_in_a_text_column_is_other | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_revisions_to_accept_uses_the_even_median_and_sets_a_missing_revision_apart | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_missing_values_print_as_unknown_in_text_and_costs_are_never_zero | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_dispatch_rows_whose_labels_clamp_to_the_same_key_merge | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_every_section_fails_alone | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_the_package_import_falls_back_to_the_checkout_and_beats_a_stale_office | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_clamped_rows_merge_whether_or_not_each_recorded_a_statistic | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_blob_created_at_gives_no_day_and_the_report_still_prints | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+
+# tests/test_routecmd_hydrogen.py
+tests/test_routecmd_hydrogen.py::test_policy_uses_exact_probe_and_enabled_config | asserts no database file was created; the Postgres harness makes one when a path is first asked for its backend
