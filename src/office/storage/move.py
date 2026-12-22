@@ -56,26 +56,26 @@ def read_record(db_path: Path) -> dict | None:
         raise StorageError(f"{record_path(db_path)} cannot be read ({exc})") from exc
 
 
-def _replace(source: Path, dest: Path) -> None:
+def _replace(source: Path, dest: Path, attempts: int = 20) -> None:
     """os.replace, retried briefly: Windows refuses it while another process has the destination open."""
-    for attempt in range(20):
+    for left in range(attempts - 1, -1, -1):
         try:
             os.replace(source, dest)
             return
         except PermissionError:
-            if attempt == 19:
+            if not left:
                 raise
             time.sleep(0.1)
 
 
-def _write_atomic(path: Path, data: bytes) -> None:
+def _write_atomic(path: Path, data: bytes, attempts: int = 20) -> None:
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     with open(tmp, "wb") as fh:
         fh.write(data)
         fh.flush()
         os.fsync(fh.fileno())
     try:
-        _replace(tmp, path)
+        _replace(tmp, path, attempts)
     finally:
         tmp.unlink(missing_ok=True)
     if os.name != "nt":  # the rename itself must survive a power cut
@@ -474,22 +474,19 @@ def _drop_copy(db_path: Path, record: dict) -> None:
 
 
 def _finish(db_path: Path, record: dict, *, wait: float) -> bool:
-    """storage.json names the target: put the old path in order. False leaves the record, marked pending, for a
-    later command."""
+    """storage.json names the target: put the old path in order. False leaves the record for a later command."""
     if record["to"] == "postgres":
         con = _pg_backend(record["target"]).connect(db_path, busy_timeout=None)
         try:
             con._alive().execute(f"DROP TABLE IF EXISTS {pg_dialect.SCHEMA}.{transfer.MOVE_MARK}")
         finally:
             con.close()
-        done = _retire_sqlite(db_path, record["stamp"], wait)
+        # The target serves from here on, so no command waits while the old file is put aside.
+        _write_json(record_path(db_path), {**record, "pending": True})
+        if not _retire_sqlite(db_path, record["stamp"], wait):
+            return False
     else:
         _place_sqlite(db_path)
-        done = True
-    if not done:
-        if not record.get("pending"):
-            _write_json(record_path(db_path), {**record, "pending": True})
-        return False
     reached("placed")
     record_path(db_path).unlink(missing_ok=True)
     return True
@@ -519,7 +516,7 @@ def _retire_sqlite(db_path: Path, stamp: str, wait: float) -> bool:
                     os.link(db_path, moved)
                 except OSError:
                     shutil.copy2(db_path, moved)
-        _write_atomic(db_path, JUNK)
+        _write_atomic(db_path, JUNK, 20 if wait else 1)
         for suffix in ("-wal", "-shm"):
             db_path.with_name(db_path.name + suffix).unlink(missing_ok=True)
     except (sqlite3.OperationalError, PermissionError):

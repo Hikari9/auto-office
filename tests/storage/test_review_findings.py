@@ -66,13 +66,34 @@ def test_commands_started_together_after_a_killed_move_all_work(cluster, tmp_pat
     con.close()
 
 
-def test_a_reader_that_blocks_the_checkpoint_stalls_no_command(cluster, monkeypatch, capsys):
-    from office.storage import move
-    path = prepare(cluster)
-    monkeypatch.setattr(move, "CHECKPOINT_WAIT", 0.2)
+def hold_with_a_reader(path: Path, monkeypatch):
+    """A reader on the old snapshot, which the checkpoint cannot get past."""
     reader = sqlite3.connect(path, isolation_level=None)
     reader.execute("BEGIN")
     reader.execute("SELECT count(*) FROM events").fetchone()
+    return reader.close
+
+
+def hold_the_file(path: Path, monkeypatch):
+    """os.replace refused, as Windows does while another process has runs.db open."""
+    from office.storage import move
+    real = move.os.replace
+
+    def refused(source, dest):
+        if Path(dest) == path.resolve():
+            raise PermissionError("in use")
+        real(source, dest)
+
+    monkeypatch.setattr(move.os, "replace", refused)
+    return lambda: monkeypatch.setattr(move.os, "replace", real)
+
+
+@pytest.mark.parametrize("hold", [hold_with_a_reader, hold_the_file])
+def test_an_old_file_that_cannot_be_put_aside_yet_stalls_no_command(cluster, monkeypatch, capsys, hold):
+    from office.storage import move
+    path = prepare(cluster)
+    monkeypatch.setattr(move, "CHECKPOINT_WAIT", 0.2)
+    release = hold(path, monkeypatch)
     moved = helpers.move_to(path, "postgres")
     assert not moved["finished"] and helpers.backend(path) == "postgres"
     assert move.record_path(path).exists()
@@ -85,28 +106,7 @@ def test_a_reader_that_blocks_the_checkpoint_stalls_no_command(cluster, monkeypa
     assert time.monotonic() - started < 10
     code, out = office("db", "move", "--to", "sqlite", "--yes", capsys=capsys)
     assert code == 4 and "move-unfinished" in out
-    reader.close()
-    db.connect(path).close()
-    assert not move.record_path(path).exists()
-    assert path.read_bytes().startswith(b"This is not a database")
-
-
-def test_a_file_that_cannot_be_replaced_yet_is_put_aside_later(cluster, monkeypatch):
-    from office.storage import move
-    path = prepare(cluster)
-    real = move.os.replace
-
-    def held(source, dest):  # as Windows does while another process has runs.db open
-        if Path(dest) == path.resolve():
-            raise PermissionError("in use")
-        real(source, dest)
-
-    monkeypatch.setattr(move.os, "replace", held)
-    moved = helpers.move_to(path, "postgres")
-    assert not moved["finished"] and helpers.backend(path) == "postgres"
-    writable(path)
-    assert move.record_path(path).exists()
-    monkeypatch.setattr(move.os, "replace", real)
+    release()
     db.connect(path).close()
     assert not move.record_path(path).exists() and not list(path.parent.glob("*.tmp"))
     assert path.read_bytes().startswith(b"This is not a database")
