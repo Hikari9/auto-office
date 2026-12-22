@@ -118,15 +118,19 @@ def generations(lineage: str, manifest: dict[str, dict]) -> list[str]:
     return found
 
 
-def newest_served(lineage: str, harness: str | None, rows: list[dict], manifest: dict[str, dict]) -> str | None:
+def newest_served(lineage: str, harness: str | None, rows: list[dict], manifest: dict[str, dict], *,
+                  effort: str | None = None) -> str | None:
     """The newest released generation of `lineage` that `harness` (any harness when None) has a concrete route for.
 
-    A generation with a dispatchable route wins over a newer one without, so registering a benchmark-only or
-    unconformed generation does not take the defaults from a working one. None: the harness serves none.
+    Chosen among the routes at `effort`, so a generation registered at only some efforts takes only those (any effort
+    when none has it). A generation with a dispatchable route wins over a newer one without, so registering a
+    benchmark-only or unconformed generation does not take the defaults from a working one. None: the harness
+    serves none.
     """
     released = {m for m in generations(lineage, manifest) if manifest[m]["release_status"] == "released"}
     routes = [r for r in rows if not r.get("alias_family") and r.get("model_id") in released
               and (harness is None or r.get("invocation_harness") == harness)]
+    routes = [r for r in routes if r.get("effort") == effort] or routes
     pool = [r for r in routes if r.get("dispatchable") is not False] or routes
     return max((r["model_id"] for r in pool), default=None,
                key=lambda m: version_parts(manifest[m]["generation_version"]))

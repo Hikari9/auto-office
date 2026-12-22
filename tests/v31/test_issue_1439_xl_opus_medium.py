@@ -120,7 +120,7 @@ def test_user_quoted_as_override_on_xl_task_shows_declared_and_keeps_the_pinned_
     # the recorded route has no plan slate: status reads it as a reused declared route
     text = guide._route_text({"decision": {**recorded, "planned": None}, "planned": False}, {})
     assert text == "claude@2/claude-sonnet-5-5@high (declared)"
-    assert "claude-opus-5-5" not in text
+    assert "claude-opus-" not in text
     assert routing.candidate_id(recorded["candidate"]) == "claude@2/claude-sonnet-5-5@high"
     assert recorded["route_authority"]["actor"] == "user"
     assert recorded["route_authority"]["flag"] == "--as"

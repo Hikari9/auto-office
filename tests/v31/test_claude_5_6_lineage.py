@@ -126,14 +126,37 @@ def test_opus_5_6_medium_still_runs_at_l():
     assert result["selected"] == "claude@2/claude-opus-5-6@medium", result
 
 
+REVIEW_INDEX = "Artificial Analysis Intelligence Index v4.3.2"
+
+
+def _review(role: str, model: str, effort: str, score: float | None) -> dict:
+    cand = _claude(model, effort, capabilities=["review"])
+    if score is not None:
+        cand["benchmark_indexes"][REVIEW_INDEX] = score
+    floor = cfg.load_yaml(cfg.default_config_path())["roles"]["code_reviewer"]["floor"]
+    return routing.route(_request("M", [cand], role=role, floor=floor, required=["review"]))
+
+
+@pytest.mark.parametrize("role", ["code_reviewer", "plan_reviewer"])
+@pytest.mark.parametrize("effort", ["medium", "high"])
+def test_sonnet_5_6_is_never_a_reviewer(role, effort):
+    # With a score that clears the floor, so the role policy alone has to refuse it.
+    result = _review(role, "claude-sonnet-5-6", effort, 60.0)
+    assert result["status"] == "no_qualifying_candidate", result
+    assert {r["category"] for r in result["rejected"]} == {"role-deny"}, result["rejected"]
+
+
 @pytest.mark.parametrize("role", REVIEWERS)
 @pytest.mark.parametrize("effort", EFFORTS)
-def test_sonnet_5_6_is_never_a_reviewer(role, effort):
-    floor = cfg.load_yaml(cfg.default_config_path())["roles"]["code_reviewer"]["floor"]
-    request = _request("M", [_claude("claude-sonnet-5-6", effort, capabilities=["review"])], role=role,
-                       floor=floor, required=["review"])
-    result = routing.route(request)
+def test_the_review_floor_never_admits_sonnet_5_6_on_its_published_scores(role, effort):
+    result = _review(role, "claude-sonnet-5-6", effort, None)
     assert result["status"] == "no_qualifying_candidate", result
+
+
+@pytest.mark.parametrize("role", ["code_reviewer", "plan_reviewer"])
+def test_the_reviewer_refusals_are_not_vacuous(role):
+    result = _review(role, "claude-opus-5-6", "low", 60.0)
+    assert result["selected"] == "claude@2/claude-opus-5-6@low", result
 
 
 @pytest.mark.parametrize("role", ["code_reviewer", "plan_reviewer"])
@@ -228,17 +251,18 @@ def test_sonnet_5_6_high_is_the_claude_default_on_its_probe_alone(env, size, mon
 
 # ------------------------------------------------------------------ the next generation, and unknown lineages
 
-def _register_opus_5_7(root: Path, *, dispatchable: bool = True) -> None:
+def _register_opus_5_7(root: Path, *, dispatchable: bool = True, release_status: str = "released",
+                       efforts: tuple[str, ...] = EFFORTS) -> None:
     """Everything registering a generation takes: a lineages entry and catalog rows. No policy, no Python."""
     catalog = root / "catalog"
     _rewrite_yaml(catalog / "lineages.yaml", lambda data: data["generations"].update({"claude-opus-5-7": {
-        **data["generations"]["claude-opus-5-6"], "generation_version": "5.7"}}))
+        **data["generations"]["claude-opus-5-6"], "generation_version": "5.7", "release_status": release_status}}))
     lines = (catalog / "routes.tsv").read_text(encoding="utf-8").splitlines()
     header = lines[0].split("\t")
     new = []
     for line in lines[1:]:
         row = dict(zip(header, line.split("\t")))
-        if row["model_id"] == "claude-opus-5-6":
+        if row["model_id"] == "claude-opus-5-6" and row["effort"] in efforts:
             clone = {k: v.replace("claude-opus-5-6", "claude-opus-5-7") for k, v in row.items()}
             if not dispatchable:
                 clone["dispatchable"] = "false"
@@ -249,12 +273,13 @@ def _register_opus_5_7(root: Path, *, dispatchable: bool = True) -> None:
         if name == "benchmarks.tsv":
             text = path.read_text(encoding="utf-8")
             extra = [l.replace("claude-opus-5-6", "claude-opus-5-7") for l in text.splitlines()
-                     if "claude-opus-5-6" in l]
-            path.write_text(text.rstrip("\n") + "\n" + "\n".join(extra) + "\n", encoding="utf-8")
+                     if any(f"claude-opus-5-6@{e}\t" in l for e in efforts)]
+            path.write_text("\n".join([text.rstrip("\n"), *extra]) + "\n", encoding="utf-8")
         else:
             def add(data):
                 routes = data["rows"]
-                routes.update({k.replace("5-6", "5-7"): v for k, v in list(routes.items()) if "claude-opus-5-6" in k})
+                routes.update({k.replace("5-6", "5-7"): v for k, v in list(routes.items())
+                               if "claude-opus-5-6" in k and k.rsplit("@", 1)[1] in efforts})
             _rewrite_yaml(path, add)
 
 
@@ -296,6 +321,37 @@ def test_a_generation_with_no_dispatchable_route_does_not_take_the_defaults(tmp_
     root = _tree(tmp_path, monkeypatch)
     _register_opus_5_7(root, dispatchable=False)
     assert _opus_defaults(root, monkeypatch)["claude"] == {"claude-opus-5-6"}
+
+
+def test_an_unreleased_generation_takes_no_default_but_is_still_bound(tmp_path, monkeypatch):
+    root = _tree(tmp_path, monkeypatch)
+    _register_opus_5_7(root, release_status="preview")
+    assert _opus_defaults(root, monkeypatch) == {"claude": {"claude-opus-5-6"}, "agy": {"claude-opus-5-5"}}
+    denied = {r["route"] for r in route_policy.SEED_ROLE_RULES if r["state"] == "deny" and r["role"] == "code_reviewer"}
+    assert "claude@2/claude-opus-5-7@high" in denied
+    assert "claude-opus-5-7" in {r["model_id"] for r in executor_slates.load_policy(root)["model_restrictions"]}
+
+
+def test_a_generation_registered_at_one_effort_takes_only_that_effort(tmp_path, monkeypatch):
+    root = _tree(tmp_path, monkeypatch)
+    _register_opus_5_7(root, efforts=("low",))
+    monkeypatch.setattr(route_policy, "SEED_ROLE_RULES", route_policy._load_seed_role_rules(root))
+    planner = executor_slates.load_policy(root)["planner_preferred"]
+    assert [planner[size][0]["model_id"] for size in ("M", "L", "XL")] == [
+        "claude-opus-5-7", "claude-opus-5-6", "claude-opus-5-6"]
+    allowed = {r["route"] for r in route_policy.SEED_ROLE_RULES if r["state"] == "allow"}
+    assert {"claude@2/claude-opus-5-7@low", "claude@2/claude-opus-5-6@medium",
+            "claude@2/claude-opus-5-6@high"} <= allowed
+    assert not {"claude@2/claude-opus-5-7@medium", "claude@2/claude-opus-5-7@high"} & allowed
+    seed = cfg.load_yaml(cfg.default_config_path())["roles"]["visual_reviewer"]["preferred_seed"]
+    assert {"model_id": "claude-opus-5-7", "harness": "claude", "effort": "low"} in seed
+
+
+def test_a_generation_with_no_catalog_rows_is_bound_but_takes_no_default(tmp_path, monkeypatch):
+    root = _tree(tmp_path, monkeypatch)
+    _register_opus_5_7(root, efforts=())
+    assert _opus_defaults(root, monkeypatch)["claude"] == {"claude-opus-5-6"}
+    assert "claude-opus-5-7" in {r["model_id"] for r in executor_slates.load_policy(root)["model_restrictions"]}
 
 
 def test_an_unknown_lineage_fails_closed_in_every_loader(tmp_path, monkeypatch):

@@ -308,18 +308,16 @@ def _expand_role_policy(data: dict, root=None) -> tuple[dict, ...]:
                 shipped = model_lineages.shipped(root)
             for harness in harnesses.split("|"):
                 for state in ("allow", "deny"):
-                    if not states.get(state):
-                        continue
-                    if not lineage:
-                        models = (model,)
-                    elif state == "deny":
-                        models = model_lineages.generations(lineage, shipped[1])
-                    else:
-                        newest = model_lineages.newest_served(lineage, harness.split("@")[0], *shipped)
-                        models = (newest,) if newest else ()
-                    for name in models:
-                        for effort, sizes in states[state].items():
-                            for e in (EFFORTS if effort == "*" else (effort,)):
+                    for effort, sizes in (states.get(state) or {}).items():
+                        for e in (EFFORTS if effort == "*" else (effort,)):
+                            if not lineage:
+                                models = (model,)
+                            elif state == "deny":
+                                models = model_lineages.generations(lineage, shipped[1])
+                            else:
+                                newest = model_lineages.newest_served(lineage, harness.split("@")[0], *shipped, effort=e)
+                                models = (newest,) if newest else ()
+                            for name in models:
                                 rule = {"role": role, "route": f"{harness}/{name}@{e}", "state": state}
                                 if sizes != "all":
                                     rule["sizes"] = list(sizes)

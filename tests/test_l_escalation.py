@@ -15,7 +15,7 @@ def shape(seed):
 def test_default_l_seed_is_sonnet_high_without_opus():
     seed = slates.ideal_seed("L")
     assert shape(seed)[0] == ("claude", "claude-sonnet-5-6", "high", 1)
-    assert all(r["model_id"] != "claude-opus-5-5" for r in seed)
+    assert not any(r["model_id"].startswith("claude-opus-") for r in seed)
     assert slates.escalation_reason(PLAIN, BACKEND, {"integration_risk": "normal"}) is None
     assert slates.escalation_reason({}, None, None) is None
 

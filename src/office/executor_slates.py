@@ -80,7 +80,8 @@ def _expand_lineages(data: dict, catalog: dict, root: Path | None, source: Path)
                 if not isinstance(item, dict) or not model_lineages.is_lineage_ref(item.get("model_id")):
                     continue
                 model = model_lineages.newest_served(
-                    item["model_id"], item.get("harness"), catalog.get("models", []), generations_manifest())
+                    item["model_id"], item.get("harness"), catalog.get("models", []), generations_manifest(),
+                    effort=item.get("effort"))
                 if model is None:
                     raise ExecutorPolicyError(f"{source}: {field}.{size}: no released generation of "
                                               f"{item['model_id']} is served by {item.get('harness') or 'any harness'}")
