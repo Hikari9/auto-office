@@ -17,19 +17,23 @@ _EVENTS = frozenset({"subprocess.Popen", "socket.connect"})
 
 COLD: frozenset[str] = frozenset({
     "office.clean_restack.job_restack",
-    "office.convergence._finish_lane_review",
     "office.configcmd.run_set",
+    "office.convergence._finish_lane_review",
+    "office.dispatch._claim_supervisor",
     "office.dispatch._record_launch",
     "office.dispatch._trial_recovery",
+    "office.dispatch.dispatch",
     "office.gates._reprompt_until_valid",
     "office.gates._settle_review",
     "office.gates.job_run_checks",
     "office.lifecycle._close_landed_externally",
+    "office.lifecycle.abandon",
     "office.lifecycle.close",
     "office.lifecycle.resume",
     "office.route_probe._reserve",
     "office.self_review_subagents._prepare",
     "office.submit.submit_revision",
+    "office.visual._record_reclaim",
 })
 
 HOT = frozenset({

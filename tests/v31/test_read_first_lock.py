@@ -110,7 +110,6 @@ def test_a_run_with_nothing_to_change_opens_no_write_transaction(env, spy, monke
     assert spy.take() == 0, name
 
 
-@pytest.mark.approved
 def test_an_approved_lane_with_nothing_to_change_opens_no_write_transaction(env, spy, monkeypatch):
     _approved_lane(env)
     env.office("status", check=0)
@@ -309,7 +308,6 @@ def test_a_gate_whose_job_another_process_requeued_in_between_is_not_settled(env
     assert spy.take() == 1 and con.execute("SELECT status FROM gates WHERE id=?", (gate_id,)).fetchone()[0] == before
 
 
-@pytest.mark.approved
 @pytest.mark.parametrize("state_", ["pending-no-job", "unlaunched", "moved-stale"])
 @pytest.mark.parametrize("command", ["status", "wait"])
 def test_a_stalled_lane_is_requeued_by_status_and_wait(env, spy, monkeypatch, state_, command):
@@ -324,7 +322,6 @@ def test_a_stalled_lane_is_requeued_by_status_and_wait(env, spy, monkeypatch, st
     assert len(_events(env.con(), "convergence.stall")) == 1
 
 
-@pytest.mark.approved
 def test_a_lane_another_process_already_requeued_in_between_is_not_requeued_twice(env, spy, monkeypatch):
     _approved_lane(env)
     monkeypatch.setenv("OFFICE_JOBS", "manual")
