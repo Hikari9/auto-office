@@ -15,7 +15,7 @@ import pytest
 from conftest import GOOD_ADD, approved_run
 from office import db, dispatch, guide, jobs, lifecycle, rerun, state, watchdog
 from office.util import now_iso
-from test_issue_1554_lane_stall import MANUAL, _approved_lane, _lane_jobs, _stuck
+from test_issue_1554_lane_stall import _approved_lane, _lane_jobs, _stuck
 from test_issue_704_repository_root import _linked, _start
 from test_job_ownership import _submitted
 
@@ -47,7 +47,6 @@ class Spy:
                     self._muted = False
             return real(con)
         monkeypatch.setattr(db, "transaction", transaction)
-        self.real = real
 
     def before_lock(self, fn):
         self.opened = 0
