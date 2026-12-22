@@ -229,7 +229,8 @@ def test_office_db_query_compares_by_the_column_types_too(both, sql):
 
 
 @pytest.mark.parametrize("sql", [
-    "SELECT id FROM docs ORDER BY json_extract(j, '$.n'), id",
+    "SELECT id FROM docs ORDER BY json_extract(j, lower('$.N')), id",
+    "SELECT id FROM docs ORDER BY CASE WHEN json_valid(j) THEN json_extract(j, '$.n') END, id",
     "SELECT id FROM docs ORDER BY coalesce(json_extract(j, '$.n'), '') DESC, id",
     "SELECT max(json_extract(j, '$.n')) FROM docs",
     "SELECT min(json_extract(j, '$.n')) FROM docs",
@@ -244,6 +245,11 @@ def test_sorting_a_json_value_raises_on_postgres(both, sql):
 
 
 @pytest.mark.parametrize("sql", [
+    "SELECT id FROM docs ORDER BY json_extract(j, '$.n'), id",
+    "SELECT d.id FROM docs d ORDER BY json_extract(d.j, '$.n') DESC, d.id",
+    "SELECT id FROM docs ORDER BY json_extract(j, '$.n') ASC NULLS LAST, id DESC",
+    f"SELECT d.id, e.key FROM docs d, {EACH} e ORDER BY e.value, d.id, e.key",
+    f"SELECT d.id, e.key FROM docs d, {EACH} e ORDER BY e.value DESC, d.id, e.key",
     "SELECT id FROM docs ORDER BY CAST(json_extract(j, '$.n') AS REAL), id",
     "SELECT max(CAST(json_extract(j, '$.n') AS INTEGER)) FROM docs",
     "SELECT json_extract(j, '$.n') AS n FROM docs WHERE json_type(j, '$.n') IN ('integer', 'real') ORDER BY n",

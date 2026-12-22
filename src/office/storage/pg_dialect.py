@@ -633,6 +633,37 @@ def _rewrite(tokens: list[Token], number_params: frozenset, escape_percent: bool
             last -= 2
         whole_items[start] = last
 
+    def byte_order(last: int) -> None:  # a function's text result takes the database's collation, not SQLite's
+        before.setdefault(last + 1, []).append('COLLATE "C"')
+
+    def json_order(found: Operand, first: int, last: int, stop: int) -> None:
+        """Sort a plain json_extract or json_each value as SQLite does: by number, then strings by their bytes.
+        Anything else raises, because as text 10 would sort before 9."""
+        if found.kind == "json" and found.calls == ((first, last),):
+            arguments = tokens[first + 1:last + 1]
+            # The arguments are written twice, which neither a parameter nor a rewritten expression survives.
+            plain = all((t.kind in ("word", "string", "number") or t.text in (".", ",")) and "%" not in t.text
+                        for t in arguments[1:-1])  # no parameter, no call
+            written, number = _join(arguments), "json_extract_number"
+        elif found.kind == "each" and found.at == ((first, last),):
+            kind_of = f"{tokens[first].text}.type" if first != last else "type"
+            plain, number = True, "json_each_number"
+            written = f"({_join(tokens[first:last + 1])}, {kind_of})"
+        else:
+            plain = False
+        if not plain:
+            wrap(first, last, "json_needs_cast")
+            return
+        order = [_word(tokens, k) for k in range(last + 1, stop)]
+        if "NULLS" not in order:
+            order += ["NULLS", "LAST" if "DESC" in order else "FIRST"]
+        insert(first, f"{number} {written} {' '.join(order)},")
+        if found.kind == "json":
+            out[first] = "json_extract_string"
+        else:
+            each(first, last, "string")
+        byte_order(last)
+
     for i, t in enumerate(tokens):
         word = t.upper
         if t.text == "?":
@@ -687,8 +718,8 @@ def _rewrite(tokens: list[Token], number_params: frozenset, escape_percent: bool
                             end -= 1
                         # A selected item's own alias stays: that column keeps the value's type.
                         alias = end == start and tokens[start].text.lower() in reader.aliases
-                        if not alias and reader.handed_on(start, end).kind:
-                            wrap(start, end, "json_needs_cast")  # it would sort numbers as text
+                        if not alias and (found := reader.handed_on(start, end)).kind:
+                            json_order(found, start, end, j)
                     if j > start and "NULLS" not in (_word(tokens, k) for k in range(start, j)):
                         # SQLite sorts NULL below every value; Postgres sorts it above.
                         insert(j, "NULLS LAST" if _word(tokens, j - 1) == "DESC" else "NULLS FIRST")
@@ -710,9 +741,6 @@ def _rewrite(tokens: list[Token], number_params: frozenset, escape_percent: bool
         elif word == "JSON_EXTRACT" and _word(tokens, i + 1) == "(":
             if whole_items.get(i) == _close(tokens, i + 1) + 1:
                 out[i] = "json_extract_value"  # selected as it is: the caller gets the value's own type
-
-    def byte_order(last: int) -> None:  # a function's text result takes the database's collation, not SQLite's
-        before.setdefault(last + 1, []).append('COLLATE "C"')
 
     if reader is not None:
         found: dict = {}  # a call or a reference -> the forms its comparisons ask for

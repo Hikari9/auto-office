@@ -73,7 +73,7 @@ SQLite compares and sorts a `json_extract` or `json_each` value by its own type,
 - A JSON value handed on by `coalesce`, `ifnull`, `nullif`, `iif`, a `CASE` or a subquery column and then compared, and the `CASE value WHEN ...` form.
 - `<`, `<=`, `>`, `>=` or `BETWEEN` between two JSON values, against an empty string, or against text the statement computes.
 - `BETWEEN` when the two bounds need different conversions.
-- `ORDER BY`, `MIN` and `MAX` over a JSON value.
+- `MIN` and `MAX` over a JSON value, and `ORDER BY` one that is not a plain `json_extract` or `json_each` value (or whose arguments hold a parameter or a call). The plain forms sort as on SQLite: numbers by value, then strings by their bytes.
 
 Write a cast, which means the same on both: `CAST(json_extract(j, '$.n') AS INTEGER) BETWEEN 1 AND 10`, `ORDER BY CAST(json_extract(j, '$.n') AS REAL)`.
 
@@ -165,7 +165,7 @@ The move and `verify` times grow with the database: they read every row. A move 
 | `conformance` | `probe_vision` | `run['id']` | `run + capability-trust` | 1 |
 | `conformance` | `probe_vision` | `run['id']` | `run + route-concurrency` | 1 |
 | `convergence` | `_finish_lane_review` | `run['id']` | `run + session-binding` | 1 |
-| `convergence` | `_review_stalled` | `run['id']` | `run + DISPATCHING` | 1 |
+| `convergence` | `_review_stalled` | `t['run']['id']` | `run + DISPATCHING` | 1 |
 | `convergence` | `_visual_blocked` | `run['id']` | `run + session-binding` | 1 |
 | `convergence` | `cap_waive` | `run['id']` | `run + DISPATCHING` | 1 |
 | `convergence` | `decide` | `run['id']` | `run + DISPATCHING` | 1 |
