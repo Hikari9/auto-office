@@ -296,3 +296,93 @@ def test_the_lock_holder_is_reported(pg_path, con):
         report = db_lock.inspect(pg_path)
         assert db_lock.probe(pg_path) == "held" == report["lock"]
         assert report["holder"]["pid"] > 0 and report["held_seconds"] >= 0
+
+
+def test_a_scope_s_locks_and_its_begin_go_to_the_server_as_one_message(con, monkeypatch):
+    """A transaction that holds its first lock then never waits for its own process to be scheduled to ask for the
+    next one, which on a loaded host was most of what other runs waited for."""
+    monkeypatch.delenv("OFFICE_PG_SERIALIZABLE", raising=False)  # that test mode takes its locks before BEGIN
+    sent, raw = [], postgres.Connection._raw
+
+    def spy(self, sql):
+        sent.append(sql)
+        return raw(self, sql)
+
+    monkeypatch.setattr(postgres.Connection, "_raw", spy)
+    with db.transaction(con, "a", storage_rules.DISPATCHING):
+        opening, held_now = list(sent), con.execute(
+            "SELECT COUNT(*) FROM pg_locks WHERE locktype='advisory' AND granted AND pid=pg_backend_pid()"
+        ).fetchone()[0]
+    assert len(opening) == 1 and opening[0].startswith("BEGIN ")
+    assert held_now == 2 + len(storage_rules.DISPATCHING) == opening[0].count("pg_advisory")
+
+
+def test_locks_asked_for_together_still_share_one_time_limit(pg_path, connections, con, monkeypatch):
+    """The wait for the second lock of a message gets what the first left, not the whole limit again."""
+    mine = connections(pg_path)
+    mine.lock_wait = 3.0
+    with held(pg_path, "a") as run_lock, held(pg_path, None, (Q,)):
+        first_freed = threading.Timer(2.0, run_lock.set)
+        first_freed.start()
+        started = time.monotonic()
+        with pytest.raises(db.LockBusy):
+            with db.transaction(mine, "a", (Q,)):
+                pytest.fail("got the locks")
+        waited = time.monotonic() - started
+        first_freed.join()
+    assert 2.7 <= waited < 4.5  # two limits in turn would be five seconds
+    assert not mine.in_transaction
+
+
+def _names_read(monkeypatch) -> list[str]:
+    read, run = [], postgres.Connection._run
+
+    def spy(self, sql, *args, **kwargs):
+        if "pg_class" in sql:
+            read.append(sql)
+        return run(self, sql, *args, **kwargs)
+
+    monkeypatch.setattr(postgres.Connection, "_run", spy)
+    return read
+
+
+def test_a_transaction_reads_the_schema_once_however_often_it_asks(con, monkeypatch):
+    """Office asks whether a table exists before most writes to it. Under a rule lock, each ask was a round trip."""
+    con.execute("CREATE TABLE IF NOT EXISTS more(name TEXT)")
+    read = _names_read(monkeypatch)
+    with db.transaction(con, "a"):
+        for _ in range(3):
+            con.execute("CREATE TABLE IF NOT EXISTS marks(name TEXT)")
+            assert {"marks", "more"} <= db.table_names(con)
+            con.execute("INSERT INTO marks VALUES('x')")
+            con.execute("INSERT INTO more VALUES('x')")
+    assert len(read) == 2  # the names of the tables, and their columns
+    with db.transaction(con, "a"):
+        db.table_names(con)
+    assert len(read) == 3  # the next transaction reads again
+
+
+def test_a_transaction_sees_its_own_schema_changes_and_their_undoing(con):
+    with db.transaction(con, "a"):
+        assert "later" not in db.table_names(con)
+        con.execute("SAVEPOINT s")
+        con.execute("CREATE TABLE later(name TEXT)")
+        con.execute("INSERT INTO later VALUES('x')")
+        assert "later" in db.table_names(con)
+        con.execute("ROLLBACK TO s")
+        assert "later" not in db.table_names(con)
+        con.execute("RELEASE s")
+        con.execute("CREATE TABLE IF NOT EXISTS later(name TEXT)")
+        con.execute("INSERT INTO later VALUES('y')")
+    assert [row[0] for row in con.execute("SELECT name FROM later")] == ["y"]
+
+
+def test_a_table_another_run_made_after_the_names_were_read_is_not_made_again(pg_path, connections, con):
+    other_run = connections(pg_path)
+    with db.transaction(con, "a"):
+        assert "theirs" not in db.table_names(con)
+        with db.transaction(other_run, "b"):
+            other_run.execute("CREATE TABLE theirs(name TEXT)")
+        con.execute("CREATE TABLE IF NOT EXISTS theirs(name TEXT)")
+        con.execute("INSERT INTO theirs VALUES('x')")
+    assert [row[0] for row in con.execute("SELECT name FROM theirs")] == ["x"]
