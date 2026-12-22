@@ -65,7 +65,7 @@ def lines(name: str, server_major: int, config: dict, args: list[str]):
     """The program's output a line at a time, without the newline: a dump does not fit in memory."""
     with tempfile.TemporaryFile("w+", errors="replace") as errors, subprocess.Popen(
             _argv(name, server_major, config, args, None), stdout=subprocess.PIPE, stderr=errors,
-            encoding="utf-8", errors="replace", newline="\n", env=environment()) as proc:
+            encoding="utf-8", errors="replace", env=environment()) as proc:  # COPY text escapes CR and LF
         for line in proc.stdout:
             yield line.removesuffix("\n")
         if proc.wait():
