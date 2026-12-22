@@ -10,7 +10,10 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
+
+from office import db, paths, portable, util
 
 AUTH_LIST_TIMEOUT_S = 20
 # Every HERMES_* variable steers Hermes (model, provider, config, session). A launch clears them so a dispatch
@@ -45,21 +48,152 @@ def parse_auth_list(text: str) -> dict[str, dict[str, int]]:
 
 
 def auth_status(*, hermes: str | None = None) -> dict[str, dict[str, int]]:
-    """`parse_auth_list` of a live `hermes auth list`; {} when Hermes is absent, slow or errors."""
-    exe = hermes or shutil.which("hermes")
-    if not exe:
-        return {}
+    """With `hermes`: `parse_auth_list` of a live `hermes auth list` ({} when it is absent, slow or errors).
+    Without: the stored result, which runs no process and is {} while unknown (#1700)."""
+    if hermes is None:
+        return stored()["providers"] or {}
+    return _probe(hermes)[1] or {}
+
+
+def _probe(exe: str) -> tuple[str, dict[str, dict[str, int]] | None]:
+    """One live `hermes auth list`: ("ok", providers), ("timeout", None) or ("error", None)."""
     try:
         proc = subprocess.run([exe, "auth", "list"], capture_output=True, text=True, timeout=AUTH_LIST_TIMEOUT_S,
                               stdin=subprocess.DEVNULL, env=launch_env(os.environ))
+    except subprocess.TimeoutExpired:
+        return "timeout", None
     except (OSError, subprocess.SubprocessError):
-        return {}
-    return parse_auth_list(proc.stdout) if proc.returncode == 0 else {}
+        return "error", None
+    if proc.returncode != 0:
+        return "error", None
+    return "ok", parse_auth_list(proc.stdout)
+
+
+# The last probe, shared by every Office process: provider names with credential counts, the outcome and timestamps.
+# No credential value, label or id is written. Only `refresh` writes it, one process at a time.
+STATE_FILE = "hermes-providers.json"
+STATE_LOCK = "hermes-providers.lock"
+STALE_AFTER_S = 600  # a result this old is probed again on the next Hermes launch
+BACKOFF_S = 300  # after a timeout or error, no new probe for this long; the last good providers stay
+
+
+def stored() -> dict:
+    """The stored probe result. Reads the file only; no process runs.
+
+    `providers` is None while no probe has succeeded: unknown, which is not a missing credential. `good_at` is the last
+    success, `outcome` the last attempt's, and `retry_at` the time before which no new probe runs."""
+    try:
+        data = json.loads((paths.state_home() / STATE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = None
+    data = data if isinstance(data, dict) else {}
+    providers = data.get("providers")
+    return {"providers": providers if isinstance(providers, dict) else None,
+            "good_at": _number(data.get("good_at")), "outcome": data.get("outcome"),
+            "retry_at": _number(data.get("retry_at"))}
+
+
+def _number(value) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def refresh(*, hermes: str | None = None, force: bool = False) -> str:
+    """Probe `hermes auth list` into the stored result when it is due.
+
+    Returns "absent" (no Hermes; nothing written), "busy" (another process holds the refresh), "fresh" or "backoff"
+    (not due), or the probe's outcome: "ok", "timeout" or "error". A failed probe keeps the last good providers and
+    waits BACKOFF_S. The lock is taken without waiting: a busy caller reads the stored result. A write error propagates."""
+    exe = hermes or shutil.which("hermes")
+    if not exe:
+        return "absent"
+    state_dir = paths.state_home()
+    state_dir.mkdir(parents=True, exist_ok=True)
+    with (state_dir / STATE_LOCK).open("a+") as fh:
+        try:
+            portable.lock_exclusive(fh, blocking=False)
+        except BlockingIOError:
+            return "busy"
+        try:
+            now, prior = time.time(), stored()
+            due = None if force else _not_due(prior, now)
+            if due:
+                return due
+            outcome, providers = _probe(exe)
+            _write(outcome, providers, prior, now)
+            return outcome
+        finally:
+            portable.unlock(fh)
+
+
+def _not_due(state: dict, now: float) -> str | None:
+    if state["retry_at"] is not None and now < state["retry_at"]:
+        return "backoff"
+    if state["good_at"] is not None and now - state["good_at"] < STALE_AFTER_S:
+        return "fresh"
+    return None
+
+
+def _write(outcome: str, providers: dict | None, prior: dict, now: float) -> None:
+    if outcome == "ok":
+        record = {"providers": providers, "good_at": now, "outcome": outcome, "attempt_at": now, "retry_at": None}
+    else:
+        record = {"providers": prior["providers"], "good_at": prior["good_at"], "outcome": outcome,
+                  "attempt_at": now, "retry_at": now + BACKOFF_S}
+    util.atomic_write_json(paths.state_home() / STATE_FILE, record)
+
+
+def refresh_if_stale() -> str | None:
+    """`refresh` for a caller that may hold a write transaction (#1700). A probe is a process, so inside one this does
+    nothing and returns None. A result that cannot be written is kept as it is: "unwritable"."""
+    if db.in_write_transaction() is not None:
+        return None
+    try:
+        return refresh()
+    except OSError:
+        return "unwritable"
+
+
+def status_line() -> str:
+    """One `office status` line: the stored providers and their age, or that they are unknown (#1700)."""
+    state = stored()
+    if state["providers"] is None:
+        last = f"; last probe {state['outcome']}" if state["outcome"] else ""
+        return f"hermes providers: unknown, no successful probe yet{last}"
+    age = int((time.time() - state["good_at"]) // 60) if state["good_at"] is not None else None
+    note = "" if state["outcome"] in (None, "ok") else f"; last probe {state['outcome']}"
+    return (f"hermes providers: {', '.join(_usable(state['providers'])) or 'none usable'}"
+            f" as of {age if age is not None else '?'}m ago{note}")
 
 
 def reachable_providers(*, hermes: str | None = None) -> list[str]:
-    """Sorted provider names with at least one credential that is not exhausted."""
-    return sorted(name for name, info in auth_status(hermes=hermes).items() if info["usable"] > 0)
+    """Sorted provider names with a usable credential (#1700).
+
+    With `hermes`, a live probe. With none, the stored result and no process: [] when Hermes is absent. While the
+    result is unknown, the providers the catalog's Hermes routes pin, so an unknown result blocks no route. A good
+    result older than STALE_AFTER_S no longer proves a missing credential, so its usable providers join the pinned ones until the next Hermes launch refreshes it."""
+    if hermes is not None:
+        return _usable(auth_status(hermes=hermes))
+    if not shutil.which("hermes"):
+        return []
+    state = stored()
+    if state["providers"] is None:
+        return _pinned_providers()
+    usable = _usable(state["providers"])
+    if state["good_at"] is None or time.time() - state["good_at"] >= STALE_AFTER_S:
+        return sorted(set(usable) | set(_pinned_providers()))
+    return usable
+
+
+def _usable(auth: dict[str, dict[str, int]]) -> list[str]:
+    return sorted(name for name, info in auth.items() if info["usable"] > 0)
+
+
+def _pinned_providers() -> list[str]:
+    """Providers the catalog's Hermes routes pin. Imported here: candidates imports route_policy, which imports this module."""
+    from office import candidates
+    pinned = {expected_route(row.get("invocation_model_id") or "")[0] for row in candidates.catalog_rows()
+              if row.get("invocation_harness") == "hermes"}
+    return sorted(p for p in pinned if p)
 
 
 def launch_env(env) -> dict[str, str]:

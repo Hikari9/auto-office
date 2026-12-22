@@ -264,3 +264,24 @@ def test_two_repositories_do_not_share_an_answer(commits, git_runs, tmp_path):
     empty.mkdir()
     subprocess.run(["git", "init", "-q", str(empty)], check=True)
     assert paths.changed_files(empty, old, new) == frozenset()
+
+
+def test_the_first_event_a_watchdog_writes_starts_no_process_inside_the_write_transaction(root, monkeypatch):
+    """#1700: a source checkout resolves the Office version with git, and the first event a watchdog writes names it.
+
+    The resolution runs before the write transaction opens, so no git process starts while the lock is held."""
+    from office import guide, questions, version, watchdog
+    con, run, _ = root
+    monkeypatch.setattr(questions, "scan", lambda *a, **kw: ([], [], {}))
+    monkeypatch.setattr(watchdog, "review_episodes", lambda *a, **kw: [])
+    monkeypatch.setattr(guide, "stalls", lambda *a, **kw: ["T1 reviewer D-test no output or progress for 900s"])
+    version.current.cache_clear()  # a memoised version would spawn nothing, and prove nothing
+    owners, real = [], subprocess.run
+
+    def spy(argv, *a, **kw):
+        owners.append(db.in_write_transaction())
+        return real(argv, *a, **kw)
+    monkeypatch.setattr(subprocess, "run", spy)
+    assert root_wake.watchdog_tick(con, run) == "alerted"
+    assert owners, "the source checkout resolved its version with a git process"
+    assert owners == [None] * len(owners), f"a process started inside the write transaction: {owners}"

@@ -76,6 +76,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_harness_preference.py` | keep |
 | `tests/test_helium_qualification.py` | keep |
 | `tests/test_hermes_adapter.py` | keep |
+| `tests/test_hermes_auth_cache.py` | keep |
 | `tests/test_hermes_catalog.py` | keep |
 | `tests/test_hooks.py` | keep |
 | `tests/test_hydrogen_shadow_scorecard.py` | keep |
@@ -193,6 +194,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_herdr_landing.py` | keep |
 | `tests/v31/test_herdr_panes.py` | keep |
 | `tests/v31/test_herdr_review_capture.py` | keep |
+| `tests/v31/test_hermes_status.py` | keep |
 | `tests/v31/test_hook_ledger.py` | keep |
 | `tests/v31/test_hostmetrics.py` | keep |
 | `tests/v31/test_hot_path_caches.py` | keep |

@@ -32,7 +32,7 @@ try:
 except ImportError:  # not POSIX: a pane's terminal mode cannot be read
     termios = None
 
-from office import adapters, briefs, candidates, contract, cooldowns, db, executor_slates, frontdoor, hc, jobs, pane_labels, paths, planfile, planner_eligibility, planpath, portable, read_scope, review_submit, route_policy, route_probe, routing, scoring, state, task_sizing, version, worktree_setup
+from office import adapters, briefs, candidates, contract, cooldowns, db, executor_slates, frontdoor, hc, jobs, pane_labels, paths, planfile, planner_eligibility, planpath, portable, read_scope, review_submit, route_policy, route_probe, routing, scoring, state, task_sizing, version, worktree_setup, hermes_access
 from office import config as office_config
 from office.result import Result
 from office.state import Refused, Usage
@@ -2957,6 +2957,8 @@ def launch(run: dict, dispatch: dict, kind: str, ddir: Path, *, cwd: Path, wait:
     inside Herdr (visible delegation), else in an hc terminal when running inside herdr-core, else as a
     detached process. With `wait`, `before_wait` runs once the agent has started, in every launch form, before the
     wait for its end (a reviewer's startup canary, #1516)."""
+    if dispatch.get("adapter_id") == "hermes":
+        _refresh_hermes_providers()  # every launch form starts here: a pane agent too (#1700)
     spec = {"dispatch_id": dispatch["id"], "kind": kind, "cwd": str(cwd), "output": str(output) if output else None,
             "images": [str(i) for i in images or []], "include_dirs": [str(d) for d in include_dirs or []],
             "prompt_file": str(prompt_file or ddir / "brief.md"), "log_path": str(ddir / "output.log")}
@@ -6014,6 +6016,12 @@ def _wait_terminal(dispatch_id: str, timeout: float | None = None) -> dict:
 
 # ------------------------------------------------------------------ supervisor
 
+def _refresh_hermes_providers() -> None:
+    """Refresh the stored Hermes providers before a Hermes route launches (#1700). The launch goes on whatever it finds."""
+    hermes_access.refresh_if_stale()
+    route_policy.reset_provider_cache()
+
+
 def supervise(dispatch_id: str) -> int:
     """Run one agent process and always record how it ended, including when
     the supervisor itself cannot start the agent."""
@@ -6122,6 +6130,8 @@ def supervise(dispatch_id: str) -> int:
             _launch_notice(run, d, str(exc))
             classification, code = "preflight_failed", 127
             return 1
+        if d["adapter_id"] == "hermes":
+            _refresh_hermes_providers()
         env = adapters.launch_env(adapter, env)
         with log_path.open("ab") as log:
             os.chmod(log_path, 0o600)

@@ -78,24 +78,24 @@ def _libyaml_safe_load():
 
 @pytest.fixture(scope="session", autouse=True)
 def _no_host_hermes():
-    """Never run the host's real Hermes CLI in process: it reads as absent ({}).
+    """Never run the host's real Hermes CLI in process: every probe of it reads as failed.
 
-    A fake hermes a test puts on PATH, or passes explicitly, still runs.
+    Both the live `auth list` and the refresh of the stored result go through `_probe`. A fake hermes a test
+    puts on PATH, or passes explicitly, still runs.
     """
     from office import hermes_access
-    original = hermes_access.auth_status
+    original = hermes_access._probe
 
-    def guarded(*, hermes=None):
-        exe = hermes or shutil.which("hermes")
-        if _HOST_HERMES and exe and os.path.realpath(exe) == os.path.realpath(_HOST_HERMES):
-            return {}
-        return original(hermes=hermes)
+    def guarded(exe):
+        if _HOST_HERMES and os.path.realpath(exe) == os.path.realpath(_HOST_HERMES):
+            return "error", None
+        return original(exe)
 
-    hermes_access.auth_status = guarded
+    hermes_access._probe = guarded
     try:
         yield
     finally:
-        hermes_access.auth_status = original
+        hermes_access._probe = original
 
 
 @pytest.fixture(autouse=True)

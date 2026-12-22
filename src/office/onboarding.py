@@ -305,13 +305,21 @@ def harnesses(auth: dict | None = None) -> list[dict]:
                 model, detail = _opencode_free_model()
                 row["free_model_availability"] = {"listed_model": model, "detail": detail}
             if aid == "hermes":
-                row["providers"] = _hermes_providers(auth)
+                providers, known = _hermes_auth() if auth is None else (auth, True)
+                row["providers"] = _hermes_providers(providers)
+                row["providers_known"] = known or bool(providers)
         out.append(row)
     return out
 
 
-def _hermes_providers(auth: dict | None = None) -> list[dict]:
-    auth = hermes_access.auth_status() if auth is None else auth
+def _hermes_auth() -> tuple[dict, bool]:
+    """Hermes's providers from the stored result, refreshed first when it is stale (#1700). The flag is False while no
+    probe has succeeded: unknown, which is not a missing credential."""
+    hermes_access.refresh_if_stale()
+    return hermes_access.auth_status(), hermes_access.stored()["providers"] is not None
+
+
+def _hermes_providers(auth: dict) -> list[dict]:
     return [{"provider": name, "status": "usable" if info["usable"] > 0 else "exhausted"}
             for name, info in sorted(auth.items())]
 
@@ -517,7 +525,7 @@ def _apply_harness(answer: str | None, budgets_specs: list[str] | None) -> tuple
     returned, so an invalid answer changes nothing. No answer (a skipped round) writes nothing."""
     if answer is None:
         return [], []
-    overlap = harness_overlap(hermes_access.auth_status())
+    overlap = harness_overlap(_hermes_auth()[0])
     if not overlap:
         raise _usage("no installed harness shares a model with another here, so there is no harness preference to answer",
                      next_step="office onboard --harness <h> --json")
@@ -662,7 +670,7 @@ def harness_preference_state(overlap: dict, seen: list[str], budgets: dict) -> d
 def status(*, harness: str | None = None, cwd: Path | None = None) -> Result:
     """What /auto-office needs to decide whether to onboard and how: never prompts."""
     completed = completed_schema()
-    auth = hermes_access.auth_status()
+    auth = _hermes_auth()[0]
     overlap = harness_overlap(auth)
     hp = harness_preference_state(overlap, _recorded(), _stored_budgets())
     reasons = [r for r in (due_reason(completed), _harness_reason(hp)) if r]
@@ -703,7 +711,9 @@ def status(*, harness: str | None = None, cwd: Path | None = None) -> Result:
         f"{h['harness']} " + (f"{h['version']} sign-in {h['auth']}" if h["installed"] else "not installed")
         for h in data["harnesses"]))
     for row in data["harnesses"]:
-        if row["harness"] == "hermes" and row["installed"]:
+        if row["harness"] == "hermes" and row["installed"] and not row["providers_known"]:
+            lines.append("hermes providers: unknown, no successful probe yet")
+        elif row["harness"] == "hermes" and row["installed"]:
             lines.append("hermes providers: " + (", ".join(f"{p['provider']} {p['status']}" for p in row["providers"])
                                                   or "none listed"))
     lines.append(f"free models: {'enabled' if free_models['enabled'] else 'disabled'} "
@@ -791,7 +801,7 @@ def apply(answers: dict[str, str | None], *, skip: bool = False, enable_free_mod
     lines += harness_lines
     changes += harness_changes
     if skip:
-        changes += _seen_changes(harness_overlap(hermes_access.auth_status()))
+        changes += _seen_changes(harness_overlap(_hermes_auth()[0]))
     schema_answered = skip or bool(given) or enable_free_models is not None
     if schema_answered and completed_schema() != SCHEMA_VERSION:
         changes.append((SCHEMA_KEY, SCHEMA_VERSION))

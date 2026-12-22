@@ -18,7 +18,7 @@ import threading
 from datetime import timedelta
 from pathlib import Path
 
-from office import db, discovery, hooks, paths, portable, state
+from office import db, discovery, hooks, paths, portable, state, version
 from office.util import now_iso, parse_iso, pid_alive, sha256_obj
 
 # Event families with an actual lifecycle outcome or a possible next step.
@@ -173,6 +173,14 @@ def _install_healthy() -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     return proc.returncode == 0
+
+
+def _warm_version() -> None:
+    """Resolve the Office version before a supervisor or watchdog opens a write transaction (#1700).
+
+    The first event a process writes names the version, and a source checkout resolves it with git processes:
+    resolved here, that spawn happens outside the lock, and later events read the memoised answer."""
+    version.current()
 
 
 def _retry_delay(failures: int) -> float:
@@ -990,6 +998,7 @@ def watchdog_tick(con, run: dict) -> str:
     """
     if not _binding(con, run["id"]) or state.is_terminal(state.get_run(con, run["id"])):
         return "inactive"
+    _warm_version()
     from office import guide, questions, watchdog
     episodes = watchdog.review_episodes(con, run, probe=True)
     if any(not watchdog._recorded(con, run, ep) for ep in episodes):
@@ -1085,6 +1094,7 @@ def _supervise_tick(run_id: str) -> bool:
         run = state.get_run(con, run_id)
         if not run or state.is_terminal(run) or not _binding(con, run_id):
             return False
+        _warm_version()
         try:  # writes a hook deferred under lock contention; a still-busy lock only postpones them
             apply_pending(con, run_id, deadline=time.monotonic() + PENDING_WAIT_SECONDS)
         except (LockTimeout, sqlite3.OperationalError):

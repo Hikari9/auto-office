@@ -14,6 +14,7 @@ from pathlib import Path
 
 from office import amend, contract, paths, planner_eligibility, planpath, plans, portable, route_learning, state
 from office import oversize as oversize_signal
+from office import hermes_access
 from office.result import Result
 from office.util import atomic_write_text, short, sha256_obj
 
@@ -414,6 +415,8 @@ def status(con, run: dict, *, resumed: bool = False, verbose: bool = False,
     routes = effective_routes(con, run, tasks)
     if routes:
         res.add("routes: " + ", ".join(f"{tid} {r}" for tid, r in routes.items()))
+        if any("hermes@" in text for text in routes.values()):
+            res.add(hermes_access.status_line())
     from office.dispatch import PLANNER_TASK
     live_tasks = [t for t in tasks if t["status"] != "cancelled" and t["id"] != PLANNER_TASK]
     if live_tasks:  # #1363: every task's planned size, so a route can be read against it
