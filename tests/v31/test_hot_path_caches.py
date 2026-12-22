@@ -308,6 +308,7 @@ def test_config_load_yaml_is_cached_and_copy_safe(tmp_path, monkeypatch):
     path = tmp_path / "config.default.yaml"
     shutil.copyfile(config.default_config_path(), path)
     _settle(path)
+    config.load_yaml(config.default_config_path())  # the seeds' lineages read the catalog, once per process
     parses = _count_parses(monkeypatch)
     first = config.load_yaml(path)
     first["roles"]["executor"]["poisoned"] = True

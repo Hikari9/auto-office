@@ -12,7 +12,7 @@ from string import Formatter
 
 import yaml
 
-from office import paths, planfile, shipped_catalog
+from office import model_lineages, paths, planfile, shipped_catalog
 
 SIZES = ("XS", "S", "M", "L", "XL")
 EFFORTS = frozenset(("none", "low", "medium", "high", "xhigh", "max"))
@@ -60,6 +60,48 @@ def _catalog_tuple(catalog: dict, model_id: str, effort: str, harness: str | Non
     return resolved, dispatchable
 
 
+def _expand_lineages(data: dict, catalog: dict, root: Path | None, source: Path) -> set[str]:
+    """Replace each lineage `model_id` with concrete generations, in place; returns the generations restrictions bind.
+
+    A preference takes the newest generation its harness serves. A restriction binds every generation, so
+    registering a successor never frees its predecessor.
+    """
+    manifest = None
+
+    def generations_manifest() -> dict:
+        nonlocal manifest
+        if manifest is None:
+            manifest = model_lineages.load(Path(root) / "catalog/lineages.yaml" if root is not None else None)
+        return manifest
+
+    for field in ("executor_preferred", "worker_preferred", "planner_preferred"):
+        for size, entries in (data.get(field) or {}).items() if isinstance(data.get(field), dict) else ():
+            for item in entries if isinstance(entries, list) else ():
+                if not isinstance(item, dict) or not model_lineages.is_lineage_ref(item.get("model_id")):
+                    continue
+                model = model_lineages.newest_served(
+                    item["model_id"], item.get("harness"), catalog.get("models", []), generations_manifest(),
+                    effort=item.get("effort"))
+                if model is None:
+                    raise ExecutorPolicyError(f"{source}: {field}.{size}: no released generation of "
+                                              f"{item['model_id']} is served by {item.get('harness') or 'any harness'}")
+                item["model_id"] = model
+    registered: set[str] = set()
+    for field in ("model_restrictions", "worker_model_restrictions"):
+        if not isinstance(data.get(field), list):
+            continue
+        bound = []
+        for r in data[field]:
+            if isinstance(r, dict) and model_lineages.is_lineage_ref(r.get("model_id")):
+                models = model_lineages.generations(r["model_id"], generations_manifest())
+                registered.update(models)
+                bound.extend({**r, "model_id": model} for model in models)
+            else:
+                bound.append(r)
+        data[field] = bound
+    return registered
+
+
 def load_policy(root: Path | None = None) -> dict:
     """Load and resolve policy against shipped catalog facts in the same snapshot."""
     source = (Path(root) if root is not None else paths.resources_root()) / "catalog/executor-policy.yaml"
@@ -74,6 +116,10 @@ def load_policy(root: Path | None = None) -> dict:
     for name in ("policy_version", "benchmark_index"):
         if not isinstance(data.get(name), str) or not data[name].strip():
             raise ExecutorPolicyError(f"{source}: {name} must be a nonempty string")
+    try:
+        registered = _expand_lineages(data, catalog, root, source)
+    except (OSError, yaml.YAMLError, model_lineages.LineageError) as exc:
+        raise ExecutorPolicyError(f"{source}: cannot expand lineage references: {exc}") from exc
     floors = data.get("floors")
     if not isinstance(floors, dict) or set(floors) != set(SIZES) or any(
             type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in floors.values()):
@@ -134,7 +180,7 @@ def load_policy(root: Path | None = None) -> dict:
         restrictions = data.get(field)
         if not isinstance(restrictions, list):
             raise ExecutorPolicyError(f"{source}: {field} must be a list")
-        catalog_models = {row.get("model_id") for row in catalog.get("models", [])}
+        catalog_models = {row.get("model_id") for row in catalog.get("models", [])} | registered
         for r in restrictions:
             if (not isinstance(r, dict) or not isinstance(r.get("model_id"), str) or
                     not isinstance(r.get("reason"), str) or

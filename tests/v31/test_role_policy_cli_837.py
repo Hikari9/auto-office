@@ -24,7 +24,7 @@ def test_allow_deny_neutral_clear_roundtrip_preserves_other_roles(isolated):
     assert routecmd.change("allow", role="code_reviewer", route="claude/opus@low").data["changed"]
     policies = yaml.safe_load(target.read_text())["routing"]["user_policy"]["role_rules"]
     assert [p["state"] for p in policies] == ["deny", "allow"]
-    assert all(p["route"].endswith("/claude-opus-5-5@low") for p in policies)
+    assert all(p["route"].endswith("/claude-opus-5-6@low") for p in policies)
     assert routecmd.change("neutral", role="executor", route="claude/opus@low").data["changed"]
     assert routecmd.change("clear", role="executor", route="claude/opus@low").data["changed"]
     policies = yaml.safe_load(target.read_text())["routing"]["user_policy"]["role_rules"]

@@ -275,6 +275,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_bug_hint.py` | keep |  |
 | `tests/v31/test_cap_diff.py` | keep |  |
 | `tests/v31/test_classifier_denial_raise.py` | keep |  |
+| `tests/v31/test_claude_5_6_lineage.py` | keep |  |
 | `tests/v31/test_cli_override_harness.py` | keep |  |
 | `tests/v31/test_cli_runtimes.py` | keep |  |
 | `tests/v31/test_cli_usage_hints.py` | keep |  |
@@ -661,7 +662,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1644_visual_capture_recovery.py` | keep |  |
 | `tests/v31/test_takeover_advice_1643.py` | keep |  |
 
-Totals: {'keep': 415, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 416, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

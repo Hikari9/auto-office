@@ -31,6 +31,273 @@ rows:
     source_snapshot_metadata:
       kind: normative-seed-preference
     supersession_metadata: null
+  hermes/claude-sonnet-5-6@medium:
+    price_fields: null
+    speed_fields: null
+    source_snapshot_metadata:
+      kind: hermes-inherited-benchmark
+      notes: score resolved at load from the canonical claude-sonnet-5-6@medium route under another harness; no benchmarks.tsv row
+    supersession_metadata: null
+  hermes/claude-sonnet-5-6@high:
+    price_fields: null
+    speed_fields: null
+    source_snapshot_metadata:
+      kind: hermes-inherited-benchmark
+      notes: score resolved at load from the canonical claude-sonnet-5-6@high route under another harness; no benchmarks.tsv row
+    supersession_metadata: null
+  hermes/claude-sonnet-5-6@xhigh:
+    price_fields: null
+    speed_fields: null
+    source_snapshot_metadata:
+      kind: hermes-inherited-benchmark
+      notes: score resolved at load from the canonical claude-sonnet-5-6@xhigh route under another harness; no benchmarks.tsv row
+    supersession_metadata: null
+  hermes/claude-sonnet-5-6@max:
+    price_fields: null
+    speed_fields: null
+    source_snapshot_metadata:
+      kind: hermes-inherited-benchmark
+      notes: score resolved at load from the canonical claude-sonnet-5-6@max route under another harness; no benchmarks.tsv row
+    supersession_metadata: null
+  hermes/claude-opus-5-6@low:
+    price_fields: null
+    speed_fields: null
+    source_snapshot_metadata:
+      kind: hermes-inherited-benchmark
+      notes: score resolved at load from the canonical claude-opus-5-6@low route under another harness; no benchmarks.tsv row
+    supersession_metadata: null
+  hermes/claude-opus-5-6@medium:
+    price_fields: null
+    speed_fields: null
+    source_snapshot_metadata:
+      kind: hermes-inherited-benchmark
+      notes: score resolved at load from the canonical claude-opus-5-6@medium route under another harness; no benchmarks.tsv row
+    supersession_metadata: null
+  hermes/claude-opus-5-6@high:
+    price_fields: null
+    speed_fields: null
+    source_snapshot_metadata:
+      kind: hermes-inherited-benchmark
+      notes: score resolved at load from the canonical claude-opus-5-6@high route under another harness; no benchmarks.tsv row
+    supersession_metadata: null
+  hermes/claude-opus-5-6@xhigh:
+    price_fields: null
+    speed_fields: null
+    source_snapshot_metadata:
+      kind: hermes-inherited-benchmark
+      notes: score resolved at load from the canonical claude-opus-5-6@xhigh route under another harness; no benchmarks.tsv row
+    supersession_metadata: null
+  hermes/claude-opus-5-6@max:
+    price_fields: null
+    speed_fields: null
+    source_snapshot_metadata:
+      kind: hermes-inherited-benchmark
+      notes: score resolved at load from the canonical claude-opus-5-6@max route under another harness; no benchmarks.tsv row
+    supersession_metadata: null
+  claude/claude-sonnet-5-6@high:
+    price_fields:
+      input_per_mtok: 2.0
+      output_per_mtok: 10.0
+      currency: USD
+      as_of: '2026-12-22'
+    speed_fields: null
+    source_snapshot_metadata:
+      engineering_index_2026_12_19:
+        score: 58.67
+        source_pages:
+          - https://artificialanalysis.ai/models/claude-sonnet-5-6-high
+        fetched_at: '2026-12-22'
+      kind: vendor-independent-benchmark-page
+      url: https://artificialanalysis.ai/models/claude-sonnet-5-6-high
+      fetched_at: '2026-12-22T02:40:53Z'
+      page_title: Claude Sonnet 5.6 (High, Default Fallback)
+    supersession_metadata: null
+    exact_probe:
+      result: passed
+      at: '2026-12-22'
+      command: 'office doctor --probe-route claude/claude-sonnet-5-6@high'
+      harness_version: claude 2.1.354
+      evidence: 'model claude-sonnet-5-6 at effort high read back from the harness metadata; reply, write, write boundary and process cleanup verified (attempt 053e159f-e601e4c8734c561ee44e0f11).'
+  claude/claude-sonnet-5-6@max:
+    price_fields:
+      input_per_mtok: 2.0
+      output_per_mtok: 10.0
+      currency: USD
+      as_of: '2026-12-22'
+    speed_fields: null
+    source_snapshot_metadata:
+      engineering_index_2026_12_19:
+        score: 63.37
+        source_pages:
+          - https://artificialanalysis.ai/models/claude-sonnet-5-6
+        fetched_at: '2026-12-22'
+      kind: vendor-independent-benchmark-page
+      url: https://artificialanalysis.ai/models/claude-sonnet-5-6
+      fetched_at: '2026-12-22T02:40:53Z'
+      page_title: Claude Sonnet 5.6 (Max, Default Fallback)
+    supersession_metadata: null
+  claude/claude-sonnet-5-6@xhigh:
+    price_fields:
+      input_per_mtok: 2.0
+      output_per_mtok: 10.0
+      currency: USD
+      as_of: '2026-12-22'
+    speed_fields: null
+    source_snapshot_metadata:
+      engineering_index_2026_12_19:
+        score: 61.47
+        source_pages:
+          - https://artificialanalysis.ai/models/claude-sonnet-5-6-xhigh
+        fetched_at: '2026-12-22'
+      kind: vendor-independent-benchmark-page
+      url: https://artificialanalysis.ai/models/claude-sonnet-5-6-xhigh
+      fetched_at: '2026-12-22T02:40:53Z'
+      page_title: Claude Sonnet 5.6 (Xhigh, Default Fallback)
+    supersession_metadata: null
+  claude/claude-sonnet-5-6@medium:
+    price_fields:
+      input_per_mtok: 2.0
+      output_per_mtok: 10.0
+      currency: USD
+      as_of: '2026-12-22'
+    speed_fields: null
+    source_snapshot_metadata:
+      engineering_index_2026_12_19:
+        score: 53.66
+        source_pages:
+          - https://artificialanalysis.ai/models/claude-sonnet-5-6-medium
+        fetched_at: '2026-12-22'
+      kind: vendor-independent-benchmark-page
+      url: https://artificialanalysis.ai/models/claude-sonnet-5-6-medium
+      fetched_at: '2026-12-22T02:40:53Z'
+      page_title: Claude Sonnet 5.6 (Medium, Default Fallback)
+    supersession_metadata: null
+    exact_probe:
+      result: passed
+      at: '2026-12-22'
+      command: 'office doctor --probe-route claude/claude-sonnet-5-6@medium'
+      harness_version: claude 2.1.354
+      evidence: 'model claude-sonnet-5-6 at effort medium read back from the harness metadata; reply, write, write boundary and process cleanup verified (attempt 40f21a2b-559fc38620c1468550963cdf).'
+  claude/claude-opus-5-6@max:
+    price_fields:
+      input_per_mtok: 4.0
+      output_per_mtok: 20.0
+      currency: USD
+      as_of: '2026-12-22'
+    speed_fields: null
+    source_snapshot_metadata:
+      engineering_index_2026_12_19:
+        score: 69.32
+        source_pages:
+          - https://artificialanalysis.ai/models/claude-opus-5-6
+        fetched_at: '2026-12-22'
+      kind: vendor-independent-benchmark-page
+      url: https://artificialanalysis.ai/models/claude-opus-5-6
+      fetched_at: '2026-12-22T02:40:53Z'
+      page_title: Claude Opus 5.6 (Max, Default Fallback)
+    supersession_metadata: null
+    exact_probe:
+      result: passed
+      at: '2026-12-22'
+      command: 'office doctor --probe-route claude/claude-opus-5-6@max'
+      harness_version: claude 2.1.354
+      evidence: 'model claude-opus-5-6 at effort max read back from the harness metadata; reply, write, write boundary and process cleanup verified (attempt cba0e6e2-d6a72525af40221f429570e8).'
+  claude/claude-opus-5-6@xhigh:
+    price_fields:
+      input_per_mtok: 4.0
+      output_per_mtok: 20.0
+      currency: USD
+      as_of: '2026-12-22'
+    speed_fields: null
+    source_snapshot_metadata:
+      engineering_index_2026_12_19:
+        score: 66.93
+        source_pages:
+          - https://artificialanalysis.ai/models/claude-opus-5-6-xhigh
+        fetched_at: '2026-12-22'
+      kind: vendor-independent-benchmark-page
+      url: https://artificialanalysis.ai/models/claude-opus-5-6-xhigh
+      fetched_at: '2026-12-22T02:40:53Z'
+      page_title: Claude Opus 5.6 (Xhigh, Default Fallback)
+    supersession_metadata: null
+    exact_probe:
+      result: passed
+      at: '2026-12-22'
+      command: 'office doctor --probe-route claude/claude-opus-5-6@xhigh'
+      harness_version: claude 2.1.354
+      evidence: 'model claude-opus-5-6 at effort xhigh read back from the harness metadata; reply, write, write boundary and process cleanup verified (attempt e6aa1411-883479a852573b2b962e84b3).'
+  claude/claude-opus-5-6@high:
+    price_fields:
+      input_per_mtok: 4.0
+      output_per_mtok: 20.0
+      currency: USD
+      as_of: '2026-12-22'
+    speed_fields: null
+    source_snapshot_metadata:
+      engineering_index_2026_12_19:
+        score: 65.91
+        source_pages:
+          - https://artificialanalysis.ai/models/claude-opus-5-6-high
+        fetched_at: '2026-12-22'
+      kind: vendor-independent-benchmark-page
+      url: https://artificialanalysis.ai/models/claude-opus-5-6-high
+      fetched_at: '2026-12-22T02:40:53Z'
+      page_title: Claude Opus 5.6 (High, Default Fallback)
+    supersession_metadata: null
+    exact_probe:
+      result: passed
+      at: '2026-12-22'
+      command: 'office doctor --probe-route claude/claude-opus-5-6@high'
+      harness_version: claude 2.1.354
+      evidence: 'model claude-opus-5-6 at effort high read back from the harness metadata; reply, write, write boundary and process cleanup verified (attempt d36c3ba3-486e448cabf64f5ad38fa285).'
+  claude/claude-opus-5-6@medium:
+    price_fields:
+      input_per_mtok: 4.0
+      output_per_mtok: 20.0
+      currency: USD
+      as_of: '2026-12-22'
+    speed_fields: null
+    source_snapshot_metadata:
+      engineering_index_2026_12_19:
+        score: 64.07
+        source_pages:
+          - https://artificialanalysis.ai/models/claude-opus-5-6-medium
+        fetched_at: '2026-12-22'
+      kind: vendor-independent-benchmark-page
+      url: https://artificialanalysis.ai/models/claude-opus-5-6-medium
+      fetched_at: '2026-12-22T02:40:53Z'
+      page_title: Claude Opus 5.6 (Medium, Default Fallback)
+    supersession_metadata: null
+    exact_probe:
+      result: passed
+      at: '2026-12-22'
+      command: 'office doctor --probe-route claude/claude-opus-5-6@medium'
+      harness_version: claude 2.1.354
+      evidence: 'model claude-opus-5-6 at effort medium read back from the harness metadata; reply, write, write boundary and process cleanup verified (attempt ad842091-d27646f96c887fc1872e3c04).'
+  claude/claude-opus-5-6@low:
+    price_fields:
+      input_per_mtok: 4.0
+      output_per_mtok: 20.0
+      currency: USD
+      as_of: '2026-12-22'
+    speed_fields: null
+    source_snapshot_metadata:
+      engineering_index_2026_12_19:
+        score: 63.67
+        source_pages:
+          - https://artificialanalysis.ai/models/claude-opus-5-6-low
+        fetched_at: '2026-12-22'
+      kind: vendor-independent-benchmark-page
+      url: https://artificialanalysis.ai/models/claude-opus-5-6-low
+      fetched_at: '2026-12-22T02:40:53Z'
+      page_title: Claude Opus 5.6 (Low, Default Fallback)
+    supersession_metadata: null
+    exact_probe:
+      result: passed
+      at: '2026-12-22'
+      command: 'office doctor --probe-route claude/claude-opus-5-6@low'
+      harness_version: claude 2.1.354
+      evidence: 'model claude-opus-5-6 at effort low read back from the harness metadata; reply, write, write boundary and process cleanup verified (attempt fb22f209-8c895abe1b30329c1317b071).'
   claude/claude-sonnet-5-5@high:
     price_fields:
       input_per_mtok: 2.0

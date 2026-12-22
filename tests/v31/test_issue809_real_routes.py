@@ -260,13 +260,14 @@ def test_issue861_authenticated_user_override_receipt_beats_role_deny_and_persis
     assert decision["routing"]["floor_exceptions"][0]["candidate"] == rid
 
 
-def test_issue1143_m_sonnet_lead_is_not_disclosed_as_the_861_temporary_fallback():
-    sonnet = candidate("claude-sonnet-5-5", "medium", 41, harness="claude")
+@pytest.mark.parametrize("model", ["claude-sonnet-5-5", "claude-sonnet-5-6"])
+def test_issue1143_m_sonnet_lead_is_not_disclosed_as_the_861_temporary_fallback(model):
+    sonnet = candidate(model, "medium", 41, harness="claude")
     # #1555: Terra high and Sonnet high are M rung 1 peers; whichever wins, the current M pick is not the
     # #861 temporary fallback.
-    current = decide("M", [candidate("claude-sonnet-5-5", "high", 46.2, harness="claude"),
+    current = decide("M", [candidate(model, "high", 46.2, harness="claude"),
                            candidate("gpt-6.1-terra", "high", 46.4)], gear="M")
-    assert current["candidate"]["model_id"] in ("claude-sonnet-5-5", "gpt-6.1-terra"), current
+    assert current["candidate"]["model_id"] in (model, "gpt-6.1-terra"), current
     assert "operational_fallback" not in current["selection_disclosure"], current["selection_disclosure"]
     pinned = decide_861([dict(candidate("claude-haiku-5-5", "high", 38, harness="claude"),
                               route_status="untried"), sonnet])

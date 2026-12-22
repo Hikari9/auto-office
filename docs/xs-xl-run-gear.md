@@ -115,13 +115,13 @@ office route policy --effective --role executor
 
 These preferences do not guarantee that a route is eligible or available.
 
-**Required guardrails:** For new gears, when eligible Claude Code and agy Sonnet 5.5
-routes have the same effort, the adaptive ordering places agy immediately after Claude
-Code if Claude Code is within the displayed slate and agy does not already precede it.
+**Required guardrails:** For new gears, when eligible Claude Code and agy Sonnet
+routes (either generation) have the same effort, the adaptive ordering places agy
+immediately after Claude Code and its superseded predecessor if Claude Code is within the displayed slate and agy does not already precede it.
 The displayed slate can truncate agy when Claude Code occupies its last position.
 Adaptive selection may still choose another model for task fit; legacy runs retain
 their ordering. This applies to M and L as well as other new-gear task sizes.
-Reserve Opus 5.5 automatic executor routing for **genuinely XL subtasks**, even inside
+Reserve Opus automatic executor routing for **genuinely XL subtasks**, even inside
 an XL parent run. No active MiMo routes. Haiku 5.5, Sol 6.1, Terra 6.1, Argon and
 GLM conditional rows are never promoted merely because they appear here.
 L Argon **Medium** cannot inherit Argon High's AA score. A user-approved, auditable

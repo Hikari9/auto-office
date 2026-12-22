@@ -1,0 +1,1155 @@
+{
+ "restrictions": {
+  "executor agy/opus(alias)-g@high": "rrrrr.",
+  "executor agy/opus(alias)-g@low": "rrrrr.",
+  "executor agy/opus(alias)-g@max": "rrrrr.",
+  "executor agy/opus(alias)-g@medium": "rrrr..",
+  "executor agy/opus(alias)-g@none": "rrrrr.",
+  "executor agy/opus(alias)-g@xhigh": "rrrrr.",
+  "executor agy/opus-g@high": "rrrrr.",
+  "executor agy/opus-g@low": "rrrrr.",
+  "executor agy/opus-g@max": "rrrrr.",
+  "executor agy/opus-g@medium": "rrrr..",
+  "executor agy/opus-g@none": "rrrrr.",
+  "executor agy/opus-g@xhigh": "rrrrr.",
+  "executor claude/opus(alias)-g@high": "rrrrr.",
+  "executor claude/opus(alias)-g@low": "rrrrr.",
+  "executor claude/opus(alias)-g@max": "rrrrr.",
+  "executor claude/opus(alias)-g@medium": "rrrr..",
+  "executor claude/opus(alias)-g@none": "rrrrr.",
+  "executor claude/opus(alias)-g@xhigh": "rrrrr.",
+  "executor claude/opus-g@high": "rrrrr.",
+  "executor claude/opus-g@low": "rrrrr.",
+  "executor claude/opus-g@max": "rrrrr.",
+  "executor claude/opus-g@medium": "rrrr..",
+  "executor claude/opus-g@none": "rrrrr.",
+  "executor claude/opus-g@xhigh": "rrrrr.",
+  "executor codex/opus(alias)-g@high": "rrrrr.",
+  "executor codex/opus(alias)-g@low": "rrrrr.",
+  "executor codex/opus(alias)-g@max": "rrrrr.",
+  "executor codex/opus(alias)-g@medium": "rrrr..",
+  "executor codex/opus(alias)-g@none": "rrrrr.",
+  "executor codex/opus(alias)-g@xhigh": "rrrrr.",
+  "executor codex/opus-g@high": "rrrrr.",
+  "executor codex/opus-g@low": "rrrrr.",
+  "executor codex/opus-g@max": "rrrrr.",
+  "executor codex/opus-g@medium": "rrrr..",
+  "executor codex/opus-g@none": "rrrrr.",
+  "executor codex/opus-g@xhigh": "rrrrr.",
+  "executor codex/sonnet(alias)-g@high": ".rrrrr",
+  "executor codex/sonnet(alias)-g@low": ".rrrrr",
+  "executor codex/sonnet(alias)-g@max": ".rrrrr",
+  "executor codex/sonnet(alias)-g@medium": ".rrrrr",
+  "executor codex/sonnet(alias)-g@none": ".rrrrr",
+  "executor codex/sonnet(alias)-g@xhigh": ".rrrrr",
+  "executor codex/sonnet-g@high": ".rrrrr",
+  "executor codex/sonnet-g@low": ".rrrrr",
+  "executor codex/sonnet-g@max": ".rrrrr",
+  "executor codex/sonnet-g@medium": ".rrrrr",
+  "executor codex/sonnet-g@none": ".rrrrr",
+  "executor codex/sonnet-g@xhigh": ".rrrrr",
+  "executor hermes/opus(alias)-g@high": "rrrrr.",
+  "executor hermes/opus(alias)-g@low": "rrrrr.",
+  "executor hermes/opus(alias)-g@max": "rrrrr.",
+  "executor hermes/opus(alias)-g@medium": "rrrr..",
+  "executor hermes/opus(alias)-g@none": "rrrrr.",
+  "executor hermes/opus(alias)-g@xhigh": "rrrrr.",
+  "executor hermes/opus-g@high": "rrrrr.",
+  "executor hermes/opus-g@low": "rrrrr.",
+  "executor hermes/opus-g@max": "rrrrr.",
+  "executor hermes/opus-g@medium": "rrrr..",
+  "executor hermes/opus-g@none": "rrrrr.",
+  "executor hermes/opus-g@xhigh": "rrrrr.",
+  "executor opencode/opus(alias)-g@high": "rrrrr.",
+  "executor opencode/opus(alias)-g@low": "rrrrr.",
+  "executor opencode/opus(alias)-g@max": "rrrrr.",
+  "executor opencode/opus(alias)-g@medium": "rrrr..",
+  "executor opencode/opus(alias)-g@none": "rrrrr.",
+  "executor opencode/opus(alias)-g@xhigh": "rrrrr.",
+  "executor opencode/opus-g@high": "rrrrr.",
+  "executor opencode/opus-g@low": "rrrrr.",
+  "executor opencode/opus-g@max": "rrrrr.",
+  "executor opencode/opus-g@medium": "rrrr..",
+  "executor opencode/opus-g@none": "rrrrr.",
+  "executor opencode/opus-g@xhigh": "rrrrr.",
+  "executor opencode/sonnet(alias)-g@high": ".rrrrr",
+  "executor opencode/sonnet(alias)-g@low": ".rrrrr",
+  "executor opencode/sonnet(alias)-g@max": ".rrrrr",
+  "executor opencode/sonnet(alias)-g@medium": ".rrrrr",
+  "executor opencode/sonnet(alias)-g@none": ".rrrrr",
+  "executor opencode/sonnet(alias)-g@xhigh": ".rrrrr",
+  "executor opencode/sonnet-g@high": ".rrrrr",
+  "executor opencode/sonnet-g@low": ".rrrrr",
+  "executor opencode/sonnet-g@max": ".rrrrr",
+  "executor opencode/sonnet-g@medium": ".rrrrr",
+  "executor opencode/sonnet-g@none": ".rrrrr",
+  "executor opencode/sonnet-g@xhigh": ".rrrrr",
+  "executor pi/opus(alias)-g@high": "rrrrr.",
+  "executor pi/opus(alias)-g@low": "rrrrr.",
+  "executor pi/opus(alias)-g@max": "rrrrr.",
+  "executor pi/opus(alias)-g@medium": "rrrr..",
+  "executor pi/opus(alias)-g@none": "rrrrr.",
+  "executor pi/opus(alias)-g@xhigh": "rrrrr.",
+  "executor pi/opus-g@high": "rrrrr.",
+  "executor pi/opus-g@low": "rrrrr.",
+  "executor pi/opus-g@max": "rrrrr.",
+  "executor pi/opus-g@medium": "rrrr..",
+  "executor pi/opus-g@none": "rrrrr.",
+  "executor pi/opus-g@xhigh": "rrrrr.",
+  "executor pi/sonnet(alias)-g@high": ".rrrrr",
+  "executor pi/sonnet(alias)-g@low": ".rrrrr",
+  "executor pi/sonnet(alias)-g@max": ".rrrrr",
+  "executor pi/sonnet(alias)-g@medium": ".rrrrr",
+  "executor pi/sonnet(alias)-g@none": ".rrrrr",
+  "executor pi/sonnet(alias)-g@xhigh": ".rrrrr",
+  "executor pi/sonnet-g@high": ".rrrrr",
+  "executor pi/sonnet-g@low": ".rrrrr",
+  "executor pi/sonnet-g@max": ".rrrrr",
+  "executor pi/sonnet-g@medium": ".rrrrr",
+  "executor pi/sonnet-g@none": ".rrrrr",
+  "executor pi/sonnet-g@xhigh": ".rrrrr",
+  "worker agy/opus(alias)-g@high": ".rrrr.",
+  "worker agy/opus(alias)-g@low": ".rrrr.",
+  "worker agy/opus(alias)-g@max": ".rrrr.",
+  "worker agy/opus(alias)-g@medium": ".rrrr.",
+  "worker agy/opus(alias)-g@none": ".rrrr.",
+  "worker agy/opus(alias)-g@xhigh": ".rrrr.",
+  "worker agy/opus-g@high": ".rrrr.",
+  "worker agy/opus-g@low": ".rrrr.",
+  "worker agy/opus-g@max": ".rrrr.",
+  "worker agy/opus-g@medium": ".rrrr.",
+  "worker agy/opus-g@none": ".rrrr.",
+  "worker agy/opus-g@xhigh": ".rrrr.",
+  "worker claude/opus(alias)-g@high": ".rrrr.",
+  "worker claude/opus(alias)-g@low": ".rrrr.",
+  "worker claude/opus(alias)-g@max": ".rrrr.",
+  "worker claude/opus(alias)-g@medium": ".rrrr.",
+  "worker claude/opus(alias)-g@none": ".rrrr.",
+  "worker claude/opus(alias)-g@xhigh": ".rrrr.",
+  "worker claude/opus-g@high": ".rrrr.",
+  "worker claude/opus-g@low": ".rrrr.",
+  "worker claude/opus-g@max": ".rrrr.",
+  "worker claude/opus-g@medium": ".rrrr.",
+  "worker claude/opus-g@none": ".rrrr.",
+  "worker claude/opus-g@xhigh": ".rrrr.",
+  "worker codex/opus(alias)-g@high": ".rrrr.",
+  "worker codex/opus(alias)-g@low": ".rrrr.",
+  "worker codex/opus(alias)-g@max": ".rrrr.",
+  "worker codex/opus(alias)-g@medium": ".rrrr.",
+  "worker codex/opus(alias)-g@none": ".rrrr.",
+  "worker codex/opus(alias)-g@xhigh": ".rrrr.",
+  "worker codex/opus-g@high": ".rrrr.",
+  "worker codex/opus-g@low": ".rrrr.",
+  "worker codex/opus-g@max": ".rrrr.",
+  "worker codex/opus-g@medium": ".rrrr.",
+  "worker codex/opus-g@none": ".rrrr.",
+  "worker codex/opus-g@xhigh": ".rrrr.",
+  "worker codex/sonnet(alias)-g@high": ".rrrrr",
+  "worker codex/sonnet(alias)-g@low": ".rrrrr",
+  "worker codex/sonnet(alias)-g@max": ".rrrrr",
+  "worker codex/sonnet(alias)-g@medium": ".rrrrr",
+  "worker codex/sonnet(alias)-g@none": ".rrrrr",
+  "worker codex/sonnet(alias)-g@xhigh": ".rrrrr",
+  "worker codex/sonnet-g@high": ".rrrrr",
+  "worker codex/sonnet-g@low": ".rrrrr",
+  "worker codex/sonnet-g@max": ".rrrrr",
+  "worker codex/sonnet-g@medium": ".rrrrr",
+  "worker codex/sonnet-g@none": ".rrrrr",
+  "worker codex/sonnet-g@xhigh": ".rrrrr",
+  "worker hermes/opus(alias)-g@high": ".rrrr.",
+  "worker hermes/opus(alias)-g@low": ".rrrr.",
+  "worker hermes/opus(alias)-g@max": ".rrrr.",
+  "worker hermes/opus(alias)-g@medium": ".rrrr.",
+  "worker hermes/opus(alias)-g@none": ".rrrr.",
+  "worker hermes/opus(alias)-g@xhigh": ".rrrr.",
+  "worker hermes/opus-g@high": ".rrrr.",
+  "worker hermes/opus-g@low": ".rrrr.",
+  "worker hermes/opus-g@max": ".rrrr.",
+  "worker hermes/opus-g@medium": ".rrrr.",
+  "worker hermes/opus-g@none": ".rrrr.",
+  "worker hermes/opus-g@xhigh": ".rrrr.",
+  "worker opencode/opus(alias)-g@high": ".rrrr.",
+  "worker opencode/opus(alias)-g@low": ".rrrr.",
+  "worker opencode/opus(alias)-g@max": ".rrrr.",
+  "worker opencode/opus(alias)-g@medium": ".rrrr.",
+  "worker opencode/opus(alias)-g@none": ".rrrr.",
+  "worker opencode/opus(alias)-g@xhigh": ".rrrr.",
+  "worker opencode/opus-g@high": ".rrrr.",
+  "worker opencode/opus-g@low": ".rrrr.",
+  "worker opencode/opus-g@max": ".rrrr.",
+  "worker opencode/opus-g@medium": ".rrrr.",
+  "worker opencode/opus-g@none": ".rrrr.",
+  "worker opencode/opus-g@xhigh": ".rrrr.",
+  "worker opencode/sonnet(alias)-g@high": ".rrrrr",
+  "worker opencode/sonnet(alias)-g@low": ".rrrrr",
+  "worker opencode/sonnet(alias)-g@max": ".rrrrr",
+  "worker opencode/sonnet(alias)-g@medium": ".rrrrr",
+  "worker opencode/sonnet(alias)-g@none": ".rrrrr",
+  "worker opencode/sonnet(alias)-g@xhigh": ".rrrrr",
+  "worker opencode/sonnet-g@high": ".rrrrr",
+  "worker opencode/sonnet-g@low": ".rrrrr",
+  "worker opencode/sonnet-g@max": ".rrrrr",
+  "worker opencode/sonnet-g@medium": ".rrrrr",
+  "worker opencode/sonnet-g@none": ".rrrrr",
+  "worker opencode/sonnet-g@xhigh": ".rrrrr",
+  "worker pi/opus(alias)-g@high": ".rrrr.",
+  "worker pi/opus(alias)-g@low": ".rrrr.",
+  "worker pi/opus(alias)-g@max": ".rrrr.",
+  "worker pi/opus(alias)-g@medium": ".rrrr.",
+  "worker pi/opus(alias)-g@none": ".rrrr.",
+  "worker pi/opus(alias)-g@xhigh": ".rrrr.",
+  "worker pi/opus-g@high": ".rrrr.",
+  "worker pi/opus-g@low": ".rrrr.",
+  "worker pi/opus-g@max": ".rrrr.",
+  "worker pi/opus-g@medium": ".rrrr.",
+  "worker pi/opus-g@none": ".rrrr.",
+  "worker pi/opus-g@xhigh": ".rrrr.",
+  "worker pi/sonnet(alias)-g@high": ".rrrrr",
+  "worker pi/sonnet(alias)-g@low": ".rrrrr",
+  "worker pi/sonnet(alias)-g@max": ".rrrrr",
+  "worker pi/sonnet(alias)-g@medium": ".rrrrr",
+  "worker pi/sonnet(alias)-g@none": ".rrrrr",
+  "worker pi/sonnet(alias)-g@xhigh": ".rrrrr",
+  "worker pi/sonnet-g@high": ".rrrrr",
+  "worker pi/sonnet-g@low": ".rrrrr",
+  "worker pi/sonnet-g@max": ".rrrrr",
+  "worker pi/sonnet-g@medium": ".rrrrr",
+  "worker pi/sonnet-g@none": ".rrrrr",
+  "worker pi/sonnet-g@xhigh": ".rrrrr"
+ },
+ "seeds": {
+  "code_reviewer": [
+   {
+    "effort": "high",
+    "harness": "codex",
+    "model_id": "luna"
+   },
+   {
+    "effort": "low",
+    "harness": "claude",
+    "model_id": "opus"
+   }
+  ],
+  "plan_reviewer": [
+   {
+    "effort": "high",
+    "harness": "codex",
+    "model_id": "luna"
+   },
+   {
+    "effort": "max",
+    "harness": "opencode",
+    "model_id": "deepseek-v4.1-flash-free"
+   },
+   {
+    "effort": "low",
+    "harness": "claude",
+    "model_id": "opus"
+   },
+   {
+    "effort": "low",
+    "harness": "agy",
+    "model_id": "claude-opus-5-5"
+   }
+  ],
+  "planner": [
+   {
+    "effort": "medium",
+    "model_id": "opus"
+   },
+   {
+    "effort": "low",
+    "model_id": "astra"
+   }
+  ],
+  "visual_reviewer": [
+   {
+    "conditional": true,
+    "effort": "low",
+    "harness": "agy",
+    "model_id": "gemini-4-hydrogen"
+   },
+   {
+    "effort": "low",
+    "harness": "codex",
+    "model_id": "gpt-6.1-terra"
+   },
+   {
+    "effort": "low",
+    "harness": "claude",
+    "model_id": "claude-opus-5-5"
+   }
+  ]
+ },
+ "slates": {
+  "executor_preferred": {
+   "L": [
+    {
+     "_dispatchable_routes": [
+      "claude/claude-sonnet-5-5@high"
+     ],
+     "_resolved_routes": [
+      "claude/claude-sonnet-5-5@high"
+     ],
+     "effort": "high",
+     "harness": "claude",
+     "model_id": "claude-sonnet-5-5",
+     "rung": 1
+    },
+    {
+     "_dispatchable_routes": [
+      "agy/gemini-4-neon@medium"
+     ],
+     "_resolved_routes": [
+      "agy/gemini-4-neon@medium"
+     ],
+     "effort": "medium",
+     "harness": "agy",
+     "model_id": "gemini-4-neon",
+     "rung": 2
+    },
+    {
+     "_dispatchable_routes": [
+      "codex/gpt-6.2-sol@medium"
+     ],
+     "_resolved_routes": [
+      "codex/gpt-6.2-sol@medium"
+     ],
+     "effort": "medium",
+     "harness": "codex",
+     "model_id": "gpt-6.2-sol",
+     "rung": 2
+    },
+    {
+     "_dispatchable_routes": [
+      "claude/claude-opus-5-5@medium"
+     ],
+     "_resolved_routes": [
+      "claude/claude-opus-5-5@medium"
+     ],
+     "effort": "medium",
+     "escalation": true,
+     "harness": "claude",
+     "model_id": "claude-opus-5-5",
+     "rung": 3
+    }
+   ],
+   "M": [
+    {
+     "_dispatchable_routes": [
+      "codex/gpt-6.1-terra@high"
+     ],
+     "_resolved_routes": [
+      "codex/gpt-6.1-terra@high"
+     ],
+     "effort": "high",
+     "harness": "codex",
+     "model_id": "gpt-6.1-terra",
+     "rung": 1
+    },
+    {
+     "_dispatchable_routes": [
+      "claude/claude-sonnet-5-5@high"
+     ],
+     "_resolved_routes": [
+      "claude/claude-sonnet-5-5@high"
+     ],
+     "effort": "high",
+     "harness": "claude",
+     "model_id": "claude-sonnet-5-5",
+     "rung": 1
+    },
+    {
+     "_dispatchable_routes": [],
+     "_resolved_routes": [
+      "agy/gemini-helium@high"
+     ],
+     "conditional": true,
+     "effort": "high",
+     "harness": "agy",
+     "model_id": "gemini-helium",
+     "rung": 1
+    }
+   ],
+   "S": [
+    {
+     "_dispatchable_routes": [
+      "codex/gpt-6.1-terra@medium"
+     ],
+     "_resolved_routes": [
+      "codex/gpt-6.1-terra@medium"
+     ],
+     "effort": "medium",
+     "harness": "codex",
+     "model_id": "gpt-6.1-terra",
+     "rung": 1
+    },
+    {
+     "_dispatchable_routes": [
+      "claude/claude-haiku-5-5@xhigh"
+     ],
+     "_resolved_routes": [
+      "claude/claude-haiku-5-5@xhigh"
+     ],
+     "effort": "xhigh",
+     "harness": "claude",
+     "model_id": "claude-haiku-5-5",
+     "rung": 1
+    },
+    {
+     "_dispatchable_routes": [],
+     "_resolved_routes": [
+      "agy/gemini-helium@medium"
+     ],
+     "conditional": true,
+     "effort": "medium",
+     "harness": "agy",
+     "model_id": "gemini-helium",
+     "rung": 2
+    }
+   ],
+   "XL": [
+    {
+     "_dispatchable_routes": [
+      "codex/gpt-6.2-sol@high"
+     ],
+     "_resolved_routes": [
+      "codex/gpt-6.2-sol@high"
+     ],
+     "effort": "high",
+     "harness": "codex",
+     "model_id": "gpt-6.2-sol",
+     "rung": 1
+    },
+    {
+     "_dispatchable_routes": [
+      "claude/claude-opus-5-5@high"
+     ],
+     "_resolved_routes": [
+      "claude/claude-opus-5-5@high"
+     ],
+     "effort": "high",
+     "harness": "claude",
+     "model_id": "claude-opus-5-5",
+     "rung": 1
+    },
+    {
+     "_dispatchable_routes": [
+      "agy/gemini-4-neon@high"
+     ],
+     "_resolved_routes": [
+      "agy/gemini-4-neon@high"
+     ],
+     "effort": "high",
+     "harness": "agy",
+     "model_id": "gemini-4-neon",
+     "rung": 1
+    }
+   ],
+   "XS": [
+    {
+     "_dispatchable_routes": [
+      "codex/gpt-6.1-terra@low"
+     ],
+     "_resolved_routes": [
+      "codex/gpt-6.1-terra@low"
+     ],
+     "effort": "low",
+     "harness": "codex",
+     "model_id": "gpt-6.1-terra",
+     "rung": 1
+    },
+    {
+     "_dispatchable_routes": [
+      "claude/claude-haiku-5-5@high"
+     ],
+     "_resolved_routes": [
+      "claude/claude-haiku-5-5@high"
+     ],
+     "effort": "high",
+     "harness": "claude",
+     "model_id": "claude-haiku-5-5",
+     "rung": 1
+    },
+    {
+     "_dispatchable_routes": [],
+     "_resolved_routes": [
+      "agy/gemini-helium@low"
+     ],
+     "conditional": true,
+     "effort": "low",
+     "harness": "agy",
+     "model_id": "gemini-helium",
+     "rung": 1
+    }
+   ]
+  },
+  "planner_preferred": {
+   "L": [
+    {
+     "_dispatchable_routes": [
+      "claude/claude-opus-5-5@medium"
+     ],
+     "_resolved_routes": [
+      "claude/claude-opus-5-5@medium"
+     ],
+     "effort": "medium",
+     "harness": "claude",
+     "model_id": "claude-opus-5-5"
+    },
+    {
+     "_dispatchable_routes": [
+      "codex/gpt-6-astra@medium"
+     ],
+     "_resolved_routes": [
+      "codex/gpt-6-astra@medium"
+     ],
+     "effort": "medium",
+     "harness": "codex",
+     "model_id": "gpt-6-astra"
+    },
+    {
+     "_dispatchable_routes": [],
+     "_resolved_routes": [
+      "agy/gemini-4-argon@medium"
+     ],
+     "effort": "medium",
+     "model_id": "gemini-4-argon"
+    }
+   ],
+   "M": [
+    {
+     "_dispatchable_routes": [
+      "claude/claude-opus-5-5@low"
+     ],
+     "_resolved_routes": [
+      "claude/claude-opus-5-5@low"
+     ],
+     "effort": "low",
+     "harness": "claude",
+     "model_id": "claude-opus-5-5"
+    },
+    {
+     "_dispatchable_routes": [
+      "codex/gpt-6-astra@low"
+     ],
+     "_resolved_routes": [
+      "codex/gpt-6-astra@low"
+     ],
+     "effort": "low",
+     "harness": "codex",
+     "model_id": "gpt-6-astra"
+    },
+    {
+     "_dispatchable_routes": [],
+     "_resolved_routes": [
+      "agy/gemini-4-argon@low"
+     ],
+     "conditional": true,
+     "effort": "low",
+     "model_id": "gemini-4-argon"
+    }
+   ],
+   "XL": [
+    {
+     "_dispatchable_routes": [
+      "claude/claude-opus-5-5@high"
+     ],
+     "_resolved_routes": [
+      "claude/claude-opus-5-5@high"
+     ],
+     "effort": "high",
+     "harness": "claude",
+     "model_id": "claude-opus-5-5"
+    },
+    {
+     "_dispatchable_routes": [
+      "codex/gpt-6-astra@high"
+     ],
+     "_resolved_routes": [
+      "codex/gpt-6-astra@high"
+     ],
+     "effort": "high",
+     "harness": "codex",
+     "model_id": "gpt-6-astra"
+    },
+    {
+     "_dispatchable_routes": [],
+     "_resolved_routes": [
+      "hermes/gemini-4-argon@high",
+      "agy/gemini-4-argon@high"
+     ],
+     "effort": "high",
+     "model_id": "gemini-4-argon"
+    }
+   ]
+  },
+  "worker_preferred": {
+   "L": [
+    {
+     "_dispatchable_routes": [
+      "claude/claude-sonnet-5-5@high"
+     ],
+     "_resolved_routes": [
+      "claude/claude-sonnet-5-5@high"
+     ],
+     "effort": "high",
+     "harness": "claude",
+     "model_id": "claude-sonnet-5-5",
+     "rung": 1
+    },
+    {
+     "_dispatchable_routes": [
+      "agy/gemini-4-neon@high"
+     ],
+     "_resolved_routes": [
+      "agy/gemini-4-neon@high"
+     ],
+     "effort": "high",
+     "harness": "agy",
+     "model_id": "gemini-4-neon",
+     "rung": 2
+    },
+    {
+     "_dispatchable_routes": [],
+     "_resolved_routes": [
+      "hermes/claude-sonnet-5-5@high"
+     ],
+     "effort": "high",
+     "harness": "hermes",
+     "model_id": "claude-sonnet-5-5",
+     "rung": 3
+    },
+    {
+     "_dispatchable_routes": [
+      "agy/claude-sonnet-5-5@high"
+     ],
+     "_resolved_routes": [
+      "agy/claude-sonnet-5-5@high"
+     ],
+     "effort": "high",
+     "harness": "agy",
+     "model_id": "claude-sonnet-5-5",
+     "rung": 4
+    },
+    {
+     "_dispatchable_routes": [
+      "codex/gpt-6.1-terra@high"
+     ],
+     "_resolved_routes": [
+      "codex/gpt-6.1-terra@high"
+     ],
+     "effort": "high",
+     "harness": "codex",
+     "model_id": "gpt-6.1-terra",
+     "rung": 5
+    }
+   ],
+   "M": [
+    {
+     "_dispatchable_routes": [
+      "claude/claude-sonnet-5-5@high"
+     ],
+     "_resolved_routes": [
+      "claude/claude-sonnet-5-5@high"
+     ],
+     "effort": "high",
+     "harness": "claude",
+     "model_id": "claude-sonnet-5-5",
+     "rung": 1
+    },
+    {
+     "_dispatchable_routes": [],
+     "_resolved_routes": [
+      "agy/gemini-4-hydrogen@high"
+     ],
+     "conditional": true,
+     "effort": "high",
+     "harness": "agy",
+     "model_id": "gemini-4-hydrogen",
+     "rung": 1
+    },
+    {
+     "_dispatchable_routes": [
+      "codex/gpt-6.1-terra@high"
+     ],
+     "_resolved_routes": [
+      "codex/gpt-6.1-terra@high"
+     ],
+     "effort": "high",
+     "harness": "codex",
+     "model_id": "gpt-6.1-terra",
+     "rung": 2
+    }
+   ],
+   "S": [
+    {
+     "_dispatchable_routes": [
+      "claude/claude-haiku-5-5@xhigh"
+     ],
+     "_resolved_routes": [
+      "claude/claude-haiku-5-5@xhigh"
+     ],
+     "effort": "xhigh",
+     "harness": "claude",
+     "model_id": "claude-haiku-5-5",
+     "rung": 1
+    },
+    {
+     "_dispatchable_routes": [
+      "codex/gpt-6.1-terra@medium"
+     ],
+     "_resolved_routes": [
+      "codex/gpt-6.1-terra@medium"
+     ],
+     "effort": "medium",
+     "harness": "codex",
+     "model_id": "gpt-6.1-terra",
+     "rung": 2
+    },
+    {
+     "_dispatchable_routes": [],
+     "_resolved_routes": [
+      "agy/gemini-4-hydrogen@medium"
+     ],
+     "conditional": true,
+     "effort": "medium",
+     "harness": "agy",
+     "model_id": "gemini-4-hydrogen",
+     "rung": 3
+    }
+   ],
+   "XL": [
+    {
+     "_dispatchable_routes": [
+      "claude/claude-opus-5-5@medium"
+     ],
+     "_resolved_routes": [
+      "claude/claude-opus-5-5@medium"
+     ],
+     "effort": "medium",
+     "harness": "claude",
+     "model_id": "claude-opus-5-5",
+     "rung": 1
+    },
+    {
+     "_dispatchable_routes": [
+      "agy/gemini-4-neon@high"
+     ],
+     "_resolved_routes": [
+      "agy/gemini-4-neon@high"
+     ],
+     "effort": "high",
+     "harness": "agy",
+     "model_id": "gemini-4-neon",
+     "rung": 2
+    },
+    {
+     "_dispatchable_routes": [
+      "codex/gpt-6.2-sol@high"
+     ],
+     "_resolved_routes": [
+      "codex/gpt-6.2-sol@high"
+     ],
+     "effort": "high",
+     "harness": "codex",
+     "model_id": "gpt-6.2-sol",
+     "rung": 3
+    }
+   ],
+   "XS": [
+    {
+     "_dispatchable_routes": [
+      "claude/claude-haiku-5-5@high"
+     ],
+     "_resolved_routes": [
+      "claude/claude-haiku-5-5@high"
+     ],
+     "effort": "high",
+     "harness": "claude",
+     "model_id": "claude-haiku-5-5",
+     "rung": 1
+    },
+    {
+     "_dispatchable_routes": [],
+     "_resolved_routes": [
+      "agy/gemini-4-hydrogen@low"
+     ],
+     "conditional": true,
+     "effort": "low",
+     "harness": "agy",
+     "model_id": "gemini-4-hydrogen",
+     "rung": 1
+    },
+    {
+     "_dispatchable_routes": [
+      "codex/gpt-6.1-terra@low"
+     ],
+     "_resolved_routes": [
+      "codex/gpt-6.1-terra@low"
+     ],
+     "effort": "low",
+     "harness": "codex",
+     "model_id": "gpt-6.1-terra",
+     "rung": 2
+    }
+   ]
+  }
+ },
+ "states": {
+  "browser_verifier agy/gemini-3.8-flash@high": "dddddd",
+  "browser_verifier agy/gemini-3.8-flash@low": "dddddd",
+  "browser_verifier agy/gemini-3.8-flash@medium": "dddddd",
+  "browser_verifier agy/gemini-helium@high": "dddddd",
+  "browser_verifier agy/gemini-helium@low": "dddddd",
+  "browser_verifier agy/gemini-helium@medium": "dddddd",
+  "browser_verifier agy/gemini-helium@xhigh": "dddddd",
+  "browser_verifier claude/claude-fable-5-2@high": "dddddd",
+  "browser_verifier claude/claude-fable-5-2@low": "dddddd",
+  "browser_verifier claude/claude-fable-5-2@max": "dddddd",
+  "browser_verifier claude/claude-fable-5-2@medium": "dddddd",
+  "browser_verifier claude/claude-fable-5-2@xhigh": "dddddd",
+  "closeout_verifier agy/gemini-3.8-flash@high": "dddddd",
+  "closeout_verifier agy/gemini-3.8-flash@low": "dddddd",
+  "closeout_verifier agy/gemini-3.8-flash@medium": "dddddd",
+  "closeout_verifier agy/gemini-helium@high": "dddddd",
+  "closeout_verifier agy/gemini-helium@low": "dddddd",
+  "closeout_verifier agy/gemini-helium@medium": "dddddd",
+  "closeout_verifier agy/gemini-helium@xhigh": "dddddd",
+  "closeout_verifier claude/claude-fable-5-2@high": "dddddd",
+  "closeout_verifier claude/claude-fable-5-2@low": "dddddd",
+  "closeout_verifier claude/claude-fable-5-2@max": "dddddd",
+  "closeout_verifier claude/claude-fable-5-2@medium": "dddddd",
+  "closeout_verifier claude/claude-fable-5-2@xhigh": "dddddd",
+  "code_reviewer agy/gemini-3.8-flash@high": "dddddd",
+  "code_reviewer agy/gemini-3.8-flash@low": "dddddd",
+  "code_reviewer agy/gemini-3.8-flash@medium": "dddddd",
+  "code_reviewer agy/gemini-4-neon@high": "dddddd",
+  "code_reviewer agy/gemini-4-neon@medium": "dddddd",
+  "code_reviewer agy/gemini-helium@high": "dddddd",
+  "code_reviewer agy/gemini-helium@low": "dddddd",
+  "code_reviewer agy/gemini-helium@medium": "dddddd",
+  "code_reviewer agy/gemini-helium@xhigh": "dddddd",
+  "code_reviewer agy/opus(alias)-g@high": "dddddd",
+  "code_reviewer agy/opus(alias)-g@low": "aaaaaa",
+  "code_reviewer agy/opus(alias)-g@max": "dddddd",
+  "code_reviewer agy/opus(alias)-g@medium": "dddddd",
+  "code_reviewer agy/opus(alias)-g@xhigh": "dddddd",
+  "code_reviewer agy/opus-g@high": "dddddd",
+  "code_reviewer agy/opus-g@low": "aaaaaa",
+  "code_reviewer agy/opus-g@max": "dddddd",
+  "code_reviewer agy/opus-g@medium": "dddddd",
+  "code_reviewer agy/opus-g@xhigh": "dddddd",
+  "code_reviewer agy/sonnet(alias)-g@high": "dddddd",
+  "code_reviewer agy/sonnet(alias)-g@medium": "dddddd",
+  "code_reviewer agy/sonnet-g@high": "dddddd",
+  "code_reviewer agy/sonnet-g@medium": "dddddd",
+  "code_reviewer claude/claude-fable-5-2@high": "dddddd",
+  "code_reviewer claude/claude-fable-5-2@low": "dddddd",
+  "code_reviewer claude/claude-fable-5-2@max": "dddddd",
+  "code_reviewer claude/claude-fable-5-2@medium": "dddddd",
+  "code_reviewer claude/claude-fable-5-2@xhigh": "dddddd",
+  "code_reviewer claude/opus(alias)-g@high": "dddddd",
+  "code_reviewer claude/opus(alias)-g@low": "aaaaaa",
+  "code_reviewer claude/opus(alias)-g@max": "dddddd",
+  "code_reviewer claude/opus(alias)-g@medium": "dddddd",
+  "code_reviewer claude/opus(alias)-g@xhigh": "dddddd",
+  "code_reviewer claude/opus-g@high": "dddddd",
+  "code_reviewer claude/opus-g@low": "aaaaaa",
+  "code_reviewer claude/opus-g@max": "dddddd",
+  "code_reviewer claude/opus-g@medium": "dddddd",
+  "code_reviewer claude/opus-g@xhigh": "dddddd",
+  "code_reviewer claude/sonnet(alias)-g@high": "dddddd",
+  "code_reviewer claude/sonnet(alias)-g@medium": "dddddd",
+  "code_reviewer claude/sonnet-g@high": "dddddd",
+  "code_reviewer claude/sonnet-g@medium": "dddddd",
+  "code_reviewer codex/gpt-5.6-sol@high": "dddddd",
+  "code_reviewer codex/gpt-5.6-sol@low": "dddddd",
+  "code_reviewer codex/gpt-5.6-sol@max": "dddddd",
+  "code_reviewer codex/gpt-5.6-sol@medium": "dddddd",
+  "code_reviewer codex/gpt-5.6-sol@none": "dddddd",
+  "code_reviewer codex/gpt-5.6-sol@xhigh": "dddddd",
+  "code_reviewer codex/gpt-6-luna@high": "aaaaaa",
+  "code_reviewer codex/gpt-6-luna@max": "dddddd",
+  "code_reviewer codex/gpt-6-luna@xhigh": "dddddd",
+  "code_reviewer codex/gpt-6.1-sol@high": "dddddd",
+  "code_reviewer codex/gpt-6.1-sol@low": "dddddd",
+  "code_reviewer codex/gpt-6.1-sol@max": "dddddd",
+  "code_reviewer codex/gpt-6.1-sol@medium": "dddddd",
+  "code_reviewer codex/gpt-6.1-sol@xhigh": "dddddd",
+  "code_reviewer codex/gpt-6.2-sol@high": "dddddd",
+  "code_reviewer codex/gpt-6.2-sol@low": "dddddd",
+  "code_reviewer codex/gpt-6.2-sol@medium": "dddddd",
+  "code_reviewer codex/gpt-6.2-sol@xhigh": "dddddd",
+  "code_reviewer hermes/gpt-6.1-sol@high": "dddddd",
+  "code_reviewer hermes/gpt-6.1-sol@low": "dddddd",
+  "code_reviewer hermes/gpt-6.1-sol@max": "dddddd",
+  "code_reviewer hermes/gpt-6.1-sol@medium": "dddddd",
+  "code_reviewer hermes/gpt-6.1-sol@xhigh": "dddddd",
+  "code_reviewer hermes/opus(alias)-g@high": "dddddd",
+  "code_reviewer hermes/opus(alias)-g@max": "dddddd",
+  "code_reviewer hermes/opus(alias)-g@medium": "dddddd",
+  "code_reviewer hermes/opus(alias)-g@xhigh": "dddddd",
+  "code_reviewer hermes/opus-g@high": "dddddd",
+  "code_reviewer hermes/opus-g@max": "dddddd",
+  "code_reviewer hermes/opus-g@medium": "dddddd",
+  "code_reviewer hermes/opus-g@xhigh": "dddddd",
+  "code_reviewer hermes/sonnet(alias)-g@high": "dddddd",
+  "code_reviewer hermes/sonnet(alias)-g@medium": "dddddd",
+  "code_reviewer hermes/sonnet-g@high": "dddddd",
+  "code_reviewer hermes/sonnet-g@medium": "dddddd",
+  "code_reviewer pi/opus(alias)-g@high": "dddddd",
+  "code_reviewer pi/opus(alias)-g@max": "dddddd",
+  "code_reviewer pi/opus(alias)-g@medium": "dddddd",
+  "code_reviewer pi/opus(alias)-g@xhigh": "dddddd",
+  "code_reviewer pi/opus-g@high": "dddddd",
+  "code_reviewer pi/opus-g@max": "dddddd",
+  "code_reviewer pi/opus-g@medium": "dddddd",
+  "code_reviewer pi/opus-g@xhigh": "dddddd",
+  "code_reviewer pi/sonnet(alias)-g@high": "dddddd",
+  "code_reviewer pi/sonnet(alias)-g@medium": "dddddd",
+  "code_reviewer pi/sonnet-g@high": "dddddd",
+  "code_reviewer pi/sonnet-g@medium": "dddddd",
+  "executor agy/gemini-3.8-flash@high": "dddddd",
+  "executor agy/gemini-3.8-flash@low": "dddddd",
+  "executor agy/gemini-3.8-flash@medium": "dddddd",
+  "executor agy/gemini-4-argon@high": "ndddda",
+  "executor agy/gemini-4-argon@medium": "nnnnan",
+  "executor agy/gemini-4-neon@high": "ndddaa",
+  "executor agy/gemini-4-neon@low": "dddddd",
+  "executor agy/gemini-4-neon@medium": "ndddan",
+  "executor agy/gemini-4-neon@xhigh": "dddddd",
+  "executor agy/gemini-helium@high": "nnnnnd",
+  "executor agy/gemini-helium@low": "nnnnnd",
+  "executor agy/gemini-helium@medium": "nnnnnd",
+  "executor agy/gemini-helium@xhigh": "dddddd",
+  "executor agy/opus(alias)-g@high": "dddddd",
+  "executor agy/opus(alias)-g@low": "dddddd",
+  "executor agy/opus(alias)-g@max": "dddddd",
+  "executor agy/opus(alias)-g@medium": "dddddd",
+  "executor agy/opus(alias)-g@none": "dddddd",
+  "executor agy/opus(alias)-g@xhigh": "dddddd",
+  "executor agy/opus-g@high": "dddddd",
+  "executor agy/opus-g@low": "dddddd",
+  "executor agy/opus-g@max": "dddddd",
+  "executor agy/opus-g@medium": "dddddd",
+  "executor agy/opus-g@none": "dddddd",
+  "executor agy/opus-g@xhigh": "dddddd",
+  "executor agy/sonnet(alias)-g@high": "nddaan",
+  "executor agy/sonnet(alias)-g@max": "dddddd",
+  "executor agy/sonnet(alias)-g@medium": "nnaddn",
+  "executor agy/sonnet(alias)-g@xhigh": "dddddd",
+  "executor agy/sonnet-g@high": "nddaan",
+  "executor agy/sonnet-g@max": "dddddd",
+  "executor agy/sonnet-g@medium": "nnaddn",
+  "executor agy/sonnet-g@xhigh": "dddddd",
+  "executor claude/claude-fable-5-2@high": "dddddd",
+  "executor claude/claude-fable-5-2@low": "dddddd",
+  "executor claude/claude-fable-5-2@max": "dddddd",
+  "executor claude/claude-fable-5-2@medium": "dddddd",
+  "executor claude/claude-fable-5-2@xhigh": "dddddd",
+  "executor claude/claude-haiku-5-5@high": "nanddn",
+  "executor claude/claude-haiku-5-5@max": "dddddd",
+  "executor claude/claude-haiku-5-5@medium": "nanddn",
+  "executor claude/claude-haiku-5-5@xhigh": "ddaddd",
+  "executor claude/opus(alias)-g@high": "ndddda",
+  "executor claude/opus(alias)-g@max": "dddddd",
+  "executor claude/opus(alias)-g@medium": "ndddad",
+  "executor claude/opus(alias)-g@xhigh": "dddddd",
+  "executor claude/opus-g@high": "ndddda",
+  "executor claude/opus-g@max": "dddddd",
+  "executor claude/opus-g@medium": "ndddad",
+  "executor claude/opus-g@xhigh": "dddddd",
+  "executor claude/sonnet(alias)-g@high": "nddaan",
+  "executor claude/sonnet(alias)-g@max": "dddddd",
+  "executor claude/sonnet(alias)-g@medium": "nnaddn",
+  "executor claude/sonnet(alias)-g@xhigh": "dddddd",
+  "executor claude/sonnet-g@high": "nddaan",
+  "executor claude/sonnet-g@max": "dddddd",
+  "executor claude/sonnet-g@medium": "nnaddn",
+  "executor claude/sonnet-g@xhigh": "dddddd",
+  "executor codex/gpt-5.6-sol@high": "dddddd",
+  "executor codex/gpt-5.6-sol@low": "dddddd",
+  "executor codex/gpt-5.6-sol@max": "dddddd",
+  "executor codex/gpt-5.6-sol@medium": "dddddd",
+  "executor codex/gpt-5.6-sol@none": "dddddd",
+  "executor codex/gpt-5.6-sol@xhigh": "dddddd",
+  "executor codex/gpt-5.6-terra@high": "dddddd",
+  "executor codex/gpt-5.6-terra@low": "dddddd",
+  "executor codex/gpt-5.6-terra@max": "dddddd",
+  "executor codex/gpt-5.6-terra@medium": "dddddd",
+  "executor codex/gpt-5.6-terra@none": "dddddd",
+  "executor codex/gpt-5.6-terra@xhigh": "dddddd",
+  "executor codex/gpt-6-astra@high": "dddddd",
+  "executor codex/gpt-6-astra@low": "dddddd",
+  "executor codex/gpt-6-astra@max": "dddddd",
+  "executor codex/gpt-6-astra@medium": "dddddd",
+  "executor codex/gpt-6-astra@xhigh": "dddddd",
+  "executor codex/gpt-6-luna@high": "nnnddn",
+  "executor codex/gpt-6-luna@low": "nnnddn",
+  "executor codex/gpt-6-luna@max": "nnnddn",
+  "executor codex/gpt-6-luna@medium": "nnnddn",
+  "executor codex/gpt-6-luna@none": "nnnddn",
+  "executor codex/gpt-6-luna@xhigh": "nnnddn",
+  "executor codex/gpt-6.1-sol@high": "dddddd",
+  "executor codex/gpt-6.1-sol@max": "dddddd",
+  "executor codex/gpt-6.1-sol@medium": "nnnnna",
+  "executor codex/gpt-6.1-sol@xhigh": "dddddd",
+  "executor codex/gpt-6.1-terra@high": "nddaan",
+  "executor codex/gpt-6.1-terra@low": "nannnn",
+  "executor codex/gpt-6.1-terra@max": "dddddd",
+  "executor codex/gpt-6.1-terra@medium": "nnaddn",
+  "executor codex/gpt-6.1-terra@xhigh": "dddddd",
+  "executor codex/gpt-6.2-sol@high": "nnnnna",
+  "executor codex/gpt-6.2-sol@low": "dddddd",
+  "executor codex/gpt-6.2-sol@medium": "ndddad",
+  "executor codex/gpt-6.2-sol@xhigh": "dddddd",
+  "executor hermes/sonnet(alias)-g@high": "nddaan",
+  "executor hermes/sonnet(alias)-g@max": "dddddd",
+  "executor hermes/sonnet(alias)-g@medium": "nnaddn",
+  "executor hermes/sonnet(alias)-g@xhigh": "dddddd",
+  "executor hermes/sonnet-g@high": "nddaan",
+  "executor hermes/sonnet-g@max": "dddddd",
+  "executor hermes/sonnet-g@medium": "nnaddn",
+  "executor hermes/sonnet-g@xhigh": "dddddd",
+  "integration_reviewer agy/gemini-3.8-flash@high": "dddddd",
+  "integration_reviewer agy/gemini-3.8-flash@low": "dddddd",
+  "integration_reviewer agy/gemini-3.8-flash@medium": "dddddd",
+  "integration_reviewer agy/gemini-helium@high": "dddddd",
+  "integration_reviewer agy/gemini-helium@low": "dddddd",
+  "integration_reviewer agy/gemini-helium@medium": "dddddd",
+  "integration_reviewer agy/gemini-helium@xhigh": "dddddd",
+  "integration_reviewer claude/claude-fable-5-2@high": "dddddd",
+  "integration_reviewer claude/claude-fable-5-2@low": "dddddd",
+  "integration_reviewer claude/claude-fable-5-2@max": "dddddd",
+  "integration_reviewer claude/claude-fable-5-2@medium": "dddddd",
+  "integration_reviewer claude/claude-fable-5-2@xhigh": "dddddd",
+  "plan_reviewer agy/gemini-3.8-flash@high": "dddddd",
+  "plan_reviewer agy/gemini-3.8-flash@low": "dddddd",
+  "plan_reviewer agy/gemini-3.8-flash@medium": "dddddd",
+  "plan_reviewer agy/gemini-4-neon@high": "dddddd",
+  "plan_reviewer agy/gemini-4-neon@medium": "dddddd",
+  "plan_reviewer agy/gemini-helium@high": "dddddd",
+  "plan_reviewer agy/gemini-helium@low": "dddddd",
+  "plan_reviewer agy/gemini-helium@medium": "dddddd",
+  "plan_reviewer agy/gemini-helium@xhigh": "dddddd",
+  "plan_reviewer agy/opus(alias)-g@high": "dddddd",
+  "plan_reviewer agy/opus(alias)-g@low": "aaaaaa",
+  "plan_reviewer agy/opus(alias)-g@max": "dddddd",
+  "plan_reviewer agy/opus(alias)-g@medium": "dddddd",
+  "plan_reviewer agy/opus(alias)-g@xhigh": "dddddd",
+  "plan_reviewer agy/opus-g@high": "dddddd",
+  "plan_reviewer agy/opus-g@low": "aaaaaa",
+  "plan_reviewer agy/opus-g@max": "dddddd",
+  "plan_reviewer agy/opus-g@medium": "dddddd",
+  "plan_reviewer agy/opus-g@xhigh": "dddddd",
+  "plan_reviewer agy/sonnet(alias)-g@high": "dddddd",
+  "plan_reviewer agy/sonnet(alias)-g@medium": "dddddd",
+  "plan_reviewer agy/sonnet-g@high": "dddddd",
+  "plan_reviewer agy/sonnet-g@medium": "dddddd",
+  "plan_reviewer claude/claude-fable-5-2@high": "dddddd",
+  "plan_reviewer claude/claude-fable-5-2@low": "dddddd",
+  "plan_reviewer claude/claude-fable-5-2@max": "dddddd",
+  "plan_reviewer claude/claude-fable-5-2@medium": "dddddd",
+  "plan_reviewer claude/claude-fable-5-2@xhigh": "dddddd",
+  "plan_reviewer claude/opus(alias)-g@high": "dddddd",
+  "plan_reviewer claude/opus(alias)-g@low": "aaaaaa",
+  "plan_reviewer claude/opus(alias)-g@max": "dddddd",
+  "plan_reviewer claude/opus(alias)-g@medium": "dddddd",
+  "plan_reviewer claude/opus(alias)-g@xhigh": "dddddd",
+  "plan_reviewer claude/opus-g@high": "dddddd",
+  "plan_reviewer claude/opus-g@low": "aaaaaa",
+  "plan_reviewer claude/opus-g@max": "dddddd",
+  "plan_reviewer claude/opus-g@medium": "dddddd",
+  "plan_reviewer claude/opus-g@xhigh": "dddddd",
+  "plan_reviewer claude/sonnet(alias)-g@high": "dddddd",
+  "plan_reviewer claude/sonnet(alias)-g@medium": "dddddd",
+  "plan_reviewer claude/sonnet-g@high": "dddddd",
+  "plan_reviewer claude/sonnet-g@medium": "dddddd",
+  "plan_reviewer codex/gpt-5.6-sol@high": "dddddd",
+  "plan_reviewer codex/gpt-5.6-sol@low": "dddddd",
+  "plan_reviewer codex/gpt-5.6-sol@max": "dddddd",
+  "plan_reviewer codex/gpt-5.6-sol@medium": "dddddd",
+  "plan_reviewer codex/gpt-5.6-sol@none": "dddddd",
+  "plan_reviewer codex/gpt-5.6-sol@xhigh": "dddddd",
+  "plan_reviewer codex/gpt-6-luna@high": "aaaaaa",
+  "plan_reviewer codex/gpt-6-luna@max": "dddddd",
+  "plan_reviewer codex/gpt-6-luna@xhigh": "dddddd",
+  "plan_reviewer codex/gpt-6.1-sol@high": "dddddd",
+  "plan_reviewer codex/gpt-6.1-sol@low": "dddddd",
+  "plan_reviewer codex/gpt-6.1-sol@max": "dddddd",
+  "plan_reviewer codex/gpt-6.1-sol@medium": "dddddd",
+  "plan_reviewer codex/gpt-6.1-sol@xhigh": "dddddd",
+  "plan_reviewer codex/gpt-6.2-sol@high": "dddddd",
+  "plan_reviewer codex/gpt-6.2-sol@low": "dddddd",
+  "plan_reviewer codex/gpt-6.2-sol@medium": "dddddd",
+  "plan_reviewer codex/gpt-6.2-sol@xhigh": "dddddd",
+  "plan_reviewer hermes/gpt-6.1-sol@high": "dddddd",
+  "plan_reviewer hermes/gpt-6.1-sol@low": "dddddd",
+  "plan_reviewer hermes/gpt-6.1-sol@max": "dddddd",
+  "plan_reviewer hermes/gpt-6.1-sol@medium": "dddddd",
+  "plan_reviewer hermes/gpt-6.1-sol@xhigh": "dddddd",
+  "plan_reviewer hermes/opus(alias)-g@high": "dddddd",
+  "plan_reviewer hermes/opus(alias)-g@max": "dddddd",
+  "plan_reviewer hermes/opus(alias)-g@medium": "dddddd",
+  "plan_reviewer hermes/opus(alias)-g@xhigh": "dddddd",
+  "plan_reviewer hermes/opus-g@high": "dddddd",
+  "plan_reviewer hermes/opus-g@max": "dddddd",
+  "plan_reviewer hermes/opus-g@medium": "dddddd",
+  "plan_reviewer hermes/opus-g@xhigh": "dddddd",
+  "plan_reviewer hermes/sonnet(alias)-g@high": "dddddd",
+  "plan_reviewer hermes/sonnet(alias)-g@medium": "dddddd",
+  "plan_reviewer hermes/sonnet-g@high": "dddddd",
+  "plan_reviewer hermes/sonnet-g@medium": "dddddd",
+  "plan_reviewer pi/opus(alias)-g@high": "dddddd",
+  "plan_reviewer pi/opus(alias)-g@max": "dddddd",
+  "plan_reviewer pi/opus(alias)-g@medium": "dddddd",
+  "plan_reviewer pi/opus(alias)-g@xhigh": "dddddd",
+  "plan_reviewer pi/opus-g@high": "dddddd",
+  "plan_reviewer pi/opus-g@max": "dddddd",
+  "plan_reviewer pi/opus-g@medium": "dddddd",
+  "plan_reviewer pi/opus-g@xhigh": "dddddd",
+  "plan_reviewer pi/sonnet(alias)-g@high": "dddddd",
+  "plan_reviewer pi/sonnet(alias)-g@medium": "dddddd",
+  "plan_reviewer pi/sonnet-g@high": "dddddd",
+  "plan_reviewer pi/sonnet-g@medium": "dddddd",
+  "planner agy/gemini-3.8-flash@high": "dddddd",
+  "planner agy/gemini-3.8-flash@low": "dddddd",
+  "planner agy/gemini-3.8-flash@medium": "dddddd",
+  "planner agy/gemini-helium@high": "dddddd",
+  "planner agy/gemini-helium@low": "dddddd",
+  "planner agy/gemini-helium@medium": "dddddd",
+  "planner agy/gemini-helium@xhigh": "dddddd",
+  "planner claude/claude-fable-5-2@high": "dddddd",
+  "planner claude/claude-fable-5-2@low": "dddddd",
+  "planner claude/claude-fable-5-2@max": "dddddd",
+  "planner claude/claude-fable-5-2@medium": "dddddd",
+  "planner claude/claude-fable-5-2@xhigh": "dddddd",
+  "visual_reviewer agy/gemini-3.8-flash@high": "dddddd",
+  "visual_reviewer agy/gemini-3.8-flash@low": "dddddd",
+  "visual_reviewer agy/gemini-3.8-flash@medium": "dddddd",
+  "visual_reviewer agy/gemini-helium@high": "dddddd",
+  "visual_reviewer agy/gemini-helium@low": "dddddd",
+  "visual_reviewer agy/gemini-helium@medium": "dddddd",
+  "visual_reviewer agy/gemini-helium@xhigh": "dddddd",
+  "visual_reviewer claude/claude-fable-5-2@high": "dddddd",
+  "visual_reviewer claude/claude-fable-5-2@low": "dddddd",
+  "visual_reviewer claude/claude-fable-5-2@max": "dddddd",
+  "visual_reviewer claude/claude-fable-5-2@medium": "dddddd",
+  "visual_reviewer claude/claude-fable-5-2@xhigh": "dddddd",
+  "visual_reviewer codex/gpt-5.6-terra@low": "dddddd",
+  "visual_reviewer codex/gpt-6.1-terra@low": "aaaaaa",
+  "worker agy/gemini-3.8-flash@high": "dddddd",
+  "worker agy/gemini-3.8-flash@low": "dddddd",
+  "worker agy/gemini-3.8-flash@medium": "dddddd",
+  "worker agy/gemini-helium@high": "dddddd",
+  "worker agy/gemini-helium@low": "dddddd",
+  "worker agy/gemini-helium@medium": "dddddd",
+  "worker agy/gemini-helium@xhigh": "dddddd",
+  "worker claude/claude-fable-5-2@high": "dddddd",
+  "worker claude/claude-fable-5-2@low": "dddddd",
+  "worker claude/claude-fable-5-2@max": "dddddd",
+  "worker claude/claude-fable-5-2@medium": "dddddd",
+  "worker claude/claude-fable-5-2@xhigh": "dddddd"
+ }
+}

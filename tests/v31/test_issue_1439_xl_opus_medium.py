@@ -47,14 +47,14 @@ def _request(size: str, cands: list[dict], **extra) -> dict:
 
 
 def _opus(effort: str, score: float) -> dict:
-    return _cand("claude-opus-5-5", effort, score)
+    return _cand("claude-opus-5-6", effort, score)
 
 
 def test_xl_rung_one_is_sol_opus_neon_high_with_no_opus_medium():
     xl = executor_slates.POLICY["executor_preferred"]["XL"]
     assert [(r["model_id"], r["effort"], r["harness"], r["rung"]) for r in xl] == [
         ("gpt-6.2-sol", "high", "codex", 1),
-        ("claude-opus-5-5", "high", "claude", 1),
+        ("claude-opus-5-6", "high", "claude", 1),
         ("gemini-4-neon", "high", "agy", 1),
     ]
 
@@ -120,14 +120,14 @@ def test_user_quoted_as_override_on_xl_task_shows_declared_and_keeps_the_pinned_
     # the recorded route has no plan slate: status reads it as a reused declared route
     text = guide._route_text({"decision": {**recorded, "planned": None}, "planned": False}, {})
     assert text == "claude@2/claude-sonnet-5-5@high (declared)"
-    assert "claude-opus-5-5" not in text
+    assert "claude-opus-" not in text
     assert routing.candidate_id(recorded["candidate"]) == "claude@2/claude-sonnet-5-5@high"
     assert recorded["route_authority"]["actor"] == "user"
     assert recorded["route_authority"]["flag"] == "--as"
     # the same XL task routed automatically gets the new rung 1: the pin is the user's, not the policy's
     pool = [_opus("high", OPUS_HIGH_XL_SCORE), sonnet]
     res = routing.route(_request("XL", pool))
-    assert res["selected"].endswith("claude-opus-5-5@high"), res
+    assert res["selected"].endswith("claude-opus-5-6@high"), res
 
 
 @pytest.mark.parametrize("size", ["XS", "S", "M"])
@@ -137,5 +137,5 @@ def test_opus_is_never_picked_below_l(size, effort):
     opus = _opus(effort, score)
     res = routing.route(_request(size, [opus]))
     assert res.get("selected") != routing.candidate_id(opus), res
-    assert not any(effort_rung["model_id"] == "claude-opus-5-5"
+    assert not any(effort_rung["model_id"] == "claude-opus-5-6"
                    for effort_rung in executor_slates.POLICY["executor_preferred"][size])

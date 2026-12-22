@@ -136,7 +136,7 @@ _SCOPED_GATE_SHA256 = {
     ".githooks/pre-push": "56374f2e62e8bf67242b8ec91eace602e55bf880cce06751022de50124502072",
     "tests/contracts/test_executor_policy.py": "4086028f14a465dfc5563622008e3fec9d99d8c05a6a97011a95a938bbd0122c",
     "tests/contracts/test_plugin_distribution.py": "8d4c09b555fd4619d520a2224849b431831955a1bbf363d426b31ad7d73a7e90",
-    "tests/contracts/test_route_parity.py": "9c0f126c75efb8beeaa133a98455ad75ba992821e7b605f3538698d0ec32d05e",
+    "tests/contracts/test_route_parity.py": "fdee4f2d2d9645f3c8398dbd634db2c780af19b095b58735ef450ba9832778a8",
     "tests/contracts/test_standalone_review_rounds.py": "306c183190a5ea81ceb92b0fb4ff7c669ca44b85768b117511f72c24d2249f19",
     "tests/contracts/core/test_cli_smokes.py": "e50aa8ff75f0fcc783457b47f701b511e62d7f336d5fad5ab4bbba9151d2c974",
     "tests/contracts/core/test_configuration_integrity.py": "c78a2dd1ac6431d0118d16f9a81acf55b99f666cb5b6c34f657bb110afa79d2d",
@@ -145,7 +145,7 @@ _SCOPED_GATE_SHA256 = {
     "tests/contracts/core/test_receipts_replay.py": "b68f18a9a44c2303fcf3c56daca4bda9e7f3452bc502eda97a9c0fef687bcdb9",
     "tests/contracts/core/test_runtime_selection.py": "14504c923f75b69a66f5a38763abe99ed387a53507bc89c979a5c6902ed7254f",
     "tests/contracts/core/test_safety_invariants.py": "e5c921b7259299858f45b8b3a820bdaadbaf92f803bf724ce70e6e23acf084fc",
-    "tests/contracts/test_route_policy_effective.py": "43e3075f9185cc418db7afd3046f1767c5ec052352ce845f760680cdc857ba7e",
+    "tests/contracts/test_route_policy_effective.py": "2e0bef9226a86b5f50170963010298aed352a0df5d6d2fac6e24b31c5080af23",
 }
 
 

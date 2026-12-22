@@ -290,30 +290,47 @@ SIZES = ("XS", "S", "M", "L", "XL")
 EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
 
 
-def _expand_role_policy(data: dict) -> tuple[dict, ...]:
-    """Flatten the compact catalog/role-policy.yaml into one rule per role, route, state and size scope."""
+def _expand_role_policy(data: dict, root=None) -> tuple[dict, ...]:
+    """Flatten the compact catalog/role-policy.yaml into one rule per role, route, state and size scope.
+
+    A key naming a lineage (`harness/provider/series`) allows the newest generation that harness serves and denies
+    every generation, so registering a successor moves the preference and frees no predecessor.
+    """
     rules = []
+    shipped = None
     for role, routes in data.items():
         if role == "version":
             continue
         for key, states in routes.items():
-            harnesses, model = key.rsplit("/", 1)[0].split("|"), key.rsplit("/", 1)[1]
-            for harness in harnesses:
+            harnesses, model = key.split("/", 1)
+            lineage = model if model_lineages.is_lineage_ref(model) else None
+            if lineage and shipped is None:
+                shipped = model_lineages.shipped(root)
+            for harness in harnesses.split("|"):
                 for state in ("allow", "deny"):
                     for effort, sizes in (states.get(state) or {}).items():
                         for e in (EFFORTS if effort == "*" else (effort,)):
-                            rule = {"role": role, "route": f"{harness}/{model}@{e}", "state": state}
-                            if sizes != "all":
-                                rule["sizes"] = list(sizes)
-                            rules.append(rule)
+                            if not lineage:
+                                models = (model,)
+                            elif state == "deny":
+                                models = model_lineages.generations(lineage, shipped[1])
+                            else:
+                                newest = model_lineages.newest_served(lineage, harness.split("@")[0], *shipped, effort=e)
+                                models = (newest,) if newest else ()
+                            for name in models:
+                                rule = {"role": role, "route": f"{harness}/{name}@{e}", "state": state}
+                                if sizes != "all":
+                                    rule["sizes"] = list(sizes)
+                                rules.append(rule)
     return tuple(rules)
 
 
-def _load_seed_role_rules() -> tuple[dict, ...]:
+def _load_seed_role_rules(root=None) -> tuple[dict, ...]:
+    from pathlib import Path
     import yaml
     from office import paths
-    path = paths.resources_root().joinpath(*ROLE_POLICY_FILE)
-    return _expand_role_policy(yaml.safe_load(path.read_text(encoding="utf-8")))
+    base = Path(root) if root is not None else paths.resources_root()
+    return _expand_role_policy(yaml.safe_load(base.joinpath(*ROLE_POLICY_FILE).read_text(encoding="utf-8")), root)
 
 
 # Only these reviewed default *preferences* ship. Legacy trust history does not grant admission.

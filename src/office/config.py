@@ -15,7 +15,7 @@ from typing import Any
 
 import yaml
 
-from office import paths, route_policy, shipped_catalog, shipped_catalog
+from office import model_lineages, paths, route_policy, shipped_catalog
 from office.util import sha256_file, sha256_obj
 
 NON_CONFIGURABLE_KEYS = {"schema_version", "config_precedence", "hard_invariants",
@@ -95,7 +95,29 @@ def default_config_path() -> Path:
 
 def load_yaml(path: Path) -> Any:
     """The parsed file, read once per (path, mtime_ns, size) per process; the caller gets its own copy."""
-    return paths.read_yaml(path)
+    data = paths.read_yaml(path)
+    _expand_seed_lineages(data)
+    return data
+
+
+def _expand_seed_lineages(data: Any) -> None:
+    """Replace a lineage `model_id` in a role's `preferred_seed` with the newest generation its harness serves."""
+    roles = data.get("roles") if isinstance(data, dict) else None
+    # A malformed preferred_seed is left for validation to name.
+    entries = [entry for spec in (roles.values() if isinstance(roles, dict) else ())
+               if isinstance(spec, dict) and isinstance(spec.get("preferred_seed"), list)
+               for entry in spec["preferred_seed"]
+               if isinstance(entry, dict) and model_lineages.is_lineage_ref(entry.get("model_id"))]
+    if not entries:
+        return
+    rows, manifest = model_lineages.shipped()
+    for entry in entries:
+        model = model_lineages.newest_served(entry["model_id"], entry.get("harness"), rows, manifest,
+                                             effort=entry.get("effort"))
+        if model is None:
+            raise model_lineages.LineageError(f"preferred_seed: no released generation of {entry['model_id']} "
+                                              f"is served by {entry.get('harness') or 'any harness'}")
+        entry["model_id"] = model
 
 
 def deep_merge(base: Any, over: Any, tier: str, warnings: list, path: str = "") -> Any:

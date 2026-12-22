@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any
 
-from office import adaptive, executor_slates, harness_preference, hydrogen_trials, route_learning, route_policy, scoring
+from office import adaptive, executor_slates, harness_preference, hydrogen_trials, model_lineages, route_learning, route_policy, scoring
 from office import config as office_config
 from office.util import sha256_obj
 
@@ -840,6 +840,12 @@ def route(request: dict, discovery_input: dict | None = None, *,
             else:
                 stage.sort(key=lambda c: (quota_burn(c), wall(c), reward_key(c), candidate_id(c)))
 
+        # A Claude predecessor sits behind its successor here too; Sol and Terra supersede only executor slates.
+        ordered = [{"route": candidate_id(c), "label": adaptive.label(c)} for c in stage]
+        by_route = {candidate_id(c): c for c in stage}
+        adaptive._supersede(ordered, by_route, request, lineages=model_lineages.CLAUDE_SUPERSESSION_LINEAGES)
+        stage = [by_route[row["route"]] for row in ordered]
+
         preference = None if request.get("manual_route") else harness_preference.decide(request, stage)
         if preference and preference["route"] is not stage[0]:
             stage = [preference["route"], *(c for c in stage if c is not preference["route"])]
@@ -1213,7 +1219,7 @@ def _adaptive(request, role, playbook, policy, stage, rejected, eligibility, lea
     cid = candidate_id(chosen)
     disclosure = selection_disclosure(role, chosen, preferred_seed, policy.get("cost_policy", "balanced"))
     if (executor_slates.new_gear_size(request, executor_policy) == "M" and not request.get("manual_route")
-            and (chosen.get("alias_resolved_to") or chosen.get("model_id")) == "claude-sonnet-5-5"
+            and model_lineages.lineage_of(chosen) == "anthropic/claude-sonnet"
             and chosen.get("effort") == "medium"
             # Only the #861 policy led M with Haiku High; under #1143 Sonnet Medium
             # is the M lead itself, so the "temporary fallback" text would be false.

@@ -36,7 +36,7 @@ def version_parts(value: str) -> tuple[int, ...]:
 def load(path: Path | None = None) -> dict[str, dict]:
     """Load and validate every explicit named-lineage generation declaration."""
     path = path or paths.resources_root() / "catalog" / "lineages.yaml"
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data = paths.read_yaml(path)
     if not isinstance(data, dict) or data.get("schema_version") != 1 or not isinstance(data.get("generations"), dict):
         raise LineageError("lineages.yaml requires schema_version 1 and generations mapping")
     entries: dict[str, dict] = {}
@@ -85,6 +85,63 @@ def identify(model_id: str | None, *, aliases: dict | None = None,
     return {**entry, "canonical_generation_id": target} if entry else None
 
 
+def is_lineage_ref(value: Any) -> bool:
+    """Whether a shipped policy's `model_id` names a lineage (`provider/series`) instead of one concrete model."""
+    return isinstance(value, str) and bool(LINEAGE_KEY_RE.fullmatch(value))
+
+
+_SHIPPED: dict[tuple, tuple[list[dict], dict[str, dict]]] = {}
+
+
+def shipped(root: Path | None = None) -> tuple[list[dict], dict[str, dict]]:
+    """The catalog rows and generation manifest a policy under `root` expands its lineage references against.
+
+    Read-only: built once per process for the catalog files' stamps, because every config load asks.
+    """
+    from office import shipped_catalog
+    directory = Path(root if root is not None else paths.resources_root()) / "catalog"
+    key = paths.file_stamp(directory / name for name in (*shipped_catalog.FILES, "lineages.yaml"))
+    found = _SHIPPED.get(key)
+    if found is None:
+        found = (shipped_catalog.load(root)["models"], load(directory / "lineages.yaml"))
+        if not paths.recently_modified(key):
+            _SHIPPED.clear()
+            _SHIPPED[key] = found
+    return found
+
+
+def generations(lineage: str, manifest: dict[str, dict]) -> list[str]:
+    """Every registered generation of `lineage`; an unknown lineage fails closed."""
+    found = [model for model, entry in manifest.items() if entry["lineage_key"] == lineage]
+    if not found:
+        raise LineageError(f"unknown model lineage: {lineage}")
+    return found
+
+
+def newest_served(lineage: str, harness: str | None, rows: list[dict], manifest: dict[str, dict], *,
+                  effort: str | None = None) -> str | None:
+    """The newest released generation of `lineage` that `harness` (any harness when None) has a concrete route for.
+
+    Chosen among the routes at `effort`, so a generation registered at only some efforts takes only those (any effort
+    when none has it). A generation with a dispatchable route wins over a newer one without, so registering a
+    benchmark-only or unconformed generation does not take the defaults from a working one. None: the harness
+    serves none.
+    """
+    released = {m for m in generations(lineage, manifest) if manifest[m]["release_status"] == "released"}
+    routes = [r for r in rows if not r.get("alias_family") and r.get("model_id") in released
+              and (harness is None or r.get("invocation_harness") == harness)]
+    routes = [r for r in routes if r.get("effort") == effort] or routes
+    pool = [r for r in routes if r.get("dispatchable") is not False] or routes
+    return max((r["model_id"] for r in pool), default=None,
+               key=lambda m: version_parts(manifest[m]["generation_version"]))
+
+
+def lineage_of(candidate: dict, *, manifest: dict[str, dict] | None = None) -> str | None:
+    """The lineage of a candidate's concrete model, following its alias target; None when unknown."""
+    identity = identify(candidate.get("model_id"), aliases=candidate, manifest=manifest)
+    return identity["lineage_key"] if identity else None
+
+
 def annotate(rows: list[dict], *, manifest: dict[str, dict] | None = None) -> list[dict]:
     """Copy rows with explicit lineage metadata; don't mutate shipped/user YAML."""
     manifest = load() if manifest is None else manifest
@@ -130,6 +187,8 @@ def partition(rows: list[dict], *, manifest: dict[str, dict] | None = None) -> d
 
 
 
-# Lineages whose newer qualified generation moves ahead of its predecessor in executor/worker
-# slates (adaptive._supersede, #811). Deliberate: no inferred policy for other families.
-EXECUTOR_SUPERSESSION_LINEAGES = frozenset({"openai/gpt-sol", "openai/gpt-terra"})
+# Lineages whose newer qualified generation moves ahead of its predecessor (adaptive._supersede, #811).
+# Deliberate: no inferred policy for other families. Claude's applies to every role, Sol and Terra's to
+# executor/worker slates only.
+CLAUDE_SUPERSESSION_LINEAGES = frozenset({"anthropic/claude-opus", "anthropic/claude-sonnet"})
+EXECUTOR_SUPERSESSION_LINEAGES = frozenset({"openai/gpt-sol", "openai/gpt-terra"}) | CLAUDE_SUPERSESSION_LINEAGES

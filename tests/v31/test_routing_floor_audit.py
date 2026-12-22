@@ -26,7 +26,8 @@ REPO = Path(__file__).resolve().parents[2]
 AUDIT = REPO / "docs" / "routing-floor-audit.md"
 HAIKU_HIGH = "claude/claude-haiku-5-5@high"
 HAIKU_ID = "claude@2/claude-haiku-5-5@high"
-SONNET_ID = "claude@2/claude-sonnet-5-5@high"
+SONNET_ID = "claude@2/claude-sonnet-5-6@high"
+PREDECESSOR_ID = "claude@2/claude-sonnet-5-5@high"
 ALLOW_HAIKU = {"role": "executor", "route": HAIKU_HIGH, "state": "allow"}
 
 
@@ -42,8 +43,8 @@ def _reasons(res: dict, cid: str) -> list[dict]:
 
 def test_s1_opus_is_held_to_its_xl_reservation_even_under_an_unscoped_allow():
     # Historical test name retained for docs references; #1555 admits L medium as well, but M remains excluded.
-    opus = _cand("claude-opus-5-5", "high", 57.8)
-    pol = _policy({"role": "executor", "route": "claude/claude-opus-5-5@high", "state": "allow"})
+    opus = _cand("claude-opus-5-6", "high", 57.8)
+    pol = _policy({"role": "executor", "route": "claude/claude-opus-5-6@high", "state": "allow"})
     at_m = routing.route(_request("M", [opus], user_policies=[pol]))
     assert at_m["status"] == "no_qualifying_candidate"
     assert any(r["stage"] == 1 and r.get("category") == "size-model-restriction"
@@ -55,7 +56,7 @@ def test_s2_s5_s6_s7_cannot_readmit_a_candidate_stage_4_rejected():
     # The sub-floor route is the cheapest, the fastest, the seeded first choice and quota-safe: every later stage
     # would pick it if stage 4 had let it through.
     haiku = _cand("claude-haiku-5-5", "high", 32, money=0.01, wall=1.0)
-    sonnet = _cand("claude-sonnet-5-5", "high", 42, money=15.0, wall=60.0)
+    sonnet = _cand("claude-sonnet-5-6", "high", 42, money=15.0, wall=60.0)
     pol = _policy(ALLOW_HAIKU)
     seed = [{"harness": "claude", "model_id": "claude-haiku-5-5", "effort": "high"}]
     res = routing.route(_request("M", [haiku, sonnet], user_policies=[pol], preferred_seed=seed))
@@ -67,8 +68,8 @@ def test_s2_s5_s6_s7_cannot_readmit_a_candidate_stage_4_rejected():
 
 def test_s4_unsized_legacy_request_keeps_the_role_floor_for_an_unscoped_allow():
     # No size means no size floor, but the allow must not skip the role floor either (#1428 holds it at every pick).
-    pol = _policy({"role": "executor", "route": "claude/claude-sonnet-5-5@medium", "state": "allow"})
-    low_effort = _cand("claude-sonnet-5-5", "medium", 46.0)
+    pol = _policy({"role": "executor", "route": "claude/claude-sonnet-5-6@medium", "state": "allow"})
+    low_effort = _cand("claude-sonnet-5-6", "medium", 46.0)
     res = routing.route(_request("legacy", [low_effort], user_policies=[pol],
                                  floor={"min_effort": "high", "allowed_sources": ["local-evidence:"]}))
     assert res["status"] == "no_qualifying_candidate"
@@ -110,7 +111,7 @@ def test_p2_a_planned_primary_below_the_floor_is_skipped_for_the_next_qualifying
 
 def test_p6_a_planner_cannot_name_a_route_the_floor_rejected():
     haiku = _cand("claude-haiku-5-5", "high", 32, money=0.1, wall=1.0)
-    sonnet = _cand("claude-sonnet-5-5", "high", 42, money=15.0, wall=60.0)
+    sonnet = _cand("claude-sonnet-5-6", "high", 42, money=15.0, wall=60.0)
     res = routing.route(_request("M", [haiku, sonnet], user_policies=[_policy(ALLOW_HAIKU)]))
     plan = adaptive.apply_planner_choice(
         res["routing"], {"routes": [HAIKU_HIGH], "why": "cheapest and fastest for this small change"})
@@ -118,7 +119,7 @@ def test_p6_a_planner_cannot_name_a_route_the_floor_rejected():
     assert plan["chooser"] == "router"
     assert "rejected at stage 4" in plan["planner_error"], plan
     mixed = adaptive.apply_planner_choice(
-        res["routing"], {"routes": [HAIKU_HIGH, "claude/claude-sonnet-5-5@high"], "why": "cheap first, then sonnet"})
+        res["routing"], {"routes": [HAIKU_HIGH, "claude/claude-sonnet-5-6@high"], "why": "cheap first, then sonnet"})
     assert mixed["primary"] == routing.candidate_id(sonnet)
     assert "rejected at stage 4" in mixed["planner_notice"], mixed
 
@@ -130,7 +131,7 @@ def test_p7_an_untried_route_is_floor_checked_in_the_pool_and_an_allow_does_not_
     floor = {"min_effort": "none", "allowed_sources": ["local-evidence:"]}
     gate = routing._pool_gate(below, {"builder"}, floor, "Change", set(), policy_size="M")
     assert gate and gate[0] == 4 and gate[2] == "floor", gate
-    low_effort = {**_cand("claude-sonnet-5-5", "medium", 42), "route_status": "untried"}
+    low_effort = {**_cand("claude-sonnet-5-6", "medium", 42), "route_status": "untried"}
     gate = routing._pool_gate(low_effort, {"builder"}, {**floor, "min_effort": "high"}, "Change", set(), policy_size="M")
     assert gate and gate[0] == 4 and "effort below role floor" in gate[1], gate
     res = routing.route(_request("M", [below], user_policies=[_policy(ALLOW_HAIKU)]))
@@ -160,10 +161,16 @@ def test_p9_the_fallback_after_a_runtime_failure_never_picks_the_subfloor_allowe
     _fail_dispatch(env, first, f"error: unknown model '{first['invocation_model_id']}'")
     job = env.con.execute("SELECT id FROM outbox WHERE kind='route_fallback'").fetchone()
     assert jobs.execute(env.con, job["id"]) == 0
-    # The demoted primary is the only M-qualifying route: the task waits for the bench, it never runs Haiku (#1454).
+    # The previous generation is the only other M-qualifying route, so it takes over ahead of the Haiku allow.
+    (_, second) = env.dispatches()
+    assert (first["triple"], second["triple"]) == (SONNET_ID, PREDECESSOR_ID)
+    _fail_dispatch(env, second, f"error: unknown model '{second['invocation_model_id']}'")
+    job = env.con.execute("SELECT id FROM outbox WHERE kind='route_fallback' AND status='queued'").fetchone()
+    assert jobs.execute(env.con, job["id"]) == 0
+    # With both demoted, no M-qualifying route is left: the task waits for the bench, it never runs Haiku (#1454).
     assert state.get_task(env.con, "run-1428", "T1")["status"] != "blocked"
     assert env.con.execute("SELECT 1 FROM outbox WHERE kind='route_fallback' AND status='queued'").fetchone()
-    assert [d["triple"] for d in env.dispatches()] == [first["triple"]]
+    assert [d["triple"] for d in env.dispatches()] == [first["triple"], second["triple"]]
     assert HAIKU_ID not in {d["triple"] for d in env.dispatches()}
 
 
@@ -340,9 +347,9 @@ def test_p17_integration_reviewer_reads_the_code_reviewer_floor(tmp_path, monkey
                    "size-model-restriction that --route and automatic routing enforce")
 def test_f1_unquoted_as_keeps_the_opus_xl_reservation(tmp_path, monkeypatch):
     env = LiveEnv(tmp_path, monkeypatch)
-    env.write_rules({"role": "executor", "route": "claude/claude-opus-5-5@high", "state": "allow"})
+    env.write_rules({"role": "executor", "route": "claude/claude-opus-5-6@high", "state": "allow"})
     with pytest.raises(state.Refused):
-        dispatch.dispatch(env.con, env.run, ["T1"], as_model="claude/claude-opus-5-5@high")
+        dispatch.dispatch(env.con, env.run, ["T1"], as_model="claude/claude-opus-5-6@high")
 
 
 @pytest.mark.xfail(strict=True, reason="F2: an orchestrator reviewer pin goes through candidates.declared_decision, "

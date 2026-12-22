@@ -17,12 +17,12 @@ def user(*rules):
 
 
 def test_user_rules_outrank_shipped_and_the_scope_precedence_holds():
-    cand = ("claude", "claude-opus-5-5", "medium")
-    pol = user({"role": "executor", "route": "claude@2/claude-opus-5-5@medium", "state": "allow"},
-               {"role": "executor", "route": "claude@2/claude-opus-5-5@medium", "state": "deny", "sizes": ["XL"]})
+    cand = ("claude", "claude-opus-5-6", "medium")
+    pol = user({"role": "executor", "route": "claude@2/claude-opus-5-6@medium", "state": "allow"},
+               {"role": "executor", "route": "claude@2/claude-opus-5-6@medium", "state": "deny", "sizes": ["XL"]})
     assert state("executor", *cand, "L", [pol]) == "allow"  # the user's explicit allow remains authoritative
     assert state("executor", *cand, "XL", [pol]) == "deny"  # a size-scoped user rule beats the unsized one
-    neutral = user({"role": "executor", "route": "claude@2/claude-opus-5-5@medium", "state": "neutral", "sizes": ["L"]})
+    neutral = user({"role": "executor", "route": "claude@2/claude-opus-5-6@medium", "state": "neutral", "sizes": ["L"]})
     assert state("executor", *cand, "L", [neutral]) == "neutral"  # clears one size
 
 
@@ -31,7 +31,7 @@ def _config(*rules):
 
 
 def test_validate_user_policy_accepts_sizes_and_rejects_bad_ones():
-    base = {"role": "executor", "route": "claude@2/claude-opus-5-5@medium", "state": "allow"}
+    base = {"role": "executor", "route": "claude@2/claude-opus-5-6@medium", "state": "allow"}
     assert route_policy.validate_user_policy(_config({**base, "sizes": ["XL"]})) == []
     for sizes in ([], ["XXL"], "XL"):
         assert any("sizes" in p for p in route_policy.validate_user_policy(_config({**base, "sizes": sizes}))), sizes
@@ -62,17 +62,17 @@ def _isolated(tmp_path, monkeypatch):
 def test_route_change_writes_and_replaces_size_scoped_rules(tmp_path, monkeypatch):
     from office import routecmd
     target = _isolated(tmp_path, monkeypatch)
-    routecmd.change("allow", role="executor", route="claude/claude-sonnet-5-5@high", sizes=["L", "XL"])
-    routecmd.change("deny", role="executor", route="claude/claude-sonnet-5-5@high", sizes=["XS"])
+    routecmd.change("allow", role="executor", route="claude/claude-sonnet-5-6@high", sizes=["L", "XL"])
+    routecmd.change("deny", role="executor", route="claude/claude-sonnet-5-6@high", sizes=["XS"])
     rules = yaml.safe_load(target.read_text())["routing"]["user_policy"]["role_rules"]
     assert [(r["state"], r["sizes"]) for r in rules] == [("allow", ["L", "XL"]), ("deny", ["XS"])]
     # The same scope replaces its rule; clearing one scope leaves the other.
-    routecmd.change("deny", role="executor", route="claude/claude-sonnet-5-5@high", sizes=["XL", "L"])
-    routecmd.change("clear", role="executor", route="claude/claude-sonnet-5-5@high", sizes=["XS"])
+    routecmd.change("deny", role="executor", route="claude/claude-sonnet-5-6@high", sizes=["XL", "L"])
+    routecmd.change("clear", role="executor", route="claude/claude-sonnet-5-6@high", sizes=["XS"])
     rules = yaml.safe_load(target.read_text())["routing"]["user_policy"]["role_rules"]
     assert [(r["state"], r["sizes"]) for r in rules] == [("deny", ["L", "XL"])]
     with pytest.raises(Exception):
-        routecmd.change("allow", role="executor", route="claude/claude-sonnet-5-5@high", sizes=["XXL"])
+        routecmd.change("allow", role="executor", route="claude/claude-sonnet-5-6@high", sizes=["XXL"])
 
 
 def test_route_policy_inspection_by_size(tmp_path, monkeypatch):
@@ -84,13 +84,13 @@ def test_route_policy_inspection_by_size(tmp_path, monkeypatch):
     monkeypatch.setattr(adapters, "harness_version",
                         lambda a: MAJOR["claude"] if isinstance(a, dict) and a.get("id") == "claude" else real_version(a))
     rows = {(r["route"], r["state"]) for r in routecmd.policy(role="executor", effective=True, size="XL").data["effective"]}
-    assert ("claude/claude-opus-5-5@medium", "deny") in rows
-    assert ("claude/claude-opus-5-5@high", "allow") in rows
+    assert ("claude/claude-opus-5-6@medium", "deny") in rows
+    assert ("claude/claude-opus-5-6@high", "allow") in rows
     # #1555: L medium and XL high are separate effort-specific executor lanes.
     rows = {(r["route"], r["state"]) for r in routecmd.policy(role="executor", effective=True, size="L").data["effective"]}
-    assert ("claude/claude-opus-5-5@medium", "allow") in rows
-    assert ("claude/claude-opus-5-5@high", "deny") in rows
-    assert ("claude/claude-sonnet-5-5@high", "allow") in rows
+    assert ("claude/claude-opus-5-6@medium", "allow") in rows
+    assert ("claude/claude-opus-5-6@high", "deny") in rows
+    assert ("claude/claude-sonnet-5-6@high", "allow") in rows
     with pytest.raises(Exception):
         routecmd.policy(role="executor", effective=True, size="XXL")
 
@@ -101,7 +101,7 @@ def test_route_change_rejects_malformed_sizes_instead_of_widening_the_rule(tmp_p
     from office.state import OfficeError
     target = _isolated(tmp_path, monkeypatch)
     with pytest.raises(OfficeError):
-        routecmd.change("allow", role="executor", route="claude/claude-sonnet-5-5@high", sizes=sizes)
+        routecmd.change("allow", role="executor", route="claude/claude-sonnet-5-6@high", sizes=sizes)
     assert not target.exists()
 
 
@@ -123,7 +123,7 @@ def _route(role, rows, size=None):
 
 
 def test_a_size_scoped_allow_that_lifted_a_catalog_disable_does_not_cover_other_sizes():
-    cand = {**_cand("claude", "claude-sonnet-5-5", "medium"), "user_allowed": True, "user_allow_sizes": ["M"]}
+    cand = {**_cand("claude", "claude-sonnet-5-6", "medium"), "user_allowed": True, "user_allow_sizes": ["M"]}
     for size in ("S", "L", None):
         got = _route("executor", [cand], size)
         assert got["status"] == "no_qualifying_candidate", size

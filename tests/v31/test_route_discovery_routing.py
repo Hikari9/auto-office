@@ -711,7 +711,7 @@ def test_denial_forms_all_block_a_declared_route(monkeypatch, tmp_path, spec):
 
 
 def test_a_declared_alias_route_is_denied_through_its_target(monkeypatch, tmp_path):
-    deny(monkeypatch, tmp_path, "claude-opus-5-5")
+    deny(monkeypatch, tmp_path, "claude-opus-5-6")
     with pytest.raises(Refused):
         candidates.declared_candidate("claude", "opus", "high")
 

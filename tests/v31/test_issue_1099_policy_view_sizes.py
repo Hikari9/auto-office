@@ -12,7 +12,7 @@ from office import adapters, routecmd
 
 INSTALLED_CLAUDE = "2.1.311"
 INSTALLED_CODEX = "0.130.0"
-SONNET = "claude/claude-sonnet-5-5@high"
+SONNET = "claude/claude-sonnet-5-6@high"
 PLAIN = "codex/gpt-5.6-luna@low"  # no shipped executor rule (#1356 size-scoped gpt-6-luna), so no size scope
 SHIPPED_SONNET_BY_SIZE = "deny XS,S (shipped), allow M,L (shipped), neutral XL (default)"
 

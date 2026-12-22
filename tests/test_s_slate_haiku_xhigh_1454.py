@@ -30,7 +30,7 @@ def test_s_slate_has_terra_medium_and_haiku_xhigh_peers_then_conditional_helium(
     assert [(r["harness"], r["model_id"], r["effort"]) for r in rows] == S_SLATE
     assert [r["rung"] for r in rows] == [1, 1, 2]
     assert [r.get("conditional", False) for r in rows] == [False, False, True]
-    assert "claude-sonnet-5-5" not in {r["model_id"] for r in rows}
+    assert not any(r["model_id"].startswith("claude-sonnet-") for r in rows)
     assert [(r["harness"], r["model_id"], r["effort"]) for r in slates.ideal_seed("S")] == [
         (h, m, e) for h, m, e in S_SLATE]
 

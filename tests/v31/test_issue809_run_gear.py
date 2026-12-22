@@ -349,9 +349,9 @@ def test_a_revision_that_drops_the_run_gear_recommendation_clears_it(env):
     assert "planner recommends" not in env.office("inspect", "plan")[1]
 
 
-SONNET_CLAUDE_MEDIUM = "claude@1/claude-sonnet-5-5@medium"
+SONNET_CLAUDE_MEDIUM = "claude@1/claude-sonnet-5-6@medium"
 SONNET_AGY_MEDIUM = "agy@1/claude-sonnet-5-5@medium"
-SONNET_CLAUDE_HIGH = "claude@1/claude-sonnet-5-5@high"
+SONNET_CLAUDE_HIGH = "claude@1/claude-sonnet-5-6@high"
 SONNET_AGY_HIGH = "agy@1/claude-sonnet-5-5@high"
 
 
@@ -361,7 +361,7 @@ def test_sonnet_fallback_can_be_truncated_at_slate_boundary():
 
     pool = [candidate("gpt-6.1-terra", "high", 50),
             candidate("gpt-6.1-terra", "medium", 49),
-            candidate("claude-sonnet-5-5", "medium", 48, harness="claude"),
+            candidate("claude-sonnet-5-6", "medium", 48, harness="claude"),
             candidate("glm-5.3-flash", "max", 47, harness="opencode"),
             candidate("claude-sonnet-5-5", "medium", 46, harness="agy")]
     result = decide("XS", pool, gear="XS", preference=[{"model_id": "nonexistent", "effort": "low"}])
@@ -380,12 +380,12 @@ def test_sonnet_claude_to_agy_self_fallback_applies_to_every_xs_xl_gear_run():
     docs/xs-xl-run-gear.md:74-85 defines it on the M and L rows; XS and XL runs are covered too.
     """
     from test_issue809_real_routes import candidate, decide
-    pool = [candidate("claude-sonnet-5-5", "medium", 45, harness="claude"),
+    pool = [candidate("claude-sonnet-5-6", "medium", 45, harness="claude"),
             candidate("claude-sonnet-5-5", "medium", 41, harness="agy", remaining=60),
             candidate("gpt-6.1-terra", "medium", 44),
             candidate("glm-5.3-flash", "max", 42, harness="opencode")]
     # T2 moved the M seed to Sonnet/Terra at high effort, so the M cases below use a high-effort pool.
-    m_hi = [candidate("claude-sonnet-5-5", "high", 45, harness="claude"),
+    m_hi = [candidate("claude-sonnet-5-6", "high", 45, harness="claude"),
             candidate("claude-sonnet-5-5", "high", 41, harness="agy", remaining=60),
             candidate("gpt-6.1-terra", "high", 44),
             candidate("glm-5.3-flash", "max", 42, harness="opencode")]
@@ -401,7 +401,7 @@ def test_sonnet_claude_to_agy_self_fallback_applies_to_every_xs_xl_gear_run():
     assert {(e["route"].split("@")[0], e["route"].split("/", 1)[1].split("@")[0]) for e in m_slate[:len(seed) + 1]} == \
         {(harness, model) for model, harness in seed} | {("agy", "claude-sonnet-5-5")}, m_slate
     # M new gear: a route ranked between the pair pushes the agy route down, so the fallback moves it back up.
-    m_pool = [candidate("claude-sonnet-5-5", "high", 45, harness="claude"),
+    m_pool = [candidate("claude-sonnet-5-6", "high", 45, harness="claude"),
               candidate("gpt-6.1-terra", "high", 43),
               candidate("claude-sonnet-5-5", "high", 41, harness="agy", remaining=60)]
     m_new = decide("M", m_pool, gear="M")
@@ -413,19 +413,19 @@ def test_sonnet_claude_to_agy_self_fallback_applies_to_every_xs_xl_gear_run():
     assert [(f["from"], f["to"]) for f in mixed["routing"]["sonnet_self_fallbacks"]] == \
         [(SONNET_CLAUDE_HIGH, SONNET_AGY_HIGH)], mixed["routing"]
     # L new gear at high effort: the seed already puts the agy route straight after claude at the same effort.
-    l_pool = [candidate("claude-sonnet-5-5", "high", 47, harness="claude"),
+    l_pool = [candidate("claude-sonnet-5-6", "high", 47, harness="claude"),
               candidate("claude-sonnet-5-5", "high", 47, harness="agy", remaining=60),
               candidate("gpt-6.1-terra", "high", 44)]
     l_new = decide("L", l_pool, gear="L")
     assert [e["route"] for e in l_new["selection_disclosure"]["slate"][:2]] == \
-        ["claude@1/claude-sonnet-5-5@high", "agy@1/claude-sonnet-5-5@high"], l_new["selection_disclosure"]
+        ["claude@1/claude-sonnet-5-6@high", "agy@1/claude-sonnet-5-5@high"], l_new["selection_disclosure"]
     # XS and XL new gear runs: XS leads with the pair; XL moves the agy route up past a route ranked between them.
     xs = decide("XS", pool, gear="XS")
     assert [(f["from"], f["to"]) for f in xs["routing"]["sonnet_self_fallbacks"]] == \
         [(SONNET_CLAUDE_MEDIUM, SONNET_AGY_MEDIUM)], xs["routing"]
     assert [e["route"].split("@")[0] for e in xs["selection_disclosure"]["slate"][:2]] == ["claude", "agy"]
     # The XL subtask floor is an Engineering Index of 48 (2026-12-19), so the fixture scores clear it in the same order.
-    xl_pool = [candidate("claude-sonnet-5-5", "medium", 51, harness="claude"),
+    xl_pool = [candidate("claude-sonnet-5-6", "medium", 51, harness="claude"),
                candidate("gpt-6.1-terra", "medium", 50),
                candidate("claude-sonnet-5-5", "medium", 49, harness="agy", remaining=60)]
     xl = decide("XL", xl_pool, gear="XL")

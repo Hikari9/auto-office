@@ -56,7 +56,7 @@ def test_bias_lifts_only_neon_medium_at_l_and_adds_no_route():
     seed = slates.ideal_seed("L")
     biased = slates.frontend_bias(seed, {"domain": "ui"}, [])
     assert [(r["harness"], r["model_id"], r["effort"], r["rung"]) for r in biased] == [
-        ("agy", "gemini-4-neon", "medium", 1), ("claude", "claude-sonnet-5-5", "high", 2),
+        ("agy", "gemini-4-neon", "medium", 1), ("claude", "claude-sonnet-5-6", "high", 2),
         ("codex", "gpt-6.2-sol", "medium", 2)]
     assert biased[0]["frontend_bias"] == "descriptor domain is ui"
     assert {(r["harness"], r["model_id"], r["effort"]) for r in biased} == {
@@ -92,7 +92,7 @@ def test_bias_leaves_a_non_frontend_task_and_the_shared_slate_alone():
 
 
 def test_bias_without_a_gemini_rung_does_nothing():
-    seed = [{"model_id": "claude-sonnet-5-5", "effort": "high", "harness": "claude", "rung": 1},
+    seed = [{"model_id": "claude-sonnet-5-6", "effort": "high", "harness": "claude", "rung": 1},
             {"model_id": "gpt-6.1-terra", "effort": "high", "harness": "codex", "rung": 2}]
     assert slates.frontend_bias(seed, {"domain": "ui"}, []) is None
     assert slates.frontend_bias([], {"domain": "ui"}, []) is None

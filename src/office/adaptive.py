@@ -376,23 +376,34 @@ def recommend(candidates: list[dict], request: dict, *, config: dict | None = No
     task_size = (request.get("context") or {}).get("size_class")
     new_gear = executor_slates.new_gear_size(request) is not None  # legacy-pinned runs keep their order
     limit = 4 if new_gear and task_size in ("M", "L") and len(request.get("preferred_seed") or []) >= 4 else SLATE_SIZE
+    manifest = model_lineages.load() if new_gear else {}
+    predecessors = {move["supersedes"] for move in supersession}
+
+    def sonnet_on(row: dict, harness: str) -> bool:
+        c = by_id[row["route"]]
+        return c.get("harness") == harness and model_lineages.lineage_of(c, manifest=manifest) == "anthropic/claude-sonnet"
+
     for item in list(rows) if new_gear else []:
-        candidate = by_id[item["route"]]
-        if (candidate.get("alias_resolved_to") or candidate.get("model_id")) != "claude-sonnet-5-5" or candidate.get("harness") != "claude":
+        # agy may serve an older generation than Claude Code, so the failover matches the lineage and effort.
+        if item["route"] in predecessors or not sonnet_on(item, "claude"):
             continue
+        effort = by_id[item["route"]].get("effort")
         pos = rows.index(item)
-        alt = next((r for r in rows if r["route"] != item["route"]
-                    and (by_id[r["route"]].get("alias_resolved_to") or by_id[r["route"]].get("model_id")) == "claude-sonnet-5-5"
-                    and by_id[r["route"]].get("harness") == "agy"
-                    and by_id[r["route"]].get("effort") == candidate.get("effort")), None)
-        if alt is None or pos >= limit or rows.index(alt) == pos + 1:
+        # The failover sits behind the anchor and the Claude predecessors supersession placed under it.
+        end = pos
+        while end + 1 < len(rows) and rows[end + 1]["route"] in predecessors and sonnet_on(rows[end + 1], "claude"):
+            end += 1
+        alt = next((r for r in rows if sonnet_on(r, "agy") and by_id[r["route"]].get("effort") == effort), None)
+        if alt is None or pos >= limit or rows.index(alt) < pos:
             continue
-        if rows.index(alt) < pos:
+        if end > pos and pos + 1 < limit:  # a predecessor must not push the failover off the slate
+            limit = min(len(RANK_LABELS), max(limit, end + 2))
+        if rows.index(alt) == end + 1:
             continue
         rows.remove(alt)
-        rows.insert(pos + 1, alt)
+        rows.insert(end + 1, alt)
         self_fallbacks.append({"from": item["route"], "to": alt["route"],
-                               "why": "same Sonnet model and effort; agy harness failover"})
+                               "why": "same Sonnet lineage and effort; agy harness failover"})
     for i, r in enumerate(rows):
         r["rank"] = i + 1
     slate = [_slate_entry(i, r, rows, clincher, exploration, supersession)
@@ -563,8 +574,9 @@ def _weakness(r: dict, rows: list[dict]) -> str:
     return "no notable risk"
 
 
-def _supersede(rows: list[dict], by_id: dict[str, dict], request: dict) -> list[dict]:
-    """For the Sol and Terra lineages, move each predecessor of a qualifying newer
+def _supersede(rows: list[dict], by_id: dict[str, dict], request: dict,
+               lineages: frozenset[str] = model_lineages.EXECUTOR_SUPERSESSION_LINEAGES) -> list[dict]:
+    """For the named lineages (Sol, Terra, Opus, Sonnet), move each predecessor of a qualifying newer
     released generation on the same harness and effort to directly behind it (#811).
 
     The newer generation keeps its own place, so it competes with other lineages on
@@ -588,7 +600,7 @@ def _supersede(rows: list[dict], by_id: dict[str, dict], request: dict) -> list[
         c = by_id[route]
         meta = model_lineages.identify(c.get("model_id"), aliases=c, manifest=manifest)
         if (not meta or meta.get("release_status") != "released"
-                or meta["lineage_key"] not in model_lineages.EXECUTOR_SUPERSESSION_LINEAGES):
+                or meta["lineage_key"] not in lineages):
             return None
         return ((meta["lineage_key"], c.get("harness"), c.get("effort")),
                 model_lineages.version_parts(meta["generation_version"]))
