@@ -77,25 +77,36 @@ def _libyaml_safe_load():
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _no_host_hermes():
+def _no_host_hermes(tmp_path_factory):
     """Never run the host's real Hermes CLI in process: every probe of it reads as failed.
 
     Both the live `auth list` and the refresh of the stored result go through `_probe`. A fake hermes a test
-    puts on PATH, or passes explicitly, still runs.
+    puts on PATH, or passes explicitly, still runs. The stored result lives in `hermes_access.state_dir()`: where that
+    is the host's own state home (no test set OFFICE_STATE_HOME), it is a session temp directory instead, so a root
+    test neither reads the host's result nor writes a probe into it.
     """
-    from office import hermes_access
+    from office import hermes_access, paths
     original = hermes_access._probe
+    real_state_dir = hermes_access.state_dir
+    host_state = paths.state_home()
+    session_state = tmp_path_factory.mktemp("hermes-state")
 
     def guarded(exe):
         if _HOST_HERMES and os.path.realpath(exe) == os.path.realpath(_HOST_HERMES):
             return "error", None
         return original(exe)
 
+    def isolated_state_dir():
+        current = real_state_dir()
+        return session_state if current == host_state else current
+
     hermes_access._probe = guarded
+    hermes_access.state_dir = isolated_state_dir
     try:
         yield
     finally:
         hermes_access._probe = original
+        hermes_access.state_dir = real_state_dir
 
 
 @pytest.fixture(autouse=True)

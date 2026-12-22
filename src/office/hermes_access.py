@@ -89,13 +89,19 @@ STALE_AFTER_S = 600  # a result this old is probed again on the next Hermes laun
 BACKOFF_S = 300  # after a timeout or error, no new probe for this long; the last good providers stay
 
 
+def state_dir() -> Path:
+    """The directory of the stored result and its lock: the state home. One helper, so tests/conftest.py can point it at a
+    session directory instead of the host's own state home."""
+    return paths.state_home()
+
+
 def stored() -> dict:
     """The stored probe result. Reads the file only; no process runs.
 
     `providers` is None while no probe has succeeded: unknown, which is not a missing credential. `good_at` is the last
     success, `outcome` the last attempt's, and `retry_at` the time before which no new probe runs."""
     try:
-        data = json.loads((paths.state_home() / STATE_FILE).read_text(encoding="utf-8"))
+        data = json.loads((state_dir() / STATE_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         data = None
     data = data if isinstance(data, dict) else {}
@@ -134,9 +140,9 @@ def refresh(*, hermes: str | None = None, force: bool = False) -> str:
     exe = hermes or shutil.which("hermes")
     if not exe:
         return "absent"
-    state_dir = paths.state_home()
-    state_dir.mkdir(parents=True, exist_ok=True)
-    with (state_dir / STATE_LOCK).open("a+") as fh:
+    directory = state_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / STATE_LOCK).open("a+") as fh:
         try:
             portable.lock_exclusive(fh, blocking=False)
         except BlockingIOError:
@@ -173,7 +179,7 @@ def _write(outcome: str, providers: dict | None, prior: dict, now: float) -> Non
     else:
         record = {"providers": prior["providers"], "good_at": prior["good_at"], "outcome": outcome,
                   "attempt_at": now, "retry_at": now + BACKOFF_S}
-    util.atomic_write_json(paths.state_home() / STATE_FILE, record)
+    util.atomic_write_json(state_dir() / STATE_FILE, record)
 
 
 def refresh_if_stale() -> str | None:

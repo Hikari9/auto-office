@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from office import hermes_access, portable, route_policy
+from office import hermes_access, paths, portable, route_policy
 
 AUTH_LIST = """anthropic (2 credentials):
   #1  ANTHROPIC_API_KEY  api_key id=216f00 priority=0 env:ANTHROPIC_API_KEY
@@ -410,7 +410,11 @@ def test_onboarding_refreshes_a_stale_result_before_it_plans(clock, tmp_path, mo
     assert hermes_access.stored()["good_at"] == clock[0]
 
 def test_onboarding_status_says_hermes_is_unknown_until_a_probe_succeeds(clock, tmp_path, monkeypatch):
-    from office import onboarding
+    from office import adapters, onboarding
+    monkeypatch.setattr(adapters, "installed", lambda a: True)
+    monkeypatch.setattr(adapters, "harness_version", lambda a: "test")
+    monkeypatch.setattr(onboarding, "credentials", lambda aid: (None, None))
+    monkeypatch.setattr(onboarding, "_opencode_free_model", lambda: (None, "test"))
     exe = hermes(tmp_path, "exit 1")
     on_path(monkeypatch, exe)
     assert "hermes providers: unknown, no successful probe yet" in onboarding.status().lines
@@ -483,3 +487,9 @@ def test_supervise_refreshes_a_hermes_dispatch_before_its_agent_starts(tmp_path,
         with contextlib.suppress(BaseException):
             dispatch.supervise("D1")
         assert seen == expected, adapter_id
+
+
+def test_the_host_state_directory_is_never_the_result_directory(monkeypatch):
+    """With no OFFICE_STATE_HOME the result would be the host's own file; tests/conftest.py points it at a session directory."""
+    monkeypatch.delenv("OFFICE_STATE_HOME", raising=False)
+    assert hermes_access.state_dir() != paths.state_home()
