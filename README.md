@@ -461,9 +461,9 @@ The shipped config currently expresses preferences such as:
 | Role | Example preference / floor |
 |---|---|
 | Planner | The orchestrator plans by default; a dedicated planner runs only on the user's consent when the orchestrator's model+effort is not an accepted planner. Then prefer `opus@medium`, then `astra@low`; requires planning capability and at least low effort. |
-| Plan reviewer | Prefer `luna@high`, then Claude `opus@low` (only fallback); requires review capability and benchmark index score >= 31. |
+| Plan reviewer | Prefer `luna@high`, then Claude `opus@low` (only fallback); requires review capability and benchmark index score >= 31. Opus 5.6 has no score on that index yet, so it passes only with your allow: `office route allow claude/claude-opus-5-6@low --role plan_reviewer`. |
 | Executor | Requires builder capability and benchmark index score >= 31; selection is shaped by task evidence, quota, policy, and cost. Preferred order per size follows the executor scoreboard (#1356): XS Haiku 5.5 high > Terra low > Hydrogen low (conditional); S Sonnet medium > Terra medium > Hydrogen medium (conditional); M Sonnet high > Hydrogen high (conditional) > Terra high; L Sonnet high on Claude Code > Hermes Sonnet high > agy Sonnet high > Terra high on codex (no Opus at L); XL Opus high. Opus and Sonnet mean the newest generation each harness serves: 5.6 on Claude Code and Hermes, 5.5 on agy. The role policy denies Haiku, Terra medium, Sonnet medium, GLM and Luna as M/L executors. See `docs/route-discovery.md`. |
-| Code reviewer | Reviews each lane's composed result (per task on `v3.1` runs). Prefer `luna@high`, then Claude `opus@low` (only fallback); independent from the producer's model family; benchmark score >= 31. |
+| Code reviewer | Reviews each lane's composed result (per task on `v3.1` runs). Prefer `luna@high`, then Claude `opus@low` (only fallback); independent from the producer's model family; benchmark score >= 31. Opus 5.6 needs your allow here too: `office route allow claude/claude-opus-5-6@low --role code_reviewer`. |
 | Visual reviewer | Prefer agy `gemini-3.8-flash` routes, fallback Sonnet only; also requires a passing image-sensitive conformance proof for that exact route, unless you have allowed the route for the role. |
 | Closeout verifier | Requires verification capability and at least medium effort. |
 

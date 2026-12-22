@@ -11,7 +11,7 @@ import yaml
 
 import claude_lineage_table as table
 from office import (adapters, candidates, config as cfg, executor_slates, model_lineages, paths, planner_eligibility,
-                    route_learning, route_policy, routing, scoring, shipped_catalog)
+                    route_learning, route_policy, routecmd, routing, scoring, shipped_catalog)
 from test_issue_1428_intelligence_floor import ENGINEERING_INDEX, _cand, _request
 
 REPO = Path(__file__).resolve().parents[2]
@@ -247,6 +247,74 @@ def test_sonnet_5_6_high_is_the_claude_default_on_its_probe_alone(env, size, mon
     decision = candidates.route_role(env.con(), config, run, "executor", probe=False,
                                      exclude={"harness:codex", "harness:agy"})
     assert decision["selected"] == "claude@2/claude-sonnet-5-6@high", decision["rejected"]
+
+
+# ------------------------------------------------------------------ Opus 5.6 low as a reviewer
+
+# Shipped policy waives nothing: 5.6 has no v4.3.2 score. A user's own exact allow is what admits it (plan A2).
+OPUS_LOW_IDS = {"claude@2/claude-opus-5-6@low", "claude@2/opus@low"}  # the concrete row and the seeded alias
+REVIEW_ROLES = ("code_reviewer", "plan_reviewer")
+
+
+@pytest.fixture
+def claude_2(monkeypatch):
+    """The fake claude reports 1.0.0; the shipped rules and a user's allow both name the installed major, claude@2."""
+    fake_version = adapters.harness_version
+    monkeypatch.setattr(adapters, "harness_version",
+                        lambda a: "2.1.354" if a.get("id") == "claude" else fake_version(a))
+
+
+def _route_reviewer(env, role: str, unavailable=()) -> dict:
+    """The real router over the shipped catalog and config plus whatever the test's user config allows."""
+    config, _ = cfg.resolve(env.repo)
+    run = {"id": None, "gear": "L", "risk": {"size_class": "L"}}
+    return candidates.route_role(env.con(), config, run, role, probe=False,
+                                 exclude={f"harness:{h}" for h in unavailable})
+
+
+@pytest.mark.parametrize("role", REVIEW_ROLES)
+def test_shipped_policy_alone_refuses_opus_5_6_low_for_its_missing_review_score(env, claude_2, role):
+    decision = _route_reviewer(env, role, unavailable=("codex", "opencode", "agy"))
+    assert decision["selected"] not in OPUS_LOW_IDS, decision["selected"]
+    refused = {r["candidate"]: (r["stage"], REVIEW_INDEX in r["reason"]) for r in decision["rejected"]
+               if r["candidate"] in OPUS_LOW_IDS}
+    assert refused == {rid: (4, True) for rid in OPUS_LOW_IDS}
+
+
+@pytest.mark.parametrize("role", REVIEW_ROLES)
+def test_a_user_allow_admits_opus_5_6_low_only_once_the_seeds_ahead_of_it_are_gone(env, claude_2, role):
+    routecmd.change("allow", role=role, route="claude/claude-opus-5-6@low")
+    assert _route_reviewer(env, role)["selected"] == "codex@1/luna@high"
+    decision = _route_reviewer(env, role, unavailable=("codex",))
+    assert decision["selected"] in OPUS_LOW_IDS, (decision["selected"], decision["rejected"])
+    chosen = decision["candidate"]
+    assert (chosen.get("alias_resolved_to") or chosen["model_id"], chosen["effort"]) == ("claude-opus-5-6", "low")
+
+
+@pytest.mark.parametrize("role", REVIEW_ROLES)
+def test_a_user_allow_ranks_opus_5_6_low_behind_every_seeded_reviewer_ahead_of_it(role):
+    # DeepSeek is seeded for plan review only, and only a user's adapter gives opencode the review capability, so
+    # the whole seed order is checked on synthetic candidates.
+    seed = cfg.load_yaml(cfg.default_config_path())["roles"][role]["preferred_seed"]
+    ahead = seed[:[(e["harness"], e["model_id"]) for e in seed].index(("claude", "opus"))]
+    assert [e["harness"] for e in ahead] == {"code_reviewer": ["codex"], "plan_reviewer": ["codex", "opencode"]}[role]
+    opus = {**_claude("opus", "low", capabilities=["review"]), "alias_resolved_to": "claude-opus-5-6"}
+    cands = [opus]
+    for entry in ahead:
+        cand = _cand(entry["model_id"], entry["effort"], 70.0, harness=entry["harness"], harness_version="1.0.0",
+                     capabilities=["review"])
+        cand["benchmark_indexes"][REVIEW_INDEX] = 40.0
+        cands.append(cand)
+    allow = {"role_rules": [{"role": role, "route": "claude/claude-opus-5-6@low", "state": "allow"}],
+             "denied": [], "overkill": [], "ceilings": {}, "sources": {"role_rules": "user"}}
+    floor = cfg.load_yaml(cfg.default_config_path())["roles"][role]["floor"]
+    picked = []
+    while cands:
+        result = routing.route(_request("L", cands, role=role, floor=floor, required=["review"],
+                                        preferred_seed=seed, user_policies=[allow]))
+        picked.append(result["selected"].split("/")[0].split("@")[0])
+        cands = [c for c in cands if routing.candidate_id(c) != result["selected"]]
+    assert picked == [*(e["harness"] for e in ahead), "claude"]
 
 
 # ------------------------------------------------------------------ the next generation, and unknown lineages
