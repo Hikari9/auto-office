@@ -36,6 +36,8 @@ WRITE_RULES = {
     "route_audit_retention": ("ROUTE_LEARNING",),
     "sched_items": ("QUEUE",), "sched_state": ("QUEUE",), "commands": ("WEB_COMMANDS",),
     "capability_proofs": ("CAPABILITY_TRUST",), "adapter_trust_acts": ("CAPABILITY_TRUST",),
+    # A new dispatch takes room on its route; updating one does not.
+    "new dispatches": ("ROUTE_CONCURRENCY",),
 }
 
 # A function that decides from other runs' rows: a transaction that reaches it holds the rule before the read.
@@ -47,7 +49,17 @@ DECIDING_READS = {
     ("route_override", "record_use"): "OVERRIDE_RECEIPTS",
     ("discovery", "executor_session_dispatch"): "SESSION_BINDING",
     ("route_learning", "compact_route_audit"): "ROUTE_LEARNING",
+    ("routing", "filled_since"): "ROUTE_CONCURRENCY",
+    ("dispatch", "note_daily_budget"): "ROUTE_CONCURRENCY",
 }
+
+# X9 is about what a function does, which no table implies: each of these starts, settles, lands, closes or prunes a run
+# in a repository other runs may share, so one of its transactions holds the repository rule.
+REPOSITORY_SITES = (
+    ("lifecycle", "start"), ("lifecycle", "resume"), ("lifecycle", "settle"), ("lifecycle", "settle_repository"),
+    ("lifecycle", "close"), ("lifecycle", "abandon"), ("lifecycle", "_close_landed_externally"),
+    ("land", "_record"), ("land", "_record_deployed"), ("land", "_rebase_locked"), ("prune", "_prune_one"),
+)
 
 
 def _modules() -> dict[str, ast.Module]:
@@ -63,8 +75,8 @@ def _is_transaction(call: ast.Call) -> bool:
     return _called(call) in ("transaction", "try_transaction")
 
 
-def _scope(call: ast.Call) -> tuple[bool, tuple[str, ...]] | None:
-    """(names a run, rule values) of one call; None when it passes its caller's scope on."""
+def _scope(call: ast.Call) -> tuple[str | None, tuple[str, ...]] | None:
+    """(the run expression, rule values) of one call; None when it passes its caller's scope on."""
     if any(k.arg is None for k in call.keywords):
         return None
     first = 2 if _called(call) == "try_transaction" else 1
@@ -73,14 +85,15 @@ def _scope(call: ast.Call) -> tuple[bool, tuple[str, ...]] | None:
     held = named.get("rules") or (call.args[first + 1] if len(call.args) > first + 1 else None)
     value = () if held is None else eval(compile(ast.Expression(held), "rules", "eval"),  # noqa: S307 - our own source
                                          {"storage_rules": rules_module})
-    return run is not None and not (isinstance(run, ast.Constant) and run.value is None), rules_module.ordered(value)
+    named_run = run is not None and not (isinstance(run, ast.Constant) and run.value is None)
+    return ast.unparse(run) if named_run else None, rules_module.ordered(value)
 
 
 def _label(scope) -> str:
     if scope is None:
         return PASSTHROUGH
-    has_run, held = scope
-    parts, left = ["run"] if has_run else [], list(held)
+    run, held = scope
+    parts, left = ["run"] if run else [], list(held)
     for name in BUNDLES:
         bundle = getattr(rules_module, name)
         if set(bundle) <= set(left):
@@ -94,11 +107,16 @@ class Code:
 
     def __init__(self):
         self.modules = _modules()
+        self.constants = {(module, target.id): node.value.value for module, tree in self.modules.items() for node in tree.body
+                          if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+                          and isinstance(node.value.value, str) for target in node.targets if isinstance(target, ast.Name)}
         self.functions: dict[tuple[str, str], ast.AST] = {}
         self.sites: list[tuple[str, str, ast.Call, ast.With | None]] = []
         self.aliases = {name: self._aliases(tree) for name, tree in self.modules.items()}
         for module, tree in self.modules.items():
             self._walk(module, tree, [])
+        self.blocks = [(m, f, _scope(call), block.body) for m, f, call, block in self.sites
+                       if block is not None and _scope(call) is not None] + self._wrapped()
 
     def _aliases(self, tree) -> dict[str, tuple]:
         out = {}
@@ -110,7 +128,24 @@ class Code:
                     out[name.asname or name.name] = ("module", full) if full in self.modules else ("name", (base, name.name))
         return out
 
-    def _walk(self, module, node, qual, blocks=None):
+    def _wrapped(self) -> list:
+        """Blocks opened through a wrapper: a context manager of our own that yields inside its transaction."""
+        wrappers = {(m, f): _scope(call) for m, f, call, block in self.sites
+                    if block is not None and _scope(call) is not None
+                    and any(isinstance(d, ast.Attribute) and d.attr == "contextmanager"
+                            for d in self.functions[m, f].decorator_list)}
+        out = []
+        for (module, function), node in self.functions.items():
+            for child in ast.walk(node):
+                if isinstance(child, ast.With):
+                    for item in child.items:
+                        if isinstance(item.context_expr, ast.Call):
+                            key = self.resolve(item.context_expr, module, function)
+                            if key in wrappers:
+                                out.append((module, function, wrappers[key], child.body))
+        return out
+
+    def _walk(self, module, node, qual, blocks=None, within=None):
         for child in ast.iter_child_nodes(node):
             inner = qual
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -118,6 +153,7 @@ class Code:
                 if not isinstance(child, ast.ClassDef):
                     self.functions[module, ".".join(inner)] = child
             if isinstance(child, ast.With):
+                within = child
                 blocks = {id(item.context_expr): child for item in child.items}
                 for extra in ast.walk(child):  # `with a if x else b:` opens its block from either arm
                     for item in child.items:
@@ -125,8 +161,9 @@ class Code:
                             blocks[id(item.context_expr.body)] = blocks[id(item.context_expr.orelse)] = child
                     break
             if isinstance(child, ast.Call) and _is_transaction(child):
-                self.sites.append((module, ".".join(qual), child, (blocks or {}).get(id(child))))
-            self._walk(module, child, inner, blocks)
+                entered = isinstance(node, ast.Call) and _called(node) == "enter_context"  # held to the enclosing `with`'s end
+                self.sites.append((module, ".".join(qual), child, within if entered else (blocks or {}).get(id(child))))
+            self._walk(module, child, inner, blocks, within)
 
     def resolve(self, call: ast.Call, module: str, qual: str) -> tuple[str, str] | None:
         func, aliases = call.func, self.aliases[module]
@@ -165,18 +202,25 @@ def code() -> Code:
     return Code()
 
 
+def _sql(owner: str, node) -> str:
+    if isinstance(node, ast.Name):
+        return code().constants.get((owner, node.id), "")
+    return _text(node)
+
+
 def _listed() -> Counter:
     rows = Counter()
     table = DOC.read_text(encoding="utf-8").split("<!-- inventory -->")[1]
     for line in table.splitlines():
         cells = [c.strip().strip("`") for c in line.split("|")[1:-1]]
-        if len(cells) == 4 and cells[3].isdigit():
-            rows[cells[0], cells[1], cells[2]] += int(cells[3])
+        if len(cells) == 5 and cells[4].isdigit():
+            rows[cells[0], cells[1], cells[2], cells[3]] += int(cells[4])
     return rows
 
 
 def _actual() -> Counter:
-    return Counter((module, function, _label(_scope(call))) for module, function, call, _ in code().sites)
+    return Counter((module, function, (_scope(call) or (None,))[0] or "-", _label(_scope(call)))
+                   for module, function, call, _ in code().sites)
 
 
 def test_the_document_lists_every_transaction_site_with_its_scope():
@@ -189,14 +233,14 @@ def test_the_document_lists_every_transaction_site_with_its_scope():
 def test_every_machine_wide_site_has_a_reason_and_a_measured_hold_time():
     section = DOC.read_text(encoding="utf-8").split("## Machine-wide sites")[1].split("\n## ")[0]
     rows = [[c.strip().strip("`") for c in line.split("|")[1:-1]] for line in section.splitlines() if line.startswith("| `")]
-    wanted = {(m, f) for m, f, label in _actual() if label == MACHINE}
+    wanted = {(m, f) for m, f, _, label in _actual() if label == MACHINE}
     assert {(r[0], r[1]) for r in rows} == wanted
     assert all(len(r) == 4 and r[2] and re.search(r"\d+(\.\d+)? ?ms\b", r[3]) for r in rows), rows
 
 
 def test_no_path_every_process_runs_is_machine_wide():
     every_run = {name.removeprefix("office.") for name in txn_guard.HOT | txn_guard.COLD}
-    wide = [f"{m}.{f}" for m, f, label in _actual()
+    wide = [f"{m}.{f}" for m, f, _, label in _actual()
             if label == MACHINE and (m in NEVER_MACHINE_MODULES or f"{m}.{f}" in every_run)]
     assert wide == []
 
@@ -206,11 +250,10 @@ def test_a_nested_transaction_asks_for_no_more_than_its_caller_holds():
     for module, function, call, _ in code().sites:
         sites.setdefault((module, function), []).append((call, _scope(call)))
     uncovered = []
-    for module, function, call, block in code().sites:
-        outer = _scope(call)
-        if block is None or outer is None or _label(outer) == MACHINE:
+    for module, function, outer, body in code().blocks:
+        if _label(outer) == MACHINE:
             continue
-        reached, nodes = code().reached(module, function, block.body)
+        reached, nodes = code().reached(module, function, body)
         inner = [(f"{m}.{f}", scope) for m, f in reached for _, scope in sites.get((m, f), [])]
         inner += [(f"{m}.{f}", _scope(n)) for m, f, n in nodes if isinstance(n, ast.Call) and _is_transaction(n)]
         for where, scope in inner:
@@ -232,14 +275,14 @@ def _text(node) -> str:
 
 def test_state_shared_by_runs_is_touched_only_under_its_rule():
     missing = set()
-    for module, function, call, block in code().sites:
-        scope = _scope(call)
-        if block is None or scope is None or _label(scope) == MACHINE:
+    for module, function, scope, body in code().blocks:
+        if _label(scope) == MACHINE:
             continue
         held = set(scope[1])
-        reached, nodes = code().reached(module, function, block.body)
+        reached, nodes = code().reached(module, function, body)
         for owner, where, node in nodes:
-            for table in _WRITE.findall(_text(node)):
+            sql = _sql(owner, node)
+            for table in _WRITE.findall(sql) + (["new dispatches"] if "INSERT INTO dispatches" in sql else []):
                 need = WRITE_RULES.get(table, ())
                 if need and not held & {getattr(rules_module, n) for n in need}:
                     missing.add(f"{module}.{function} writes {table} ({owner}.{where}) without {need[0]}")
@@ -249,5 +292,11 @@ def test_state_shared_by_runs_is_touched_only_under_its_rule():
     assert sorted(missing) == []
 
 
-def test_every_function_the_read_table_names_still_exists():
-    assert [k for k in DECIDING_READS if k not in code().functions] == []
+def test_starting_settling_landing_closing_and_pruning_hold_the_repository_rule():
+    held = {(m, f) for m, f, call, _ in code().sites
+            if (scope := _scope(call)) and rules_module.REPOSITORY in scope[1]}
+    assert [k for k in REPOSITORY_SITES if k not in held] == []
+
+
+def test_every_function_the_tables_name_still_exists():
+    assert [k for k in [*DECIDING_READS, *REPOSITORY_SITES] if k not in code().functions] == []

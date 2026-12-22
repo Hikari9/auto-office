@@ -139,6 +139,8 @@ def _item_run(con, item: str | None, run_arg: str | None) -> str | None:
         exact = [r for r in rows if r["id"] == item]
         if exact or len(rows) == 1:
             return (exact or rows)[0]["run_id"]
+        if rows:
+            return None  # `_resolve` reports the ambiguity
         named = re.fullmatch(r"run:(\S+)", item)
         run_arg = named.group(1) if named else None
     run = state.find_run(con, run_arg) if run_arg else None

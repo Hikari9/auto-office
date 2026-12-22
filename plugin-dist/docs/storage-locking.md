@@ -26,7 +26,7 @@ Runs share the rows below, so a run's own lock does not protect them. A transact
 | Id | Rule | What it protects |
 |---|---|---|
 | X1 | `route-cooldowns` | Route cooldowns and their resets. |
-| X2 | `route-concurrency` | The count of live dispatches per route and the daily budget, from the check to the launch record. |
+| X2 | `route-concurrency` | The count of live dispatches per route and the daily budget. Route selection counts outside any lock, so the launch transaction counts again (`routing.filled_since`) before it records the dispatch. |
 | X3 | `route-probes` | One probe in flight per key. |
 | X4 | `trial-limits` | Hydrogen and Helium trial and canary limits. |
 | X5 | `session-binding` | A harness session or pane belongs to one run, and so does a root wake binding. |
@@ -54,6 +54,8 @@ No rule beyond X1 to X12 was needed. `storage_rules.py` adds three combinations 
 - Ids that are unique across runs need no rule.
 - `route_learning.compact_route_audit_all` rewrites old `route_audit` rows of every run under `route-learning` alone. A run only appends new rows.
 - `lifecycle.start` records `run.successor` on the earlier run in a second transaction, under that run's lock.
+- A run expression can be empty at run time: a probe reservation without a run, or a queue item with no run. Such a transaction holds only its rules.
+- `economics.ingest` can update a `usage_events` row another run recorded. It is one upsert keyed on harness, session, turn and event, so the row lock is enough.
 - Events are followed per run. The run lock keeps their sequence numbers in commit order within a run.
 - Check slots, job locks, the quota cache and the landing lock are file locks, not database locks.
 
@@ -74,256 +76,256 @@ The backend move (X12) has no transaction site yet.
 
 <!-- inventory -->
 
-| Module | Function | Scope | Sites |
-|---|---|---|---|
-| `amend` | `_apply_contract_text` | `run + DISPATCHING` | 1 |
-| `amend` | `_contract` | `run + DISPATCHING` | 1 |
-| `amend` | `_ordinary` | `run + DISPATCHING` | 1 |
-| `amend` | `_requirements_change` | `run + DISPATCHING` | 1 |
-| `amend` | `ack` | `run` | 1 |
-| `amend` | `amend` | `run` | 1 |
-| `amend` | `confirm_launch_deliveries` | `run` | 1 |
-| `amend` | `pending_block` | `run` | 1 |
-| `amend` | `pending_messages` | `run` | 1 |
-| `authority` | `_authorize` | `run` | 1 |
-| `authority` | `_envelope_entry` | `run` | 1 |
-| `authority` | `_record` | `run` | 1 |
-| `authority` | `_visual_verdict` | `run + DISPATCHING` | 1 |
-| `authority` | `_waive` | `run + DISPATCHING` | 1 |
-| `batch_landing` | `_mark_task_merged` | `run` | 1 |
-| `benchmarks` | `brief` | `run` | 1 |
-| `benchmarks` | `submit` | `run` | 2 |
-| `board_card` | `_save_card` | `run` | 1 |
-| `board_card` | `attach_at_start` | `run` | 1 |
-| `board_card` | `link` | `run` | 1 |
-| `board_card` | `publish` | `run` | 1 |
-| `board_card` | `sweep` | `run` | 1 |
-| `clean_restack` | `job_restack` | `run + DISPATCHING` | 1 |
-| `cleanup` | `_record` | `run` | 1 |
-| `commands` | `record` | `web-commands` | 1 |
-| `commands` | `recover_interrupted` | `web-commands` | 1 |
-| `commands` | `transition` | `web-commands` | 1 |
-| `configcmd` | `apply_run_quota` | `run` | 1 |
-| `configcmd` | `apply_run_routing` | `run` | 1 |
-| `configcmd` | `apply_run_verification` | `run` | 1 |
-| `configcmd` | `run_set` | `run` | 1 |
-| `conformance` | `probe_vision` | `run + capability-trust` | 1 |
-| `conformance` | `probe_vision` | `run + route-concurrency` | 1 |
-| `convergence` | `_finish_lane_review` | `run + session-binding` | 1 |
-| `convergence` | `_review_stalled` | `run + DISPATCHING` | 1 |
-| `convergence` | `_visual_blocked` | `run + session-binding` | 1 |
-| `convergence` | `cap_waive` | `run + DISPATCHING` | 1 |
-| `convergence` | `decide` | `run + DISPATCHING` | 1 |
-| `convergence` | `disposition` | `run + DISPATCHING` | 1 |
-| `convergence` | `fallback_review` | `run + session-binding` | 1 |
-| `convergence` | `job_converge` | `run + session-binding` | 1 |
-| `convergence` | `job_convergence_review` | `run` | 1 |
-| `convergence` | `job_lane_visual` | `run` | 4 |
-| `convergence` | `job_lane_visual` | `run + session-binding` | 1 |
-| `convergence` | `review_only` | `run + DISPATCHING` | 1 |
-| `convergence` | `revoke_lane_gate` | `run` | 1 |
-| `convergence` | `revoke_lane_gate` | `run + session-binding` | 1 |
-| `convergence` | `waive_kinds` | `run + DISPATCHING` | 1 |
-| `ctx_alert` | `_notice` | `run` | 1 |
-| `db` | `try_transaction` | `caller's` | 1 |
-| `discovery` | `_end_stale_bindings` | `run + session-binding` | 1 |
-| `dispatch` | `_amendment_undelivered` | `run` | 1 |
-| `dispatch` | `_cancel_pending_launch` | `run + TRIAL_EVENTS` | 1 |
-| `dispatch` | `_claim_supervisor` | `run` | 1 |
-| `dispatch` | `_end_dispatch` | `run` | 1 |
-| `dispatch` | `_end_dispatch` | `run + session-binding` | 1 |
-| `dispatch` | `_end_inline` | `run` | 1 |
-| `dispatch` | `_fence_integrate_jobs` | `run` | 1 |
-| `dispatch` | `_finish` | `run + DISPATCHING` | 1 |
-| `dispatch` | `_hc_supervise` | `run + session-binding` | 1 |
-| `dispatch` | `_herdr_agent_start` | `run` | 1 |
-| `dispatch` | `_launch_notice` | `run` | 1 |
-| `dispatch` | `_mark` | `run + TRIAL_EVENTS` | 1 |
-| `dispatch` | `_planner_continuation` | `run` | 1 |
-| `dispatch` | `_record_account_answer` | `run` | 1 |
-| `dispatch` | `_record_auto_trust` | `run` | 1 |
-| `dispatch` | `_record_launch` | `run + TRIAL_EVENTS + session-binding` | 1 |
-| `dispatch` | `_recovery_blocked` | `run + TRIAL_EVENTS` | 1 |
-| `dispatch` | `_revoke_task` | `run` | 1 |
-| `dispatch` | `_set_dispatch` | `run + session-binding` | 1 |
-| `dispatch` | `_trial_recovery` | `run + DISPATCHING` | 1 |
-| `dispatch` | `_trial_recovery` | `run + TRIAL_EVENTS` | 1 |
-| `dispatch` | `dispatch` | `run + DISPATCHING` | 1 |
-| `dispatch` | `job_launch_agent` | `run` | 4 |
-| `dispatch` | `job_notify_worker` | `run` | 2 |
-| `dispatch` | `job_route_fallback` | `run + DISPATCHING` | 1 |
-| `dispatch` | `launch` | `run` | 1 |
-| `dispatch` | `queue_route_wait` | `run` | 1 |
-| `dispatch` | `reap_orphans` | `run + session-binding` | 1 |
-| `dispatch` | `record_session` | `run + session-binding` | 1 |
-| `dispatch` | `release_recovered_cooldowns` | `route-cooldowns` | 1 |
-| `dispatch` | `revoke_integration` | `run + session-binding` | 1 |
-| `doctor` | `_probe_all` | `run` | 1 |
-| `economics` | `ingest` | `run` | 2 |
-| `executor_context` | `_acknowledge` | `run` | 1 |
-| `executor_context` | `_clear_episode` | `run` | 1 |
-| `executor_context` | `_rotate` | `run` | 1 |
-| `executor_context` | `_set_threshold` | `run` | 1 |
-| `executor_context` | `_skip` | `run` | 1 |
-| `executor_context` | `check` | `run` | 1 |
-| `executor_context` | `job_rotate` | `run` | 1 |
-| `executor_context` | `job_rotate` | `run + DISPATCHING` | 1 |
-| `fastlane` | `watch_files` | `run` | 1 |
-| `gates` | `_finish_review_job` | `run + DISPATCHING` | 1 |
-| `gates` | `_note_headless_reviewer` | `run` | 1 |
-| `gates` | `_record_quota_wall` | `run + route-cooldowns` | 1 |
-| `gates` | `_record_reviewer_packet` | `run` | 1 |
-| `gates` | `_reprompt_until_valid` | `run` | 2 |
-| `gates` | `_review_attempt` | `run` | 4 |
-| `gates` | `_review_attempt` | `run + route-concurrency` | 1 |
-| `gates` | `_review_attempt` | `run + session-binding` | 1 |
-| `gates` | `_reviewer_resume` | `run` | 1 |
-| `gates` | `_run_commands` | `run` | 2 |
-| `gates` | `_settle_review` | `run` | 8 |
-| `gates` | `_settle_review.failed` | `run` | 1 |
-| `gates` | `_settle_review.pointer_retry` | `run` | 1 |
-| `gates` | `await_canary` | `run` | 2 |
-| `gates` | `job_run_checks` | `run` | 1 |
-| `gates` | `job_run_checks` | `run + DISPATCHING` | 1 |
-| `gates` | `orchestrator_task_review` | `run + DISPATCHING` | 1 |
-| `gates` | `preexisting_failures` | `run` | 1 |
-| `gates` | `queue_review_fallback` | `run` | 1 |
-| `gates` | `queue_review_supervise` | `run` | 1 |
-| `gates` | `release_launched_review` | `run` | 1 |
-| `gates` | `review_only` | `run` | 1 |
-| `guide` | `_idle_executors` | `run` | 1 |
-| `guide` | `_usage_limit_stall` | `run + route-cooldowns` | 1 |
-| `guide` | `piggyback` | `run` | 1 |
-| `guide` | `status` | `run` | 2 |
-| `guide` | `wait` | `run` | 4 |
-| `hooks` | `_bound` | `run` | 1 |
-| `integration` | `_accept_composed` | `run` | 1 |
-| `integration` | `_gate` | `run` | 1 |
-| `integration` | `_integrate` | `run` | 9 |
-| `integration` | `_review_composed` | `run` | 4 |
-| `integration` | `job_integration_review` | `run` | 1 |
-| `jobs` | `_retire` | `run + TRIAL_EVENTS` | 1 |
-| `jobs` | `_run_attempt` | `run` | 1 |
-| `jobs` | `_run_attempt` | `run + DISPATCHING` | 1 |
-| `jobs` | `_stale` | `run` | 1 |
-| `jobs` | `_supervise_locked` | `run + DISPATCHING` | 1 |
-| `jobs` | `cancel_run_jobs` | `run` | 1 |
-| `jobs` | `execute` | `run` | 1 |
-| `jobs` | `kick` | `run + DISPATCHING` | 1 |
-| `jobs` | `run_pending` | `run + DISPATCHING` | 1 |
-| `jobs` | `stop_cancelled_jobs` | `run` | 1 |
-| `land` | `_authorize` | `run` | 1 |
-| `land` | `_deploy` | `run` | 2 |
-| `land` | `_merge_all` | `run` | 3 |
-| `land` | `_post_approval` | `run` | 1 |
-| `land` | `_rebase_locked` | `run + repository` | 1 |
-| `land` | `_record` | `run + repository` | 1 |
-| `land` | `_record_deployed` | `run + repository` | 1 |
-| `land` | `_recover_conflicting` | `run` | 2 |
-| `land` | `_restack` | `run` | 2 |
-| `land` | `job_auto_rebase.block` | `run` | 1 |
-| `landing_recovery` | `_checks` | `run` | 1 |
-| `landing_recovery` | `_reclaim_checks` | `run + DISPATCHING` | 1 |
-| `landing_recovery` | `job_verify` | `run` | 2 |
-| `landing_recovery` | `prove` | `run` | 1 |
-| `lifecycle` | `_close_landed_externally` | `run` | 1 |
-| `lifecycle` | `_close_landed_externally` | `run + RUN_END` | 1 |
-| `lifecycle` | `abandon` | `run + RUN_END` | 1 |
-| `lifecycle` | `close` | `run` | 1 |
-| `lifecycle` | `close` | `run + RUN_END` | 1 |
-| `lifecycle` | `resume` | `run + DISPATCHING + repository` | 1 |
-| `lifecycle` | `settle` | `run + DISPATCHING + repository` | 1 |
-| `lifecycle` | `settle_repository` | `run + repository` | 1 |
-| `lifecycle` | `start` | `run` | 1 |
-| `lifecycle` | `start` | `run + DISPATCHING + repository` | 1 |
-| `plans` | `_repin_open_review` | `run + session-binding` | 1 |
-| `plans` | `job_plan_review` | `run + DISPATCHING` | 1 |
-| `plans` | `request_review` | `run + session-binding` | 1 |
-| `plans` | `show_diagram` | `run + route-learning` | 1 |
-| `plans` | `submit_plan` | `run + DISPATCHING` | 1 |
-| `preflight` | `_signal` | `run` | 1 |
-| `prompting` | `_queue` | `run` | 1 |
-| `prompting` | `prompt` | `run` | 1 |
-| `prs` | `_publish` | `run` | 1 |
-| `prs` | `ensure_pr` | `run` | 1 |
-| `prs` | `job_pr_sync` | `run` | 1 |
-| `prs` | `settings` | `run` | 1 |
-| `prune` | `_prune_one` | `run + repository` | 1 |
-| `prune` | `_prune_one` | `run + session-binding + repository` | 1 |
-| `questions` | `_answer_ended` | `run` | 1 |
-| `questions` | `_record` | `run` | 1 |
-| `questions` | `answer` | `run` | 1 |
-| `questions` | `scan` | `run` | 1 |
-| `queuecmd` | `_item_transaction` | `run + queue` | 1 |
-| `queuecmd` | `add` | `queue` | 1 |
-| `queuecmd` | `auto` | `run + queue` | 1 |
-| `raising` | `_report_defect` | `run` | 1 |
-| `raising` | `answer` | `run` | 1 |
-| `raising` | `close_stale` | `run` | 1 |
-| `raising` | `record` | `run` | 1 |
-| `raising` | `report` | `run` | 1 |
-| `raising` | `resolve_defect` | `run + session-binding` | 1 |
-| `rerun` | `_rerun_locked` | `run + DISPATCHING` | 1 |
-| `review_submit` | `record_fallback` | `run` | 1 |
-| `review_submit` | `submit` | `run` | 1 |
-| `root_wake` | `_attach_native` | `run + session-binding` | 1 |
-| `root_wake` | `_claim` | `run` | 1 |
-| `root_wake` | `_expire_claims` | `run` | 1 |
-| `root_wake` | `_finish` | `run` | 1 |
-| `root_wake` | `_hold_busy` | `run` | 1 |
-| `root_wake` | `_recover_reinstall` | `run` | 1 |
-| `root_wake` | `apply_pending` | `run` | 1 |
-| `root_wake` | `attach` | `run` | 1 |
-| `root_wake` | `attach` | `run + session-binding` | 1 |
-| `root_wake` | `ensure` | `run` | 1 |
-| `root_wake` | `native_prompt_started` | `run` | 1 |
-| `root_wake` | `native_stop_hook` | `run` | 2 |
-| `root_wake` | `observe` | `run` | 1 |
-| `root_wake` | `reconcile` | `run` | 2 |
-| `root_wake` | `record_root_activity` | `run` | 1 |
-| `root_wake` | `watchdog_tick` | `run` | 2 |
-| `route_learning` | `compact_route_audit_all` | `route-learning` | 1 |
-| `route_override` | `issue` | `run + override-receipts` | 1 |
-| `route_override` | `revoke` | `run + override-receipts` | 1 |
-| `route_probe` | `_close` | `run + route-probes + trial-limits` | 1 |
-| `route_probe` | `_record` | `run + route-probes + trial-limits` | 1 |
-| `route_probe` | `_reserve` | `run + route-probes + trial-limits` | 1 |
-| `routechange` | `_clear_declared` | `run` | 1 |
-| `routechange` | `_declare` | `run` | 1 |
-| `routechange` | `change_route` | `run + DISPATCHING` | 1 |
-| `routechange` | `sweep_recovered` | `run` | 1 |
-| `routecmd` | `cooldown` | `route-cooldowns + route-learning` | 1 |
-| `run_options` | `amend` | `run` | 1 |
-| `self_review_proof` | `gate` | `run` | 1 |
-| `self_review_subagents` | `_prepare` | `run` | 1 |
-| `self_review_subagents` | `_queue_compose` | `run` | 1 |
-| `self_review_subagents` | `_record` | `run` | 1 |
-| `self_review_subagents` | `job_subagent_review` | `run` | 1 |
-| `startup` | `_abandon_dead` | `run` | 1 |
-| `startup` | `_close` | `run` | 1 |
-| `startup` | `_notify` | `run` | 1 |
-| `startup` | `_update` | `run` | 1 |
-| `startup` | `answer` | `run` | 2 |
-| `startup` | `hold` | `run` | 1 |
-| `startup` | `report` | `run` | 1 |
-| `storage.sqlite` | `SqliteBackend.migrate` | `machine` | 1 |
-| `submit` | `request_scope_change` | `run` | 1 |
-| `submit` | `submit` | `run` | 1 |
-| `submit` | `submit_revision` | `run` | 2 |
-| `submit` | `submit_revision` | `run + DISPATCHING` | 2 |
-| `upgrade` | `upgrade` | `run` | 1 |
-| `visual` | `_ingest_visual_outcome` | `run` | 1 |
-| `visual` | `_ingest_visual_outcome` | `run + DISPATCHING` | 1 |
-| `visual` | `_record_reclaim` | `run` | 1 |
-| `visual` | `capture_all` | `run` | 3 |
-| `visual` | `job_capture` | `run` | 3 |
-| `visual` | `job_capture` | `run + DISPATCHING` | 4 |
-| `visual` | `job_visual_review` | `run + DISPATCHING` | 2 |
-| `visual` | `record_reviewer_launch` | `run` | 1 |
-| `watchdog` | `_store` | `run` | 2 |
-| `web.fixtures` | `_add_resumable_run` | `run` | 1 |
-| `web.synthetic` | `build_workspace` | `run + session-binding` | 1 |
-| `worktree_setup` | `record` | `run` | 1 |
-| `xl_review` | `_record_goldfish` | `run` | 1 |
-| `xl_review` | `audit_plan` | `run` | 1 |
-| `xl_review` | `audit_plan_job` | `run` | 1 |
+| Module | Function | Run | Scope | Sites |
+|---|---|---|---|---|
+| `amend` | `_apply_contract_text` | `run['id']` | `run + DISPATCHING` | 1 |
+| `amend` | `_contract` | `run['id']` | `run + DISPATCHING` | 1 |
+| `amend` | `_ordinary` | `run['id']` | `run + DISPATCHING` | 1 |
+| `amend` | `_requirements_change` | `run['id']` | `run + DISPATCHING` | 1 |
+| `amend` | `ack` | `run['id']` | `run` | 1 |
+| `amend` | `amend` | `run['id']` | `run` | 1 |
+| `amend` | `confirm_launch_deliveries` | `run['id']` | `run` | 1 |
+| `amend` | `pending_block` | `run['id']` | `run` | 1 |
+| `amend` | `pending_messages` | `run['id']` | `run` | 1 |
+| `authority` | `_authorize` | `run['id']` | `run` | 1 |
+| `authority` | `_envelope_entry` | `run['id']` | `run` | 1 |
+| `authority` | `_record` | `run['id']` | `run` | 1 |
+| `authority` | `_visual_verdict` | `run['id']` | `run + DISPATCHING` | 1 |
+| `authority` | `_waive` | `run['id']` | `run + DISPATCHING` | 1 |
+| `batch_landing` | `_mark_task_merged` | `run['id']` | `run` | 1 |
+| `benchmarks` | `brief` | `run['id']` | `run` | 1 |
+| `benchmarks` | `submit` | `run['id']` | `run` | 2 |
+| `board_card` | `_save_card` | `run_id` | `run` | 1 |
+| `board_card` | `attach_at_start` | `run_id` | `run` | 1 |
+| `board_card` | `link` | `run_id` | `run` | 1 |
+| `board_card` | `publish` | `run_id` | `run` | 1 |
+| `board_card` | `sweep` | `run['id']` | `run` | 1 |
+| `clean_restack` | `job_restack` | `run['id']` | `run + DISPATCHING` | 1 |
+| `cleanup` | `_record` | `run['id']` | `run` | 1 |
+| `commands` | `record` | `-` | `web-commands` | 1 |
+| `commands` | `recover_interrupted` | `-` | `web-commands` | 1 |
+| `commands` | `transition` | `-` | `web-commands` | 1 |
+| `configcmd` | `apply_run_quota` | `run['id']` | `run` | 1 |
+| `configcmd` | `apply_run_routing` | `run['id']` | `run` | 1 |
+| `configcmd` | `apply_run_verification` | `run['id']` | `run` | 1 |
+| `configcmd` | `run_set` | `run['id']` | `run` | 1 |
+| `conformance` | `probe_vision` | `run['id']` | `run + capability-trust` | 1 |
+| `conformance` | `probe_vision` | `run['id']` | `run + route-concurrency` | 1 |
+| `convergence` | `_finish_lane_review` | `run['id']` | `run + session-binding` | 1 |
+| `convergence` | `_review_stalled` | `run['id']` | `run + DISPATCHING` | 1 |
+| `convergence` | `_visual_blocked` | `run['id']` | `run + session-binding` | 1 |
+| `convergence` | `cap_waive` | `run['id']` | `run + DISPATCHING` | 1 |
+| `convergence` | `decide` | `run['id']` | `run + DISPATCHING` | 1 |
+| `convergence` | `disposition` | `run['id']` | `run + DISPATCHING` | 1 |
+| `convergence` | `fallback_review` | `run['id']` | `run + session-binding` | 1 |
+| `convergence` | `job_converge` | `run['id']` | `run + session-binding` | 1 |
+| `convergence` | `job_convergence_review` | `run['id']` | `run` | 1 |
+| `convergence` | `job_lane_visual` | `run['id']` | `run` | 4 |
+| `convergence` | `job_lane_visual` | `run['id']` | `run + session-binding` | 1 |
+| `convergence` | `review_only` | `run['id']` | `run + DISPATCHING` | 1 |
+| `convergence` | `revoke_lane_gate` | `run['id']` | `run` | 1 |
+| `convergence` | `revoke_lane_gate` | `run['id']` | `run + session-binding` | 1 |
+| `convergence` | `waive_kinds` | `run['id']` | `run + DISPATCHING` | 1 |
+| `ctx_alert` | `_notice` | `run['id']` | `run` | 1 |
+| `db` | `try_transaction` | `-` | `caller's` | 1 |
+| `discovery` | `_end_stale_bindings` | `run['id']` | `run + session-binding` | 1 |
+| `dispatch` | `_amendment_undelivered` | `run['id']` | `run` | 1 |
+| `dispatch` | `_cancel_pending_launch` | `run['id']` | `run + TRIAL_EVENTS` | 1 |
+| `dispatch` | `_claim_supervisor` | `run['id']` | `run` | 1 |
+| `dispatch` | `_end_dispatch` | `run['id']` | `run` | 1 |
+| `dispatch` | `_end_dispatch` | `run['id']` | `run + session-binding` | 1 |
+| `dispatch` | `_end_inline` | `run['id']` | `run` | 1 |
+| `dispatch` | `_fence_integrate_jobs` | `run['id']` | `run` | 1 |
+| `dispatch` | `_finish` | `owner` | `run + DISPATCHING` | 1 |
+| `dispatch` | `_hc_supervise` | `run['id']` | `run + session-binding` | 1 |
+| `dispatch` | `_herdr_agent_start` | `run['id']` | `run` | 1 |
+| `dispatch` | `_launch_notice` | `run['id']` | `run` | 1 |
+| `dispatch` | `_mark` | `owner` | `run + TRIAL_EVENTS` | 1 |
+| `dispatch` | `_planner_continuation` | `run['id']` | `run` | 1 |
+| `dispatch` | `_record_account_answer` | `run['id']` | `run` | 1 |
+| `dispatch` | `_record_auto_trust` | `run['id']` | `run` | 1 |
+| `dispatch` | `_record_launch` | `run['id']` | `run + TRIAL_EVENTS + session-binding` | 1 |
+| `dispatch` | `_recovery_blocked` | `run['id']` | `run + TRIAL_EVENTS` | 1 |
+| `dispatch` | `_revoke_task` | `run['id']` | `run` | 1 |
+| `dispatch` | `_set_dispatch` | `d['run_id']` | `run + session-binding` | 1 |
+| `dispatch` | `_trial_recovery` | `run['id']` | `run + DISPATCHING` | 1 |
+| `dispatch` | `_trial_recovery` | `run['id']` | `run + TRIAL_EVENTS` | 1 |
+| `dispatch` | `dispatch` | `run['id']` | `run + DISPATCHING` | 1 |
+| `dispatch` | `job_launch_agent` | `run['id']` | `run` | 4 |
+| `dispatch` | `job_notify_worker` | `run['id']` | `run` | 2 |
+| `dispatch` | `job_route_fallback` | `run['id']` | `run + DISPATCHING` | 1 |
+| `dispatch` | `launch` | `run['id']` | `run` | 1 |
+| `dispatch` | `queue_route_wait` | `run['id']` | `run` | 1 |
+| `dispatch` | `reap_orphans` | `run['id']` | `run + session-binding` | 1 |
+| `dispatch` | `record_session` | `run['id']` | `run + session-binding` | 1 |
+| `dispatch` | `release_recovered_cooldowns` | `-` | `route-cooldowns` | 1 |
+| `dispatch` | `revoke_integration` | `run['id']` | `run + session-binding` | 1 |
+| `doctor` | `_probe_all` | `run_id` | `run` | 1 |
+| `economics` | `ingest` | `run['id']` | `run` | 2 |
+| `executor_context` | `_acknowledge` | `run['id']` | `run` | 1 |
+| `executor_context` | `_clear_episode` | `d['run_id']` | `run` | 1 |
+| `executor_context` | `_rotate` | `run['id']` | `run` | 1 |
+| `executor_context` | `_set_threshold` | `run['id']` | `run` | 1 |
+| `executor_context` | `_skip` | `run['id']` | `run` | 1 |
+| `executor_context` | `check` | `current[0]['id']` | `run` | 1 |
+| `executor_context` | `job_rotate` | `run['id']` | `run` | 1 |
+| `executor_context` | `job_rotate` | `run['id']` | `run + DISPATCHING` | 1 |
+| `fastlane` | `watch_files` | `run['id']` | `run` | 1 |
+| `gates` | `_finish_review_job` | `run['id']` | `run + DISPATCHING` | 1 |
+| `gates` | `_note_headless_reviewer` | `run['id']` | `run` | 1 |
+| `gates` | `_record_quota_wall` | `run['id']` | `run + route-cooldowns` | 1 |
+| `gates` | `_record_reviewer_packet` | `run['id']` | `run` | 1 |
+| `gates` | `_reprompt_until_valid` | `run['id']` | `run` | 2 |
+| `gates` | `_review_attempt` | `run['id']` | `run` | 3 |
+| `gates` | `_review_attempt` | `run['id']` | `run + route-concurrency` | 2 |
+| `gates` | `_review_attempt` | `run['id']` | `run + session-binding` | 1 |
+| `gates` | `_reviewer_resume` | `run['id']` | `run` | 1 |
+| `gates` | `_run_commands` | `run['id']` | `run` | 2 |
+| `gates` | `_settle_review` | `run['id']` | `run` | 8 |
+| `gates` | `_settle_review.failed` | `run['id']` | `run` | 1 |
+| `gates` | `_settle_review.pointer_retry` | `run['id']` | `run` | 1 |
+| `gates` | `await_canary` | `run['id']` | `run` | 2 |
+| `gates` | `job_run_checks` | `run['id']` | `run` | 1 |
+| `gates` | `job_run_checks` | `run['id']` | `run + DISPATCHING` | 1 |
+| `gates` | `orchestrator_task_review` | `run['id']` | `run + DISPATCHING` | 1 |
+| `gates` | `preexisting_failures` | `run['id']` | `run` | 1 |
+| `gates` | `queue_review_fallback` | `run['id']` | `run` | 1 |
+| `gates` | `queue_review_supervise` | `run['id']` | `run` | 1 |
+| `gates` | `release_launched_review` | `run['id']` | `run` | 1 |
+| `gates` | `review_only` | `run['id']` | `run` | 1 |
+| `guide` | `_idle_executors` | `run['id']` | `run` | 1 |
+| `guide` | `_usage_limit_stall` | `run['id']` | `run + route-cooldowns` | 1 |
+| `guide` | `piggyback` | `run['id']` | `run` | 1 |
+| `guide` | `status` | `run['id']` | `run` | 2 |
+| `guide` | `wait` | `run['id']` | `run` | 4 |
+| `hooks` | `_bound` | `run['id']` | `run` | 1 |
+| `integration` | `_accept_composed` | `run['id']` | `run` | 1 |
+| `integration` | `_gate` | `run['id']` | `run` | 1 |
+| `integration` | `_integrate` | `run['id']` | `run` | 9 |
+| `integration` | `_review_composed` | `run['id']` | `run` | 4 |
+| `integration` | `job_integration_review` | `run['id']` | `run` | 1 |
+| `jobs` | `_retire` | `run['id']` | `run + TRIAL_EVENTS` | 1 |
+| `jobs` | `_run_attempt` | `run['id']` | `run` | 1 |
+| `jobs` | `_run_attempt` | `run['id']` | `run + DISPATCHING` | 1 |
+| `jobs` | `_stale` | `run['id']` | `run` | 1 |
+| `jobs` | `_supervise_locked` | `run_id` | `run + DISPATCHING` | 1 |
+| `jobs` | `cancel_run_jobs` | `run_id` | `run` | 1 |
+| `jobs` | `execute` | `row['run_id']` | `run` | 1 |
+| `jobs` | `kick` | `run_id` | `run + DISPATCHING` | 1 |
+| `jobs` | `run_pending` | `rid` | `run + DISPATCHING` | 1 |
+| `jobs` | `stop_cancelled_jobs` | `row['run_id']` | `run` | 1 |
+| `land` | `_authorize` | `run['id']` | `run` | 1 |
+| `land` | `_deploy` | `run['id']` | `run` | 2 |
+| `land` | `_merge_all` | `run['id']` | `run` | 3 |
+| `land` | `_post_approval` | `run['id']` | `run` | 1 |
+| `land` | `_rebase_locked` | `run['id']` | `run + repository` | 1 |
+| `land` | `_record` | `run['id']` | `run + repository` | 1 |
+| `land` | `_record_deployed` | `run['id']` | `run + repository` | 1 |
+| `land` | `_recover_conflicting` | `run['id']` | `run` | 2 |
+| `land` | `_restack` | `run['id']` | `run` | 2 |
+| `land` | `job_auto_rebase.block` | `run['id']` | `run` | 1 |
+| `landing_recovery` | `_checks` | `run['id']` | `run` | 1 |
+| `landing_recovery` | `_reclaim_checks` | `run['id']` | `run + DISPATCHING` | 1 |
+| `landing_recovery` | `job_verify` | `run['id']` | `run` | 2 |
+| `landing_recovery` | `prove` | `run['id']` | `run` | 1 |
+| `lifecycle` | `_close_landed_externally` | `run['id']` | `run` | 1 |
+| `lifecycle` | `_close_landed_externally` | `run['id']` | `run + RUN_END` | 1 |
+| `lifecycle` | `abandon` | `run['id']` | `run + RUN_END` | 1 |
+| `lifecycle` | `close` | `run['id']` | `run` | 1 |
+| `lifecycle` | `close` | `run['id']` | `run + RUN_END` | 1 |
+| `lifecycle` | `resume` | `run['id']` | `run + DISPATCHING + repository` | 1 |
+| `lifecycle` | `settle` | `run['id']` | `run + DISPATCHING + repository` | 1 |
+| `lifecycle` | `settle_repository` | `run['id']` | `run + repository` | 1 |
+| `lifecycle` | `start` | `run_id` | `run + DISPATCHING + repository` | 1 |
+| `lifecycle` | `start` | `source['id']` | `run` | 1 |
+| `plans` | `_repin_open_review` | `run['id']` | `run + session-binding` | 1 |
+| `plans` | `job_plan_review` | `run['id']` | `run + DISPATCHING` | 1 |
+| `plans` | `request_review` | `run['id']` | `run + session-binding` | 1 |
+| `plans` | `show_diagram` | `run['id']` | `run + route-learning` | 1 |
+| `plans` | `submit_plan` | `run['id']` | `run + DISPATCHING` | 1 |
+| `preflight` | `_signal` | `run['id']` | `run` | 1 |
+| `prompting` | `_queue` | `run['id']` | `run` | 1 |
+| `prompting` | `prompt` | `run['id']` | `run` | 1 |
+| `prs` | `_publish` | `run['id']` | `run` | 1 |
+| `prs` | `ensure_pr` | `run['id']` | `run` | 1 |
+| `prs` | `job_pr_sync` | `run['id']` | `run` | 1 |
+| `prs` | `settings` | `run['id']` | `run` | 1 |
+| `prune` | `_prune_one` | `run_id` | `run + repository` | 1 |
+| `prune` | `_prune_one` | `run_id` | `run + session-binding + repository` | 1 |
+| `questions` | `_answer_ended` | `run['id']` | `run` | 1 |
+| `questions` | `_record` | `run['id']` | `run` | 1 |
+| `questions` | `answer` | `run['id']` | `run` | 1 |
+| `questions` | `scan` | `run['id']` | `run` | 1 |
+| `queuecmd` | `_item_transaction` | `run_id` | `run + queue` | 1 |
+| `queuecmd` | `add` | `-` | `queue` | 1 |
+| `queuecmd` | `auto` | `run_id` | `run + queue` | 1 |
+| `raising` | `_report_defect` | `run['id']` | `run` | 1 |
+| `raising` | `answer` | `run['id']` | `run` | 1 |
+| `raising` | `close_stale` | `run['id']` | `run` | 1 |
+| `raising` | `record` | `run['id']` | `run` | 1 |
+| `raising` | `report` | `run['id']` | `run` | 1 |
+| `raising` | `resolve_defect` | `run['id']` | `run + session-binding` | 1 |
+| `rerun` | `_rerun_locked` | `run['id']` | `run + DISPATCHING` | 1 |
+| `review_submit` | `record_fallback` | `run['id']` | `run` | 1 |
+| `review_submit` | `submit` | `run['id']` | `run` | 1 |
+| `root_wake` | `_attach_native` | `run['id']` | `run + session-binding` | 1 |
+| `root_wake` | `_claim` | `rid` | `run` | 1 |
+| `root_wake` | `_expire_claims` | `run_id` | `run` | 1 |
+| `root_wake` | `_finish` | `run_id` | `run` | 1 |
+| `root_wake` | `_hold_busy` | `run_id` | `run` | 1 |
+| `root_wake` | `_recover_reinstall` | `run['id']` | `run` | 1 |
+| `root_wake` | `apply_pending` | `run_id` | `run` | 1 |
+| `root_wake` | `attach` | `run['id']` | `run` | 1 |
+| `root_wake` | `attach` | `run['id']` | `run + session-binding` | 1 |
+| `root_wake` | `ensure` | `run['id']` | `run` | 1 |
+| `root_wake` | `native_prompt_started` | `run_id` | `run` | 1 |
+| `root_wake` | `native_stop_hook` | `run['id']` | `run` | 2 |
+| `root_wake` | `observe` | `run['id']` | `run` | 1 |
+| `root_wake` | `reconcile` | `run['id']` | `run` | 2 |
+| `root_wake` | `record_root_activity` | `run['id']` | `run` | 1 |
+| `root_wake` | `watchdog_tick` | `run['id']` | `run` | 2 |
+| `route_learning` | `compact_route_audit_all` | `-` | `route-learning` | 1 |
+| `route_override` | `issue` | `run_id` | `run + override-receipts` | 1 |
+| `route_override` | `revoke` | `owner['run_id']` | `run + override-receipts` | 1 |
+| `route_probe` | `_close` | `_first(owner)` | `run + route-probes + trial-limits` | 1 |
+| `route_probe` | `_record` | `run_id` | `run + route-probes + trial-limits` | 1 |
+| `route_probe` | `_reserve` | `run_id` | `run + route-probes + trial-limits` | 1 |
+| `routechange` | `_clear_declared` | `run['id']` | `run` | 1 |
+| `routechange` | `_declare` | `run['id']` | `run` | 1 |
+| `routechange` | `change_route` | `run['id']` | `run + DISPATCHING` | 1 |
+| `routechange` | `sweep_recovered` | `run['id']` | `run` | 1 |
+| `routecmd` | `cooldown` | `-` | `route-cooldowns + route-learning` | 1 |
+| `run_options` | `amend` | `run['id']` | `run` | 1 |
+| `self_review_proof` | `gate` | `run['id']` | `run` | 1 |
+| `self_review_subagents` | `_prepare` | `run['id']` | `run` | 1 |
+| `self_review_subagents` | `_queue_compose` | `run['id']` | `run` | 1 |
+| `self_review_subagents` | `_record` | `run['id']` | `run` | 1 |
+| `self_review_subagents` | `job_subagent_review` | `run['id']` | `run` | 1 |
+| `startup` | `_abandon_dead` | `run['id']` | `run` | 1 |
+| `startup` | `_close` | `run['id']` | `run` | 1 |
+| `startup` | `_notify` | `run['id']` | `run` | 1 |
+| `startup` | `_update` | `owner['run_id']` | `run` | 1 |
+| `startup` | `answer` | `run['id']` | `run` | 2 |
+| `startup` | `hold` | `run['id']` | `run` | 1 |
+| `startup` | `report` | `run['id']` | `run` | 1 |
+| `storage.sqlite` | `SqliteBackend.migrate` | `-` | `machine` | 1 |
+| `submit` | `request_scope_change` | `run['id']` | `run` | 1 |
+| `submit` | `submit` | `run['id']` | `run` | 1 |
+| `submit` | `submit_revision` | `run['id']` | `run` | 2 |
+| `submit` | `submit_revision` | `run['id']` | `run + DISPATCHING` | 2 |
+| `upgrade` | `upgrade` | `run['id']` | `run` | 1 |
+| `visual` | `_ingest_visual_outcome` | `run['id']` | `run` | 1 |
+| `visual` | `_ingest_visual_outcome` | `run['id']` | `run + DISPATCHING` | 1 |
+| `visual` | `_record_reclaim` | `run['id']` | `run` | 1 |
+| `visual` | `capture_all` | `run['id']` | `run` | 3 |
+| `visual` | `job_capture` | `run['id']` | `run` | 3 |
+| `visual` | `job_capture` | `run['id']` | `run + DISPATCHING` | 4 |
+| `visual` | `job_visual_review` | `run['id']` | `run + DISPATCHING` | 2 |
+| `visual` | `record_reviewer_launch` | `run['id']` | `run` | 1 |
+| `watchdog` | `_store` | `run_id` | `run` | 2 |
+| `web.fixtures` | `_add_resumable_run` | `run_id` | `run` | 1 |
+| `web.synthetic` | `build_workspace` | `run_id` | `run + route-concurrency + session-binding` | 1 |
+| `worktree_setup` | `record` | `run['id']` | `run` | 1 |
+| `xl_review` | `_record_goldfish` | `run['id']` | `run` | 1 |
+| `xl_review` | `audit_plan` | `run['id']` | `run` | 1 |
+| `xl_review` | `audit_plan_job` | `run['id']` | `run` | 1 |

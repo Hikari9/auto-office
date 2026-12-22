@@ -141,7 +141,7 @@ def build_workspace(directory: str | Path, scale: str = "small", *, seed: int = 
         for i in range(spec["runs"]):
             run_id = f"{rng.getrandbits(64):016x}-synthetic{i:04d}"
             # One transaction a run: a large workspace takes seconds, too long to hold the machine lock for.
-            with db.transaction(con, run_id, rules=(storage_rules.SESSION_BINDING,)):
+            with db.transaction(con, run_id, rules=(storage_rules.ROUTE_CONCURRENCY, storage_rules.SESSION_BINDING)):
                 _write_run(con, run_id, rng, i, spec, repos, runs_dir, prs, counts, specials)
     finally:
         con.close()

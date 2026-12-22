@@ -335,6 +335,7 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
     prs.settings(con, run)  # detected once, outside the transaction (it asks GitHub)
     # Route before the write transaction: routing reads evidence and probes quota.
     routes = {}
+    counted = routing.launch_counts(con)
     for index, tid in enumerate(task_ids):
         task = state.get_task(con, run["id"], tid)
         if task is None or task["role"] == "planner":
@@ -366,6 +367,9 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
             _apply_execution_mode(con, run, task, routes[tid], launch_prefs, explicit=bool(as_model or route or cli or external))
     res = Result()
     with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
+        for tid, chosen in routes.items():  # before any insert: only what other commands dispatched counts
+            if chosen.get("status") == "selected" and (full := routing.filled_since(con, chosen.get("candidate"), counted)):
+                raise Refused("route-full", full, scope=tid, next_step=f"office dispatch {' '.join(task_ids)} again")
         run = state.get_run(con, run["id"])
         graph = {t["id"]: t["depends"] for t in state.tasks(con, run["id"])}
         if len(task_ids) > 1:
@@ -6614,6 +6618,7 @@ def job_route_fallback(con, run: dict, job: dict) -> dict:
     if task is None or task["current_dispatch_id"] != d["id"] or task["status"] not in ("running", "launching"):
         return {"skipped": "superseded"}
     tid = task["id"]
+    counted = routing.launch_counts(con)
     try:
         fresh = planned_route(con, run, task, reroute=True)
         why = None if fresh.get("status") == "selected" else _route_failure(tid, fresh)
@@ -6624,6 +6629,10 @@ def job_route_fallback(con, run: dict, job: dict) -> dict:
         task = state.get_task(con, run["id"], tid)
         if task["current_dispatch_id"] != d["id"] or task["status"] not in ("running", "launching") or state.is_terminal(run):
             return {"skipped": "state-changed"}
+        if why is None and (full := routing.filled_since(con, fresh.get("candidate"), counted)):
+            queue_route_wait(con, run, "route_fallback", job["payload"], datetime.now(timezone.utc), task_id=tid,
+                             dedup=f"route-fallback:{d['id']}")
+            return {"requeued": full}
         if why is None:
             try:
                 _record_routing(con, run, fresh)
@@ -7273,6 +7282,7 @@ def _trial_recovery(con, run: dict, job: dict, progress: dict) -> dict:
     if meaningful:
         return _recovery_blocked(con, run, d, trial, "abandoned", f"work had started ({evidence})",
                                  f"The worktree {d.get('worktree')} is preserved; {rerun_hint}", exited=True)
+    counted = routing.launch_counts(con)
     fallback, why = _recovery_fallback(con, run, task, d, trial)
     if fallback is None:
         return _recovery_blocked(con, run, d, trial, "launch-failed", why,
@@ -7290,6 +7300,8 @@ def _trial_recovery(con, run: dict, job: dict, progress: dict) -> dict:
                 raise Refused("run-terminal", f"run is {run['phase']}")
             plans.require_dispatchable(con, run)
             plans.require_scope_clear(con, run, tid)
+            if full := routing.filled_since(con, fallback.get("candidate"), counted):
+                raise Refused("route-full", full)
             held = queuecmd.paused_block(con, run["id"], tid)
             if held:
                 raise Refused("scheduler-paused", f"{held['id']} is paused by the operator")

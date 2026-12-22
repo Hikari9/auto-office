@@ -309,6 +309,8 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
     if planner_mode == "dedicated":
         from office import candidates
         provisional = {"id": run_id, "family_id": run_id, "playbook": playbook, "gear": gear, "office_version": ver}
+        from office import routing
+        counted = routing.launch_counts(con)
         planner_decision = candidates.route_role(con, config, provisional, "planner")
         if planner_decision.get("status") != "selected":
             planner_problem = f"no qualifying planner route ({planner_decision.get('status')}); planning inline instead"
@@ -364,10 +366,11 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
             planner_note = "plan inline"
             if planner_mode == "dedicated":
                 from office import dispatch
+                if full := routing.filled_since(con, (planner_decision or {}).get("candidate"), counted):
+                    raise Refused("route-full", full, next_step="run the same office start again")
                 dispatch.create_planner_task(con, run, decision=planner_decision)
                 planner_note = "planner P1 queued"
         if source:
-            from office import contract
             # Appended to the source run's own history, under that run's lock; nothing there is rewritten.
             with db.transaction(con, source["id"]):
                 state.emit(con, state.get_run(con, source["id"]), "run.successor",

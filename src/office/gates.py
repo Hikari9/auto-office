@@ -1367,6 +1367,7 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
     run = state.get_run(con, run["id"]) or run
     from office import dispatch as dispatch_mod
     dispatch_mod.release_recovered_cooldowns(con)  # a route benched until its quota reset returns once a probe reads headroom
+    counted = routing.launch_counts(con)
     convergence = contract.is_convergence(run)
     limit = int((run.get("gates") or {}).get("environment_retry_max", 2)) if not convergence else 12
     rc = contract.of(run)
@@ -1515,14 +1516,19 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
         # into it and it is never set back to running.
         closed = con.execute("SELECT status FROM gates WHERE id=? AND status NOT IN ('queued', 'running')",
                              (gate["id"],)).fetchone()
-        if closed is None:
+        full = closed is None and routing.filled_since(con, cand, counted)
+        if closed is None and not full:
             dispatch_id = _reviewer_dispatch(con, run, gate, role, decision, epoch=epoch)
             con.execute("UPDATE gates SET status='running', route=?, route_json=?, started_at=COALESCE(started_at, ?) "
                         "WHERE id=? AND status IN ('queued', 'running')",
                         (triple, dumps(decision.get("selection_disclosure")), now_iso(), gate["id"]))
     if closed is not None:
         return None, {"closed": closed["status"]}
-    with db.transaction(con, run["id"]):
+    if full:  # other dispatches took the route's last room since it was selected: select again
+        return _review_attempt(con, run, gate, role, brief, cwd=cwd, plan_review=plan_review, visual=visual, images=images,
+                               include_dirs=include_dirs, exclude=exclude, kind=kind, resume_from=resume_from,
+                               prefer_not=prefer_not, epoch=epoch, chain_epoch=chain_epoch, supervise=supervise)
+    with db.transaction(con, run["id"], rules=(storage_rules.ROUTE_CONCURRENCY,)):
         from office import dispatch as dispatch_budget
         dispatch_budget.note_daily_budget(con, run, cand, task_id=gate.get("task_id"))
         if last_failed and last_failed[0] != triple:

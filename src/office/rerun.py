@@ -674,6 +674,7 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
     if stash_wip and not fresh:
         raise Usage("stash-wip-needs-fresh", "--stash-wip requires --fresh",
                     next_step=f"{_fresh_cmd(tid)} --stash-wip")
+    counted = routing.launch_counts(con)
     if resume == fresh and review_as is None:
         raise _mode_required(tid)
     if reroute and resume:
@@ -789,6 +790,8 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
             extra["resume"]["findings"] = "; ".join(x for x in (instruction, extra["resume"]["findings"]) if x)
     with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         if decision:
+            if full := routing.filled_since(con, decision.get("candidate"), counted):
+                raise Refused("route-full", full, scope=tid, next_step=f"office rerun {tid} again")
             dispatch._record_routing(con, run, decision)
             dispatch.note_route(con, run, task, decision)
         pin_lines: list[str] = []

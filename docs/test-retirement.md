@@ -669,8 +669,9 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_storage_seam.py` | keep |  |
 | `tests/test_storage_dialect.py` | keep |  |
 | `tests/test_transaction_scopes.py` | keep | added for the Postgres backend: every write transaction names its run and cross-run rules, listed in docs/storage-locking.md |
+| `tests/v31/test_route_capacity_recount.py` | keep | added for X2: the launch transaction counts a route's live dispatches again |
 
-Totals: {'keep': 424, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 425, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 
