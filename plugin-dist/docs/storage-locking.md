@@ -56,8 +56,52 @@ No rule beyond X1 to X12 was needed. `storage_rules.py` adds three combinations 
 - `lifecycle.start` records `run.successor` on the earlier run in a second transaction, under that run's lock.
 - A run expression can be empty at run time: a probe reservation without a run, or a queue item with no run. Such a transaction holds only its rules.
 - `economics.ingest` can update a `usage_events` row another run recorded. It is one upsert keyed on harness, session, turn and event, so the row lock is enough.
-- Events are followed per run. The run lock keeps their sequence numbers in commit order within a run.
+- Events are followed per run. The run lock keeps their sequence numbers in commit order within a run. Across runs a lower number can commit after a higher one, so a reader of several runs must not ask only for numbers above the highest it has seen: the web poller rebuilds when `data_version` moves, which the late commit does.
 - Check slots, job locks, the quota cache and the landing lock are file locks, not database locks.
+
+## Postgres
+
+Transactions are READ COMMITTED and take advisory locks: the machine lock, then the run's lock, then each rule's lock. A machine-wide request stays queued for at most 500 ms, holding back new writers, then steps out and tries again until its wait limit (30 s by default), where it stops with nothing written.
+
+`OFFICE_PG_SERIALIZABLE=1` is a test mode: the locks are taken for the session before a SERIALIZABLE transaction begins, so a serialization failure means two transactions that should have shared a lock did not. `tests/postgres/test_rule_races.py` runs its no-lock cases in the default mode, because SERIALIZABLE would refuse the second writer before the damage the case is there to show.
+
+### JSON comparisons
+
+SQLite compares a `json_extract` or `json_each` value with another operand by rules Postgres does not have. Office translates them from the column types in the catalog. Where it cannot know the answer it raises `function json_needs_cast(...) does not exist` instead of returning a different one:
+
+- `json_extract(j, '$.n') BETWEEN a AND b` when the two bounds need different conversions.
+- `<`, `<=`, `>`, `>=` or `BETWEEN` between two JSON values.
+- A comparison of a JSON value with an expression whose type cannot be told from its form or its column.
+
+Write a cast, which means the same on both: `CAST(json_extract(j, '$.n') AS INTEGER) BETWEEN 1 AND 10`.
+
+One difference does not raise: `ORDER BY`, `MIN` and `MAX` over a bare `json_extract` order as text on Postgres. Cast there too when the values are numbers. No statement in `src/office` does this.
+
+## Lock waits under load
+
+`scripts/storage_bench.py` runs N runs at once in a throwaway home: each submits and approves a plan, dispatches three tasks, and repeats `status`, `context` and `queue` commands for 30 s. A wait is put down to the transaction that held a conflicting lock. No command failed and no transaction gave up in any row below. Measured 2026-12-23 on an Apple M5 Pro (18 cores) with other agents working, load average 11 to 28, so the figures are an upper view of an idle machine's.
+
+SQLite (one writer for the file, so every other run is in the way):
+
+| Runs | Commands | Write transactions | Waits on another run | Median | Worst |
+|---|---|---|---|---|---|
+| 4 | 3674 | 2662 | 479 | 9 ms | 212 ms |
+| 8 | 7649 | 5539 | 1492 | 9 ms | 628 ms |
+| 12 | 8194 | 5966 | 2166 | 14 ms | 1092 ms |
+| 16 | 4189 | 3143 | 1124 | 21 ms | 993 ms |
+
+The load changed while these ran (the 16-run row did half the work of the 12-run row), so read the trend from the waits, not the throughput.
+
+Postgres, with machine-wide transactions throughout:
+
+| Runs | Commands | Write transactions | Worst wait on another run | Worst wait on a machine-wide transaction | Worst wait of a machine-wide transaction |
+|---|---|---|---|---|---|
+| 4 | 1189 | 971 | 124 ms | 236 ms | 62 ms |
+| 8 | 1552 | 1270 | 245 ms | 414 ms | 284 ms |
+| 12 | 2293 | 1839 | 394 ms | 560 ms | 284 ms |
+| 16 | 1914 | 1584 | 759 ms | 799 ms | 498 ms |
+
+The queue limit of a machine-wide request was 200 ms at first. At 12 runs, three 30 s rounds each gave a worst machine-wide wait of 541 to 637 ms at 200 ms and 302 to 385 ms at 500 ms, with no worse wait for the runs. One earlier 200 ms round reached 1008 ms.
 
 ## Notes for a parallel backend
 
@@ -70,7 +114,14 @@ No rule beyond X1 to X12 was needed. `storage_rules.py` adds three combinations 
 |---|---|---|---|
 | `storage.sqlite` | `SqliteBackend.migrate` | X12: it changes the schema every run reads and writes. It takes the lock only when the schema is behind. | 110 ms median, 437 ms worst of 20 opens of a new database, timed around the whole connect (2026-12-22, load average 32) |
 
-The backend move (X12) has no transaction site yet.
+| `storage.commands` | `_verify` | It reads every table and has to see one state. | SQLite 129 to 180 ms median, 215 ms worst; Postgres 209 to 265 ms median, 365 ms worst (on 100,000 events (15 MB), two series of 5, 2026-12-23, load average 18 to 23) |
+| `storage.move` | `_to_postgres` | X12: no row may change while the database is backed up, copied and fenced. One transaction on each engine. | SQLite side 1213 to 1746 ms median, 2589 ms worst; Postgres side 1012 to 1505 ms median, 2094 ms worst (on 100,000 events (15 MB), two series of 5, 2026-12-23, load average 18 to 23) |
+| `storage.move` | `_copy_to_sqlite` | X12: the same, on the way back. | Postgres side 729 to 1092 ms median, 3491 ms worst; SQLite side 28 to 43 ms median, 235 ms worst (on 100,000 events (15 MB), two series of 5, 2026-12-23, load average 18 to 23) |
+| `storage.move` | `_drop_copy` | X12: it removes the copy of a move that did not finish. | 29 to 41 ms median, 145 ms worst (on 100,000 events (15 MB), two series of 5, 2026-12-23, load average 18 to 23) |
+| `storage.move` | `_undo` | X12: it lifts the fence of a move that did not finish. | under 1 ms median and worst (on 100,000 events (15 MB), two series of 5, 2026-12-23, load average 18 to 23) |
+| `storage.postgres` | `PostgresBackend.migrate` | X12: it creates the schema. It takes the lock only when the schema is behind. | 392 to 603 ms median, 825 ms worst for a new database (on 100,000 events (15 MB), two series of 5, 2026-12-23, load average 18 to 23) |
+
+The move and `verify` times grow with the database: they read every row. A move is refused while a run is active, so it holds up no run. `office db verify` is not: on a large database, every writer waits, or gives up at its time limit, until it has read all of it.
 
 ## Inventory
 
@@ -308,6 +359,12 @@ The backend move (X12) has no transaction site yet.
 | `startup` | `answer` | `run['id']` | `run` | 2 |
 | `startup` | `hold` | `run['id']` | `run` | 1 |
 | `startup` | `report` | `run['id']` | `run` | 1 |
+| `storage.commands` | `_verify` | `-` | `machine` | 1 |
+| `storage.move` | `_copy_to_sqlite` | `-` | `machine` | 1 |
+| `storage.move` | `_drop_copy` | `-` | `machine` | 1 |
+| `storage.move` | `_to_postgres` | `-` | `machine` | 2 |
+| `storage.move` | `_undo` | `-` | `machine` | 1 |
+| `storage.postgres` | `PostgresBackend.migrate` | `-` | `machine` | 1 |
 | `storage.sqlite` | `SqliteBackend.migrate` | `-` | `machine` | 1 |
 | `submit` | `request_scope_change` | `run['id']` | `run` | 1 |
 | `submit` | `submit` | `run['id']` | `run` | 1 |

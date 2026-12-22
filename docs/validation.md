@@ -20,6 +20,29 @@ Workers: `VALIDATE_WORKERS` accepts 1 to 8. `--pr` defaults to 2 and `--full` de
 
 `VALIDATE_BUILD=1 scripts/validate.sh --full` also builds the wheel and checks packaged resources. A scoped receipt never satisfies a full-suite requirement.
 
+## Both storage backends
+
+runs.db is SQLite by default and can be on Postgres (`office db`). The suite runs on each, one after the other: two full suites at once on one machine make timing tests fail.
+
+```bash
+uv run --no-project --with-editable '.[test]' python -m pytest -n 8 --dist worksteal --all -q tests
+OFFICE_REQUIRE_POSTGRES=1 uv run --no-project --with-editable '.[test]' python -m pytest -n 8 --dist worksteal --all -q --backend postgres tests
+```
+
+`--backend postgres` starts a throwaway cluster from the installed server binaries and gives every runs.db under the session's temp directory its own database. `OFFICE_REQUIRE_POSTGRES=1` fails the run instead of skipping when there is no server to start. `tests/postgres/` and `tests/storage/` name their engine themselves and run the same either way.
+
+Results on SQLITE_DATE:
+
+| Backend | Passed | Failed | Skipped | Expected failures | Wall time |
+| --- | --- | --- | --- | --- | --- |
+RESULT_ROWS
+
+`tests/postgres_excluded.txt` lists every test the Postgres run leaves out, with its reason. A listed test still runs, as a strict expected failure, so one that starts passing fails the run. A skip that is not listed fails the run too. A reason that starts with `host:` is a condition of the machine (Windows, the visual extra, a live harness): such a test is skipped on either backend and runs as usual where it can.
+
+`OFFICE_PG_SERIALIZABLE=1` with `--backend postgres` runs the Postgres suite in SERIALIZABLE transactions, to show that the advisory locks already serialize everything that has to be. A serialization failure there is a missing lock. See [storage-locking.md](storage-locking.md#postgres).
+
+`tests/postgres/test_load.py` drives 12 runs through plan approval and dispatch with machine-wide transactions throughout, three times, and fails when a wait caused by another run or by a machine-wide transaction passes 1 s. It uses the fake harnesses, so it calls no model. `scripts/storage_bench.py` is the same load as a measurement; the numbers are in [storage-locking.md](storage-locking.md#lock-waits-under-load).
+
 ## Excluded by default
 
 `--all` runs unit, `integration` and `legacy` tests. It leaves out two more markers, which `--slow` (or `VALIDATE_SLOW=1 scripts/validate.sh --full`) brings back:

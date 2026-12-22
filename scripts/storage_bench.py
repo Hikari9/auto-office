@@ -380,6 +380,8 @@ def main(argv: list[str] | None = None) -> int:
         worker(args.root, args.worker, args.seconds)
     elif args.machine_process:
         machine_wide(args.root, args.seconds)
+    elif not FAKE_AGENT.is_file():
+        parser.error("this needs an Auto Office source checkout: its fake harnesses are under tests/")
     else:
         for runs in args.runs:
             result = bench(args.backend, runs, args.seconds, machine=args.machine_wide)
