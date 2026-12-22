@@ -75,7 +75,11 @@ R, Q = storage_rules.ROUTE_PROBES, storage_rules.QUEUE
     (("a", (R,)), ("b", (R,)), False),             # a rule spans runs
     (("a", (R,)), ("b", (Q,)), True),
     (("a", (R,)), ("b", ()), True),
-    ((None, (R,)), ("b", ()), False),              # rules with no run are machine-wide
+    ((None, (R,)), ("b", ()), True),               # rules with no run hold only the rules
+    ((None, (R,)), (None, (R,)), False),
+    ((None, (R,)), ("b", (R,)), False),
+    ((None, (R,)), (None, (Q,)), True),
+    ((None, (R,)), (None, ()), False),
     (("a", (storage_rules.SCHEMA_AND_MOVE,)), ("b", ()), False),
 ])
 def test_who_waits_for_whom(pg_path, other, holder, asker, free):

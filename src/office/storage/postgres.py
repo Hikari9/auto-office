@@ -2,7 +2,8 @@
 
 - `transaction(con, run_id)` holds the machine lock shared and that run's lock exclusive, so other runs do not wait.
 - `rules=(...)` adds the named cross-run locks, after the run lock and in `storage_rules.ORDER`.
-- With no run it holds the machine lock exclusive, which means what BEGIN IMMEDIATE means on SQLite. So does a
+- Rules with no run hold the machine lock shared and those rules: they write rows no run owns.
+- With neither it holds the machine lock exclusive, which means what BEGIN IMMEDIATE means on SQLite. So does a
   write outside any transaction, so a call site with no scope is slow and never wrong.
 
 Office tables live in the `office` schema. Callers keep SQLite's SQL (`pg_dialect`), its row access and its
@@ -254,7 +255,8 @@ class Scope:
 
 def scope_for(run_id: str | None, rules: tuple) -> Scope:
     rules = storage_rules.ordered(rules)
-    exclusive = run_id is None or storage_rules.SCHEMA_AND_MOVE in rules
+    # No run and no rule is BEGIN IMMEDIATE's meaning. Rules alone are for rows no run owns: the rules guard them.
+    exclusive = (run_id is None and not rules) or storage_rules.SCHEMA_AND_MOVE in rules
     return Scope(exclusive=exclusive, run_id=run_id, rules=rules)
 
 
@@ -320,7 +322,9 @@ class Connection:
         self._scope: Scope | None = None
         self._mutex = threading.RLock()  # one statement at a time, as sqlite3 serialises a shared connection
         self._tables: dict[str, tuple[tuple[str, ...], bool, str | None]] = {}
+        self._types: tuple = ()  # (table, column, is numeric), read for statements that compare JSON
         self._closed = False
+        self._trace = None
         self._pg = None
         self._connect()
 
@@ -372,6 +376,7 @@ class Connection:
             if self._scope is not None:
                 raise sqlite3.OperationalError("the Postgres connection was lost; the transaction was rolled back")
             self._tables.clear()
+            self._types = ()
             self._connect()
         return self._pg
 
@@ -446,6 +451,14 @@ class Connection:
 
     # -- sqlite3.Connection
 
+    def set_trace_callback(self, callback) -> None:
+        """As sqlite3's: each statement as the caller wrote it, and the BEGIN, COMMIT or ROLLBACK around them."""
+        self._trace = callback
+
+    def _traced(self, sql: str) -> None:
+        if self._trace is not None:
+            self._trace(sql)
+
     def cursor(self) -> Cursor:
         return Cursor(self)
 
@@ -480,8 +493,12 @@ class Connection:
 
     def _execute_one(self, cursor: Cursor, sql: str, params, returning_rowid: bool) -> None:
         params = _bind(params if params is not None else ())
-        statement = pg_dialect.translate(sql, pg_dialect.number_positions(params), bool(params))
+        statement = pg_dialect.translate(sql, pg_dialect.number_positions(params), bool(params),
+                                         pg_dialect.text_positions(params),
+                                         self._column_types() if "json_" in sql.lower() else ())
         cursor._fill(None, [], -1)
+        if statement.kind not in ("begin", "commit", "rollback"):
+            self._traced(sql)
         if statement.kind not in ("read", "write", "ddl"):
             self._control(statement)
             return
@@ -516,6 +533,7 @@ class Connection:
                 return  # another connection made it while this one waited for the lock
             self.backend._refuse_fenced(self)
             self._tables.clear()
+            self._types = ()
             if statement.exists == "table":  # a database this connection opened as it is may have no schema yet
                 self._run(f"CREATE SCHEMA IF NOT EXISTS {pg_dialect.SCHEMA}")
             self._run(statement.sql, params)
@@ -567,6 +585,11 @@ class Connection:
                                   identity[0][0] if identity else None)
         return self._tables[name]
 
+    def _column_types(self) -> tuple:
+        if not self._types:
+            self._types = tuple(tuple(row) for row in self._run(_TYPES)[1])
+        return self._types
+
     def _exists(self, statement) -> bool:
         return statement.name.lower() in self.backend._catalog_names(self, statement.exists)
 
@@ -597,6 +620,7 @@ class Connection:
             self._guarded_raw(statement.sql)
             if kind == "rollback_to":
                 self._tables.clear()  # a column added since the savepoint is gone again
+                self._types = ()
             last = len(scope.savepoints) - 1 - scope.savepoints[::-1].index(statement.name)
             del scope.savepoints[last + (kind == "rollback_to"):]
             if kind == "release" and scope.opened_by_savepoint and not scope.savepoints:
@@ -623,7 +647,8 @@ class Connection:
             self._lock(exclusive, MACHINE_LOCK, QUEUE_SLICE, deadline=deadline)
             return
         self._lock(shared, MACHINE_LOCK, deadline=deadline)
-        self._lock(exclusive, str(run_key(scope.run_id)), deadline=deadline)
+        if scope.run_id is not None:
+            self._lock(exclusive, str(run_key(scope.run_id)), deadline=deadline)
         for rule in scope.rules:
             self._lock(exclusive, f"{RULE_LOCKS}, {storage_rules.ORDER.index(rule)}", deadline=deadline)
 
@@ -650,7 +675,8 @@ class Connection:
                     # Stepped out of the queue so the transactions it was holding back can run; try again.
                     time.sleep(min(random.uniform(0.02, 0.1), max(0.0, deadline - time.monotonic())))
                     continue
-                what = "the machine-wide lock" if scope.exclusive else f"the locks of run {scope.run_id}"
+                what = ("the machine-wide lock" if scope.exclusive else f"the locks of run {scope.run_id}"
+                        if scope.run_id is not None else f"the {', '.join(scope.rules)} lock")
                 raise LockBusy(f"database is locked: gave up after {time.monotonic() - started:.1f} s waiting for "
                                f"{what}; nothing was written") from exc
             except psycopg.Error as exc:
@@ -661,6 +687,7 @@ class Connection:
                 self._abandon()
                 raise
         self._scope = scope
+        self._traced("BEGIN IMMEDIATE")
 
     def _abandon(self) -> None:
         """Drop a transaction that did not get going, and any session lock it took."""
@@ -694,6 +721,7 @@ class Connection:
         scope, self._scope = self._scope, None
         if how != "COMMIT":
             self._tables.clear()
+            self._types = ()
         if self._pg.closed:
             if how == "COMMIT" and not scope.deferred:
                 raise sqlite3.OperationalError("the Postgres connection was lost before COMMIT; nothing was committed")
@@ -703,6 +731,7 @@ class Connection:
                 self._pg.execute("ROLLBACK")  # Postgres answers COMMIT here by rolling back, and reports success
                 raise sqlite3.OperationalError("the transaction had already failed; nothing was committed")
             self._pg.execute(how)
+            self._traced(how)
         except psycopg.Error as exc:
             if how == "COMMIT" and self._pg.closed and not scope.deferred:
                 raise sqlite3.OperationalError(
@@ -763,6 +792,12 @@ SELECT 'trigger', g.tgname, c.relname FROM pg_trigger g JOIN pg_class c ON c.oid
 UNION ALL
 SELECT 'function', p.proname, '' FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
   WHERE n.nspname = '{pg_dialect.SCHEMA}'
+"""
+
+_TYPES = f"""
+SELECT c.relname, a.attname, t.typcategory = 'N' FROM pg_attribute a
+JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_type t ON t.oid = a.atttypid
+WHERE n.nspname = '{pg_dialect.SCHEMA}' AND c.relkind IN ('r', 'v') AND a.attnum > 0 AND NOT a.attisdropped
 """
 
 _IDENTITY = """
