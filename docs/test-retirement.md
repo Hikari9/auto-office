@@ -212,6 +212,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_harness_preference.py` | keep |  |
 | `tests/test_helium_qualification.py` | keep |  |
 | `tests/test_hermes_adapter.py` | keep |  |
+| `tests/test_hermes_auth_cache.py` | keep |  |
 | `tests/test_hermes_catalog.py` | keep |  |
 | `tests/test_hooks.py` | keep |  |
 | `tests/test_hydrogen_shadow_scorecard.py` | keep |  |
@@ -259,6 +260,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_trust_conformance.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
 | `tests/test_v3_instruction_contract.py` | keep |  |
 | `tests/test_version_serves.py` | keep |  |
+| `tests/test_txn_subprocess_guard.py` | keep | added by #1698: no process starts inside a runs.db write transaction |
 | `tests/test_version_single_source.py` | keep |  |
 | `tests/test_worktree.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
 | `tests/v31/test_adaptive_dispatch.py` | keep |  |
@@ -501,6 +503,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_quota_reserve_by_role.py` | keep |  |
 | `tests/v31/test_quota_routing.py` | keep |  |
 | `tests/v31/test_raise.py` | keep |  |
+| `tests/v31/test_read_first_lock.py` | keep | added by #1699: status, wait, the reaper, reconcile and kick take the write lock only to write |
 | `tests/v31/test_refused_submit_scope.py` | keep |  |
 | `tests/v31/test_request_scope_paths.py` | keep |  |
 | `tests/v31/test_rerun.py` | keep |  |
@@ -572,6 +575,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_visual_preflight.py` | keep |  |
 | `tests/v31/test_visual_session.py` | keep |  |
 | `tests/v31/test_wait.py` | keep |  |
+| `tests/v31/test_wake_claim_lock.py` | keep | added by #1698: the wake claim derives its action outside the write lock |
 | `tests/v31/test_wake_coalesce.py` | keep | added on main after the inventory base; untouched by this change |
 | `tests/v31/test_worktree_setup.py` | keep |  |
 | `tests/web/browser/test_agents.py` | historical-diagnostic | drives a real browser through Playwright and skips without it; kept for on-demand UI diagnosis |
@@ -663,7 +667,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1644_visual_capture_recovery.py` | keep |  |
 | `tests/v31/test_takeover_advice_1643.py` | keep |  |
 
-Totals: {'keep': 417, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 421, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

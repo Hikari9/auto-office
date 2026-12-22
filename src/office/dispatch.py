@@ -32,7 +32,7 @@ try:
 except ImportError:  # not POSIX: a pane's terminal mode cannot be read
     termios = None
 
-from office import adapters, briefs, candidates, contract, cooldowns, db, executor_slates, frontdoor, hc, jobs, pane_labels, paths, planfile, planner_eligibility, planpath, portable, read_scope, review_submit, route_policy, route_probe, routing, scoring, state, task_sizing, version, worktree_setup
+from office import adapters, briefs, candidates, contract, cooldowns, db, executor_slates, frontdoor, hc, jobs, pane_labels, paths, planfile, planner_eligibility, planpath, portable, read_scope, review_submit, route_policy, route_probe, routing, scoring, state, task_sizing, version, worktree_setup, hermes_access
 from office import config as office_config
 from office.result import Result
 from office.state import Refused, Usage
@@ -2063,6 +2063,7 @@ def _end_dispatch(con, run: dict, d: dict, classification: str, why: str, *, sto
     gate when nothing else can finish it. Returns False when it had ended."""
     if d.get("ended_at") or d["status"] not in ("launching", "running"):
         return False
+    version.current()  # every event names it; a source checkout asks git the first time, so before the write lock
     if classification == "revoked":
         # Recorded before the stop: stop_dispatch records the end itself (a signal exit), and the reviewer's own job
         # must still read this end as the orchestrator's revoke, never as a route failure to fall back from (#1007).
@@ -2094,36 +2095,41 @@ def _end_dispatch(con, run: dict, d: dict, classification: str, why: str, *, sto
     return True
 
 
-def repair_orphaned_gates(con, run: dict) -> list[str]:
-    """Close open review gates whose reviewers have all ended and whose own job
-    can no longer finish them. Caller holds the transaction."""
+def orphaned_review_gates(con, run: dict) -> list[str]:
+    """Open review gates whose reviewers have all ended and whose own job can no longer finish them. Reads only."""
     rows = con.execute("SELECT id FROM gates g WHERE run_id=? AND status='running' "
                        "AND EXISTS (SELECT 1 FROM dispatches WHERE gate_id=g.id) "
                        "AND NOT EXISTS (SELECT 1 FROM dispatches WHERE gate_id=g.id AND ended_at IS NULL)",
                        (run["id"],)).fetchall()
+    return [r["id"] for r in rows if _ownerless(con, run, r["id"])]
+
+
+def repair_orphaned_gates(con, run: dict) -> list[str]:
+    """Close each of `orphaned_review_gates`. Caller holds the transaction."""
     closed = []
-    for r in rows:
-        _close_orphaned_gate(con, run, r["id"], "its reviewer ended and no job is left to finish it")
-        if con.execute("SELECT status FROM gates WHERE id=?", (r["id"],)).fetchone()[0] == "done":
-            closed.append(r["id"])
+    for gate_id in orphaned_review_gates(con, run):
+        _close_orphaned_gate(con, run, gate_id, "its reviewer ended and no job is left to finish it")
+        if con.execute("SELECT status FROM gates WHERE id=?", (gate_id,)).fetchone()[0] == "done":
+            closed.append(gate_id)
     return closed
+
+
+def _ownerless(con, run: dict, gate_id: str) -> bool:
+    """No reviewer is running for the gate and no job may still run or retry its review. Reads only."""
+    from office import gates
+    if con.execute("SELECT 1 FROM dispatches WHERE gate_id=? AND ended_at IS NULL", (gate_id,)).fetchone():
+        return False
+    gate = con.execute("SELECT * FROM gates WHERE id=?", (gate_id,)).fetchone()
+    return gate is not None and not any(job["status"] == "queued" or jobs.claim_live(job)
+                                        for job in gates.owning_jobs(con, run, gate))
 
 
 def _close_orphaned_gate(con, run: dict, gate_id: str | None, why: str) -> None:
     """A review gate whose reviewer ended and whose job is dead has nothing
     left to finish it. Caller holds the transaction."""
-    if not gate_id:
-        return
-    from office import gates
-    if con.execute("SELECT 1 FROM dispatches WHERE gate_id=? AND ended_at IS NULL", (gate_id,)).fetchone():
-        return
-    gate = con.execute("SELECT * FROM gates WHERE id=?", (gate_id,)).fetchone()
-    if gate is None:
-        return
-    for job in gates.owning_jobs(con, run, gate):
-        if job["status"] == "queued" or jobs.claim_live(job):
-            return  # the gate's own job may still run or retry the review
-    gates.mark_unavailable(con, run, gate_id, why)
+    if gate_id and _ownerless(con, run, gate_id):
+        from office import gates
+        gates.mark_unavailable(con, run, gate_id, why)
 
 
 def revoke_dispatch(con, run: dict, d: dict, reason: str) -> Result:
@@ -2221,8 +2227,9 @@ def reap_orphans(con, run: dict) -> list[str]:
         note = settle_dead_process_supervisor(con, run, dict(row))
         if note:
             notes.append(note)
-    with db.transaction(con):
-        notes += [f"gate {g} closed: its reviewer had ended" for g in repair_orphaned_gates(con, run)]
+    if orphaned_review_gates(con, run):  # almost never: every status and wait asks, so no write lock to find out (#1699)
+        with db.transaction(con):
+            notes += [f"gate {g} closed: its reviewer had ended" for g in repair_orphaned_gates(con, run)]
     return notes
 
 
@@ -2950,6 +2957,8 @@ def launch(run: dict, dispatch: dict, kind: str, ddir: Path, *, cwd: Path, wait:
     inside Herdr (visible delegation), else in an hc terminal when running inside herdr-core, else as a
     detached process. With `wait`, `before_wait` runs once the agent has started, in every launch form, before the
     wait for its end (a reviewer's startup canary, #1516)."""
+    if dispatch.get("adapter_id") == "hermes":
+        _refresh_hermes_providers()  # every launch form starts here: a pane agent too (#1700)
     spec = {"dispatch_id": dispatch["id"], "kind": kind, "cwd": str(cwd), "output": str(output) if output else None,
             "images": [str(i) for i in images or []], "include_dirs": [str(d) for d in include_dirs or []],
             "prompt_file": str(prompt_file or ddir / "brief.md"), "log_path": str(ddir / "output.log")}
@@ -6007,6 +6016,12 @@ def _wait_terminal(dispatch_id: str, timeout: float | None = None) -> dict:
 
 # ------------------------------------------------------------------ supervisor
 
+def _refresh_hermes_providers() -> None:
+    """Refresh the stored Hermes providers before a Hermes route launches (#1700). The launch goes on whatever it finds."""
+    hermes_access.refresh_if_stale()
+    route_policy.reset_provider_cache()
+
+
 def supervise(dispatch_id: str) -> int:
     """Run one agent process and always record how it ended, including when
     the supervisor itself cannot start the agent."""
@@ -6115,6 +6130,8 @@ def supervise(dispatch_id: str) -> int:
             _launch_notice(run, d, str(exc))
             classification, code = "preflight_failed", 127
             return 1
+        if d["adapter_id"] == "hermes":
+            _refresh_hermes_providers()
         env = adapters.launch_env(adapter, env)
         with log_path.open("ab") as log:
             os.chmod(log_path, 0o600)
@@ -6321,6 +6338,7 @@ def _finish(dispatch_id: str, code, sig, classification: str, wall: float, *, em
                 before["terminal_classification"] = classification
                 if _quota_wall(state.get_run(con, before["run_id"]), before):
                     walled, reset = True, _wall_reset(before)
+        version.current()  # as in _end_dispatch: resolved before the write lock
         with db.transaction(con):
             d = state.get_dispatch(con, dispatch_id)
             if only_if_open and d.get("ended_at"):

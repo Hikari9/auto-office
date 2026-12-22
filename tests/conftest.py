@@ -77,25 +77,49 @@ def _libyaml_safe_load():
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _no_host_hermes():
-    """Never run the host's real Hermes CLI in process: it reads as absent ({}).
+def _no_host_hermes(tmp_path_factory):
+    """Never run the host's real Hermes CLI in process: every probe of it reads as failed.
 
-    A fake hermes a test puts on PATH, or passes explicitly, still runs.
+    Both the live `auth list` and the refresh of the stored result go through `_probe`. A fake hermes a test
+    puts on PATH, or passes explicitly, still runs. The stored result lives in `hermes_access.state_dir()`: where that
+    is the host's own state home (no test set OFFICE_STATE_HOME), it is a session temp directory instead, so a root
+    test neither reads the host's result nor writes a probe into it.
     """
-    from office import hermes_access
-    original = hermes_access.auth_status
+    from office import hermes_access, paths
+    original = hermes_access._probe
+    real_state_dir = hermes_access.state_dir
+    host_state = paths.state_home()
+    session_state = tmp_path_factory.mktemp("hermes-state")
 
-    def guarded(*, hermes=None):
-        exe = hermes or shutil.which("hermes")
-        if _HOST_HERMES and exe and os.path.realpath(exe) == os.path.realpath(_HOST_HERMES):
-            return {}
-        return original(hermes=hermes)
+    def guarded(exe):
+        if _HOST_HERMES and os.path.realpath(exe) == os.path.realpath(_HOST_HERMES):
+            return "error", None
+        return original(exe)
 
-    hermes_access.auth_status = guarded
+    def isolated_state_dir():
+        current = real_state_dir()
+        return session_state if current == host_state else current
+
+    hermes_access._probe = guarded
+    hermes_access.state_dir = isolated_state_dir
     try:
         yield
     finally:
-        hermes_access.auth_status = original
+        hermes_access._probe = original
+        hermes_access.state_dir = real_state_dir
+
+
+@pytest.fixture(autouse=True)
+def _no_process_inside_a_write_transaction():
+    """See tests/txn_guard.py. The test fails even when the code under test swallows errors."""
+    from office import paths
+    from tests import txn_guard
+    txn_guard.install()
+    txn_guard.violations.clear()
+    paths._COMMIT_CACHE.clear()  # an answer an earlier test left would hide the git call this one should be caught making
+    yield
+    found, txn_guard.violations[:] = sorted(set(txn_guard.violations)), []
+    assert not found, "started inside a runs.db write transaction (compute it first):\n" + "\n".join(found)
 
 
 @pytest.fixture(autouse=True)

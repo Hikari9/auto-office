@@ -150,14 +150,28 @@ def _is_shell(command: str) -> bool:
     return first.rsplit("/", 1)[-1].lstrip("-") in _SHELLS
 
 
-def check(con, run: dict, d: dict, *, role: str, activity: dict | None = None, budget_only: bool = False) -> str | None:
+def _store(con, sql: str, args: tuple, wait: float | None) -> bool:
+    """Write one sample. With `wait` the write is optional: False when the lock stayed busy that long."""
+    try:
+        with db.transaction(con) if wait is None else db.try_transaction(con, wait):
+            con.execute(sql, args)
+    except db.LockBusy:
+        if wait is None:
+            raise
+        return False
+    return True
+
+
+def check(con, run: dict, d: dict, *, role: str, activity: dict | None = None, budget_only: bool = False,
+          lock_wait: float | None = None) -> str | None:
     """Inspect and sample progress; return a reason if the hard threshold passed.
 
     Sampling can run in `office status` and a separate wait watchdog. There is
     no authority transition and no assumption about the meaning of spinner UI.
     The review wall budget does not need a progress sample, so an unreadable pane
     cannot hide it. `budget_only` (a running self-review subagent) evaluates only
-    that budget: the no-progress clock is not reported.
+    that budget: the no-progress clock is not reported. `lock_wait` bounds the wait for the write lock: a
+    sample that cannot be stored in time is skipped, and the supervisor's own watchdog stores the next one.
     """
     if d.get("ended_at") or d.get("status") != "running":
         return None
@@ -176,19 +190,16 @@ def check(con, run: dict, d: dict, *, role: str, activity: dict | None = None, b
     old = d.get("watchdog_progress_hash")
     since = d.get("watchdog_progress_since")
     if sample != old or not since:
-        with db.transaction(con):
-            con.execute("UPDATE dispatches SET watchdog_progress_hash=?, watchdog_progress_since=? "
-                        "WHERE id=? AND status='running' AND ended_at IS NULL",
-                        (sample, now, d["id"]))
+        _store(con, "UPDATE dispatches SET watchdog_progress_hash=?, watchdog_progress_since=? "
+                    "WHERE id=? AND status='running' AND ended_at IS NULL", (sample, now, d["id"]), lock_wait)
         since = now
     seconds = (_at(now) - _at(since)).total_seconds()
     if seconds < threshold(role):
         return None
     if role == "executor" and child_state(d) is not False:
         # A live child (a background monitor, `office wait`) is work in flight: restart the clock.
-        with db.transaction(con):
-            con.execute("UPDATE dispatches SET watchdog_progress_since=? WHERE id=? AND status='running' "
-                        "AND ended_at IS NULL", (now, d["id"]))
+        _store(con, "UPDATE dispatches SET watchdog_progress_since=? WHERE id=? AND status='running' "
+                    "AND ended_at IS NULL", (now, d["id"]), lock_wait)
         return None
     if role == "executor":
         return (f"{d['task_id']} executor {d['id']}: no pane, worktree or log progress for {int(seconds)}s "
@@ -199,7 +210,7 @@ def check(con, run: dict, d: dict, *, role: str, activity: dict | None = None, b
             f"{d.get('task_id') or 'plan'} through a valid fallback (no verdict or round was minted)")
 
 
-def reviewer_stall_items(con, run: dict) -> list[tuple[str, str]]:
+def reviewer_stall_items(con, run: dict, *, lock_wait: float | None = None) -> list[tuple[str, str]]:
     """(dispatch id, reason) for each running reviewer past a bound. Reads panes for Herdr launches.
 
     Reviewers have an independent watchdog: executor state is irrelevant. A running self-review subagent
@@ -212,7 +223,8 @@ def reviewer_stall_items(con, run: dict) -> list[tuple[str, str]]:
                            "AND status='running' AND ended_at IS NULL", (run["id"],)).fetchall():
         d = dict(row)
         act = rerun.agent_activity(d) if d.get("launcher") == "herdr" else None
-        note = check(con, run, d, role="reviewer", activity=act, budget_only=d["id"] in owned)
+        note = check(con, run, d, role="reviewer", activity=act, budget_only=d["id"] in owned,
+                     lock_wait=lock_wait)
         if note:
             out.append((d["id"], note))
     return out
@@ -226,7 +238,8 @@ def _age(ts: str, now: str) -> float:
     return (_at(now) - _at(ts)).total_seconds()
 
 
-def review_episodes(con, run: dict, *, probe: bool, verdicts: list[dict] | None = None) -> list[dict]:
+def review_episodes(con, run: dict, *, probe: bool, verdicts: list[dict] | None = None,
+                    lock_wait: float | None = None) -> list[dict]:
     """Review gates past a bound, one dict per episode: `kind` (its event), `episode` (the dedupe key),
     `text` (the blocker line) and `next` (the concrete step). `probe` adds running reviewers, which
     read panes. A review that is running and within its bounds matches nothing.
@@ -253,7 +266,7 @@ def review_episodes(con, run: dict, *, probe: bool, verdicts: list[dict] | None 
                     "text": f"{task} {g['kind']} review {g['id']} queued {int(age)}s past its bound ({detail})",
                     "next": nxt})
     if probe:
-        for dispatch_id, note in reviewer_stall_items(con, run):
+        for dispatch_id, note in reviewer_stall_items(con, run, lock_wait=lock_wait):
             # A stall that recovered and stalled again is a new episode: key on the progress it restarted from.
             since = con.execute("SELECT watchdog_progress_since FROM dispatches WHERE id=?",
                                 (dispatch_id,)).fetchone()[0]
@@ -314,6 +327,11 @@ def _recorded(con, run: dict, ep: dict) -> bool:
     return con.execute("SELECT 1 FROM events WHERE run_id=? AND kind=? "
                        "AND json_extract(payload_json, '$.episode')=? LIMIT 1",
                        (run["id"], ep["kind"], ep["episode"])).fetchone() is not None
+
+
+def unrecorded(con, run: dict, episodes: list[dict]) -> list[dict]:
+    """The episodes no orchestrator event has recorded yet. Reads only."""
+    return [ep for ep in episodes if not _recorded(con, run, ep)]
 
 
 def record_review_episodes(con, run: dict, episodes: list[dict]) -> None:

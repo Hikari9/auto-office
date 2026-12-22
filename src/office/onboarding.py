@@ -290,9 +290,10 @@ def credentials(harness: str) -> tuple[str, str]:
     return ("found" if ok else "missing"), where
 
 
-def harnesses(auth: dict | None = None) -> list[dict]:
+def harnesses(hermes: tuple[dict, bool] | None = None) -> list[dict]:
     """Every adapter that can launch an Office role: installed, version, sign-in. Hermes also lists its
-    providers with a usable or exhausted credential (names and status only, from hermes_access)."""
+    providers with a usable or exhausted credential (names and status only, from hermes_access). `hermes` is
+    (providers, known) from _hermes_auth; while unknown, its providers are not listed as missing."""
     out = []
     for aid, a in sorted(adapters.load_all().items()):
         if not a.get("office_profiles"):
@@ -305,13 +306,29 @@ def harnesses(auth: dict | None = None) -> list[dict]:
                 model, detail = _opencode_free_model()
                 row["free_model_availability"] = {"listed_model": model, "detail": detail}
             if aid == "hermes":
-                row["providers"] = _hermes_providers(auth)
+                providers, known = _hermes_auth() if hermes is None else hermes
+                row["providers"] = _hermes_providers(providers)
+                row["providers_known"] = known or bool(providers)
         out.append(row)
     return out
 
 
-def _hermes_providers(auth: dict | None = None) -> list[dict]:
-    auth = hermes_access.auth_status() if auth is None else auth
+def _hermes_auth() -> tuple[dict, bool]:
+    """Hermes's providers from the stored result, refreshed first when it is stale (#1700). The flag is False while no
+    probe has succeeded: unknown, which is not a missing credential."""
+    hermes_access.refresh_if_stale()
+    return hermes_access.auth_status(), hermes_access.stored()["providers"] is not None
+
+
+def _hermes_planning(auth: dict, known: bool) -> dict:
+    """The providers onboarding plans with. While no probe has succeeded and `auth` lists none, the providers the catalog
+    pins to Hermes count as usable, the rule route_policy applies: unknown blocks nothing (#1700)."""
+    if known or auth:
+        return auth
+    return {name: {"credentials": 1, "usable": 1, "exhausted": 0} for name in hermes_access.reachable_providers()}
+
+
+def _hermes_providers(auth: dict) -> list[dict]:
     return [{"provider": name, "status": "usable" if info["usable"] > 0 else "exhausted"}
             for name, info in sorted(auth.items())]
 
@@ -517,7 +534,7 @@ def _apply_harness(answer: str | None, budgets_specs: list[str] | None) -> tuple
     returned, so an invalid answer changes nothing. No answer (a skipped round) writes nothing."""
     if answer is None:
         return [], []
-    overlap = harness_overlap(hermes_access.auth_status())
+    overlap = harness_overlap(_hermes_planning(*_hermes_auth()))
     if not overlap:
         raise _usage("no installed harness shares a model with another here, so there is no harness preference to answer",
                      next_step="office onboard --harness <h> --json")
@@ -662,8 +679,8 @@ def harness_preference_state(overlap: dict, seen: list[str], budgets: dict) -> d
 def status(*, harness: str | None = None, cwd: Path | None = None) -> Result:
     """What /auto-office needs to decide whether to onboard and how: never prompts."""
     completed = completed_schema()
-    auth = hermes_access.auth_status()
-    overlap = harness_overlap(auth)
+    auth, known = _hermes_auth()
+    overlap = harness_overlap(_hermes_planning(auth, known))
     hp = harness_preference_state(overlap, _recorded(), _stored_budgets())
     reasons = [r for r in (due_reason(completed), _harness_reason(hp)) if r]
     reason = "; ".join(reasons) or None
@@ -689,7 +706,7 @@ def status(*, harness: str | None = None, cwd: Path | None = None) -> Result:
     data = {"schema_version": SCHEMA_VERSION, "completed_schema": completed, "due": reason is not None,
             "reason": reason or "current", "user_config": str(paths.user_config_path()),
             "harness": {"current": name, "source": source, "integration": integration, "offer": offer},
-            "harnesses": harnesses(auth), "questions": qs, "free_models": free_models,
+            "harnesses": harnesses((auth, known)), "questions": qs, "free_models": free_models,
             "harness_preference": hp, "disclaimer": DISCLAIMER, "commands": commands,
             "answers": "office (Let Office decide), keep, or harness/model@effort"}
     lines = [f"onboarding: {'due' if reason else 'current'} (schema {SCHEMA_VERSION}, completed {completed})"
@@ -703,7 +720,9 @@ def status(*, harness: str | None = None, cwd: Path | None = None) -> Result:
         f"{h['harness']} " + (f"{h['version']} sign-in {h['auth']}" if h["installed"] else "not installed")
         for h in data["harnesses"]))
     for row in data["harnesses"]:
-        if row["harness"] == "hermes" and row["installed"]:
+        if row["harness"] == "hermes" and row["installed"] and not row["providers_known"]:
+            lines.append("hermes providers: unknown, no successful probe yet")
+        elif row["harness"] == "hermes" and row["installed"]:
             lines.append("hermes providers: " + (", ".join(f"{p['provider']} {p['status']}" for p in row["providers"])
                                                   or "none listed"))
     lines.append(f"free models: {'enabled' if free_models['enabled'] else 'disabled'} "
@@ -791,7 +810,7 @@ def apply(answers: dict[str, str | None], *, skip: bool = False, enable_free_mod
     lines += harness_lines
     changes += harness_changes
     if skip:
-        changes += _seen_changes(harness_overlap(hermes_access.auth_status()))
+        changes += _seen_changes(harness_overlap(_hermes_planning(*_hermes_auth())))
     schema_answered = skip or bool(given) or enable_free_models is not None
     if schema_answered and completed_schema() != SCHEMA_VERSION:
         changes.append((SCHEMA_KEY, SCHEMA_VERSION))

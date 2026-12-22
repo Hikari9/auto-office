@@ -6,6 +6,7 @@ may not move the authority, because two stores would mean two lifecycles.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -160,6 +161,7 @@ def clear_caches() -> None:
     """Forget every process-level read cache in this module (tests that rebuild repositories or files in place)."""
     _YAML_CACHE.clear()
     _GIT_CACHE.clear()
+    _COMMIT_CACHE.clear()
 
 
 def _git_dirs(cwd: str) -> tuple[Path, Path, Path] | None:
@@ -227,6 +229,60 @@ def _git_query_stamp(cwd: Path | str, args: tuple[str, ...], env: dict | None, i
     except OSError:
         return None
     return (here, args, str(gitdir), str(common), entry_stamp, file_stamp(files))
+
+
+# Answers about two fixed commits. They never change, so they are kept for the life of the process (#1698).
+_COMMIT_CACHE: dict[tuple, Any] = {}
+_COMMIT_CACHE_LIMIT = 8192
+_FULL_SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
+
+
+def _commit_pair_key(cwd: Path | str, query: str, a: str, b: str) -> tuple | None:
+    """A cache key for a question about two commits, or None when the answer could change: a name that is not a full
+    sha, a GIT_* environment that redirects git, or a layout this module does not understand. A shallow clone's
+    boundary is part of the key, because deepening it changes ancestry."""
+    if not (_FULL_SHA.match(a or "") and _FULL_SHA.match(b or "")):
+        return None
+    if any(k.startswith(_GIT_REDIRECTS) for k in os.environ):
+        return None
+    found = _git_dirs(os.path.abspath(str(cwd)))
+    if found is None:
+        return None
+    common = found[2]
+    return query, str(common), file_stamp([common / "shallow"]), a, b
+
+
+def _keep_commit_answer(key: tuple | None, answer: Any) -> None:
+    if key is not None:
+        if len(_COMMIT_CACHE) >= _COMMIT_CACHE_LIMIT:
+            _COMMIT_CACHE.clear()
+        _COMMIT_CACHE[key] = answer
+
+
+def changed_files(cwd: Path | str, base: str, commit: str) -> frozenset[str]:
+    """Files that differ between two commits; empty when git cannot say (that answer is not kept)."""
+    key = _commit_pair_key(cwd, "changed", base, commit)
+    if key is not None and key in _COMMIT_CACHE:
+        return _COMMIT_CACHE[key]
+    try:
+        out = git(cwd, "diff", "--name-only", base, commit)
+    except GitError:
+        return frozenset()
+    files = frozenset(out.split())
+    _keep_commit_answer(key, files)
+    return files
+
+
+def is_ancestor(cwd: Path | str, ancestor: str, descendant: str) -> bool:
+    """Whether `ancestor` is reachable from `descendant`; False when git cannot say (that answer is not kept)."""
+    key = _commit_pair_key(cwd, "ancestor", ancestor, descendant)
+    if key is not None and key in _COMMIT_CACHE:
+        return _COMMIT_CACHE[key]
+    code = subprocess.run(["git", "-C", str(cwd), "merge-base", "--is-ancestor", ancestor, descendant],
+                          capture_output=True).returncode
+    if code in (0, 1):  # anything else is an error, such as a commit that is not here yet
+        _keep_commit_answer(key, code == 0)
+    return code == 0
 
 
 def git(cwd: Path | str, *args: str, check: bool = True, env: dict | None = None,

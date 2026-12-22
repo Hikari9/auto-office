@@ -500,6 +500,42 @@ def resume(con, target: discovery.Target, *, harness: str | None = None, session
     return res
 
 
+def _lost_workers(con, run: dict) -> list[dict]:
+    """Dispatches still open although their own worker process is gone."""
+    rows = [dict(d) for d in con.execute("SELECT * FROM dispatches WHERE run_id=? AND status IN ('launching','running')",
+                                         (run["id"],)).fetchall()]
+    return [d for d in rows if d.get("launcher") not in ("herdr", "external") and d.get("pid") and not pid_alive(d["pid"])]
+
+
+def reconcile_due(con, run: dict) -> bool:
+    """Whether `reconcile` would write anything. Reads only."""
+    from office import convergence, gates
+    return bool(_repository_lost(run) or _lost_workers(con, run) or gates.acceptance_due(con, run)
+                or jobs.reclaim_due(con, run["id"]) or convergence.dismissal_review_due(con, run)
+                or gates.orphaned_gates(con, run))
+
+
+def settle(con, run: dict) -> list[str]:
+    """`reconcile` for a command that polls or only reports. It asks first and takes the write lock only when a row
+    needs changing (#1699); `reconcile` then judges each row again under the lock. What the checks read from git is
+    kept by the process (paths.changed_files, paths.is_ancestor), so the locked pass does not run it again."""
+    settle_repository(con, run)
+    run = state.get_run(con, run["id"])
+    if not reconcile_due(con, run):
+        return []
+    version.current()  # every event names it; a source checkout asks git the first time
+    with db.transaction(con):
+        return reconcile(con, run)
+
+
+def settle_repository(con, run: dict) -> None:
+    """`reconcile_repository` for a caller that holds no transaction."""
+    if _repository_lost(run):
+        anchor = _anchor(run)
+        with db.transaction(con):
+            reconcile_repository(con, state.get_run(con, run["id"]), anchor=anchor)
+
+
 def reconcile(con, run: dict) -> list[str]:
     """Repair runtime-owned state after an interruption. Caller holds the tx."""
     notes = []
@@ -507,17 +543,12 @@ def reconcile(con, run: dict) -> list[str]:
     if repository_note:
         notes.append(repository_note)
         run = state.get_run(con, run["id"])
-    for d in con.execute("SELECT * FROM dispatches WHERE run_id=? AND status IN ('launching','running')",
-                         (run["id"],)).fetchall():
-        d = dict(d)
-        if d.get("launcher") in ("herdr", "external"):
-            continue
-        if d.get("pid") and not pid_alive(d["pid"]):
-            con.execute("UPDATE dispatches SET status='exited', terminal_classification=COALESCE(terminal_classification,'lost'), "
-                        "ended_at=COALESCE(ended_at, ?) WHERE id=?", (now_iso(), d["id"]))
-            notes.append(f"{d['task_id']} worker process is gone")
-            from office import dispatch
-            dispatch.after_worker_exit(con, run, d["id"])
+    for d in _lost_workers(con, run):
+        con.execute("UPDATE dispatches SET status='exited', terminal_classification=COALESCE(terminal_classification,'lost'), "
+                    "ended_at=COALESCE(ended_at, ?) WHERE id=?", (now_iso(), d["id"]))
+        notes.append(f"{d['task_id']} worker process is gone")
+        from office import dispatch
+        dispatch.after_worker_exit(con, run, d["id"])
     # A submitted revision with no gate still pending has nothing left to
     # trigger its acceptance: it was planned with no gates, or its gates ended
     # while something else held it (an open plan review or blocking finding).
@@ -537,15 +568,17 @@ def reconcile(con, run: dict) -> list[str]:
     return notes
 
 
-def reconcile_repository(con, run: dict) -> str | None:
-    """Recover a removed caller without repinning. Caller holds the transaction."""
-    root = Path(run["repo_root"])
-    common = Path(run["git_common_dir"])
+def _repository_lost(run: dict) -> bool:
+    root, common = Path(run["repo_root"]), Path(run["git_common_dir"])
     # An index writer can recreate .office/ after the checkout disappeared;
     # that directory alone does not make the repository usable again.
-    if state.is_terminal(run) or (root.is_dir() and ((root / ".git").exists()
-                                                    or root == common and (common / "HEAD").is_file())):
-        return None
+    return not (state.is_terminal(run) or (root.is_dir() and ((root / ".git").exists()
+                                                             or root == common and (common / "HEAD").is_file())))
+
+
+def _anchor(run: dict) -> Path:
+    """Another root of the run's shared Git directory. Runs git."""
+    root, common = Path(run["repo_root"]), Path(run["git_common_dir"])
     anchor = paths.repository_anchor(common)
     if anchor is None:
         raise Refused("repository-unavailable", f"recorded run repository {root} is missing; "
@@ -553,6 +586,16 @@ def reconcile_repository(con, run: dict) -> str | None:
                       scope=f"run {short(run['id'])}", preserved="run state, pinned base, evidence and reviews",
                       next_step=f"restore the repository at {root} or its shared Git directory at {common}, "
                                 f"then office resume {short(run['id'])}")
+    return anchor
+
+
+def reconcile_repository(con, run: dict, *, anchor: Path | None = None) -> str | None:
+    """Recover a removed caller without repinning. Caller holds the transaction, and passes the `anchor` it already
+    looked up unless it can afford the git call here."""
+    if not _repository_lost(run):
+        return None
+    root, common = Path(run["repo_root"]), Path(run["git_common_dir"])
+    anchor = anchor or _anchor(run)
     state.update_run(con, run["id"], repo_root=str(anchor))
     note = f"run repository recovered: {root} was removed; using {anchor} with the same shared Git directory"
     state.emit(con, run, "run.repository_reanchored", note,
