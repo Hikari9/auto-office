@@ -13,7 +13,7 @@ from pathlib import Path
 
 import yaml
 
-from office import adapters, closeout, config_repairs, db, db_lock, frontdoor, install, paths, read_scope, runtime_default, state, version
+from office import adapters, claude_generations, closeout, config_repairs, db, db_lock, frontdoor, install, paths, read_scope, runtime_default, state, version
 from office.result import Result
 
 
@@ -235,6 +235,7 @@ def doctor(fix: bool = False, probe_vision: bool = False, probe_route: str | Non
     for aid, a in sorted(all_adapters.items()):
         if a.get("office_profiles"):
             res.add(f"adapter {aid}: " + (f"installed {adapters.harness_version(a)}" if adapters.installed(a) else "not installed"))
+    res.lines.extend(claude_generations.check(adapter=all_adapters.get("pi")))
     # A registry row never establishes adapter trust, sign-in or actual launchability.
     from office import cli_runtimes
     try:

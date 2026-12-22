@@ -138,6 +138,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_cap_diff.py` | keep |
 | `tests/v31/test_classifier_denial_raise.py` | keep |
 | `tests/v31/test_claude_5_6_lineage.py` | keep |
+| `tests/v31/test_claude_generations_doctor.py` | keep |
 | `tests/v31/test_cli_override_harness.py` | keep |
 | `tests/v31/test_cli_runtimes.py` | keep |
 | `tests/v31/test_cli_usage_hints.py` | keep |
