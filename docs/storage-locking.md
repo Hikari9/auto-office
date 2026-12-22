@@ -105,6 +105,8 @@ Postgres, with machine-wide transactions throughout:
 
 The queue limit of a machine-wide request was 200 ms at first. At 12 runs, three 30 s rounds each gave a worst machine-wide wait of 541 to 637 ms at 200 ms and 302 to 385 ms at 500 ms, with no worse wait for the runs. One earlier 200 ms round reached 1008 ms.
 
+The 1 s bound holds with room to spare only while the host has spare cores. With other work already running on it (load average 22 to 31 on 18 cores), most rounds of `tests/postgres/test_load.py` still passed, but waits of 1.023 s and 1.448 s were recorded. A trace of five such rounds showed the long waits are queues: up to 12 runs waiting for the same cross-run rule locks of the dispatch transaction, each holder keeping them for up to 170 ms.
+
 ## Notes for a parallel backend
 
 - `economics`, `route_learning` and `route_override` create their tables on first use, sometimes inside a run-scoped transaction. Two runs creating a table for the first time can collide on a server backend.

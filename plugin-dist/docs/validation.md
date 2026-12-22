@@ -39,7 +39,7 @@ RESULT_ROWS
 
 `tests/postgres_excluded.txt` lists every test the Postgres run leaves out, with its reason. A listed test still runs, as a strict expected failure, so one that starts passing fails the run. A skip that is not listed fails the run too. A reason that starts with `host:` is a condition of the machine (Windows, the visual extra, a live harness): such a test is skipped on either backend and runs as usual where it can.
 
-`OFFICE_PG_SERIALIZABLE=1` with `--backend postgres` runs the Postgres suite in SERIALIZABLE transactions, to show that the advisory locks already serialize everything that has to be. A serialization failure there is a missing lock. See [storage-locking.md](storage-locking.md#postgres).
+`OFFICE_PG_SERIALIZABLE=1` with `--backend postgres` runs the Postgres suite in SERIALIZABLE transactions, to show that the advisory locks already serialize everything that has to be. A serialization failure there points at two transactions that did not share a lock, though Postgres can also report one between runs that write at the same moment: see [storage-locking.md](storage-locking.md#postgres).
 
 `tests/postgres/test_load.py` drives 12 runs through plan approval and dispatch with machine-wide transactions throughout, three times, and fails when a wait caused by another run or by a machine-wide transaction passes 1 s. It uses the fake harnesses, so it calls no model. `scripts/storage_bench.py` is the same load as a measurement; the numbers are in [storage-locking.md](storage-locking.md#lock-waits-under-load).
 
