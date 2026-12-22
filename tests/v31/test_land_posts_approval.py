@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from office import convergence, land, state
+from office import convergence, db, land, state
 from office.result import Result
 from office.state import Refused
 from test_land import _plan, _run
@@ -87,7 +87,7 @@ def test_an_earlier_pass_never_stands_in_for_a_later_waived_recheck(env, monkeyp
     _run(env, monkeypatch, _plan("merge"))
     con = env.con()
     assert land._approving_review(con, _run_row(con), "T1") is not None
-    cols = [r[1] for r in con.execute("PRAGMA table_info(gates)").fetchall()]
+    cols = sorted(db.column_names(con, "gates"))
     old = dict(con.execute("SELECT * FROM gates WHERE kind='convergence_review' AND scope='L-T1'").fetchone())
     new = {**old, "id": "Glater", "verdict": "RECHECK", "round": (old["round"] or 1) + 1,
            "created_at": "9999-01-01T00:00:00Z"}

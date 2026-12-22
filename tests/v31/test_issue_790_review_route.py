@@ -169,7 +169,7 @@ def _cool_down(env, triple):
         cands, _ = candidates.build_candidates(con, "code_reviewer", probe=False)
         (cand,) = [c for c in cands if routing.candidate_id(c) == triple]
         with con:
-            con.execute("INSERT OR REPLACE INTO route_cooldowns(route, expires_at, updated_at) VALUES(?,?,?)",
+            con.execute("INSERT INTO route_cooldowns(route, expires_at, updated_at) VALUES(?,?,?) ON CONFLICT(route) DO UPDATE SET expires_at=excluded.expires_at, updated_at=excluded.updated_at",
                         (routing.cooldown_key(cand["harness"], cand["invocation_model_id"]),
                          (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
                          datetime.now(timezone.utc).isoformat()))

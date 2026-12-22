@@ -411,7 +411,7 @@ def test_refresh_persists_attributions_and_appends_reversible_events(tmp_path):
         _revision(con, f"W{i}", f"E{i}", tid)
     # Spread the failing route's tasks over runs so the maturity bar's run count is met.
     for i in range(14):
-        con.execute("INSERT OR IGNORE INTO runs(id, playbook, phase, risk_json) VALUES(?, 'Change', 'closed', '{}')",
+        con.execute("INSERT INTO runs(id, playbook, phase, risk_json) VALUES(?, 'Change', 'closed', '{}') ON CONFLICT DO NOTHING",
                     (f"R{i % 4 + 2}",))
         con.execute("UPDATE dispatches SET run_id=? WHERE id IN (?,?)", (f"R{i % 4 + 2}", f"D{i}", f"E{i}"))
         con.execute("UPDATE tasks SET run_id=? WHERE id=?", (f"R{i % 4 + 2}", f"T{i}"))

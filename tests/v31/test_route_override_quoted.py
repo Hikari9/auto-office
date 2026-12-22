@@ -21,7 +21,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.chdir(repo)
     con = db.connect()
     db.migrate(con)
-    con.execute("INSERT OR IGNORE INTO runs(id, status, repo_root) VALUES('run-aaaa1111','active',?)", (str(repo),))
+    con.execute("INSERT INTO runs(id, status, repo_root) VALUES('run-aaaa1111','active',?) ON CONFLICT DO NOTHING", (str(repo),))
     yield tmp_path / "config.yaml", con
     con.close()
 

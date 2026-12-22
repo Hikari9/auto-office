@@ -179,7 +179,7 @@ def test_controls_send_commands_and_show_only_server_state(page, served):
     assert page.get_attribute("[data-testid=alloc-auto-global]", "data-mode") == "on"
 
     # The server's state changes: the view follows, and offers an explicit resume.
-    write(svc, "INSERT OR REPLACE INTO sched_state(scope, auto_mode, reason, updated_at) VALUES('global','off','t','x')")
+    write(svc, "INSERT INTO sched_state(scope, auto_mode, reason, updated_at) VALUES('global','off','t','x') ON CONFLICT(scope) DO UPDATE SET auto_mode=excluded.auto_mode, reason=excluded.reason, updated_at=excluded.updated_at")
     write(svc, "UPDATE sched_items SET priority='high' WHERE id='issue:q'")
     page.wait_for_selector("[data-testid=alloc-auto-global][data-mode=off]", timeout=8000)
     assert page.text_content("[data-testid=alloc-auto-toggle]") == "Resume auto mode"
@@ -188,7 +188,7 @@ def test_controls_send_commands_and_show_only_server_state(page, served):
     assert wait_for(lambda: any(c["args"] == ["queue", "auto", "on"] for c in calls)), calls
     # A run whose own auto mode is off offers an explicit per-run resume.
     write(svc, "DELETE FROM sched_state WHERE scope='global'")
-    write(svc, "INSERT OR REPLACE INTO sched_state(scope, auto_mode, reason, updated_at) VALUES(?, 'off', 't', 'x')",
+    write(svc, "INSERT INTO sched_state(scope, auto_mode, reason, updated_at) VALUES(?, 'off', 't', 'x') ON CONFLICT(scope) DO UPDATE SET auto_mode=excluded.auto_mode, reason=excluded.reason, updated_at=excluded.updated_at",
           (f"run:{RUN}",))
     r.locator("[data-testid=alloc-auto][data-mode=off]").wait_for(timeout=8000)
     resume = r.locator("[data-testid=alloc-set_auto_mode]")
@@ -240,7 +240,7 @@ def test_unknown_states_are_shown_not_guessed(page, served):
     svc.host_probe = lambda: {"cpu": {"status": "ok", "value": 37.4, "unit": "percent"},
                               "ram": {"status": "ok", "value": 0.42, "unit": "fraction_used"}}  # hostmetrics vocabulary
     add_item(svc, "issue:odd", "issue", ref="synth-org-0/repo-00#7", title="Odd priority", priority="weird")
-    write(svc, "INSERT OR REPLACE INTO sched_state(scope, auto_mode, reason, updated_at) VALUES(?, 'bogus', 't', 'x')",
+    write(svc, "INSERT INTO sched_state(scope, auto_mode, reason, updated_at) VALUES(?, 'bogus', 't', 'x') ON CONFLICT(scope) DO UPDATE SET auto_mode=excluded.auto_mode, reason=excluded.reason, updated_at=excluded.updated_at",
           (f"run:{RUN}",))
     errors = open_allocation(page, url)
     page.wait_for_selector('[data-testid=alloc-row][data-id="issue:odd"]')

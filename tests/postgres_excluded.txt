@@ -1,0 +1,1 @@
+# Tests --backend postgres leaves out: <node id> | <why>. See tests/pg_exclusions.py and docs/validation.md.

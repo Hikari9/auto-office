@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from conftest import ROOT
+from office import db
 
 pytestmark = pytest.mark.approved
 
@@ -35,7 +36,7 @@ def _enable(env, on=True):
 def _table(env) -> bool:
     con = env.con()
     try:
-        return con.execute("SELECT 1 FROM sqlite_master WHERE name='usage_events'").fetchone() is not None
+        return "usage_events" in db.table_names(con)
     finally:
         con.close()
 
@@ -204,7 +205,7 @@ def test_legacy_db_without_ledger_still_opens(tmp_path):
     assert not economics.has_table(con)
     economics.ensure_schema(con)
     economics.ensure_schema(con)
-    cols = {r[1] for r in con.execute("PRAGMA table_info(usage_events)")}
+    cols = db.column_names(con, "usage_events")
     assert {"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "cost_kind"} <= cols
     con.close()
 

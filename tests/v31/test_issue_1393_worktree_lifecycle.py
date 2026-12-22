@@ -4,7 +4,7 @@ from __future__ import annotations
 import plistlib
 from datetime import datetime, timedelta, timezone
 
-from office import cleanup, state
+from office import cleanup, db, state
 from office.result import Result
 from test_issue_1384_worktree_gc import _closed, _commit, _leftover, _no_panes
 
@@ -83,7 +83,7 @@ def test_close_sweeps_its_own_run_in_any_end_state(env, monkeypatch):
 
 def _clone_runs(env, rid: str, n: int) -> list[str]:
     con = env.con()
-    cols = [r[1] for r in con.execute("PRAGMA table_info(runs)")]
+    cols = sorted(db.column_names(con, "runs"))
     ids = []
     for i in range(n):
         new = f"{i:08d}" + rid[8:]

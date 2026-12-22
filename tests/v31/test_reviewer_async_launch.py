@@ -21,6 +21,7 @@ from test_review_reroute import EXECUTOR
 
 from office import contract, dispatch, gates, jobs, paths, review_parse, review_submit, self_review_subagents as srs, state
 from office.state import Refused, Usage
+from tests import portable_db  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -669,7 +670,7 @@ def scratch(tmp_path, monkeypatch):
     """A scratch runs.db (foreign keys off, so a test inserts only the rows it reads) and a run directory under tmp_path."""
     from office import db
     con = db.connect(tmp_path / "runs.db")
-    con.execute("PRAGMA foreign_keys=OFF")
+    portable_db.foreign_keys_off(con)
     monkeypatch.setattr(paths, "run_dir", lambda run_id: tmp_path / "runs" / run_id)
     run = {"id": "R1", "repo_root": str(tmp_path), "office_version": "3.1"}
     yield con, run, tmp_path

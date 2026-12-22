@@ -14,7 +14,7 @@ import pytest
 import yaml
 from hypothesis import HealthCheck, settings
 
-from tests import pg_cluster
+from tests import pg_cluster, pg_exclusions
 
 # Subprocesses spawned by tests resolve `python3` through PATH. Put the interpreter running pytest first
 # so they get its dependencies (jsonschema, ...) even when the invoking shell has not activated the venv.
@@ -154,12 +154,13 @@ def _clean_office_identity(request, monkeypatch, _empty_office_user_config):
 class _Provisioner:
     def __init__(self, cluster, base: Path):
         self.cluster, self.base = cluster, base.resolve()
+        self.enabled = True
         # The database made for a storage.json, or for a database file that is not the one it sits beside.
         self.owners: dict[Path, str] = {}
 
     def provision(self, key: Path, db_path: Path, template: str | None = None) -> None:
         """Make a database for `key`, a copy of `template` when one is given. A storage.json key is written."""
-        if not key.is_relative_to(self.base) or (template is None and db_path.exists()):
+        if not self.enabled or not key.is_relative_to(self.base) or (template is None and db_path.exists()):
             return
         name = self.cluster.create_database(template)
         db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -188,6 +189,11 @@ class _Provisioner:
         with self.cluster.admin() as con:
             for name in names:
                 con.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+# These name their backend themselves (both engines side by side, or a move from one to the other): nothing is
+# provisioned for them under --backend postgres, and they run as they do on SQLite.
+_OWN_BACKEND_DIRS = ("postgres", "storage")
 
 
 def _wants_postgres(config) -> bool:
@@ -251,6 +257,7 @@ def _postgres_databases(request, _postgres_provisioner, _clean_office_identity, 
     if request.config.office_pg_serializable:
         monkeypatch.setenv("OFFICE_PG_SERIALIZABLE", "1")
     mine = request.getfixturevalue("tmp_path").resolve()
+    _postgres_provisioner.enabled = Path(str(request.fspath)).parent.name not in _OWN_BACKEND_DIRS
     yield
     _postgres_provisioner.drop([path for path in _postgres_provisioner.owners if path.is_relative_to(mine)])
 
@@ -297,6 +304,8 @@ def pytest_configure(config):
     config.office_pg_serializable = os.environ.get("OFFICE_PG_SERIALIZABLE") == "1"
     if _wants_postgres(config) and pg_cluster.required() and (reason := pg_cluster.unavailable_reason()):
         raise pytest.UsageError(f"--backend postgres with OFFICE_REQUIRE_POSTGRES=1: {reason}")
+    if _wants_postgres(config) and not pg_cluster.unavailable_reason():
+        config.pluginmanager.register(pg_exclusions.Exclusions(config, pg_exclusions.load()), "pg-exclusions")
     # Opt-in per-test coverage recording for scripts/coverage_compare.py. Nothing registers unless that tool set COVCMP_LEDGER.
     if os.environ.get("COVCMP_LEDGER"):
         import coverage_compare

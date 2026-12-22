@@ -295,9 +295,9 @@ def test_attribution_reads_the_events_not_the_mutable_probe_cache(con, seed):
     before = outcome(con, "D1")
     # a later probe of the same key lands in the cache: first as a pass, then as a failure
     for result, reason in (("pass", None), ("fail", "conformance-failed")):
-        con.execute("INSERT OR REPLACE INTO route_probes(key, harness, harness_version, adapter_hash, profile, "
+        con.execute("INSERT INTO route_probes(key, harness, harness_version, adapter_hash, profile, "
                     "invocation_model_id, effort, result, reason_class, detail, probed_at, run_id, dispatch_id, attempt_id) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET harness=excluded.harness, harness_version=excluded.harness_version, adapter_hash=excluded.adapter_hash, profile=excluded.profile, invocation_model_id=excluded.invocation_model_id, effort=excluded.effort, result=excluded.result, reason_class=excluded.reason_class, detail=excluded.detail, probed_at=excluded.probed_at, run_id=excluded.run_id, dispatch_id=excluded.dispatch_id, attempt_id=excluded.attempt_id",
                     (probe_key(), "codex", "0.162.0", "sha256:adapter", "worker", "gpt-6.1-sol", "high", result, reason,
                      "later", at(9), "R9", None, "Alater"))
         after = outcome(con, "D1")
