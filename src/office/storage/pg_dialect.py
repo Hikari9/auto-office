@@ -30,8 +30,6 @@ _TOKEN = re.compile(r"""
 """, re.S | re.X)
 
 _NOT_A_VALUE = {"NULL", "NOT", "DISTINCT", "TRUE", "FALSE", "UNKNOWN", "JSON"}
-_PATTERN_END = {"AND", "OR", "THEN", "ELSE", "END", "WHEN", "ORDER", "GROUP", "LIMIT", "OFFSET", "FROM", "WHERE",
-                "UNION", "EXCEPT", "INTERSECT", "RETURNING", "HAVING", "AS"}
 _ORDER_END = {"LIMIT", "OFFSET", "ROWS", "RANGE", "GROUPS", "UNION", "EXCEPT", "INTERSECT", "RETURNING", "FOR"}
 _COMPARISONS = {"=", "==", "!=", "<>", "<", ">", "<=", ">="}
 _TYPES = {"TEXT": 'TEXT COLLATE "C"', "INTEGER": "BIGINT", "REAL": "DOUBLE PRECISION", "BLOB": "BYTEA"}
@@ -96,6 +94,7 @@ class Statement(NamedTuple):
     immediate: bool = False  # BEGIN IMMEDIATE or EXCLUSIVE
     positional: bool = False  # INSERT without a column list
     returning: bool = False
+    columns: tuple = ()     # the column list an INSERT names, lowercased
     aliases: tuple = ()     # (folded, written) result names: Postgres folds an unquoted alias, SQLite keeps it
 
 
@@ -149,6 +148,51 @@ def _numeric(value) -> bool:
     return isinstance(value, (int, float))
 
 
+def _operand_end(tokens: list[Token], i: int) -> int:
+    """The index just past the operand starting at i: a value, name, call, group or CASE, joined by `||`."""
+    while True:
+        while _word(tokens, i) in ("-", "+", "~"):
+            i += 1
+        word = _word(tokens, i)
+        if word == "(":
+            i = _close(tokens, i) + 1
+        elif word == "CASE":
+            depth = 0
+            while i < len(tokens):
+                depth += {"CASE": 1, "END": -1}.get(tokens[i].upper, 0)
+                i += 1
+                if not depth:
+                    break
+        elif word == ":":
+            i += 2
+        else:
+            i += 1
+            while _word(tokens, i) == ".":
+                i += 2
+            if _word(tokens, i) == "(":
+                i = _close(tokens, i) + 1
+        if _word(tokens, i) != "||":
+            return i
+        i += 1
+
+
+def _is_number(tokens: list[Token], i: int, numbers: set) -> bool:
+    if _word(tokens, i) in ("-", "+"):
+        i += 1
+    return 0 <= i < len(tokens) and (tokens[i].kind == "number" or i in numbers)
+
+
+def _compared_with_number(tokens: list[Token], start: int, end: int, numbers: set) -> bool:
+    """Whether the call spanning start..end is compared with a number on either side."""
+    after = end + 2 if _word(tokens, end + 1) == "NOT" else end + 1
+    word = _word(tokens, after)
+    if word in _COMPARISONS or word == "BETWEEN":
+        return _is_number(tokens, after + 1, numbers)
+    if word == "IN" and _word(tokens, after + 1) == "(":
+        return _is_number(tokens, after + 2, numbers)
+    return _word(tokens, start - 1) in _COMPARISONS and _is_number(tokens, start - 2, numbers)
+
+
 def _qualify_upsert(tokens: list[Token], depths: list[int], out: list[str]) -> None:
     """In `ON CONFLICT DO UPDATE SET`, SQLite reads a bare column as the existing row's; Postgres calls it
     ambiguous with `excluded`'s. Qualify the columns the statement names with the table."""
@@ -183,7 +227,12 @@ def _rewrite(tokens: list[Token], number_params: frozenset, escape_percent: bool
     numbers = {params[n] for n in number_params if isinstance(n, int) and n < len(params)}
     numbers |= {i for i, name in named.items() if name in number_params}
     whole_items = {}  # first token of an item that is one column or one call, optionally aliased
+    returning = next((i for i, t in enumerate(tokens) if t.upper == "RETURNING" and not depths[i]), len(tokens))
+    # The first tokens of the outermost RETURNING and SELECT items.
+    top_items = {i + 1 for i in range(returning, len(tokens)) if not depths[i] and tokens[i].upper in ("RETURNING", ",")}
     for start, end in _select_items(tokens, depths):
+        if not depths[start - 1]:
+            top_items.add(start)
         last = end
         if last - 2 >= start and _word(tokens, last - 2) == "AS":
             last -= 2
@@ -201,8 +250,9 @@ def _rewrite(tokens: list[Token], number_params: frozenset, escape_percent: bool
             out[i] = "="
         elif t.kind == "word" and word == "ROWID":
             start = i - 2 if _word(tokens, i - 1) == "." else i
-            aliased = _word(tokens, i + 1) == "AS"
-            out[i] = ROWID if aliased or whole_items.get(start) != i + 1 else f"{ROWID} AS rowid"
+            # An inner SELECT keeps the column's own name, so the outer one can still reach it as `q.rowid`.
+            named_rowid = start in top_items and _word(tokens, i + 1) in ("", ",", "FROM")
+            out[i] = f"{ROWID} AS rowid" if named_rowid else ROWID
         elif word == "IS":
             negated = _word(tokens, i + 1) == "NOT"
             if _word(tokens, i + 1 + negated) not in _NOT_A_VALUE:
@@ -211,19 +261,15 @@ def _rewrite(tokens: list[Token], number_params: frozenset, escape_percent: bool
                     out[i + 1] = ""
         elif word == "LIKE":
             out[i] = "ILIKE"  # with the C collation this folds ASCII only, as SQLite's LIKE does
-            end, depth = i + 2, depths[i]
-            while end < len(tokens):
-                if depths[end] < depth or (depths[end] == depth
-                                           and (tokens[end].upper in _PATTERN_END or tokens[end].text in (",", ";")
-                                                or tokens[end].upper == "ESCAPE")):
-                    break
-                end += 1
+            end = _operand_end(tokens, i + 1)
             if _word(tokens, end) != "ESCAPE":
-                insert(end, "ESCAPE ''")  # SQLite has no default escape character
+                # SQLite has no default escape character. First at that index: it belongs to the pattern.
+                before.setdefault(end, []).insert(0, "ESCAPE ''")
         elif word == "CAST" and _word(tokens, i + 1) == "(":
             end = _close(tokens, i + 1)
             if _word(tokens, end - 2) == "AS" and _word(tokens, end - 1) in ("INTEGER", "REAL"):
-                out[end - 1] = _TYPES[_word(tokens, end - 1)]
+                out[i] = f"to_{_word(tokens, end - 1).lower()}"
+                out[end - 2] = out[end - 1] = ""
         elif word == "ORDER" and _word(tokens, i + 1) == "BY":
             depth, start, j = depths[i], i + 2, i + 2
             while True:
@@ -239,14 +285,19 @@ def _rewrite(tokens: list[Token], number_params: frozenset, escape_percent: bool
                 j += 1
         elif word == "JSON_VALID" and _word(tokens, i + 1) == "(":
             end = _close(tokens, i + 1)
-            if _word(tokens, i - 1) in ("WHEN", "WHERE", "AND", "OR", "NOT", "ON") and _word(tokens, end + 1) not in _COMPARISONS:
+            opening, closing = i - 1, end + 1
+            while _word(tokens, opening) == "(":
+                if _word(tokens, closing) == ")":
+                    closing += 1
+                opening -= 1
+            if (_word(tokens, opening) in ("WHEN", "WHERE", "AND", "OR", "NOT", "ON", "HAVING")
+                    and _word(tokens, closing) not in _COMPARISONS):
                 insert(i, "(")
                 insert(end + 1, "<> 0)")  # SQLite takes any number as a truth value
         elif word == "JSON_EXTRACT" and _word(tokens, i + 1) == "(":
             end = _close(tokens, i + 1)
-            compared = _word(tokens, end + 1)
-            if compared in _COMPARISONS and end + 2 in numbers:
-                out[i] = "json_extract_number"  # a number in the document compared with a number parameter
+            if _compared_with_number(tokens, i, end, numbers):
+                out[i] = "json_extract_number"  # a number in the document compared with a number
             elif whole_items.get(i) == end + 1:
                 out[i] = "json_extract_value"  # selected as it is: the caller gets the value's own type
 
@@ -352,15 +403,18 @@ def translate(sql: str, number_params: frozenset = frozenset(), has_params: bool
     if words[:2] == ["ALTER", "TABLE"] and words[3:5] == ["ADD", "COLUMN"]:
         return Statement(f"{_join(tokens[:5])} {_column_def(tokens[5:])[0]}", "ddl", name=tokens[2].text)
     kind = _kind(words)
-    name, positional = "", False
+    name, positional, columns = "", False, ()
     if words[0] == "INSERT" and "INTO" in words[:4]:
         at = words.index("INTO") + 1
         name = tokens[at].text
         positional = _word(tokens, at + 1) == "VALUES"
+        if _word(tokens, at + 1) == "(":
+            columns = tuple(t.text.lower() for t in tokens[at + 2:_close(tokens, at + 1)] if t.kind == "word")
     text = _join(_rewrite(tokens, number_params, has_params))
     aliases = tuple((t.text.lower(), t.text) for i, t in enumerate(tokens)
                     if t.kind == "word" and i and words[i - 1] == "AS" and not t.text.islower())
-    return Statement(text, kind, name=name, positional=positional, returning="RETURNING" in words, aliases=aliases)
+    return Statement(text, kind, name=name, positional=positional, returning="RETURNING" in words, columns=columns,
+                     aliases=aliases)
 
 
 # ------------------------------------------------------------------ functions SQLite has and Postgres lacks
@@ -382,8 +436,8 @@ def _function(signature: str, returns: str, body: str, *, language: str = "sql")
 
 FUNCTIONS = {
     "json_path": [_function("json_path(path text)", "text[]", r"""
-  SELECT ARRAY(SELECT coalesce(m[1], m[2], m[3])
-               FROM regexp_matches(substr(path, 2), '\."([^"]*)"|\.([^.\[]+)|\[([0-9]+)\]', 'g') AS m)""")],
+  SELECT ARRAY(SELECT coalesce(m[1], m[2], m[3], '-' || m[4])
+               FROM regexp_matches(substr(path, 2), '\."([^"]*)"|\.([^.\[]+)|\[([0-9]+)\]|\[#-([0-9]+)\]', 'g') AS m)""")],
     "json_minify": [_function("json_minify(value json)", "text", """
   BEGIN
     IF json_typeof(value) = 'object' THEN
@@ -453,6 +507,22 @@ FUNCTIONS = {
   END""", language="plpgsql"),
         _function("json_each(doc text)", "TABLE(key text, value text, type text)",
                   "SELECT * FROM json_each(doc, '$')"),
+    ],
+    # SQLite casts anything to a number: a condition, text that starts with one, a float (towards zero).
+    "to_integer": [
+        _function("to_integer(value boolean)", "bigint", "SELECT value::int::bigint"),
+        _function("to_integer(value bigint)", "bigint", "SELECT value"),
+        _function("to_integer(value numeric)", "bigint", "SELECT trunc(value)::bigint"),
+        _function("to_integer(value double precision)", "bigint", "SELECT trunc(value)::bigint"),
+        _function("to_integer(value text)", "bigint", r"""
+  SELECT CASE WHEN value IS NOT NULL THEN coalesce(substring(value FROM '^\s*([+-]?[0-9]+)'), '0')::bigint END"""),
+    ],
+    "to_real": [
+        _function("to_real(value boolean)", "double precision", "SELECT value::int::double precision"),
+        _function("to_real(value double precision)", "double precision", "SELECT value"),
+        _function("to_real(value text)", "double precision", r"""
+  SELECT CASE WHEN value IS NOT NULL THEN coalesce(
+    substring(value FROM '^\s*([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)'), '0')::double precision END"""),
     ],
     "instr": [_function("instr(haystack text, needle text)", "bigint", "SELECT strpos(haystack, needle)::bigint")],
     "group_concat": [

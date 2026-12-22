@@ -9,6 +9,7 @@ import atexit
 import glob
 import itertools
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -88,8 +89,13 @@ class Cluster:
         self.port = self._free_port() if self.tcp else 5432
         self.running = False
         self._names = itertools.count(1)
-        self._run("initdb", "-D", str(self.data), "-U", ROLE, "--auth=trust", "--no-sync", "--encoding=UTF8",
-                  "--no-locale")
+        initdb = ("initdb", "-D", str(self.data), "-U", ROLE, "--auth=trust", "--no-sync", "--encoding=UTF8")
+        try:
+            # A default collation that is not byte order, as a real server has: a missing COLLATE "C" then shows.
+            self._run(*initdb, "--locale=C", "--locale-provider=icu", "--icu-locale=en-US")
+        except Exception:  # an older server, or one built without ICU
+            shutil.rmtree(self.data, ignore_errors=True)
+            self._run(*initdb, "--no-locale")
         atexit.register(self.destroy)
 
     @staticmethod
@@ -109,7 +115,7 @@ class Cluster:
                 raise RuntimeError(f"{name} failed ({code}):\n{out.read()[-2000:]}{log}")
 
     def start(self) -> None:
-        listen = f"-h 127.0.0.1" if self.tcp else f"-h '' -k {self.root}"
+        listen = f"-h 127.0.0.1" if self.tcp else f"-h '' -k {shlex.quote(str(self.root))}"
         options = f"{listen} -p {self.port} -c fsync=off -c max_connections=200"
         self._run("pg_ctl", "start", "-D", str(self.data), "-l", str(self.log), "-w", "-o", options)
         self.running = True

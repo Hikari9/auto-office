@@ -148,7 +148,7 @@ def _bind_one(position, value):
     if isinstance(value, float):
         return None if math.isnan(value) else float(value)
     if isinstance(value, str):
-        return str.__str__(value)
+        return str.__str__(value).replace("\x00", "\N{REPLACEMENT CHARACTER}")  # Postgres text cannot hold NUL
     if isinstance(value, (bytes, bytearray, memoryview)):
         return bytes(value)
     if isinstance(value, (datetime, date)):
@@ -318,7 +318,8 @@ class Connection:
         self.row_factory = None  # rows are always Row
         self._implicit, self._readonly = implicit, readonly
         self._scope: Scope | None = None
-        self._tables: dict[str, tuple[tuple[str, ...], bool]] = {}
+        self._mutex = threading.RLock()  # one statement at a time, as sqlite3 serialises a shared connection
+        self._tables: dict[str, tuple[tuple[str, ...], bool, str | None]] = {}
         self._closed = False
         self._pg = None
         self._connect()
@@ -432,12 +433,14 @@ class Connection:
         return self.cursor().executemany(sql, seq_of_params)
 
     def commit(self) -> None:
-        if self._scope is not None:
-            self._end("COMMIT")
+        with self._mutex:
+            if self._scope is not None:
+                self._end("COMMIT")
 
     def rollback(self) -> None:
-        if self._scope is not None:
-            self._end("ROLLBACK")
+        with self._mutex:
+            if self._scope is not None:
+                self._end("ROLLBACK")
 
     def __enter__(self) -> "Connection":
         return self
@@ -449,6 +452,10 @@ class Connection:
             self.rollback()
 
     def _execute(self, cursor: Cursor, sql: str, params, *, returning_rowid: bool = True) -> None:
+        with self._mutex:
+            self._execute_one(cursor, sql, params, returning_rowid)
+
+    def _execute_one(self, cursor: Cursor, sql: str, params, returning_rowid: bool) -> None:
         params = _bind(params if params is not None else ())
         statement = pg_dialect.translate(sql, pg_dialect.number_positions(params), bool(params))
         cursor._fill(None, [], -1)
@@ -481,18 +488,26 @@ class Connection:
             self._upgrade()
         if statement.kind == "ddl":
             if not self._scope.exclusive:
-                self._lock("pg_advisory_xact_lock", DDL_LOCK)
+                self._lock_schema()
+            if statement.exists and self._exists(statement):
+                return  # another connection made it while this one waited for the lock
             self._tables.clear()
             if statement.exists == "table":  # a database this connection opened as it is may have no schema yet
                 self._run(f"CREATE SCHEMA IF NOT EXISTS {pg_dialect.SCHEMA}")
             self._run(statement.sql, params)
             return
-        sql, returns = statement.sql, False
+        sql, returns, advance = statement.sql, False, None
         if statement.name:
-            columns, has_rowid = self._table(statement.name)
+            columns, has_rowid, identity = self._table(statement.name)
             if statement.positional and columns:
                 named = ", ".join(columns)
                 sql = sql.replace(f"{statement.name} VALUES", f"{statement.name} ({named}) VALUES", 1)
+            prefix = f"INSERT INTO {statement.name} SELECT * "
+            if sql.startswith(prefix) and not {"ON", "RETURNING"} & set(sql.split()):
+                named = ", ".join(columns)  # `*` also yields the source's rowid column, which SQLite would not copy
+                sql = f"INSERT INTO {statement.name} ({named}) SELECT {named} FROM ({sql[len(prefix) - 9:]}) AS source"
+            if identity and (identity in statement.columns or (statement.positional and identity in columns)):
+                advance = identity
             returns = returning_rowid and has_rowid and not statement.returning
             if returns:
                 sql = f"{sql}\n RETURNING {pg_dialect.ROWID} AS office_inserted"
@@ -501,14 +516,31 @@ class Connection:
             if rows:
                 cursor.lastrowid = rows[-1][0]
             description, rows = None, []
+        if advance:  # ids were written out: the sequence must not hand them out again
+            self._run(_ADVANCE.format(table=statement.name, column=advance), (statement.name.lower(), advance))
         cursor._fill(description, rows, rowcount)
 
-    def _table(self, name: str) -> tuple[tuple[str, ...], bool]:
-        """(columns a positional INSERT fills, whether the table has a rowid column)."""
+    def _lock_schema(self) -> None:
+        """The DDL lock, taken under a savepoint: a wait that runs out leaves the transaction usable."""
+        psycopg = _driver()
+        self._guarded_raw("SAVEPOINT office_ddl")
+        try:
+            self._lock("pg_advisory_xact_lock", DDL_LOCK)
+        except psycopg.errors.LockNotAvailable as exc:
+            self._guarded_raw("ROLLBACK TO SAVEPOINT office_ddl; RELEASE SAVEPOINT office_ddl")
+            raise LockBusy("database is locked: another transaction held the schema lock past this one's wait") from exc
+        except psycopg.Error as exc:
+            raise _translate_error(exc, self._pg.closed) from exc
+        self._guarded_raw("RELEASE SAVEPOINT office_ddl")
+
+    def _table(self, name: str) -> tuple[tuple[str, ...], bool, str | None]:
+        """(columns a positional INSERT fills, whether the table has a rowid column, its identity column)."""
         name = name.lower()
         if name not in self._tables:
             columns = self.backend._columns(self, name)
-            self._tables[name] = (tuple(c for c in columns if c != pg_dialect.ROWID), pg_dialect.ROWID in columns)
+            identity = self._run(_IDENTITY, (f"{pg_dialect.SCHEMA}.{name}",))[1]
+            self._tables[name] = (tuple(c for c in columns if c != pg_dialect.ROWID), pg_dialect.ROWID in columns,
+                                  identity[0][0] if identity else None)
         return self._tables[name]
 
     def _exists(self, statement) -> bool:
@@ -539,6 +571,8 @@ class Connection:
             if scope is None or statement.name not in scope.savepoints:
                 raise sqlite3.OperationalError(f"no such savepoint: {statement.name}")
             self._guarded_raw(statement.sql)
+            if kind == "rollback_to":
+                self._tables.clear()  # a column added since the savepoint is gone again
             last = len(scope.savepoints) - 1 - scope.savepoints[::-1].index(statement.name)
             del scope.savepoints[last + (kind == "rollback_to"):]
             if kind == "release" and scope.opened_by_savepoint and not scope.savepoints:
@@ -583,7 +617,8 @@ class Connection:
                 else:
                     self._raw("BEGIN ISOLATION LEVEL READ COMMITTED")
                     self._take_locks(scope, deadline)
-                    self._raw("SET LOCAL lock_timeout TO DEFAULT")
+                # What is left of the wait also bounds the row and table locks its statements take.
+                self._raw(f"SET LOCAL lock_timeout = {max(1, int((deadline - time.monotonic()) * 1000))}")
                 break
             except psycopg.errors.LockNotAvailable as exc:
                 self._abandon()
@@ -619,20 +654,36 @@ class Connection:
                                            "start it with BEGIN IMMEDIATE")
         savepoints = self._scope.savepoints
         self._end("ROLLBACK")
-        self._begin(Scope(exclusive=True, savepoints=savepoints))
-        for name in savepoints:
-            self._guarded_raw(f"SAVEPOINT {name}")
+        try:
+            self._begin(Scope(exclusive=True, savepoints=savepoints))
+        except sqlite3.Error:  # as SQLite: a write that could not lock leaves the transaction open
+            self._guarded_raw("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            self._scope = Scope(deferred=True, savepoints=savepoints)
+            raise
+        finally:
+            if self._scope is not None:
+                for name in savepoints:
+                    self._guarded_raw(f"SAVEPOINT {name}")
 
     def _end(self, how: str) -> None:
         psycopg = _driver()
         scope, self._scope = self._scope, None
+        if how != "COMMIT":
+            self._tables.clear()
         if self._pg.closed:
             if how == "COMMIT" and not scope.deferred:
                 raise sqlite3.OperationalError("the Postgres connection was lost before COMMIT; nothing was committed")
             return
         try:
+            if how == "COMMIT" and self._pg.info.transaction_status == psycopg.pq.TransactionStatus.INERROR:
+                self._pg.execute("ROLLBACK")  # Postgres answers COMMIT here by rolling back, and reports success
+                raise sqlite3.OperationalError("the transaction had already failed; nothing was committed")
             self._pg.execute(how)
         except psycopg.Error as exc:
+            if how == "COMMIT" and self._pg.closed and not scope.deferred:
+                raise sqlite3.OperationalError(
+                    "the Postgres connection was lost during COMMIT: it may or may not have committed, "
+                    "so check before running the command again") from exc
             raise _translate_error(exc, self._pg.closed) from exc
         finally:
             if serializable() and not self._pg.closed:
@@ -688,6 +739,17 @@ SELECT 'trigger', g.tgname, c.relname FROM pg_trigger g JOIN pg_class c ON c.oid
 UNION ALL
 SELECT 'function', p.proname, '' FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
   WHERE n.nspname = '{pg_dialect.SCHEMA}'
+"""
+
+_IDENTITY = """
+SELECT a.attname FROM pg_attribute a
+WHERE a.attrelid = to_regclass(%s) AND a.attidentity <> '' AND NOT a.attisdropped
+"""
+
+_ADVANCE = """
+SELECT setval(s.seq, s.top) FROM
+  (SELECT pg_get_serial_sequence(%s, %s)::regclass AS seq, (SELECT max({column}) FROM {table}) AS top) AS s
+WHERE s.top > coalesce(pg_sequence_last_value(s.seq), 0)
 """
 
 _HOLDERS = """

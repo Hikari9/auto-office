@@ -75,6 +75,13 @@ def test_named_parameters_and_the_empty_list(con):
     assert ids(con, "WHERE id NOT IN () AND n = 10") == ["a"]
 
 
+def test_casts_to_a_number_take_what_sqlite_takes(con):
+    row = con.execute("SELECT CAST(n > 5 AS INTEGER), CAST(NOT n > 5 AS INTEGER), CAST(-2.7 AS INTEGER), "
+                      "CAST(' 12abc' AS INTEGER), CAST('x' AS INTEGER), CAST(NULL AS INTEGER), CAST(? AS INTEGER), "
+                      "CAST(n > 5 AS REAL), CAST('2.5x' AS REAL), CAST(n AS REAL) FROM things WHERE id='a'", (7,))
+    assert tuple(row.fetchone()) == (1, 0, -2, 12, 0, None, 7, 1.0, 2.5, 10.0)
+
+
 def test_row_access_by_name_index_and_unpacking(con):
     row = con.execute("SELECT id, n AS Total FROM things WHERE id='a'").fetchone()
     assert (row["id"], row["ID"], row["total"], row[1], len(row)) == ("a", "a", 10, 10, 2)
