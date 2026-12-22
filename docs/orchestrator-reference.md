@@ -166,7 +166,7 @@ and a summary says so rather than claiming it ran. Keep it cheap: aim for about 
 
 The orchestrator plans by default. `office start --orchestrator <harness>/<model>@<effort>` declares its own route, and Office
 decides from the canonical model and the effort alone (never the harness) whether that route is an accepted planner, before any
-run exists: `hermes/anthropic:claude-opus-5-5@medium`, `hermes/claude-opus-5-5@medium` and `claude/opus@medium` are one model at
+run exists: `hermes/anthropic:claude-opus-5-6@medium`, `hermes/claude-opus-5-6@medium` and `claude/opus@medium` are one model at
 one effort. Accepted: a row of the run gear's `planner_preferred` table (catalog/executor-policy.yaml; XS and S read the M table,
 greenfield the XL table) at that effort or higher; a model+effort in the user's planner preference (`office onboard --planner`,
 `roles.planner.preferred_seed`, exact effort); or a model+effort allowed for the planner role (`office route allow ... --role

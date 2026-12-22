@@ -20,7 +20,7 @@ def test_visual_reviewer_prefers_gemini_hydrogen_over_retired_flash():
     # Opus low last; Flash is retired.
     assert seed == [{"model_id": "gemini-4-hydrogen", "harness": "agy", "effort": "low", "conditional": True},
                     {"model_id": "gpt-6.1-terra", "harness": "codex", "effort": "low"},
-                    {"model_id": "claude-opus-5-5", "harness": "claude", "effort": "low"}]
+                    {"model_id": "claude-opus-5-6", "harness": "claude", "effort": "low"}]
     assert not [e for e in seed if e["model_id"] == "gemini-3.8-flash"]
     rows = {(r["invocation_harness"], r["invocation_model_id"]): r for r in candidates.catalog_rows()}
     assert not [k for k in rows if (k[1] or "").startswith("gemini-3.1")]

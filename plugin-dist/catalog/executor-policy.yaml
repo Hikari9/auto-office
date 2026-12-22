@@ -1,6 +1,6 @@
 # #871: Mutable executor/planner policy data. Runtime catalog route facts remain in TSV files.
 schema_version: 1
-policy_version: owner-xs-xl-peers-2026-12-20-helium-executor
+policy_version: owner-xs-xl-peers-2026-12-22-claude-lineage
 # 2026-12-19 re-pin: AA rescaled its Engineering Index (mean 4.37 lower on the 28 of the 29 scored model-efforts that also have a November score), so each
 # floor is the November floor minus 4 (XS 31, S 37, M 40, L 45, XL 52 in the 2026-11 snapshot). The qualifying set per size is unchanged.
 # A run pinned before this change keeps the (2026-11) index and those floors with its pinned runtime.
@@ -20,6 +20,8 @@ floors: {XS: 27, S: 33, M: 36, L: 41, XL: 48}
 # Haiku xhigh S clears S 33 on its published 2026-12-19 score (36); its explicit missing-score exception below is retained
 # but dormant, a fallback only if that score is withdrawn. The #1360 canary loss remains relevant local evidence, not a benchmark score.
 # Argon remains eligible under its existing role policy/floor exception, outside the slate.
+# Opus and Sonnet are named by lineage (anthropic/claude-opus, anthropic/claude-sonnet). The loader takes the newest
+# released generation each harness serves (catalog/lineages.yaml, routes.tsv) and binds restrictions to every generation.
 executor_preferred:
   XS:
     - {rung: 1, model_id: gpt-6.1-terra, effort: low, harness: codex}
@@ -31,18 +33,18 @@ executor_preferred:
     - {rung: 2, model_id: gemini-helium, effort: medium, harness: agy, conditional: true}
   M:
     - {rung: 1, model_id: gpt-6.1-terra, effort: high, harness: codex}
-    - {rung: 1, model_id: claude-sonnet-5-5, effort: high, harness: claude}
+    - {rung: 1, model_id: anthropic/claude-sonnet, effort: high, harness: claude}
     - {rung: 1, model_id: gemini-helium, effort: high, harness: agy, conditional: true}
   L:
-    - {rung: 1, model_id: claude-sonnet-5-5, effort: high, harness: claude}
+    - {rung: 1, model_id: anthropic/claude-sonnet, effort: high, harness: claude}
     - {rung: 2, model_id: gemini-4-neon, effort: medium, harness: agy}
     - {rung: 2, model_id: gpt-6.2-sol, effort: medium, harness: codex}
     # Rico 2026-12-14 ("Opus for UI/risky L only"): Opus medium is not on the default L slate. An `escalation` row
     # moves to rung 1 only for a task that is frontend-heavy, plans integration_risk high, or has intent migration.
-    - {rung: 3, model_id: claude-opus-5-5, effort: medium, harness: claude, escalation: true}
+    - {rung: 3, model_id: anthropic/claude-opus, effort: medium, harness: claude, escalation: true}
   XL:
     - {rung: 1, model_id: gpt-6.2-sol, effort: high, harness: codex}
-    - {rung: 1, model_id: claude-opus-5-5, effort: high, harness: claude}
+    - {rung: 1, model_id: anthropic/claude-opus, effort: high, harness: claude}
     - {rung: 1, model_id: gemini-4-neon, effort: high, harness: agy}
 # #1555 changes executors only. Workers retain their previous size preferences.
 worker_preferred:
@@ -55,40 +57,40 @@ worker_preferred:
     - {rung: 2, model_id: gpt-6.1-terra, effort: medium, harness: codex}
     - {rung: 3, model_id: gemini-4-hydrogen, effort: medium, harness: agy, conditional: true}
   M:
-    - {rung: 1, model_id: claude-sonnet-5-5, effort: high, harness: claude}
+    - {rung: 1, model_id: anthropic/claude-sonnet, effort: high, harness: claude}
     - {rung: 1, model_id: gemini-4-hydrogen, effort: high, harness: agy, conditional: true}
     - {rung: 2, model_id: gpt-6.1-terra, effort: high, harness: codex}
   L:
-    - {rung: 1, model_id: claude-sonnet-5-5, effort: high, harness: claude}
+    - {rung: 1, model_id: anthropic/claude-sonnet, effort: high, harness: claude}
     - {rung: 2, model_id: gemini-4-neon, effort: high, harness: agy}
-    - {rung: 3, model_id: claude-sonnet-5-5, effort: high, harness: hermes}
-    - {rung: 4, model_id: claude-sonnet-5-5, effort: high, harness: agy}
+    - {rung: 3, model_id: anthropic/claude-sonnet, effort: high, harness: hermes}
+    - {rung: 4, model_id: anthropic/claude-sonnet, effort: high, harness: agy}
     - {rung: 5, model_id: gpt-6.1-terra, effort: high, harness: codex}
   XL:
-    - {rung: 1, model_id: claude-opus-5-5, effort: medium, harness: claude}
+    - {rung: 1, model_id: anthropic/claude-opus, effort: medium, harness: claude}
     - {rung: 2, model_id: gemini-4-neon, effort: high, harness: agy}
     - {rung: 3, model_id: gpt-6.2-sol, effort: high, harness: codex}
 planner_preferred:
   M:
-    - {model_id: claude-opus-5-5, effort: low, harness: claude}
+    - {model_id: anthropic/claude-opus, effort: low, harness: claude}
     - {model_id: gpt-6-astra, effort: low, harness: codex}
     - {model_id: gemini-4-argon, effort: low, conditional: true}
   L:
-    - {model_id: claude-opus-5-5, effort: medium, harness: claude}
+    - {model_id: anthropic/claude-opus, effort: medium, harness: claude}
     - {model_id: gpt-6-astra, effort: medium, harness: codex}
     - {model_id: gemini-4-argon, effort: medium}
   XL:
-    - {model_id: claude-opus-5-5, effort: high, harness: claude}
+    - {model_id: anthropic/claude-opus, effort: high, harness: claude}
     - {model_id: gpt-6-astra, effort: high, harness: codex}
     - {model_id: gemini-4-argon, effort: high}
 model_restrictions:
   # #1555: L admits only the Opus medium lane; XL keeps every effort, so Opus low stays XL-only as before.
-  - {model_id: claude-opus-5-5, allowed_sizes: [L, XL], size_efforts: {L: [medium]}, reason: "Opus 5.5 is reserved for L/XL subtasks (got {size})"}
-  - {model_id: claude-sonnet-5-5, allowed_harnesses: [claude, agy, hermes], reason: "Sonnet 5.5 harness must be Claude Code, agy or Hermes"}
+  - {model_id: anthropic/claude-opus, allowed_sizes: [L, XL], size_efforts: {L: [medium]}, reason: "Opus is reserved for L/XL subtasks (got {size})"}
+  - {model_id: anthropic/claude-sonnet, allowed_harnesses: [claude, agy, hermes], reason: "Sonnet harness must be Claude Code, agy or Hermes"}
 # Worker model restrictions remain at the pre-1555 policy.
 worker_model_restrictions:
-  - {model_id: claude-opus-5-5, allowed_sizes: [XL], reason: "Opus 5.5 is reserved for XL subtasks (got {size})"}
-  - {model_id: claude-sonnet-5-5, allowed_harnesses: [claude, agy, hermes], reason: "Sonnet 5.5 harness must be Claude Code, agy or Hermes"}
+  - {model_id: anthropic/claude-opus, allowed_sizes: [XL], reason: "Opus is reserved for XL subtasks (got {size})"}
+  - {model_id: anthropic/claude-sonnet, allowed_harnesses: [claude, agy, hermes], reason: "Sonnet harness must be Claude Code, agy or Hermes"}
 floor_exceptions:
   - name: argon-medium-l-intelligence-floor
     model_id: gemini-4-argon

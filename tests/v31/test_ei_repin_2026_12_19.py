@@ -40,7 +40,8 @@ NULL_ROUTES = {("gemini-4-argon", "medium"), ("gemini-4-argon", "high"), ("gpt-6
 
 # Models registered after the re-pin carry only a (2026-12-19) row and were never part of the November qualifying set;
 # their own tests pin their scores (Gemini Helium: tests/test_helium_qualification.py).
-REGISTERED_AFTER_REPIN = {"gemini-helium"}
+# Claude 5.6: tests/v31/test_claude_5_6_lineage.py.
+REGISTERED_AFTER_REPIN = {"gemini-helium", "claude-opus-5-6", "claude-sonnet-5-6"}
 
 
 @pytest.fixture(scope="module")

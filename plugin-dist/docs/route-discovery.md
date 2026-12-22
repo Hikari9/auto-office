@@ -79,7 +79,7 @@ in that file: executors use `executor_slates.IDEAL`, reviewers and the visual re
 `roles.<role>.preferred_seed` in `config.default.yaml`.
 
 Shipped denies (#1457) that used to live only in user config: pi Luna is never an executor or worker; on code
-and plan review, Sonnet 5.5 at medium and high and Opus 5.5 above low are denied on pi and Hermes as on claude;
+and plan review, Sonnet at medium and high and Opus above low are denied on pi and Hermes as on claude;
 Sol (6.2, 6.1, 5.6) is never a reviewer.
 
 A rule with sizes only applies when the task size is known, so a role check with no size (a reviewer, a
@@ -90,8 +90,8 @@ request's policy size skips the role/intelligence floors and vision proof (#1428
 deny and catalog `dispatchable: false` without bypassing the floors.
 
 ```
-office route allow claude/claude-sonnet-5-5@high --role executor --size L,XL
-office route clear claude/claude-sonnet-5-5@high --role executor --size L,XL
+office route allow claude/claude-sonnet-5-6@high --role executor --size L,XL
+office route clear claude/claude-sonnet-5-6@high --role executor --size L,XL
 office route policy --effective --role executor --size XL
 ```
 
@@ -163,7 +163,7 @@ The same model can launch through more than one harness (for example `claude` an
 routing:
   harness_preference:
     anthropic: {claude: 95, hermes: 5}           # a vendor (the lineage provider)
-    claude-sonnet-5-5: {claude: 50, hermes: 50}  # one model; beats its vendor key
+    claude-sonnet-5-6: {claude: 50, hermes: 50}  # one model; beats its vendor key
 ```
 
 - Weights are non-negative numbers over known harness ids. A negative, non-numeric or NaN weight, or an unknown harness, is refused when the config resolves.
@@ -193,11 +193,17 @@ Executor routing (AA v5, policy `owner-s-haiku-xhigh-2026-12-04-1454`, `catalog/
 |---|---|---|---|---|---|
 | XS | claude Haiku 5.5 high, agy Helium low (conditional) | codex Terra low | | | |
 | S | claude Haiku 5.5 xhigh | codex Terra medium | agy Helium medium (conditional) | | |
-| M | claude Sonnet 5.5 high, agy Helium high (conditional) | codex Terra high | | | |
-| L | claude Sonnet 5.5 high | agy Neon high | hermes Sonnet 5.5 high | agy Sonnet 5.5 high | codex Terra high |
-| XL | claude Opus 5.5 medium | agy Neon high | codex Sol high | | |
+| M | claude Sonnet high, agy Helium high (conditional) | codex Terra high | | | |
+| L | claude Sonnet high | agy Neon high | hermes Sonnet high | agy Sonnet high | codex Terra high |
+| XL | claude Opus medium | agy Neon high | codex Sol high | | |
 
-Rico, 2026-12-02: Neon is for larger tasks and Hydrogen is for small and medium ones, so Hydrogen is a rung 1 peer of the Claude route at XS and M and rung 3 at S (its 2026-12-19 Engineering Index scores 32, 44 and 52 clear the XS 27, S 33 and M 36 floors) and Neon high is rung 2 at L and XL (61, above L 41 and XL 48). The L order follows the executor scoreboard (#1356). Sonnet 5.5 high first-try accept: M 47% (23/49), L 34% (19/56). L has no Opus or Sol rung. The role policy denies Neon as an XS-M executor. The shipped role policy now denies Haiku medium and high at M and L, Terra medium at M and L (Terra medium is S only), Sonnet medium at M and L, GLM max at M and L (XS only), the Luna executor at M and L, and Opus medium at L. Sonnet 5.5 may run on claude, agy or hermes. Rico, 2026-12-03 (#1442): XL starts on Opus 5.5 medium, and the shipped role policy denies Opus 5.5 high as an executor at every size. Rico, 2026-12-04 13:46: S leads with Haiku 5.5 xhigh, then Terra medium, then conditional Hydrogen medium. Sonnet 5.5 medium leaves the S slate. The shipped role policy allows Haiku xhigh at S only. AA first published an Engineering Index score for Haiku xhigh on 2026-12-19 (36, above the S floor 33), so the S floor is met by that score; the `haiku-xhigh-s-owner-authorized-floor` exception stays in the policy and waives nothing while the score is published.
+Rico, 2026-12-02: Neon is for larger tasks and Hydrogen is for small and medium ones, so Hydrogen is a rung 1 peer of the Claude route at XS and M and rung 3 at S (its 2026-12-19 Engineering Index scores 32, 44 and 52 clear the XS 27, S 33 and M 36 floors) and Neon high is rung 2 at L and XL (61, above L 41 and XL 48). The L order follows the executor scoreboard (#1356). Sonnet 5.5 high first-try accept: M 47% (23/49), L 34% (19/56). L has no Opus or Sol rung. The role policy denies Neon as an XS-M executor. The shipped role policy now denies Haiku medium and high at M and L, Terra medium at M and L (Terra medium is S only), Sonnet medium at M and L, GLM max at M and L (XS only), the Luna executor at M and L, and Opus medium at L. Sonnet may run on claude, agy or hermes. Rico, 2026-12-03 (#1442): XL starts on Opus 5.5 medium, and the shipped role policy denies Opus 5.5 high as an executor at every size. Rico, 2026-12-04 13:46: S leads with Haiku 5.5 xhigh, then Terra medium, then conditional Hydrogen medium. Sonnet 5.5 medium leaves the S slate. The shipped role policy allows Haiku xhigh at S only. AA first published an Engineering Index score for Haiku xhigh on 2026-12-19 (36, above the S floor 33), so the S floor is met by that score; the `haiku-xhigh-s-owner-authorized-floor` exception stays in the policy and waives nothing while the score is published.
+
+### Claude generations
+
+Shipped policy names Opus and Sonnet by lineage (`anthropic/claude-opus`, `anthropic/claude-sonnet`) in `catalog/executor-policy.yaml`, `catalog/role-policy.yaml` and `roles.*.preferred_seed`. A preference or allow takes the newest released generation the harness has a dispatchable route for (any route when none is dispatchable): today 5.6 on Claude Code and Hermes, and 5.5 on agy, whose `agy models` list has no 5.6. Denies and size restrictions bind every generation. A predecessor ranks directly behind its successor at the same harness and effort, and the Sonnet failover from Claude Code to agy holds across generations. An unknown lineage fails closed.
+
+To register the next generation, add it to `catalog/lineages.yaml` (released, with provenance), add its rows to `catalog/routes.tsv`, `provenance.yaml` and `benchmarks.tsv`, and record an exact `office doctor --probe-route` pass for every route a default uses. No policy or Python edit is needed. Regenerate `plugin-dist/` and bump the version.
 
 **2026-12-19 re-pin.** AA rescaled its Engineering Index: of the 29 model-efforts AA scores on 2026-12-19, the 28 that also have a November score read 4.37 lower on average (Haiku 5.5 xhigh has no November score, so it is not in that mean; its 2026-12-19 score of 36 is in the catalog). The size floors are the November floors minus 4 (XS 31 to 27, S 37 to 33, M 40 to 36, L 45 to 41, XL 52 to 48), so each size admits exactly the routes it admitted on the 2026-11 snapshot, and a 5-point shift would not (S would admit Haiku high and Hydrogen low, L would admit Sol 6.2 low and Opus low). `catalog/benchmarks.tsv` keeps every (2026-11) row beside the new (2026-12-19) rows and `catalog/provenance.yaml` lists the AA comparison pages each new score came from. AA shows no 2026-12-19 score for Argon medium and high, Sol 6.1 medium or Gemini 3.8 Flash low and medium, so those rows are null and none is copied from November. Argon high keeps its XL eligibility through the `argon-high-xl-owner-authorized-floor` exception (Rico 2026-12-19 routing call, relayed by the rico-mode deputy; `score_evidence: missing`), beside the unchanged `argon-medium-l-intelligence-floor` and `haiku-xhigh-s-owner-authorized-floor`. Efforts AA publishes only in December other than Haiku xhigh (Sonnet 5.5 xhigh, Terra xhigh) get no row, because a score would newly qualify them. A run pinned to an earlier runtime keeps the (2026-11) index and floors. The measurement, source pages and the 29-model-effort table (28 paired) are recorded in `docs/benchmarks/aa-engineering-index-repin-2026-12-19.md`. The adaptive benchmark prior reads the same label, with its midpoint moved 38 to 34.
 

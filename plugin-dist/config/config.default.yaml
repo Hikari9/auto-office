@@ -98,7 +98,7 @@ routing:
   # A model key beats its vendor key; weight 0 or an unlisted harness is only a fallback.
   # harness_preference:
   #   anthropic: {claude: 95, hermes: 5}
-  #   claude-sonnet-5-5: {claude: 50, hermes: 50}
+  #   claude-sonnet-5-6: {claude: 50, hermes: 50}
   # Limit the weights to some routing roles (unset: every role):
   # harness_preference_roles: [executor]
   adaptive:
@@ -166,7 +166,7 @@ roles:
       - {model_id: luna, harness: codex, effort: high}
       - {model_id: deepseek-v4.1-flash-free, harness: opencode, effort: max}
       - {model_id: opus, harness: claude, effort: low}
-      - {model_id: claude-opus-5-5, harness: agy, effort: low}
+      - {model_id: anthropic/claude-opus, harness: agy, effort: low}
     # The review order is the whole order: no unseeded route is substituted when these are unavailable.
     strict_seed: false # legacy seed is advisory; only explicit user allow/deny is authoritative
     required_capabilities: [review]
@@ -227,7 +227,7 @@ roles:
       # Rico 2026-11-19 (AA v5 table): Hydrogen@low first, conditional on the user's exact allow.
       - {model_id: gemini-4-hydrogen, harness: agy, effort: low, conditional: true}
       - {model_id: gpt-6.1-terra, harness: codex, effort: low}
-      - {model_id: claude-opus-5-5, harness: claude, effort: low}
+      - {model_id: anthropic/claude-opus, harness: claude, effort: low}
     required_capabilities: [review, vision]
     floor:
       min_effort: low

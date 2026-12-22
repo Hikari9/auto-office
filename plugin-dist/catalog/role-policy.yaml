@@ -26,13 +26,13 @@ executor:
     allow: {low: [XS], medium: [S], high: [M, L]}
     deny: {medium: [M, L], high: [XS, S], xhigh: all, max: all}
   # Scoreboard 2026-11-26 (#1356): Sonnet medium M 26% (37/142) vs high 47% (23/49). High is the M/L executor.
-  claude@2/claude-sonnet-5-5:
+  claude@2/anthropic/claude-sonnet:
     allow: {medium: [S], high: [M, L]}
     deny: {medium: [M, L], high: [XS, S], xhigh: all, max: all}
-  agy@1/claude-sonnet-5-5:
+  agy@1/anthropic/claude-sonnet:
     allow: {medium: [S], high: [M, L]}
     deny: {medium: [M, L], high: [XS, S], xhigh: all, max: all}
-  hermes/claude-sonnet-5-5:
+  hermes/anthropic/claude-sonnet:
     allow: {medium: [S], high: [M, L]}
     deny: {medium: [M, L], high: [XS, S], xhigh: all, max: all}
   # Scoreboard 2026-11-26 (#1356): GLM free M 22/24 operational reroutes. Only a free XS try.
@@ -46,10 +46,10 @@ executor:
   # Exact outside-size denials keep conformance probing possible without a task size.
   # Automatic Opus routing separately requires a classified policy size.
   # AGY Opus remains denied; no unqualified harness substitute is activated here.
-  claude@2/claude-opus-5-5:
+  claude@2/anthropic/claude-opus:
     allow: {medium: [L], high: [XL]}
     deny: {medium: [XS, S, M, XL], high: [XS, S, M, L], xhigh: all, max: all}
-  agy@1/claude-opus-5-5:
+  agy@1/anthropic/claude-opus:
     deny: {"*": all}
   codex@0/gpt-6.1-sol:
     allow: {medium: [XL]}
@@ -78,22 +78,22 @@ executor:
     deny: {"*": all}
 
 # Code review and plan review have separate rule blocks. Order is roles.<role>.preferred_seed. Opus never reviews
-# above low, and Sonnet 5.5 medium/high never reviews. Code review is Luna high then Opus low (Rico 2026-11-19);
+# above low, and Sonnet medium/high never reviews. Code review is Luna high then Opus low (Rico 2026-11-19);
 # Hydrogen@high reviews code and plans, Hydrogen@low reviews visuals, only under the user's exact allow (hydrogen_trials.py;
 # Rico 2026-12-02). Plan review also admits DeepSeek max and Opus low on agy.
 code_reviewer:
   codex@0/gpt-6-luna:
     allow: {high: all}
     deny: {xhigh: all, max: all}
-  claude@2|agy@1/claude-opus-5-5:
+  claude@2|agy@1/anthropic/claude-opus:
     allow: {low: all}
     deny: {medium: all, high: all, xhigh: all, max: all}
-  claude@2|agy@1/claude-sonnet-5-5:
+  claude@2|agy@1/anthropic/claude-sonnet:
     deny: {medium: all, high: all}
   # #1457: the same Opus and Sonnet bounds on every harness that launches them. Opus low is admitted only above.
-  pi|hermes/claude-opus-5-5: &opus-above-low
+  pi|hermes/anthropic/claude-opus: &opus-above-low
     deny: {medium: all, high: all, xhigh: all, max: all}
-  pi|hermes/claude-sonnet-5-5: &sonnet-never-reviews
+  pi|hermes/anthropic/claude-sonnet: &sonnet-never-reviews
     deny: {medium: all, high: all}
   # #1457: Sol is never a reviewer.
   codex@0/gpt-6.2-sol: &never-reviews
@@ -111,13 +111,13 @@ plan_reviewer:
     deny: {xhigh: all, max: all}
   opencode/deepseek-v4.1-flash-free:
     allow: {max: all}
-  claude@2|agy@1/claude-opus-5-5:
+  claude@2|agy@1/anthropic/claude-opus:
     allow: {low: all}
     deny: {medium: all, high: all, xhigh: all, max: all}
-  claude@2|agy@1/claude-sonnet-5-5:
+  claude@2|agy@1/anthropic/claude-sonnet:
     deny: {medium: all, high: all}
-  pi|hermes/claude-opus-5-5: *opus-above-low
-  pi|hermes/claude-sonnet-5-5: *sonnet-never-reviews
+  pi|hermes/anthropic/claude-opus: *opus-above-low
+  pi|hermes/anthropic/claude-sonnet: *sonnet-never-reviews
   codex@0/gpt-6.2-sol: *never-reviews
   codex@0/gpt-6.1-sol: *never-reviews
   codex@0/gpt-5.6-sol: *never-reviews

@@ -208,8 +208,8 @@ def test_unscoped_haiku_allow_rejected_via_route_role_with_real_catalog(tmp_path
 
 def test_unscoped_executor_allow_still_checks_role_floor_and_honors_floor_exception():
     # Role floor still applies when an unscoped allow fails it.
-    low_effort = _cand("claude-sonnet-5-5", "medium", 46.0)
-    pol = _policy({"role": "executor", "route": "claude/claude-sonnet-5-5@medium", "state": "allow"})
+    low_effort = _cand("claude-sonnet-5-6", "medium", 46.0)
+    pol = _policy({"role": "executor", "route": "claude/claude-sonnet-5-6@medium", "state": "allow"})
     res = routing.route(_request("M", [low_effort], user_policies=[pol],
                                  floor={"min_effort": "high", "allowed_sources": ["local-evidence:"]}))
     assert res["status"] == "no_qualifying_candidate"
@@ -258,8 +258,9 @@ def test_demotion_of_primary_m_route_never_falls_back_to_subfloor_allowed_route(
 
     dispatch.dispatch(env.con, env.run, ["T1"])
     (d1,) = env.dispatches()
-    qualifying_m = {"claude@2/claude-sonnet-5-5@high", "codex@0/gpt-6.1-terra@high"}
-    assert d1["triple"] in qualifying_m
+    predecessor = "claude@2/claude-sonnet-5-5@high"
+    qualifying_m = {"claude@2/claude-sonnet-5-6@high", predecessor, "codex@0/gpt-6.1-terra@high"}
+    assert d1["triple"] in qualifying_m - {predecessor}
 
     _fail_dispatch(env, d1, f"error: unknown model '{d1['invocation_model_id']}'")
     job = env.con.execute("SELECT id FROM outbox WHERE kind='route_fallback'").fetchone()
@@ -271,9 +272,14 @@ def test_demotion_of_primary_m_route_never_falls_back_to_subfloor_allowed_route(
         assert dispatches[1]["triple"] in qualifying_m - {d1["triple"]}
         assert dispatches[1]["triple"] != "claude@2/claude-haiku-5-5@high"
     else:
-        # The only M-qualifying route is benched, and the sub-floor Haiku allow is never a substitute: the task waits
+        # The previous generation is the only other M-qualifying route: it takes over ahead of the Haiku allow.
+        assert [d["triple"] for d in dispatches] == ["claude@2/claude-sonnet-5-6@high", predecessor]
+        _fail_dispatch(env, dispatches[1], f"error: unknown model '{dispatches[1]['invocation_model_id']}'")
+        job = env.con.execute("SELECT id FROM outbox WHERE kind='route_fallback' AND status='queued'").fetchone()
+        assert jobs.execute(env.con, job["id"]) == 0
+        # Every M-qualifying route is benched, and the sub-floor Haiku allow is never a substitute: the task waits
         # for the bench to lapse instead of blocking on a route question (#1454).
-        assert len(dispatches) == 1
+        assert len(env.dispatches()) == 2
         task = state.get_task(env.con, "run-1428", "T1")
         assert task["status"] != "blocked"
         (wait,) = env.con.execute("SELECT * FROM outbox WHERE kind='route_fallback' AND status='queued'").fetchall()
@@ -293,15 +299,15 @@ def _seed_with_low_explore_draw(rate: float = 0.25) -> str:
 
 @pytest.mark.parametrize("explore_rate", [0.0, 0.25])
 def test_adaptive_best_fit_and_forced_exploration_never_pick_subfloor_or_size_denied(explore_rate):
-    sonnet_high = _cand("claude-sonnet-5-5", "high", 42, money=15.0, wall=60.0)
+    sonnet_high = _cand("claude-sonnet-5-6", "high", 42, money=15.0, wall=60.0)
     # Much cheaper/faster and unbenchmarked-in-evidence (n_effective=0), so adaptive utility + exploration
     # would pick it if stage 1/4 didn't exclude it.
     haiku_subfloor = _cand("claude-haiku-5-5", "high", 32, money=0.1, wall=1.0)
-    sonnet_med_denied = _cand("claude-sonnet-5-5", "medium", 41.0, money=0.1, wall=1.0)
+    sonnet_med_denied = _cand("claude-sonnet-5-6", "medium", 41.0, money=0.1, wall=1.0)
     pol = _policy({"role": "executor", "route": "claude/claude-haiku-5-5@high", "state": "allow"})
     evidence = {
         "routes": {
-            "claude@2/claude-sonnet-5-5@high": {
+            "claude@2/claude-sonnet-5-6@high": {
                 "successes": 10, "failures": 0, "n_effective": 10.0, "n_raw": 10,
             }
         },
@@ -375,9 +381,9 @@ def test_quoted_as_pin_unchanged_while_unquoted_as_enforces_size_floor(tmp_path,
 # ------------------------------------------------------------------ stage 3 vision + non-adaptive roles
 
 def test_stage3_vision_stand_in_requires_size_scoped_allow_for_executors_only():
-    no_vision_exec = _cand("claude-sonnet-5-5", "high", 42, capabilities=["builder"])
-    unscoped = _policy({"role": "executor", "route": "claude/claude-sonnet-5-5@high", "state": "allow"})
-    scoped = _policy({"role": "executor", "route": "claude/claude-sonnet-5-5@high", "state": "allow", "sizes": ["M"]})
+    no_vision_exec = _cand("claude-sonnet-5-6", "high", 42, capabilities=["builder"])
+    unscoped = _policy({"role": "executor", "route": "claude/claude-sonnet-5-6@high", "state": "allow"})
+    scoped = _policy({"role": "executor", "route": "claude/claude-sonnet-5-6@high", "state": "allow", "sizes": ["M"]})
 
     missed = routing.route(_request("M", [no_vision_exec], required=["builder", "vision"], user_policies=[unscoped]))
     assert missed["status"] == "no_qualifying_candidate"

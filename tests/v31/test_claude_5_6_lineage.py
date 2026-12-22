@@ -11,7 +11,7 @@ import yaml
 
 import claude_lineage_table as table
 from office import (adapters, candidates, config as cfg, executor_slates, model_lineages, paths, planner_eligibility,
-                    route_learning, route_policy, routing, scoring)
+                    route_learning, route_policy, routing, scoring, shipped_catalog)
 from test_issue_1428_intelligence_floor import ENGINEERING_INDEX, _cand, _request
 
 REPO = Path(__file__).resolve().parents[2]
@@ -95,6 +95,17 @@ def test_the_resolved_table_is_unchanged_except_that_claude_opus_and_sonnet_move
 
 
 # ------------------------------------------------------------------ gates that bind the new generation
+
+def test_the_catalog_holds_the_5_6_engineering_index_scores_read_on_2026_12_22():
+    index = "Artificial Analysis Engineering Index (2026-12-19)"
+    scores = {shipped_catalog.key(r): r["benchmark_indexes"][index] for r in shipped_catalog.load()["models"]
+              if r["model_id"] in ("claude-opus-5-6", "claude-sonnet-5-6") and r["invocation_harness"] == "claude"
+              and index in (r.get("benchmark_indexes") or {})}
+    pinned = {"opus": {"low": 63.67, "medium": 64.07, "high": 65.91, "xhigh": 66.93, "max": 69.32},
+              "sonnet": {"medium": 53.66, "high": 58.67, "xhigh": 61.47, "max": 63.37}}
+    assert scores == {f"claude/claude-{family}-5-6@{effort}": score
+                      for family, by_effort in pinned.items() for effort, score in by_effort.items()}
+
 
 def _claude(model: str, effort: str, score: float | None = 70.0, *, harness: str = "claude", **kwargs) -> dict:
     return _cand(model, effort, score, harness=harness, harness_version=VERSIONS[harness], **kwargs)

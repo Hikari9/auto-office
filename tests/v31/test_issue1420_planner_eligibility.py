@@ -14,8 +14,8 @@ from office import config as cfg
 from office import hermes_access, route_policy
 from office.state import Refused, Usage
 
-HERMES_OPUS = "hermes/anthropic:claude-opus-5-5@medium"
-OPUS_LOW = "claude/claude-opus-5-5@low"
+HERMES_OPUS = "hermes/anthropic:claude-opus-5-6@medium"
+OPUS_LOW = "claude/claude-opus-5-6@low"
 GOAL = "eligibility goal"
 
 
@@ -54,11 +54,11 @@ def _latest_started_eligibility(env) -> dict:
 
 
 @pytest.mark.parametrize("orchestrator,gear,listed", [
-    ("hermes/anthropic:claude-opus-5-5@medium", "L", True),
-    ("hermes/claude-opus-5-5@medium", "L", True),
+    ("hermes/anthropic:claude-opus-5-6@medium", "L", True),
+    ("hermes/claude-opus-5-6@medium", "L", True),
     ("claude/opus@medium", "L", True),
-    ("claude/claude-opus-5-5@high", "L", True),      # above the listed effort
-    ("claude/claude-opus-5-5@low", "L", False),      # below the listed effort
+    ("claude/claude-opus-5-6@high", "L", True),      # above the listed effort
+    ("claude/claude-opus-5-6@low", "L", False),      # below the listed effort
     ("codex/gpt-6-astra@medium", "L", True),
     ("claude/opus@low", "M", True),
     ("claude/opus@none", "M", False),
@@ -85,15 +85,15 @@ def test_check_compares_canonical_model_and_effort_never_harness(orchestrator, g
 
 def test_one_model_resolves_to_one_canonical_id_across_harnesses():
     from office import planner_eligibility
-    spellings = ["hermes/anthropic:claude-opus-5-5@medium", "hermes/claude-opus-5-5@medium",
-                 "claude/opus@medium", "claude/claude-opus-5-5@medium"]
+    spellings = ["hermes/anthropic:claude-opus-5-6@medium", "hermes/claude-opus-5-6@medium",
+                 "claude/opus@medium", "claude/claude-opus-5-6@medium"]
     found = {planner_eligibility.check(_config(), "L", s)["canonical_model"] for s in spellings}
-    assert found == {"claude-opus-5-5"}
+    assert found == {"claude-opus-5-6"}
     # Concrete invocation_model_id slugs map back to the concrete model_id, never an effort-suffixed slug;
     # resolved aliases (claude/sonnet) map to the newest active generation.
     assert planner_eligibility.canonical_model("gemini-4-argon-medium") == "gemini-4-argon"
     assert planner_eligibility.canonical_model("gemini-3.8-flash-medium") == "gemini-3.8-flash"
-    assert planner_eligibility.canonical_model("sonnet") == "claude-sonnet-5-5"
+    assert planner_eligibility.canonical_model("sonnet") == "claude-sonnet-5-6"
     assert planner_eligibility.canonical_model("") is None
     argon_slug = planner_eligibility.check(_config(), "L", "agy/gemini-4-argon-medium@medium")
     assert argon_slug["canonical_model"] == "gemini-4-argon" and argon_slug["listed"] is True
@@ -172,7 +172,7 @@ def test_user_preference_adds_an_entry_and_the_shipped_default_does_not():
     alias_allow = _config(**{"routing.user_policy.role_rules": [
         {"role": "planner", "route": "claude/opus@low", "state": "allow"},
         {"role": "planner", "route": "agy/gemini-4-argon-medium@low", "state": "allow"}]})
-    assert planner_eligibility.check(alias_allow, "L", "hermes/claude-opus-5-5@low")["listed"] is True
+    assert planner_eligibility.check(alias_allow, "L", "hermes/claude-opus-5-6@low")["listed"] is True
     assert planner_eligibility.check(alias_allow, "L", "hermes/gemini-4-argon@low")["listed"] is True
 
 
@@ -207,7 +207,7 @@ def test_canonical_major_and_wildcard_allows_in_accepted_and_eligibility():
     # Size-scoped harness allow never leaks into accepted on another gear even when one of its models is allowed
     scoped_harness = _config(**{"routing.user_policy.role_rules": [
         {"role": "planner", "route": "harness:claude", "state": "allow", "wildcard": True, "sizes": ["XL"]},
-        {"role": "planner", "route": "claude/claude-opus-5-5@low", "state": "allow"}]})
+        {"role": "planner", "route": "claude/claude-opus-5-6@low", "state": "allow"}]})
     sh_l = planner_eligibility.check(scoped_harness, "L", "claude/claude-haiku-5-5@high")
     assert sh_l["listed"] is False and "harness:claude" not in sh_l["accepted"], sh_l
     sh_xl = planner_eligibility.check(scoped_harness, "XL", "claude/claude-haiku-5-5@high")
@@ -256,11 +256,11 @@ def test_planner_role_allow_adds_an_entry_and_deny_removes_one():
         {"role": "executor", "route": "codex/gpt-6-astra@low", "state": "allow"}]})
     assert planner_eligibility.check(other, "L", "hermes/gpt-6-astra@low")["listed"] is False
     deny = _config(**{"routing.user_policy.role_rules": [
-        {"role": "planner", "route": "claude/claude-opus-5-5@medium", "state": "deny"}]})
+        {"role": "planner", "route": "claude/claude-opus-5-6@medium", "state": "deny"}]})
     record = planner_eligibility.check(deny, "L", HERMES_OPUS)
     assert record["listed"] is False and "denied for the planner role" in record["reason"], record
     # a deny matches the orchestrator's own model+effort only
-    assert planner_eligibility.check(deny, "L", "hermes/claude-opus-5-5@high")["listed"] is True
+    assert planner_eligibility.check(deny, "L", "hermes/claude-opus-5-6@high")["listed"] is True
 
     # harness-only denies never block model+effort eligibility across harnesses
     harness_deny = _config(**{
@@ -268,18 +268,18 @@ def test_planner_role_allow_adds_an_entry_and_deny_removes_one():
         "routing.user_policy.role_rules": [
             {"role": "planner", "route": "harness:agy", "state": "deny", "wildcard": True}]})
     hd_rec = planner_eligibility.check(harness_deny, "L", "claude/opus@medium")
-    assert hd_rec["listed"] is True and "claude-opus-5-5@medium or higher" in hd_rec["accepted"], hd_rec
+    assert hd_rec["listed"] is True and "claude-opus-5-6@medium or higher" in hd_rec["accepted"], hd_rec
     assert planner_eligibility.check(harness_deny, "L", HERMES_OPUS)["listed"] is True
 
     # exact allow beats a broader wildcard deny regardless of catalog harness
     exact_beats_wild = _config(**{
         "routing.user_policy.role_rules": [
-            {"role": "planner", "route": "claude-opus-5-5", "state": "deny", "wildcard": True},
-            {"role": "planner", "route": "claude/claude-opus-5-5@medium", "state": "allow"}]})
+            {"role": "planner", "route": "claude-opus-5-6", "state": "deny", "wildcard": True},
+            {"role": "planner", "route": "claude/claude-opus-5-6@medium", "state": "allow"}]})
     assert planner_eligibility.check(exact_beats_wild, "L", "claude/opus@medium")["listed"] is True
-    ebw_high = planner_eligibility.check(exact_beats_wild, "L", "hermes/claude-opus-5-5@high")
+    ebw_high = planner_eligibility.check(exact_beats_wild, "L", "hermes/claude-opus-5-6@high")
     assert ebw_high["listed"] is False
-    assert [e for e in ebw_high["accepted"] if e.startswith("claude-opus-5-5@")] == ["claude-opus-5-5@medium"]
+    assert [e for e in ebw_high["accepted"] if e.startswith("claude-opus-5-6@")] == ["claude-opus-5-6@medium"]
 
     # alias and invocation_model_id spellings in denies/denied_models match canonical routes
     alias_deny = _config(**{
@@ -293,44 +293,44 @@ def test_planner_role_allow_adds_an_entry_and_deny_removes_one():
 def test_a_deny_beats_a_user_preference_and_an_allow():
     from office import planner_eligibility
     both = _config(**{
-        "roles.planner.preferred_seed": [{"harness": "claude", "model_id": "claude-opus-5-5", "effort": "low"}],
+        "roles.planner.preferred_seed": [{"harness": "claude", "model_id": "claude-opus-5-6", "effort": "low"}],
         "routing.user_policy.role_rules": [
-            {"role": "planner", "route": "claude/claude-opus-5-5@low", "state": "allow"},
-            {"role": "planner", "route": "hermes/claude-opus-5-5@low", "state": "deny"}]})
-    record = planner_eligibility.check(both, "L", "claude/claude-opus-5-5@low")
+            {"role": "planner", "route": "claude/claude-opus-5-6@low", "state": "allow"},
+            {"role": "planner", "route": "hermes/claude-opus-5-6@low", "state": "deny"}]})
+    record = planner_eligibility.check(both, "L", "claude/claude-opus-5-6@low")
     assert record["listed"] is False
-    assert not any("claude-opus-5-5@low" in entry for entry in record["accepted"]), record["accepted"]
-    assert "claude-opus-5-5@medium or higher" in record["accepted"]
+    assert not any("claude-opus-5-6@low" in entry for entry in record["accepted"]), record["accepted"]
+    assert "claude-opus-5-6@medium or higher" in record["accepted"]
 
     # denied_models also outranks roles.planner.preferred_seed
     denied_seed = _config(**{
         "roles.planner.preferred_seed": [
             {"harness": "codex", "model_id": "gpt-6-astra", "effort": "low"},
-            {"harness": "claude", "model_id": "claude-opus-5-5", "effort": "low"}],
-        "routing.user_policy.denied_models": ["gpt-6-astra", "claude-opus-5-5"]})
+            {"harness": "claude", "model_id": "claude-opus-5-6", "effort": "low"}],
+        "routing.user_policy.denied_models": ["gpt-6-astra", "claude-opus-5-6"]})
     assert planner_eligibility.check(denied_seed, "L", "hermes/gpt-6-astra@low")["listed"] is False
-    assert planner_eligibility.check(denied_seed, "L", "claude/claude-opus-5-5@low")["listed"] is False
+    assert planner_eligibility.check(denied_seed, "L", "claude/claude-opus-5-6@low")["listed"] is False
 
 
 def test_gear_scoped_deny_and_allow_filter_accepted_list():
     from office import planner_eligibility
     scoped_deny = _config(**{
         "routing.user_policy.role_rules": [
-            {"role": "planner", "route": "claude/claude-opus-5-5@low", "state": "deny", "sizes": ["M"]}]})
+            {"role": "planner", "route": "claude/claude-opus-5-6@low", "state": "deny", "sizes": ["M"]}]})
     m_rec = planner_eligibility.check(scoped_deny, "M", "claude/opus@low")
     s_rec = planner_eligibility.check(scoped_deny, "S", "claude/opus@low")
     assert m_rec["listed"] is False
-    assert all("claude-opus-5-5@low" not in e for e in m_rec["accepted"]), m_rec["accepted"]
-    assert "claude-opus-5-5@medium or higher" in m_rec["accepted"], m_rec["accepted"]
-    assert s_rec["listed"] is True and "claude-opus-5-5@low or higher" in s_rec["accepted"], s_rec["accepted"]
+    assert all("claude-opus-5-6@low" not in e for e in m_rec["accepted"]), m_rec["accepted"]
+    assert "claude-opus-5-6@medium or higher" in m_rec["accepted"], m_rec["accepted"]
+    assert s_rec["listed"] is True and "claude-opus-5-6@low or higher" in s_rec["accepted"], s_rec["accepted"]
 
     scoped_wild_deny = _config(**{
         "routing.user_policy.role_rules": [
-            {"role": "planner", "route": "claude-opus-5-5", "state": "deny", "wildcard": True, "sizes": ["M"]}]})
+            {"role": "planner", "route": "claude-opus-5-6", "state": "deny", "wildcard": True, "sizes": ["M"]}]})
     mw_rec = planner_eligibility.check(scoped_wild_deny, "M", "claude/opus@low")
     sw_rec = planner_eligibility.check(scoped_wild_deny, "S", "claude/opus@low")
-    assert mw_rec["listed"] is False and all("claude-opus-5-5" not in e for e in mw_rec["accepted"]), mw_rec["accepted"]
-    assert sw_rec["listed"] is True and "claude-opus-5-5@low or higher" in sw_rec["accepted"], sw_rec["accepted"]
+    assert mw_rec["listed"] is False and all("claude-opus-5-6" not in e for e in mw_rec["accepted"]), mw_rec["accepted"]
+    assert sw_rec["listed"] is True and "claude-opus-5-6@low or higher" in sw_rec["accepted"], sw_rec["accepted"]
 
     scoped_allow = _config(**{
         "routing.user_policy.role_rules": [
@@ -341,8 +341,8 @@ def test_gear_scoped_deny_and_allow_filter_accepted_list():
     assert gf_rec["listed"] is True and "codex/gpt-6-astra@low" in gf_rec["accepted"], gf_rec["accepted"]
 
     all_denied = _config(**{
-        "routing.user_policy.denied_models": ["claude-opus-5-5", "gpt-6-astra", "gemini-4-argon"]})
-    empty_rec = planner_eligibility.check(all_denied, "L", "hermes/claude-opus-5-5@medium")
+        "routing.user_policy.denied_models": ["claude-opus-5-6", "gpt-6-astra", "gemini-4-argon"]})
+    empty_rec = planner_eligibility.check(all_denied, "L", "hermes/claude-opus-5-6@medium")
     assert empty_rec["listed"] is False and empty_rec["accepted"] == [], empty_rec["accepted"]
 
 
@@ -377,7 +377,7 @@ def test_undeclared_resolve_and_describe_unit_contracts():
     assert u_ded.value.category == "planner-quote"
     mode, notices = planner_eligibility.resolve(und, None, None, preset_dedicated=True)
     assert mode == "inline" and len(notices) == 2 and "dedicated_planner is ignored" in notices[1]
-    listed = planner_eligibility.check(_config(), "L", "hermes/claude-opus-5-5@medium")
+    listed = planner_eligibility.check(_config(), "L", "hermes/claude-opus-5-6@medium")
     assert listed["listed"] is True, listed
     mode, notices = planner_eligibility.resolve(listed, None, None, preset_dedicated=True)
     assert mode == "inline" and notices == [planner_eligibility.PRESET_IGNORED_NOTICE]
@@ -398,7 +398,7 @@ def test_listed_hermes_opus_plans_inline_and_a_dedicated_planner_is_refused(env)
     assert code == 0 and "plan inline" in out and "planner P1" not in out, out
     assert board_log.exists(), "board CLI should run on accepted start"
     shown = _inspect(env)
-    assert "planner inline" in shown and "listed: yes" in shown and "claude-opus-5-5@medium" in shown, shown
+    assert "planner inline" in shown and "listed: yes" in shown and "claude-opus-5-6@medium" in shown, shown
     pe = _latest_started_eligibility(env)
     assert pe["declared"] is True and pe["listed"] is True and pe["planner"] == "inline" and "quote" not in pe, pe
 
@@ -407,7 +407,7 @@ def test_listed_hermes_opus_plans_inline_and_a_dedicated_planner_is_refused(env)
     before_refusal = board_log.read_text()
     code, out = env.office("start", "second goal", "--gear", "L", "--orchestrator", HERMES_OPUS,
                            "--planner", "dedicated", "--quote", "use a planner", env=board_env)
-    assert code == 4 and "planner-listed" in out and "claude-opus-5-5@medium (gear L planner table)" in out, out
+    assert code == 4 and "planner-listed" in out and "claude-opus-5-6@medium (gear L planner table)" in out, out
     assert dirs() == tree
     assert board_log.read_text() == before_refusal
     assert "second goal" not in _runs(env)
@@ -431,7 +431,7 @@ def test_unlisted_orchestrator_is_refused_with_no_run_then_consent_decides(env):
     code, out = env.office("start", GOAL, "--gear", "L", "--orchestrator", OPUS_LOW, env=board_env)
     assert code == 4 and "planner-consent" in out, out
     assert dirs() == tree and not board_log.exists()
-    assert "claude-opus-5-5@low" in out and "claude-opus-5-5@medium or higher" in out, out
+    assert "claude-opus-5-6@low" in out and "claude-opus-5-6@medium or higher" in out, out
     assert '--planner inline --quote' in out and '--planner dedicated' in out, out
     assert _runs(env) == before and GOAL not in _runs(env)
     # --planner inline without the user's words, dedicated without words, or whitespace-only quote is not consent
@@ -511,7 +511,7 @@ def test_unparseable_orchestrator_and_quote_without_planner_are_usage_errors(env
     _user_config("routing:\n  adaptive:\n    budget_ceiling_usd: -5\n")
     code, out = env.office("start", "repaired ceiling goal", "--gear", "L", "--orchestrator", HERMES_OPUS,
                            "--set", "routing.adaptive.budget_ceiling_usd=25",
-                           "--set", "roles.planner.preferred_seed=[{model_id: claude-opus-5-5, effort: low}]")
+                           "--set", "roles.planner.preferred_seed=[{model_id: claude-opus-5-6, effort: low}]")
     assert code == 0 and "plan inline" in out, out
 
 
@@ -536,10 +536,10 @@ def test_without_orchestrator_inline_is_unchanged_and_a_notice_asks_for_it(env):
 
 def test_set_preferred_seed_cannot_bypass_consent_and_accepted_none_cli(env):
     code, out = env.office("start", GOAL, "--gear", "L", "--orchestrator", OPUS_LOW,
-                           "--set", "roles.planner.preferred_seed=[{model_id: claude-opus-5-5, effort: low}]")
+                           "--set", "roles.planner.preferred_seed=[{model_id: claude-opus-5-6, effort: low}]")
     assert code == 4 and "planner-consent" in out and GOAL not in _runs(env), out
 
-    _user_config("routing:\n  user_policy:\n    denied_models: [claude-opus-5-5, gpt-6-astra, gemini-4-argon]\n")
+    _user_config("routing:\n  user_policy:\n    denied_models: [claude-opus-5-6, gpt-6-astra, gemini-4-argon]\n")
     code, out = env.office("start", GOAL, "--gear", "L", "--orchestrator", HERMES_OPUS)
     assert code == 4 and "planner-consent" in out and "Accepted planners: none" in out, out
 
@@ -571,48 +571,48 @@ def test_higher_effort_deny_excludes_denied_effort_from_accepted_list():
     from office import planner_eligibility
     high_deny = _config(**{
         "routing.user_policy.role_rules": [
-            {"role": "planner", "route": "claude/claude-opus-5-5@high", "state": "deny"},
+            {"role": "planner", "route": "claude/claude-opus-5-6@high", "state": "deny"},
             {"role": "planner", "route": "codex/gpt-6-astra@max", "state": "deny"}]})
-    rec = planner_eligibility.check(high_deny, "L", "hermes/claude-opus-5-5@high")
+    rec = planner_eligibility.check(high_deny, "L", "hermes/claude-opus-5-6@high")
     assert rec["listed"] is False and "denied for the planner role" in rec["reason"], rec
-    assert "claude-opus-5-5@medium or higher" not in rec["accepted"], rec["accepted"]
-    assert "claude-opus-5-5@high" not in rec["accepted"], rec["accepted"]
-    assert {"claude-opus-5-5@medium", "claude-opus-5-5@xhigh", "claude-opus-5-5@max"} <= set(rec["accepted"]), rec["accepted"]
+    assert "claude-opus-5-6@medium or higher" not in rec["accepted"], rec["accepted"]
+    assert "claude-opus-5-6@high" not in rec["accepted"], rec["accepted"]
+    assert {"claude-opus-5-6@medium", "claude-opus-5-6@xhigh", "claude-opus-5-6@max"} <= set(rec["accepted"]), rec["accepted"]
     assert "gpt-6-astra@medium or higher" not in rec["accepted"], rec["accepted"]
     assert "gpt-6-astra@max" not in rec["accepted"], rec["accepted"]
     assert {"gpt-6-astra@medium", "gpt-6-astra@high", "gpt-6-astra@xhigh"} <= set(rec["accepted"]), rec["accepted"]
 
     only_max = _config(**{
         "routing.user_policy.role_rules": [
-            {"role": "planner", "route": "claude/claude-opus-5-5@medium", "state": "deny"},
-            {"role": "planner", "route": "claude/claude-opus-5-5@high", "state": "deny"},
-            {"role": "planner", "route": "claude/claude-opus-5-5@xhigh", "state": "deny"}]})
-    max_rec = planner_eligibility.check(only_max, "L", "hermes/claude-opus-5-5@high")
+            {"role": "planner", "route": "claude/claude-opus-5-6@medium", "state": "deny"},
+            {"role": "planner", "route": "claude/claude-opus-5-6@high", "state": "deny"},
+            {"role": "planner", "route": "claude/claude-opus-5-6@xhigh", "state": "deny"}]})
+    max_rec = planner_eligibility.check(only_max, "L", "hermes/claude-opus-5-6@high")
     assert max_rec["listed"] is False
-    assert [e for e in max_rec["accepted"] if "claude-opus-5-5" in e] == ["claude-opus-5-5@max"], max_rec["accepted"]
+    assert [e for e in max_rec["accepted"] if "claude-opus-5-6" in e] == ["claude-opus-5-6@max"], max_rec["accepted"]
 
 
 def test_planner_deny_in_user_config_makes_a_listed_orchestrator_ask(env):
     _user_config("routing:\n  user_policy:\n    role_rules:\n"
-                 "      - {role: planner, route: 'claude/claude-opus-5-5@medium', state: deny}\n")
+                 "      - {role: planner, route: 'claude/claude-opus-5-6@medium', state: deny}\n")
     code, out = env.office("start", GOAL, "--gear", "L", "--orchestrator", HERMES_OPUS)
     assert code == 4 and "planner-consent" in out and "denied for the planner role" in out, out
     accepted_line = out.split("Accepted planners:", 1)[1].splitlines()[0]
-    assert "claude-opus-5-5@medium" not in accepted_line, out
-    assert "claude-opus-5-5@high or higher" in accepted_line, out
+    assert "claude-opus-5-6@medium" not in accepted_line, out
+    assert "claude-opus-5-6@high or higher" in accepted_line, out
     assert "gpt-6-astra@medium or higher" in accepted_line, out
     assert GOAL not in _runs(env)
 
 
 def test_higher_effort_deny_in_user_config_excludes_it_from_consent_accepted_list(env):
     _user_config("routing:\n  user_policy:\n    role_rules:\n"
-                 "      - {role: planner, route: 'claude/claude-opus-5-5@high', state: deny}\n")
-    code, out = env.office("start", GOAL, "--gear", "L", "--orchestrator", "hermes/claude-opus-5-5@high")
+                 "      - {role: planner, route: 'claude/claude-opus-5-6@high', state: deny}\n")
+    code, out = env.office("start", GOAL, "--gear", "L", "--orchestrator", "hermes/claude-opus-5-6@high")
     assert code == 4 and "planner-consent" in out and "denied for the planner role" in out, out
     accepted_line = out.split("Accepted planners:", 1)[1].splitlines()[0]
-    assert "claude-opus-5-5@medium or higher" not in accepted_line, out
-    assert "claude-opus-5-5@high" not in accepted_line, out
-    assert "claude-opus-5-5@medium" in accepted_line and "claude-opus-5-5@xhigh" in accepted_line, out
+    assert "claude-opus-5-6@medium or higher" not in accepted_line, out
+    assert "claude-opus-5-6@high" not in accepted_line, out
+    assert "claude-opus-5-6@medium" in accepted_line and "claude-opus-5-6@xhigh" in accepted_line, out
     assert GOAL not in _runs(env)
 
 

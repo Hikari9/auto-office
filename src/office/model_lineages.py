@@ -36,7 +36,7 @@ def version_parts(value: str) -> tuple[int, ...]:
 def load(path: Path | None = None) -> dict[str, dict]:
     """Load and validate every explicit named-lineage generation declaration."""
     path = path or paths.resources_root() / "catalog" / "lineages.yaml"
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data = paths.read_yaml(path)
     if not isinstance(data, dict) or data.get("schema_version") != 1 or not isinstance(data.get("generations"), dict):
         raise LineageError("lineages.yaml requires schema_version 1 and generations mapping")
     entries: dict[str, dict] = {}
@@ -90,11 +90,24 @@ def is_lineage_ref(value: Any) -> bool:
     return isinstance(value, str) and bool(LINEAGE_KEY_RE.fullmatch(value))
 
 
+_SHIPPED: dict[tuple, tuple[list[dict], dict[str, dict]]] = {}
+
+
 def shipped(root: Path | None = None) -> tuple[list[dict], dict[str, dict]]:
-    """The catalog rows and generation manifest a policy under `root` expands its lineage references against."""
+    """The catalog rows and generation manifest a policy under `root` expands its lineage references against.
+
+    Read-only: built once per process for the catalog files' stamps, because every config load asks.
+    """
     from office import shipped_catalog
-    return (shipped_catalog.load(root)["models"],
-            load(Path(root) / "catalog" / "lineages.yaml" if root is not None else None))
+    directory = Path(root if root is not None else paths.resources_root()) / "catalog"
+    key = paths.file_stamp(directory / name for name in (*shipped_catalog.FILES, "lineages.yaml"))
+    found = _SHIPPED.get(key)
+    if found is None:
+        found = (shipped_catalog.load(root)["models"], load(directory / "lineages.yaml"))
+        if not paths.recently_modified(key):
+            _SHIPPED.clear()
+            _SHIPPED[key] = found
+    return found
 
 
 def generations(lineage: str, manifest: dict[str, dict]) -> list[str]:

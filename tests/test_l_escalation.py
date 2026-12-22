@@ -14,7 +14,7 @@ def shape(seed):
 
 def test_default_l_seed_is_sonnet_high_without_opus():
     seed = slates.ideal_seed("L")
-    assert shape(seed)[0] == ("claude", "claude-sonnet-5-5", "high", 1)
+    assert shape(seed)[0] == ("claude", "claude-sonnet-5-6", "high", 1)
     assert all(r["model_id"] != "claude-opus-5-5" for r in seed)
     assert slates.escalation_reason(PLAIN, BACKEND, {"integration_risk": "normal"}) is None
     assert slates.escalation_reason({}, None, None) is None
@@ -31,7 +31,7 @@ def test_ui_and_risky_signals_escalate(descriptor, scope, plan_task, fragment):
     reason = slates.escalation_reason(descriptor, scope, plan_task)
     assert reason and fragment in reason
     out = slates.escalate(slates.ideal_seed("L"), "L", reason)
-    assert shape(out) == [("claude", "claude-opus-5-5", "medium", 1), ("claude", "claude-sonnet-5-5", "high", 2),
+    assert shape(out) == [("claude", "claude-opus-5-6", "medium", 1), ("claude", "claude-sonnet-5-6", "high", 2),
                           ("agy", "gemini-4-neon", "medium", 3), ("codex", "gpt-6.2-sol", "medium", 3)]
     assert out[0]["escalation_reason"] == reason
 
@@ -50,7 +50,7 @@ def test_escalation_after_frontend_bias_puts_opus_first_and_neon_second():
     seed = slates.ideal_seed("L")
     biased = slates.frontend_bias(seed, {"domain": "ui"}, [])
     out = slates.escalate(biased, "L", slates.escalation_reason({"domain": "ui"}, [], None))
-    assert shape(out)[:2] == [("claude", "claude-opus-5-5", "medium", 1), ("agy", "gemini-4-neon", "medium", 2)]
+    assert shape(out)[:2] == [("claude", "claude-opus-5-6", "medium", 1), ("agy", "gemini-4-neon", "medium", 2)]
     assert len(out) == 4 and len({(r["harness"], r["model_id"]) for r in out}) == 4
 
 

@@ -4,8 +4,10 @@
 # New generations require a reviewed mapping and release provenance at publication.
 schema_version: 1
 generations:
+  claude-sonnet-5-6: {lineage_key: anthropic/claude-sonnet, generation_version: '5.6', release_status: released, provenance: 'local-evidence: claude CLI 2.1.354 answered under --model claude-sonnet-5-6 and reported canonicalModel claude-sonnet-5-6 (2026-12-22)'}
   claude-sonnet-5-5: {lineage_key: anthropic/claude-sonnet, generation_version: '5.5', release_status: released, provenance: shipped-catalog}
   claude-haiku-5-5: {lineage_key: anthropic/claude-haiku, generation_version: '5.5', release_status: released, provenance: shipped-catalog}
+  claude-opus-5-6: {lineage_key: anthropic/claude-opus, generation_version: '5.6', release_status: released, provenance: 'local-evidence: claude CLI 2.1.354 answered under --model claude-opus-5-6 and reported canonicalModel claude-opus-5-6 (2026-12-22)'}
   claude-opus-5-5: {lineage_key: anthropic/claude-opus, generation_version: '5.5', release_status: released, provenance: shipped-catalog}
   claude-fable-5-2: {lineage_key: anthropic/claude-fable, generation_version: '5.2', release_status: released, provenance: 'Anthropic release 2026-11-09'}
   gpt-5.6-sol: {lineage_key: openai/gpt-sol, generation_version: '5.6', release_status: released, provenance: shipped-catalog}

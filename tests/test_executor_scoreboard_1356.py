@@ -32,7 +32,7 @@ def test_s_slate_has_terra_and_haiku_peers_then_conditional_helium():
 
 def test_m_slate_has_terra_sonnet_and_conditional_helium_peers():
     assert slate("M") == [(1, "codex", "gpt-6.1-terra", "high", False),
-                          (1, "claude", "claude-sonnet-5-5", "high", False),
+                          (1, "claude", "claude-sonnet-5-6", "high", False),
                           (1, "agy", "gemini-helium", "high", True)]
 
 
@@ -42,21 +42,21 @@ def test_neon_is_on_no_slate_below_l():
 
 
 def test_l_slate_is_sonnet_high_then_neon_and_sol_medium_with_an_opus_escalation_row():
-    assert slate("L") == [(1, "claude", "claude-sonnet-5-5", "high", False),
+    assert slate("L") == [(1, "claude", "claude-sonnet-5-6", "high", False),
                           (2, "agy", "gemini-4-neon", "medium", False),
                           (2, "codex", "gpt-6.2-sol", "medium", False),
-                          (3, "claude", "claude-opus-5-5", "medium", False)]
+                          (3, "claude", "claude-opus-5-6", "medium", False)]
     assert [r["model_id"] for r in executor_slates.ideal_seed("L")] == [
-        "claude-sonnet-5-5", "gemini-4-neon", "gpt-6.2-sol"], "Opus is off the default L seed"
+        "claude-sonnet-5-6", "gemini-4-neon", "gpt-6.2-sol"], "Opus is off the default L seed"
 
 
 def test_xl_slate_has_sol_opus_and_neon_high_peers():
     assert slate("XL") == [(1, "codex", "gpt-6.2-sol", "high", False),
-                           (1, "claude", "claude-opus-5-5", "high", False),
+                           (1, "claude", "claude-opus-5-6", "high", False),
                            (1, "agy", "gemini-4-neon", "high", False)]
     assert executor_slates.ideal_seed("XL") == [
         {"model_id": "gpt-6.2-sol", "effort": "high", "harness": "codex", "rung": 1},
-        {"model_id": "claude-opus-5-5", "effort": "high", "harness": "claude", "rung": 1},
+        {"model_id": "claude-opus-5-6", "effort": "high", "harness": "claude", "rung": 1},
         {"model_id": "gemini-4-neon", "effort": "high", "harness": "agy", "rung": 1}]
 
 
@@ -89,22 +89,27 @@ def test_opus_model_restriction_admits_l_and_xl(size, effort, passes):
     ("opencode", "glm-5.3-flash", "max", "XS", "allow"),
     ("opencode", "glm-5.3-flash", "max", "M", "deny"),
     ("opencode", "glm-5.3-flash", "max", "L", "deny"),
-    ("hermes", "claude-sonnet-5-5", "high", "M", "allow"),
-    ("hermes", "claude-sonnet-5-5", "high", "L", "allow"),
+    ("hermes", "claude-sonnet-5-6", "high", "M", "allow"),
+    ("hermes", "claude-sonnet-5-6", "high", "L", "allow"),
     ("hermes", "claude-sonnet-5-5", "medium", "M", "deny"),
-    ("claude", "claude-sonnet-5-5", "high", "L", "allow"),
+    ("hermes", "claude-sonnet-5-6", "medium", "M", "deny"),
+    ("claude", "claude-sonnet-5-6", "high", "L", "allow"),
     ("claude", "claude-sonnet-5-5", "medium", "L", "deny"),
+    ("claude", "claude-sonnet-5-6", "medium", "L", "deny"),
     ("agy", "claude-sonnet-5-5", "high", "L", "allow"),
     ("agy", "claude-sonnet-5-5", "medium", "M", "deny"),
     ("claude", "claude-haiku-5-5", "high", "XS", "allow"),
     ("claude", "claude-haiku-5-5", "high", "M", "deny"),
     ("claude", "claude-haiku-5-5", "high", "L", "deny"),
     ("claude", "claude-haiku-5-5", "medium", "M", "deny"),
-    ("claude", "claude-opus-5-5", "medium", "L", "allow"),
+    ("claude", "claude-opus-5-6", "medium", "L", "allow"),
     ("claude", "claude-opus-5-5", "high", "L", "deny"),
-    ("claude", "claude-opus-5-5", "high", "XL", "allow"),  # #1555: XL high only
+    ("claude", "claude-opus-5-6", "high", "L", "deny"),
+    ("claude", "claude-opus-5-6", "high", "XL", "allow"),  # #1555: XL high only
     ("claude", "claude-opus-5-5", "medium", "XL", "deny"),
+    ("claude", "claude-opus-5-6", "medium", "XL", "deny"),
     ("claude", "claude-opus-5-5", "high", "M", "deny"),
+    ("claude", "claude-opus-5-6", "high", "M", "deny"),
     ("codex", "gpt-6-luna", "high", "XS", "neutral"),
     ("codex", "gpt-6-luna", "high", "S", "neutral"),
     ("codex", "gpt-6-luna", "high", "XL", "neutral"),
@@ -121,7 +126,9 @@ def test_opus_model_restriction_admits_l_and_xl(size, effort, passes):
     ("agy", "gemini-4-neon", "medium", "L", "allow"),
     ("claude", "claude-haiku-5-5", "medium", "L", "deny"),
     ("claude", "claude-sonnet-5-5", "medium", "M", "deny"),
+    ("claude", "claude-sonnet-5-6", "medium", "M", "deny"),
     ("hermes", "claude-sonnet-5-5", "medium", "L", "deny"),
+    ("hermes", "claude-sonnet-5-6", "medium", "L", "deny"),
     ("agy", "claude-sonnet-5-5", "medium", "L", "deny"),
 ])
 def test_executor_role_state_by_size(harness, model, effort, size, expected):

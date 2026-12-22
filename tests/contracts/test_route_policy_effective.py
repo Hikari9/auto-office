@@ -11,9 +11,9 @@ GATE = "(conditional, not dispatching without the Helium gate (hydrogen_trials))
 EXECUTOR_SLATES = {
     "XS": f"1 codex/gpt-6.1-terra@low > 1 claude/claude-haiku-5-5@high > 1 agy/gemini-helium@low {GATE}",
     "S": f"1 codex/gpt-6.1-terra@medium > 1 claude/claude-haiku-5-5@xhigh > 2 agy/gemini-helium@medium {GATE}",
-    "M": f"1 codex/gpt-6.1-terra@high > 1 claude/claude-sonnet-5-5@high > 1 agy/gemini-helium@high {GATE}",
-    "L": "1 claude/claude-sonnet-5-5@high > 2 agy/gemini-4-neon@medium > 2 codex/gpt-6.2-sol@medium > 3 claude/claude-opus-5-5@medium (escalation: only for frontend-heavy, integration_risk high or migration tasks)",
-    "XL": "1 codex/gpt-6.2-sol@high > 1 claude/claude-opus-5-5@high > 1 agy/gemini-4-neon@high",
+    "M": f"1 codex/gpt-6.1-terra@high > 1 claude/claude-sonnet-5-6@high > 1 agy/gemini-helium@high {GATE}",
+    "L": "1 claude/claude-sonnet-5-6@high > 2 agy/gemini-4-neon@medium > 2 codex/gpt-6.2-sol@medium > 3 claude/claude-opus-5-6@medium (escalation: only for frontend-heavy, integration_risk high or migration tasks)",
+    "XL": "1 codex/gpt-6.2-sol@high > 1 claude/claude-opus-5-6@high > 1 agy/gemini-4-neon@high",
 }
 HYDROGEN_VISUAL = ("agy/gemini-4-hydrogen@low (conditional, not dispatching without the user's exact allow: "
                    "office route allow agy/gemini-4-hydrogen@low --role visual_reviewer)")
@@ -59,7 +59,7 @@ def test_reviewer_seed_orders_match_the_table(fresh_install):
         "  code_reviewer preferred_seed: codex/luna@high > claude/opus@low"]
     [visual] = lines_with(result, "  visual_reviewer preferred_seed: ")
     assert visual == ("  visual_reviewer preferred_seed: " + HYDROGEN_VISUAL
-                      + " > codex/gpt-6.1-terra@low > claude/claude-opus-5-5@low")
+                      + " > codex/gpt-6.1-terra@low > claude/claude-opus-5-6@low")
     [plan] = lines_with(result, "  plan_reviewer preferred_seed: ")
     # Unchanged from main: Hydrogen and the other reviewers are not in the shipped plan_reviewer seed.
     assert plan == ("  plan_reviewer preferred_seed: codex/luna@high > opencode/deepseek-v4.1-flash-free@max"
@@ -121,14 +121,15 @@ def test_pi_luna_is_never_an_executor_or_worker(fresh_install, role, size, effor
 @pytest.mark.parametrize("role", ["code_reviewer", "plan_reviewer"])
 @pytest.mark.parametrize("harness", ["pi", "hermes"])
 def test_pi_and_hermes_keep_the_opus_and_sonnet_review_bounds(fresh_install, role, harness):
-    for effort in ("medium", "high", "xhigh", "max"):
-        state = _shipped(role, harness, "claude-opus-5-5", effort)
-        assert (state["state"], state["source"]) == ("deny", "shipped")
-    for effort in ("medium", "high"):
-        state = _shipped(role, harness, "claude-sonnet-5-5", effort)
-        assert (state["state"], state["source"]) == ("deny", "shipped")
-    # Opus low is admitted only on claude and agy; elsewhere it stays neutral, not allowed.
-    assert _shipped(role, harness, "claude-opus-5-5", "low")["state"] == "neutral"
+    for generation in ("5-5", "5-6"):
+        for effort in ("medium", "high", "xhigh", "max"):
+            state = _shipped(role, harness, f"claude-opus-{generation}", effort)
+            assert (state["state"], state["source"]) == ("deny", "shipped")
+        for effort in ("medium", "high"):
+            state = _shipped(role, harness, f"claude-sonnet-{generation}", effort)
+            assert (state["state"], state["source"]) == ("deny", "shipped")
+        # Opus low is admitted only on claude and agy; elsewhere it stays neutral, not allowed.
+        assert _shipped(role, harness, f"claude-opus-{generation}", "low")["state"] == "neutral"
 
 
 @pytest.mark.parametrize("role", ["code_reviewer", "plan_reviewer"])

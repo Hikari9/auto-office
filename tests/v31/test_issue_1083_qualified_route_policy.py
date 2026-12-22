@@ -9,7 +9,7 @@ from office import adapters, candidates, config, route_policy, routecmd, routing
 
 VIEW_ROUTE = "claude/sonnet@high"
 MODEL = "sonnet"
-INVOCATION_MODEL = "claude-sonnet-5-5"
+INVOCATION_MODEL = "claude-sonnet-5-6"
 INSTALLED_CLAUDE = "2.1.311"
 
 
@@ -62,8 +62,8 @@ def route_decision(policy):
 
 
 @pytest.mark.parametrize("route", [
-    "claude@2/claude-sonnet-5-5@high",
-    "claude/claude-sonnet-5-5@high",
+    "claude@2/claude-sonnet-5-6@high",
+    "claude/claude-sonnet-5-6@high",
 ])
 def test_qualified_and_unqualified_denies_match_view_dispatch_and_reroute_eligibility(isolated, route):
     target, repo = isolated
@@ -72,7 +72,7 @@ def test_qualified_and_unqualified_denies_match_view_dispatch_and_reroute_eligib
     assert view["state"] == "deny" and not view["dispatches"], view
 
     live, _ = config.resolve(repo)
-    for spelling in ("claude@2/claude-sonnet-5-5@high", "claude/claude-sonnet-5-5@high"):
+    for spelling in ("claude@2/claude-sonnet-5-6@high", "claude/claude-sonnet-5-6@high"):
         with pytest.raises(state.Refused) as refusal:
             candidates.declared_decision(spelling, flag="--as", role="executor",
                                          config=live, repo_root=str(repo))
@@ -86,8 +86,8 @@ def test_qualified_and_unqualified_denies_match_view_dispatch_and_reroute_eligib
 
 
 @pytest.mark.parametrize("route", [
-    "claude@2/claude-sonnet-5-5@high",
-    "claude/claude-sonnet-5-5@high",
+    "claude@2/claude-sonnet-5-6@high",
+    "claude/claude-sonnet-5-6@high",
 ])
 def test_qualified_and_unqualified_allows_match_view_and_dispatch_eligibility(isolated, route):
     target, repo = isolated
@@ -98,7 +98,7 @@ def test_qualified_and_unqualified_allows_match_view_and_dispatch_eligibility(is
     live, _ = config.resolve(repo)
     policy = route_policy.user_policy(live)
     assert route_policy.user_allows(routing_candidate(), "executor", [policy]) is not None
-    for spelling in ("claude@2/claude-sonnet-5-5@high", "claude/claude-sonnet-5-5@high"):
+    for spelling in ("claude@2/claude-sonnet-5-6@high", "claude/claude-sonnet-5-6@high"):
         assert candidates.declared_decision(spelling, flag="--as", role="executor",
                                             config=live, repo_root=str(repo))["status"] == "selected"
     decision = route_decision(policy)

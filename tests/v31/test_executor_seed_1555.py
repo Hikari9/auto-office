@@ -18,12 +18,12 @@ ROWS = [
     ("S", "codex", "gpt-6.1-terra", "medium"),
     ("S", "claude", "claude-haiku-5-5", "xhigh"),
     ("M", "codex", "gpt-6.1-terra", "high"),
-    ("M", "claude", "claude-sonnet-5-5", "high"),
-    ("L", "claude", "claude-opus-5-5", "medium"),
+    ("M", "claude", "claude-sonnet-5-6", "high"),
+    ("L", "claude", "claude-opus-5-6", "medium"),
     ("L", "agy", "gemini-4-neon", "medium"),
     ("L", "codex", "gpt-6.2-sol", "medium"),
     ("XL", "codex", "gpt-6.2-sol", "high"),
-    ("XL", "claude", "claude-opus-5-5", "high"),
+    ("XL", "claude", "claude-opus-5-6", "high"),
     ("XL", "agy", "gemini-4-neon", "high"),
 ]
 
@@ -39,7 +39,7 @@ def decision(size, rows, **kwargs):
 @pytest.mark.parametrize("size", [*SIZES, None])
 @pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
 def test_claude_opus_exact_size_effort_allow_boundary(size, effort):
-    row = candidate("claude", "claude-opus-5-5", effort)
+    row = candidate("claude", "claude-opus-5-6", effort)
     effective = route_policy.effective_role_state(row, "executor", [], size)
     if effort == "low":
         expected = ("neutral", "default")  # Preserve the pre-1555 low-effort role policy.
@@ -55,14 +55,14 @@ def test_claude_opus_exact_size_effort_allow_boundary(size, effort):
 def test_neutral_opus_low_keeps_the_automatic_size_restriction_and_floor(size):
     # Pre-#1555 Opus low was automatic at XL only. The L lane admits only Opus medium (size_efforts),
     # so a scored Opus low still cannot be picked automatically at L.
-    row = candidate("claude", "claude-opus-5-5", "low")
+    row = candidate("claude", "claude-opus-5-6", "low")
     result = decision(size, [row])
     if size != "XL":
         assert result["status"] == "no_qualifying_candidate", result
         assert any(r.get("category") == "size-model-restriction" for r in result["rejected"])
     else:
         assert result["selected"] == routing.candidate_id(row), result
-        below = candidate("claude", "claude-opus-5-5", "low", executor_slates.POLICY["floors"][size] - 0.25)
+        below = candidate("claude", "claude-opus-5-6", "low", executor_slates.POLICY["floors"][size] - 0.25)
         blocked = decision(size, [below])
         assert blocked["status"] == "no_qualifying_candidate", blocked
         assert any(r["candidate"] == routing.candidate_id(below) and r["stage"] == 4 for r in blocked["rejected"])
@@ -74,7 +74,7 @@ def test_unsized_opus_conformance_probe_is_not_role_denied(effort, bound, monkey
     # Probing must be possible before a fresh exact conformance result can exist.
     monkeypatch.setattr(candidates, "live_user_policies", lambda repo_root: [])
     run = {"repo_root": "/probe-repo"} if bound else None
-    row = candidate("claude", "claude-opus-5-5", effort)
+    row = candidate("claude", "claude-opus-5-6", effort)
     assert route_probe._denial(row, run, {}) is None
 
 
@@ -82,7 +82,7 @@ def test_unsized_opus_conformance_probe_is_not_role_denied(effort, bound, monkey
 @pytest.mark.parametrize("source", ["user", "repo"])
 @pytest.mark.parametrize("deny_kind", ["role", "legacy"])
 def test_unsized_opus_probe_still_honors_the_live_exact_user_deny(effort, source, deny_kind, monkeypatch):
-    spec = f"claude/claude-opus-5-5@{effort}"
+    spec = f"claude/claude-opus-5-6@{effort}"
     if deny_kind == "role":
         policy = _policy({"role": "executor", "route": spec, "state": "deny"})
         policy["sources"]["role_rules"] = source
@@ -91,7 +91,7 @@ def test_unsized_opus_probe_still_honors_the_live_exact_user_deny(effort, source
         policy.update(denied=[spec], sources={"denied_models": source})
     monkeypatch.setattr(candidates, "live_user_policies", lambda repo_root: [policy])
     run = {"repo_root": "/probe-repo"} if source == "repo" else None
-    denial = route_probe._denial(candidate("claude", "claude-opus-5-5", effort), run, {})
+    denial = route_probe._denial(candidate("claude", "claude-opus-5-6", effort), run, {})
     assert denial is not None and denial[0] == "route-denied"
     assert source in denial[1]
 
@@ -100,7 +100,7 @@ def test_unsized_opus_probe_still_honors_the_live_exact_user_deny(effort, source
 @pytest.mark.parametrize("context", [{}, {"gear": "retired-preset"}], ids=["no-gear", "legacy-gear"])
 @pytest.mark.parametrize("classification_required", [None, False], ids=["flag-absent", "flag-false"])
 def test_unsized_opus_is_never_automatically_selected(effort, context, classification_required):
-    row = candidate("claude", "claude-opus-5-5", effort)
+    row = candidate("claude", "claude-opus-5-6", effort)
     request = _request(None, [row])
     request["context"] = dict(context)
     if classification_required is not None:
@@ -119,7 +119,7 @@ def test_unsized_opus_is_never_automatically_selected(effort, context, classific
 @pytest.mark.parametrize("context", [{}, {"gear": "retired-preset"}], ids=["no-gear", "legacy-gear"])
 @pytest.mark.parametrize("size_location", ["request", "context"])
 def test_opus_outside_size_boundary_cannot_use_legacy_or_missing_gear(size, effort, context, size_location):
-    row = candidate("claude", "claude-opus-5-5", effort)
+    row = candidate("claude", "claude-opus-5-6", effort)
     request = _request(None, [row])
     request["context"] = dict(context)
     request["require_classified_executor_size"] = False
@@ -133,7 +133,7 @@ def test_opus_outside_size_boundary_cannot_use_legacy_or_missing_gear(size, effo
 
 @pytest.mark.parametrize("effort", ["medium", "high"])
 def test_unsized_model_restriction_changes_only_the_executor_opus_boundary(effort):
-    opus = candidate("claude", "claude-opus-5-5", effort)
+    opus = candidate("claude", "claude-opus-5-6", effort)
     assert executor_slates.model_restriction(opus, None, role="executor") is not None
     assert executor_slates.model_restriction(opus, None, role="worker") is None
     sonnet = candidate("codex", "claude-sonnet-5-5", "high")
@@ -142,7 +142,7 @@ def test_unsized_model_restriction_changes_only_the_executor_opus_boundary(effor
 
 @pytest.mark.parametrize("effort,size", [("medium", "L"), ("high", "XL")])
 def test_discovery_pool_keeps_the_opus_size_guard_without_changing_worker_or_other_models(effort, size):
-    opus = candidate("claude", "claude-opus-5-5", effort)
+    opus = candidate("claude", "claude-opus-5-6", effort)
     gate = routing._pool_gate(opus, {"builder"}, None, "Change", set(), policy_size=None, role="executor")
     assert gate is not None and gate[0] == 1
     assert routing._pool_gate(opus, {"builder"}, None, "Change", set(), policy_size=size, role="executor") is None
@@ -165,7 +165,7 @@ def test_manual_opus_probe_returns_its_fresh_cache_until_the_user_denies_it(effo
 
     monkeypatch.setattr(route_probe, "_run_probe", synthetic_probe)
     con = world.con()
-    spec = f"claude/claude-opus-5-5@{effort}"
+    spec = f"claude/claude-opus-5-6@{effort}"
     row = route_probe.candidate_from_spec(spec)
     assert row["harness_version"] == VERSIONS["claude"]
     context = {"origin": "manual", "config": world.config(enabled=False)}
@@ -187,8 +187,8 @@ def test_manual_opus_probe_returns_its_fresh_cache_until_the_user_denies_it(effo
 
 @pytest.mark.parametrize("effort", ["medium", "high"])
 def test_unsized_opus_model_restriction_preserves_explicit_manual_route(effort):
-    row = candidate("claude", "claude-opus-5-5", effort)
-    policy = _policy({"role": "executor", "route": f"claude/claude-opus-5-5@{effort}", "state": "allow"})
+    row = candidate("claude", "claude-opus-5-6", effort)
+    policy = _policy({"role": "executor", "route": f"claude/claude-opus-5-6@{effort}", "state": "allow"})
     request = _request(None, [row], user_policies=[policy])
     request.update(context={}, manual_route=True, declared_route=routing.candidate_id(row))
     result = routing.route(request)
@@ -241,7 +241,7 @@ def test_every_nonconditional_seed_clears_its_real_pinned_floor_or_exact_haiku_e
 
 def test_size_scoped_allow_and_seed_never_make_subfloor_route_a_fallback():
     low = candidate("claude", "claude-haiku-5-5", "high", 32)
-    good = candidate("claude", "claude-sonnet-5-5", "high", 42)
+    good = candidate("claude", "claude-sonnet-5-6", "high", 42)
     policies = [_policy({"role": "executor", "route": "claude/claude-haiku-5-5@high",
                          "state": "allow", "sizes": ["M"]})]
     preferred = [{"harness": "claude", "model_id": "claude-haiku-5-5", "effort": "high", "rung": 1}]
@@ -267,7 +267,7 @@ def test_equal_peer_preference_never_activates_helium_or_hydrogen_without_its_ga
 
 
 def test_xl_high_peers_share_one_rung_and_each_can_survive_the_others_quota_exhaustion():
-    peers = [candidate("codex", "gpt-6.2-sol", "high"), candidate("claude", "claude-opus-5-5", "high"),
+    peers = [candidate("codex", "gpt-6.2-sol", "high"), candidate("claude", "claude-opus-5-6", "high"),
              candidate("agy", "gemini-4-neon", "high")]
     assert [row["rung"] for row in executor_slates.ideal_seed("XL")] == [1, 1, 1]
     for survivor in peers:
@@ -280,17 +280,17 @@ def test_xl_high_peers_share_one_rung_and_each_can_survive_the_others_quota_exha
 
 def test_l_seed_is_advisory_and_keeps_qualified_opus_available_off_slate():
     # 2026-12-14: Sonnet high is the L default; Opus medium is an escalation row, so it is off the default seed.
-    opus = candidate("claude", "claude-opus-5-5", "medium", 46.2)
+    opus = candidate("claude", "claude-opus-5-6", "medium", 46.2)
     assert all(row["model_id"] != opus["model_id"] for row in executor_slates.ideal_seed("L"))
     assert decision("L", [opus])["selected"] == routing.candidate_id(opus)
 
 
 @pytest.mark.parametrize("role", ["code_reviewer", "plan_reviewer"])
 def test_opus_executor_effort_change_does_not_promote_high_in_review_roles(role):
-    low = route_policy.effective_role_state(candidate("claude", "claude-opus-5-5", "low"), role, [], None)
+    low = route_policy.effective_role_state(candidate("claude", "claude-opus-5-6", "low"), role, [], None)
     assert low["state"] == "allow"
     for effort in ("medium", "high", "xhigh", "max"):
-        assert route_policy.effective_role_state(candidate("claude", "claude-opus-5-5", effort), role, [], None)["state"] == "deny"
+        assert route_policy.effective_role_state(candidate("claude", "claude-opus-5-6", effort), role, [], None)["state"] == "deny"
 
 
 # The worker role historically shared these preferences. #1555 changes executor only.
@@ -299,12 +299,12 @@ WORKER_SEEDS = {
            ("codex", "gpt-6.1-terra", "low", 2)],
     "S": [("claude", "claude-haiku-5-5", "xhigh", 1), ("codex", "gpt-6.1-terra", "medium", 2),
           ("agy", "gemini-4-hydrogen", "medium", 3)],
-    "M": [("claude", "claude-sonnet-5-5", "high", 1), ("agy", "gemini-4-hydrogen", "high", 1),
+    "M": [("claude", "claude-sonnet-5-6", "high", 1), ("agy", "gemini-4-hydrogen", "high", 1),
           ("codex", "gpt-6.1-terra", "high", 2)],
-    "L": [("claude", "claude-sonnet-5-5", "high", 1), ("agy", "gemini-4-neon", "high", 2),
-          ("hermes", "claude-sonnet-5-5", "high", 3), ("agy", "claude-sonnet-5-5", "high", 4),
+    "L": [("claude", "claude-sonnet-5-6", "high", 1), ("agy", "gemini-4-neon", "high", 2),
+          ("hermes", "claude-sonnet-5-6", "high", 3), ("agy", "claude-sonnet-5-5", "high", 4),
           ("codex", "gpt-6.1-terra", "high", 5)],
-    "XL": [("claude", "claude-opus-5-5", "medium", 1), ("agy", "gemini-4-neon", "high", 2),
+    "XL": [("claude", "claude-opus-5-6", "medium", 1), ("agy", "gemini-4-neon", "high", 2),
            ("codex", "gpt-6.2-sol", "high", 3)],
 }
 
@@ -319,12 +319,12 @@ def test_worker_effective_seed_preserves_every_existing_size_rung(size, expected
 
 def test_opus_xl_effort_inference_changes_only_for_executor():
     from office import candidates
-    assert candidates.infer_route("XL", "executor", "claude", "claude-opus-5-5")["effort"] == "high"
-    assert candidates.infer_route("XL", "worker", "claude", "claude-opus-5-5")["effort"] == "medium"
+    assert candidates.infer_route("XL", "executor", "claude", "claude-opus-5-6")["effort"] == "high"
+    assert candidates.infer_route("XL", "worker", "claude", "claude-opus-5-6")["effort"] == "medium"
 
 
 def test_worker_retains_the_opus_xl_restriction_for_normal_and_discovery_routes():
-    opus = candidate("claude", "claude-opus-5-5", "medium")
+    opus = candidate("claude", "claude-opus-5-6", "medium")
     seed = executor_slates.ideal_seed("L", role="worker")
     result = routing.route(_request("L", [opus], role="worker", preferred_seed=seed))
     assert result["status"] == "no_qualifying_candidate"
@@ -341,5 +341,5 @@ def test_legacy_policy_without_worker_snapshot_keeps_its_shared_behavior():
               if k not in ("worker_preferred", "worker_model_restrictions")}
     for size in SIZES:
         assert executor_slates.ideal_seed(size, legacy, role="worker") == executor_slates.ideal_seed(size, legacy)
-    opus = candidate("claude", "claude-opus-5-5", "medium")
+    opus = candidate("claude", "claude-opus-5-6", "medium")
     assert executor_slates.model_restriction(opus, "L", legacy, role="worker") is None
