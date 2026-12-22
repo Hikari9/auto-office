@@ -2,9 +2,9 @@
 
 The observer never goes through `db.connect`: that path creates directories,
 switches the journal mode and runs `db.migrate`, all of which write. It opens
-the file as a read-only URI, turns on `query_only`, and reads each projection
-inside one deferred read transaction. Under WAL that transaction pins one
-snapshot, so a writer committing in between cannot produce a torn view.
+the database with `db.connect_readonly` and reads each projection inside one
+deferred read transaction. Under WAL that transaction pins one snapshot, so a
+writer committing in between cannot produce a torn view.
 """
 from __future__ import annotations
 
@@ -13,18 +13,15 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterator
 
+from office import db
+
 
 def open_readonly(path: str | Path) -> sqlite3.Connection:
     """Open runs.db read-only. Refuses a missing file instead of creating it."""
     db_path = Path(path).expanduser().resolve()
     if not db_path.is_file():
         raise FileNotFoundError(f"runs.db not found: {db_path}")
-    con = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=30,
-                          isolation_level=None, check_same_thread=False)
-    con.row_factory = sqlite3.Row
-    con.execute("PRAGMA busy_timeout=30000")
-    con.execute("PRAGMA query_only=ON")
-    return con
+    return db.connect_readonly(db_path, check_same_thread=False)
 
 
 class Snapshot:
@@ -33,8 +30,8 @@ class Snapshot:
     def __init__(self, con: sqlite3.Connection):
         self.con = con
         self.tables: dict[str, set[str]] = {}
-        for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
-            self.tables[name] = {r[1] for r in con.execute(f"PRAGMA table_info({_ident(name)})")}
+        for name in db.table_names(con):
+            self.tables[name] = db.column_names(con, name)
 
     def has(self, table: str, column: str | None = None) -> bool:
         cols = self.tables.get(table)

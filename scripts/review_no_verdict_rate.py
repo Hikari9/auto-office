@@ -14,7 +14,7 @@ no verdict, split by why:
 
 A gate counts once, under the first matching reason in that order. Every reason is in the no-verdict share.
 
-The file is opened through a SQLite URI with mode=ro and PRAGMA query_only=ON; it is never created or written.
+The file is opened with `office.db.connect_readonly`; it is never created or written.
 Nothing free-text, id or path is read into the output: only counts and the window.
 
   scripts/review_no_verdict_rate.py --db runs.db [--since 2026-11-01] [--until 2026-11-15] [--format text|json]
@@ -26,10 +26,15 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sqlite3
 import sys
 from pathlib import Path
+
+try:
+    from office import db
+except ImportError:  # run from a checkout without the package installed
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+    from office import db
 
 REVIEW_KINDS = ("plan_review", "code_review", "visual", "convergence_review", "integration_review")
 LAUNCH_CLASSES = ("launch", "wall", "pointer", "silent")
@@ -54,9 +59,7 @@ _LAUNCH_FAILED = (
 
 
 def connect_read_only(path: Path) -> sqlite3.Connection:
-    con = sqlite3.connect(f"{Path(os.path.abspath(path)).as_uri()}?mode=ro", uri=True, timeout=30)
-    con.execute("PRAGMA query_only=ON")
-    return con
+    return db.connect_readonly(path)
 
 
 def measure(con: sqlite3.Connection, since: str | None = None, until: str | None = None) -> dict:

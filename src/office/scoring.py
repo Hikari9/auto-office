@@ -26,6 +26,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from office import db
+
 EFFORT_RANK = {"none": 0, "low": 1, "medium": 2, "high": 3, "xhigh": 4, "max": 5}
 
 _EVIDENCE_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -119,7 +121,7 @@ def evaluate_trust_state(con: sqlite3.Connection, target_triple: str) -> tuple[i
     # A reviewer that exited cleanly but whose reply Office could not read was
     # labelled adapter/environment_failure by older runtimes; that was Office's
     # capture bug, not the adapter's, so such rows never count against a route.
-    cols = {r[1] for r in cur.execute("PRAGMA table_info(dispatches)").fetchall()}
+    cols = db.column_names(con, "dispatches")
     extra = ("kind, outcome, terminal_classification" if {"kind", "outcome", "terminal_classification"} <= cols
              else "NULL, NULL, NULL")
     attribution_by_dispatch = {
@@ -295,7 +297,7 @@ def record_trust_acts(
     if isinstance(db_path, sqlite3.Connection):
         con = db_path
     else:
-        con = sqlite3.connect(str(db_path))
+        con = db.connect_plain(db_path)
         close = True
     acts = []
     try:
@@ -337,7 +339,7 @@ def get_current_trust_state(db_path, triple: str) -> str:
     from runs.db evidence if it qualifies, otherwise returns the most recently recorded
     trust act's target_state for `triple`, otherwise `valid-unverified`. Never derives
     `proven` from evidence alone."""
-    con = sqlite3.connect(str(db_path))
+    con = db.connect_plain(db_path)
     try:
         ensure_trust_schema(con)
         return evaluate_trust_state(con, triple)[1]

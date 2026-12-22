@@ -192,9 +192,8 @@ class _Writer:
     """The writer connection, used for command receipts only."""
 
     def __init__(self, path: Path):
-        self.con = sqlite3.connect(str(path), timeout=30, isolation_level=None, check_same_thread=False)
+        self.con = db.connect_plain(path, timeout=30, isolation_level=None, check_same_thread=False)
         self.con.row_factory = sqlite3.Row
-        self.con.execute("PRAGMA busy_timeout=30000")
         self.lock = threading.Lock()
 
     def __call__(self, fn: Callable, *args, **kwargs):
@@ -355,7 +354,7 @@ class Service:
             self._db_inode = (st.st_dev, st.st_ino)
 
         def read(snap):
-            dv = snap.con.execute("PRAGMA data_version").fetchone()[0]
+            dv = db.data_version(snap.con)
             seq = snap.con.execute("SELECT MAX(seq) FROM events").fetchone()[0] if snap.has("events") else None
             return dv, seq
         return self.observer.read(read)

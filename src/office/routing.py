@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any
 
-from office import adaptive, executor_slates, harness_preference, hydrogen_trials, model_lineages, route_learning, route_policy, scoring
+from office import adaptive, db, executor_slates, harness_preference, hydrogen_trials, model_lineages, route_learning, route_policy, scoring
 from office import config as office_config
 from office.util import sha256_obj
 
@@ -259,7 +259,7 @@ def record_override(db_path, record: dict) -> dict:
     """Logs a RecordedOverride (§7.5.1) into runs.db. §7.5.2 rule 5 requires the record
     be logged before it can authorize a bypass; `validate_override_record` below checks
     for exactly this row rather than trusting the in-request copy of the record."""
-    con = sqlite3.connect(str(db_path))
+    con = db.connect_plain(db_path)
     try:
         ensure_override_schema(con)
         con.execute(
@@ -330,7 +330,7 @@ def validate_override_record(record: dict | None, request: dict, db_path=None) -
 
     if not db_path:
         return False
-    con = sqlite3.connect(str(db_path))
+    con = db.connect_plain(db_path)
     try:
         ensure_override_schema(con)
         row = con.execute(
@@ -345,7 +345,7 @@ def validate_override_record(record: dict | None, request: dict, db_path=None) -
 def _connect(db_path):
     if not db_path:
         return None
-    con = sqlite3.connect(str(db_path))
+    con = db.connect_plain(db_path)
     scoring.ensure_trust_schema(con)
     ensure_override_schema(con)
     return con
@@ -710,10 +710,7 @@ def route(request: dict, discovery_input: dict | None = None, *,
         demoted_keys = {id(c): _demotion_keys(c) for _, c in routes}
         rate_limited = {}
         if con and routes:
-            has_cooldowns = con.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='route_cooldowns'"
-            ).fetchone()
-            if has_cooldowns:
+            if "route_cooldowns" in db.table_names(con):
                 ids = list(dict.fromkeys([key for key, _ in routes] + [k for keys in demoted_keys.values() for k in keys]))
                 placeholders = ",".join("?" for _ in ids)
                 rate_limited = {row[0]: row[1] for row in con.execute(

@@ -7,7 +7,7 @@ episodes, persisted route_attributions per route, first executor vs accepted pro
 cross-route handoffs, revisions to accept, self-review receipts, lane exposure vs unique and unassigned findings,
 latency and cost where recorded, task size vs run size, and planner tag coverage.
 
-  * Opened only through a SQLite URI with mode=ro, then PRAGMA query_only=ON. `office.db.connect` is never used:
+  * Opened only with `office.db.connect_readonly`. `office.db.connect` is never used:
     it migrates and enters WAL mode. The file is hashed (SHA-256) before the first query and again after the last;
     both are printed. Opening a WAL database read-only can create empty -wal/-shm files beside it; the main file's
     bytes are not changed.
@@ -36,13 +36,14 @@ import sys
 from pathlib import Path
 
 try:
-    from office import route_learning
+    from office import db, route_learning
 except ImportError:
     # Run straight from a checkout, the package is under src/ and not on the path. A different `office` that
     # was already imported (another checkout, a stale wheel) must not shadow it.
     for _name in [n for n in sys.modules if n == "office" or n.startswith("office.")]:
         del sys.modules[_name]
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+    from office import db
     try:
         from office import route_learning
     except ImportError:  # the episodes section then reports itself unavailable
@@ -465,10 +466,8 @@ def sha256_file(path: Path) -> str:
 
 
 def open_readonly(path: Path) -> sqlite3.Connection:
-    """The only way this report opens a database: URI mode=ro, then query_only. It never creates the file."""
-    con = sqlite3.connect(f"{Path(os.path.abspath(path)).as_uri()}?mode=ro", uri=True, timeout=30)
-    con.execute("PRAGMA query_only=ON")
-    return con
+    """The only way this report opens a database: read-only. It never creates the file."""
+    return db.connect_readonly(path)
 
 
 def require_features(con: sqlite3.Connection) -> None:
@@ -485,8 +484,7 @@ def require_features(con: sqlite3.Connection) -> None:
 def read_schema(con: sqlite3.Connection) -> dict[str, set[str]]:
     """table -> its columns, for the tables this report reads."""
     wanted = {*VIEWS, "schema_meta", "outcome_labels"}
-    tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'") if r[0] in wanted]
-    return {t: {r[1] for r in con.execute(f"PRAGMA table_info({t})")} for t in tables}
+    return {t: db.column_names(con, t) for t in sorted(db.table_names(con) & wanted)}
 
 
 def schema_version(con: sqlite3.Connection, schema: dict) -> int | str:
@@ -835,12 +833,12 @@ def build_report(path: Path) -> dict:
     try:
         require_features(con)
         schema = read_schema(con)
-        integrity = [r[0] for r in con.execute("PRAGMA integrity_check").fetchmany(5)]
+        integrity = db.integrity_check(con)
         report = {
             "report": "routing-evidence", "report_version": REPORT_VERSION,
             "source": {
                 "sha256": before, "size_bytes": size, "integrity_check": integrity[0] if integrity == ["ok"] else integrity,
-                "schema_version": schema_version(con, schema), "journal_mode": con.execute("PRAGMA journal_mode").fetchone()[0],
+                "schema_version": schema_version(con, schema), "journal_mode": db.describe(con),
                 "wal_file_present": side_before["-wal"], "shm_file_present": side_before["-shm"],
                 "side_files_created_by_report": any(not side_before[x] and Path(f"{path}{x}").exists() for x in side_before),
                 "caveats": list(CAVEATS),

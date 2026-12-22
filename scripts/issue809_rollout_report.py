@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from office import gear_rollout, route_learning  # noqa: E402
+from office import db, gear_rollout, route_learning  # noqa: E402
 
 
 def main() -> int:
@@ -31,13 +31,10 @@ def main() -> int:
     path = args.runs_db.expanduser().resolve()
     if not path.is_file():
         parser.error("runs.db COPY does not exist; no empty success report will be invented")
-    uri = path.as_uri() + "?mode=ro"
     try:
-        con = sqlite3.connect(uri, uri=True)
-        con.row_factory = sqlite3.Row
+        con = db.connect_readonly(path)
         try:
-            columns = {r[1] for r in con.execute("PRAGMA table_info(runs)").fetchall()}
-            if "gear" not in columns:
+            if "gear" not in db.column_names(con, "runs"):
                 parser.error("historical database does not record run gear; cannot identify XS-XL cohort")
             eligible = {r[0] for r in con.execute(
                 "SELECT id FROM runs WHERE gear IN ('XS','S','M','L','XL')")}

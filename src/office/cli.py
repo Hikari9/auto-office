@@ -455,6 +455,8 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("action", choices=["status", "link", "sync"])
     s.add_argument("target", nargs="?", metavar="CARD", help="link: the board card id (as rico-mode created it)")
     s.add_argument("--create", action="store_true", help="link: add the run's own card, or adopt the one it has")
+    s = sp.add_parser("db", parents=[common], help="the database behind Office (storage layer commands)")
+    s.add_argument("db_args", nargs=argparse.REMAINDER)
     s = sp.add_parser("context", parents=[common])
     s.add_argument("--since", type=int, metavar="SEQ", help="also list run events after this event cursor (bounded)")
     s = sp.add_parser("economics", parents=[common])
@@ -927,7 +929,7 @@ def _target(con, args, require_run=True):
 
 
 # Commands that never read runs.db, so they never sweep it either.
-_NO_SWEEP = ("route", "config", "setup", "onboard", "update", "install", "uninstall", "web")
+_NO_SWEEP = ("route", "config", "setup", "onboard", "update", "install", "uninstall", "web", "db")
 
 
 def _run(args, unknown) -> int:
@@ -955,6 +957,9 @@ def _run(args, unknown) -> int:
         from office import doctor
         res = doctor.lock(threshold=args.threshold)
         return emit(res, args, ok=res.exit_code == 0)
+    if cmd == "db":
+        from office.storage import hooks as storage_hooks
+        return storage_hooks.db_command(args.db_args, as_json=args.json)
     if cmd not in _NO_SWEEP:
         # Expire probe reservations whose owner died (the outbox dead-claim pattern). Never fails a command.
         from office import route_probe
