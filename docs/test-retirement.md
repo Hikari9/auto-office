@@ -333,7 +333,6 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_herdr_landing.py` | keep |  |
 | `tests/v31/test_herdr_panes.py` | keep |  |
 | `tests/v31/test_herdr_review_capture.py` | keep |  |
-| `tests/v31/test_hermes_status.py` | keep |  |
 | `tests/v31/test_hook_ledger.py` | keep |  |
 | `tests/v31/test_hostmetrics.py` | keep |  |
 | `tests/v31/test_hot_path_caches.py` | keep |  |
@@ -666,7 +665,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1644_visual_capture_recovery.py` | keep |  |
 | `tests/v31/test_takeover_advice_1643.py` | keep |  |
 
-Totals: {'keep': 420, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 419, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 
