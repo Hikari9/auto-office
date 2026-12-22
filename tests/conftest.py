@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -154,26 +155,33 @@ class _Provisioner:
         self.cluster, self.base = cluster, base.resolve()
         self.owners: dict[Path, str] = {}  # storage.json -> the database made for it
 
-    def provision(self, path: Path, db_path: Path, config: dict | None) -> None:
-        if not path.is_relative_to(self.base):
-            return
-        if config is None:
-            if db_path.exists():
-                return
-            template = None
-        elif path not in self.owners and config.get("database") in self.owners.values():
-            template = config["database"]  # a copied tree (a restored snapshot) gets its own copy of the data
-        else:
+    def provision(self, path: Path, db_path: Path, template: str | None = None) -> None:
+        """Make a database for the storage.json at `path`, a copy of `template` when one is given."""
+        if not path.is_relative_to(self.base) or (template is None and db_path.exists()):
             return
         name = self.cluster.create_database(template)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(self.cluster.config(name)), encoding="utf-8")
+        self.drop([path])  # the database an earlier tree at this path had
         self.owners[path] = name
 
-    def drop_since(self, before: set[Path]) -> None:
+    def copied(self, tree: Path) -> None:
+        """A copied tree (a snapshot, or its restore) gets its own copy of each database it names."""
+        for path in tree.resolve().rglob("storage.json"):
+            try:
+                database = json.loads(path.read_text(encoding="utf-8")).get("database")
+            except (ValueError, AttributeError):
+                continue
+            if database in self.owners.values():
+                self.provision(path, path.with_name("runs.db"), database)
+
+    def drop(self, paths) -> None:
+        names = [self.owners.pop(path) for path in paths if path in self.owners]
+        if not names:
+            return
         with self.cluster.admin() as con:
-            for path in set(self.owners) - before:
-                con.execute(f'DROP DATABASE IF EXISTS "{self.owners.pop(path)}" WITH (FORCE)')
+            for name in names:
+                con.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
 
 
 def _wants_postgres(config) -> bool:
@@ -191,17 +199,32 @@ def _postgres_provisioner(request, tmp_path_factory):
     provisioner = _Provisioner(cluster, tmp_path_factory.getbasetemp())
     original = storage.read_config
 
+    copytree, copying = shutil.copytree, threading.local()
+
     def read_config(db_path=None):
         config = original(db_path)
+        if config is not None:
+            return config
         db = Path(db_path or storage.default_db_path()).resolve()
-        provisioner.provision(storage.config_path(db), db, config)
+        provisioner.provision(storage.config_path(db), db)
         return original(db_path)
 
-    storage.read_config = read_config
+    def copy_tree(src, dst, *args, **kwargs):
+        outer = not getattr(copying, "active", False)  # copytree calls itself for every directory
+        copying.active = True
+        try:
+            result = copytree(src, dst, *args, **kwargs)
+        finally:
+            copying.active = not outer
+        if outer:
+            provisioner.copied(Path(dst))
+        return result
+
+    storage.read_config, shutil.copytree = read_config, copy_tree
     try:
         yield provisioner
     finally:
-        storage.read_config = original
+        storage.read_config, shutil.copytree = original, copytree
         cluster.destroy()
 
 
@@ -213,9 +236,9 @@ def _postgres_databases(request, _postgres_provisioner, _clean_office_identity, 
         return
     if request.config.office_pg_serializable:
         monkeypatch.setenv("OFFICE_PG_SERIALIZABLE", "1")
-    before = set(_postgres_provisioner.owners)
+    mine = request.getfixturevalue("tmp_path").resolve()
     yield
-    _postgres_provisioner.drop_since(before)
+    _postgres_provisioner.drop([path for path in _postgres_provisioner.owners if path.is_relative_to(mine)])
 
 
 # Tiers: the default run is unit-only. integration, legacy, slow and e2e are deselected unless --all is

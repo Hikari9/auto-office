@@ -36,6 +36,7 @@ _ORDER_END = {"LIMIT", "OFFSET", "ROWS", "RANGE", "GROUPS", "UNION", "EXCEPT", "
 _COMPARISONS = {"=", "==", "!=", "<>", "<", ">", "<=", ">="}
 _TYPES = {"TEXT": 'TEXT COLLATE "C"', "INTEGER": "BIGINT", "REAL": "DOUBLE PRECISION", "BLOB": "BYTEA"}
 _TABLE_CONSTRAINTS = {"PRIMARY", "UNIQUE", "CHECK", "FOREIGN", "CONSTRAINT"}
+_COLUMN_CONSTRAINTS = _TABLE_CONSTRAINTS | {"NOT", "NULL", "DEFAULT", "REFERENCES", "COLLATE"}
 
 
 class Token(NamedTuple):
@@ -186,7 +187,7 @@ def _rewrite(tokens: list[Token], number_params: frozenset[int], escape_percent:
             end, depth = i + 2, depths[i]
             while end < len(tokens):
                 if depths[end] < depth or (depths[end] == depth
-                                           and (tokens[end].upper in _PATTERN_END or tokens[end].text in ",);"
+                                           and (tokens[end].upper in _PATTERN_END or tokens[end].text in (",", ";")
                                                 or tokens[end].upper == "ESCAPE")):
                     break
                 end += 1
@@ -200,7 +201,7 @@ def _rewrite(tokens: list[Token], number_params: frozenset[int], escape_percent:
             depth, start, j = depths[i], i + 2, i + 2
             while True:
                 stop = j >= len(tokens) or depths[j] < depth or (depths[j] == depth and (
-                    tokens[j].upper in _ORDER_END or tokens[j].text in (")", ";")))
+                    tokens[j].upper in _ORDER_END or tokens[j].text == ";"))
                 if stop or (depths[j] == depth and tokens[j].text == ","):
                     if j > start and "NULLS" not in (_word(tokens, k) for k in range(start, j)):
                         # SQLite sorts NULL below every value; Postgres sorts it above.
@@ -239,7 +240,9 @@ def _column_def(tokens: list[Token]) -> tuple[str, str | None]:
     if words[0] in _TABLE_CONSTRAINTS:
         return _join(tokens), None
     out, key = [t.text for t in tokens], None
-    if len(tokens) > 1 and words[1] in _TYPES:
+    if len(tokens) == 1 or words[1] in _COLUMN_CONSTRAINTS:  # SQLite allows a column with no type
+        out.insert(1, _TYPES["TEXT"])
+    elif words[1] in _TYPES:
         out[1] = _TYPES[words[1]]
         if words[1:4] == ["INTEGER", "PRIMARY", "KEY"]:
             key = tokens[0].text

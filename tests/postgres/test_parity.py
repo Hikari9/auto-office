@@ -50,6 +50,9 @@ def test_placeholders_and_literal_percent_signs(con):
     ("ORDER BY tag, id", (), ["b", "d", "a", "c"]),              # NULL, then code point order
     ("ORDER BY label", (), ["b", "a", "c", "d"]),
     ("ORDER BY rowid", (), ["b", "a", "c", "d"]),
+    ("GROUP BY id, n ORDER BY MIN(n), id", (), ["c", "b", "d", "a"]),
+    ("WHERE id IN (SELECT id FROM things ORDER BY coalesce(n, 0) DESC LIMIT 1)", (), ["a"]),
+    ("WHERE label LIKE lower(?) AND n > 0", ("A SIDE",), ["a"]),
     ("ORDER BY rowid DESC LIMIT 2", (), ["d", "c"]),
     ("AS t WHERE t.rowid > (SELECT rowid FROM things WHERE id='a') ORDER BY t.rowid", (), ["c", "d"]),
 ])
@@ -145,6 +148,12 @@ def test_instr_and_group_concat(con):
     assert sorted(joined.split(", ")) == ["a", "b", "d"]
     assert con.execute("SELECT group_concat(tag) FROM things WHERE id='b'").fetchone()[0] is None
     assert con.execute("SELECT group_concat('A' || n) FROM things WHERE id='a'").fetchone()[0] == "A10"
+
+
+def test_a_column_needs_no_type(con):
+    con.execute("CREATE TABLE IF NOT EXISTS loose(x, y NOT NULL)")
+    con.execute("INSERT INTO loose VALUES('a', 'b')")
+    assert tuple(con.execute("SELECT * FROM loose").fetchone()) == ("a", "b")
 
 
 def test_rowcount_lastrowid_and_upsert(con):
