@@ -15,7 +15,21 @@ import sys
 
 _EVENTS = frozenset({"subprocess.Popen", "socket.connect"})
 
-COLD: frozenset[str] = frozenset()
+COLD: frozenset[str] = frozenset({
+    "office.clean_restack.job_restack",
+    "office.convergence._finish_lane_review",
+    "office.dispatch._end_dispatch",
+    "office.dispatch._finish",
+    "office.dispatch._record_launch",
+    "office.dispatch._trial_recovery",
+    "office.gates._reprompt_until_valid",
+    "office.gates._settle_review",
+    "office.gates.job_run_checks",
+    "office.lifecycle.close",
+    "office.route_probe._reserve",
+    "office.self_review_subagents._prepare",
+    "office.submit.submit_revision",
+})
 
 HOT = frozenset({
     "office.root_wake._attach_native",

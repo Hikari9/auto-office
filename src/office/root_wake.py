@@ -992,16 +992,21 @@ def watchdog_tick(con, run: dict) -> str:
         return "inactive"
     from office import guide, questions, watchdog
     episodes = watchdog.review_episodes(con, run, probe=True)
-    with db.transaction(con):
-        watchdog.record_review_episodes(con, run, episodes)
+    if any(not watchdog._recorded(con, run, ep) for ep in episodes):
+        with db.transaction(con):
+            watchdog.record_review_episodes(con, run, episodes)
     _, _, acts = questions.scan(con, run)
     stalls = guide.stalls(con, run, acts=acts, episodes=episodes)
     stable = tuple(sorted(re.sub(r"\b\d+s\b", "Xs", s) for s in stalls))
     signature = sha256_obj(stable) if stalls else None
-    with db.transaction(con):
+
+    def unchanged() -> bool:
         row = con.execute("SELECT fingerprint FROM root_wake_stall_state WHERE run_id=?", (run["id"],)).fetchone()
-        prior = row[0] if row else None
-        if signature == prior:
+        return signature == (row[0] if row else None)
+    if unchanged():  # most ticks: no write lock (#1699)
+        return "unchanged"
+    with db.transaction(con):
+        if unchanged():
             return "unchanged"
         con.execute("INSERT INTO root_wake_stall_state(run_id, fingerprint, last_alert_at) VALUES(?,?,?) "
                     "ON CONFLICT(run_id) DO UPDATE SET fingerprint=excluded.fingerprint, "

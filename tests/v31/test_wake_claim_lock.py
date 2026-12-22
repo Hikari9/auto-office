@@ -186,6 +186,21 @@ def test_expiring_claims_takes_the_lock_only_when_one_expired(root, monkeypatch)
     assert len(opened) == 1 and states(con, run) == ["awaiting_attachment"]
 
 
+def test_a_quiet_watchdog_tick_takes_no_lock(root, monkeypatch):
+    from office import guide, questions, watchdog
+    con, run, _ = root
+    monkeypatch.setattr(questions, "scan", lambda *a, **kw: ([], [], {}))
+    monkeypatch.setattr(watchdog, "review_episodes", lambda *a, **kw: [])
+    stalls = ["T1 reviewer D-test no output or progress for 900s"]
+    monkeypatch.setattr(guide, "stalls", lambda *a, **kw: stalls)
+    assert root_wake.watchdog_tick(con, run) == "alerted"
+    opened, real = [], db.transaction
+    monkeypatch.setattr(db, "transaction", lambda c: opened.append(1) or real(c))
+    assert root_wake.watchdog_tick(con, run) == "unchanged" and opened == []
+    stalls.clear()
+    assert root_wake.watchdog_tick(con, run) == "cleared" and len(opened) == 1
+
+
 # ------------------------------------------------------------------ answers about two fixed commits
 
 @pytest.fixture

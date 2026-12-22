@@ -259,6 +259,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_trust_conformance.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
 | `tests/test_v3_instruction_contract.py` | keep |  |
 | `tests/test_version_serves.py` | keep |  |
+| `tests/test_txn_subprocess_guard.py` | keep | added by #1698: no process starts inside a runs.db write transaction |
 | `tests/test_version_single_source.py` | keep |  |
 | `tests/test_worktree.py` | retire | exercised only the Auto Office 3.0 runtime and its helper scripts, removed with the 3.0 runtime |
 | `tests/v31/test_adaptive_dispatch.py` | keep |  |
@@ -570,6 +571,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_visual_preflight.py` | keep |  |
 | `tests/v31/test_visual_session.py` | keep |  |
 | `tests/v31/test_wait.py` | keep |  |
+| `tests/v31/test_wake_claim_lock.py` | keep | added by #1698: the wake claim derives its action outside the write lock |
 | `tests/v31/test_wake_coalesce.py` | keep | added on main after the inventory base; untouched by this change |
 | `tests/v31/test_worktree_setup.py` | keep |  |
 | `tests/web/browser/test_agents.py` | historical-diagnostic | drives a real browser through Playwright and skips without it; kept for on-demand UI diagnosis |
@@ -661,7 +663,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1644_visual_capture_recovery.py` | keep |  |
 | `tests/v31/test_takeover_advice_1643.py` | keep |  |
 
-Totals: {'keep': 415, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 417, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

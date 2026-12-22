@@ -121,6 +121,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_trust_conformance.py` | retire |
 | `tests/test_v3_instruction_contract.py` | keep |
 | `tests/test_version_serves.py` | keep |
+| `tests/test_txn_subprocess_guard.py` | keep |
 | `tests/test_version_single_source.py` | keep |
 | `tests/test_worktree.py` | retire |
 | `tests/v31/test_adaptive_dispatch.py` | keep |
@@ -434,6 +435,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_visual_preflight.py` | keep |
 | `tests/v31/test_visual_session.py` | keep |
 | `tests/v31/test_wait.py` | keep |
+| `tests/v31/test_wake_claim_lock.py` | keep |
 | `tests/v31/test_wake_coalesce.py` | keep |
 | `tests/v31/test_worktree_setup.py` | keep |
 | `tests/web/browser/test_agents.py` | historical-diagnostic |
