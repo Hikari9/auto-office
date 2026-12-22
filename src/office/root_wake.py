@@ -350,6 +350,11 @@ def _native_hook_installed() -> bool:
                for i in status.get("items", []))
 
 
+def _newest_event(con, run_id: str) -> int:
+    """Read before a baseline signature is derived: an event that lands meanwhile then still becomes a receipt."""
+    return con.execute("SELECT COALESCE(MAX(seq),0) FROM events WHERE run_id=?", (run_id,)).fetchone()[0]
+
+
 def _attach_native(con, run: dict) -> str:
     """Register this already-bound Claude root, never an arbitrary shell or worker."""
     from office.state import Refused
@@ -361,6 +366,7 @@ def _attach_native(con, run: dict) -> str:
         raise Refused("wake-hook-missing", "Claude Stop/asyncRewake hook is not installed",
                       next_step="office install --only claude --item turn.stop, then office resume")
     with _native_proc_lock(key), _delivery_lock(run["id"]):
+        seen = _newest_event(con, run["id"])
         baseline = _authoritative_action_signature(con, run)
         with db.transaction(con):
             if not con.execute("SELECT 1 FROM session_bindings WHERE run_id=? AND harness='proc' "
@@ -369,13 +375,12 @@ def _attach_native(con, run: dict) -> str:
             if discovery.executor_session_dispatch(con, [("proc", key)]):
                 raise Refused("wake-worker", "an executor cannot attach root wake")
             con.execute("INSERT INTO root_wake_bindings(run_id, harness, session_id, pane_id, agent_name, enabled, "
-                        "generation, registered_at, last_event_seq, last_action_signature) VALUES(?, 'proc', ?, '', '', 1, 1, ?, "
-                        "(SELECT COALESCE(MAX(seq),0) FROM events WHERE run_id=?), ?) "
+                        "generation, registered_at, last_event_seq, last_action_signature) VALUES(?, 'proc', ?, '', '', 1, 1, ?, ?, ?) "
                         "ON CONFLICT(run_id) DO UPDATE SET harness='proc', session_id=excluded.session_id, "
                         "pane_id='', agent_name='', enabled=1, generation=root_wake_bindings.generation+1, "
                         "registered_at=excluded.registered_at, supervisor_pid=NULL, "
                         "last_action_signature=excluded.last_action_signature",
-                        (run["id"], key, now_iso(), run["id"], baseline))
+                        (run["id"], key, now_iso(), seen, baseline))
             # Re-arm receipts that were not confirmed by a previous transport;
             # a claimed prompt remains ambiguous and is not replayed.
             con.execute("UPDATE root_wake_intents SET state='pending', token=NULL, lease_until=NULL, "
@@ -430,6 +435,7 @@ def attach(con, run: dict, *, off: bool = False) -> str:
         name, _ = verified
         # Capture existing guidance as an initial baseline. A later event that leaves
         # the same human decision or unchanged next action is not a wake trigger.
+        seen = _newest_event(con, run["id"])
         initial_action = _authoritative_action_signature(con, run)
         with db.transaction(con):
             # The pane may have moved to another run since the check above.
@@ -437,13 +443,12 @@ def attach(con, run: dict, *, off: bool = False) -> str:
                                "AND ended_at IS NULL", (run["id"], pane)).fetchone():
                 raise Refused("wake-unbound", "this Herdr pane was rebound to another run before auto-wake registered")
             con.execute("INSERT INTO root_wake_bindings(run_id, harness, session_id, pane_id, agent_name, enabled, "
-                        "generation, registered_at, last_event_seq, last_action_signature) VALUES(?,?,?,?,?,1,1,?, "
-                        "(SELECT COALESCE(MAX(seq),0) FROM events WHERE run_id=?), ?) "
+                        "generation, registered_at, last_event_seq, last_action_signature) VALUES(?,?,?,?,?,1,1,?,?,?) "
                         "ON CONFLICT(run_id) DO UPDATE SET harness=excluded.harness, session_id=excluded.session_id, "
                         "pane_id=excluded.pane_id, agent_name=excluded.agent_name, enabled=1, "
                         "generation=root_wake_bindings.generation+1, registered_at=excluded.registered_at, "
                         "last_event_seq=root_wake_bindings.last_event_seq, last_action_signature=NULL, "
-                        "supervisor_pid=NULL", (run["id"], "herdr", pane, pane, name, now_iso(), run["id"], initial_action))
+                        "supervisor_pid=NULL", (run["id"], "herdr", pane, pane, name, now_iso(), seen, initial_action))
             # Explicit opt-in after inspecting the pane safely retries undelivered
             # receipts. An in-flight claim's outcome is *ambiguous* on rebind and
             # must remain stopped for a further operator inspection.
@@ -505,12 +510,20 @@ def _human_only(action: str) -> bool:
 
 
 def _actionable_now(con, run: dict, seqs: list[int]) -> tuple[str, str, bool] | None:
+    """(signature, action, human-only) for the root right now, or None. See `_derive_action`."""
+    found = _derive_action(con, run, seqs)
+    return found and found[:3]
+
+
+def _derive_action(con, run: dict, seqs: list[int]) -> tuple[str, str, bool, bool] | None:
     """Derive a fresh reason to notify from the *current* Office authority.
 
     Event names are a cheap candidate filter, not a permission to prompt. The
     actual next action comes from Office's canonical guide, except for a live,
     durable worker-stop signal or confirmed watchdog episode that Office may
-    show as a blocker while other work is running. No pane/network reads here.
+    show as a blocker while other work is running. No pane/network reads here, but it
+    runs git: never call it inside a transaction. The last value is True for a reason of
+    its own (a stall, stop signal, context alert or reinstall), which is never coalesced.
     """
     from office import guide
     current = state.get_run(con, run["id"])
@@ -530,14 +543,14 @@ def _actionable_now(con, run: dict, seqs: list[int]) -> tuple[str, str, bool] | 
 
     for e in reversed(candidates):
         if e["kind"] == "ctx.high":
-            return (sha256_obj(("ctx.high", e["seq"], e["summary"])), e["summary"], human)
+            return (sha256_obj(("ctx.high", e["seq"], e["summary"])), e["summary"], human, True)
     for e in reversed(candidates):
         if e["kind"] in ("executor.context_cap", "executor.rotate_skipped"):
-            return (sha256_obj((e["kind"], e["seq"], e["summary"])), e["summary"], human)
+            return (sha256_obj((e["kind"], e["seq"], e["summary"])), e["summary"], human, True)
     for e in reversed(candidates):
         if e["kind"] == "office.reinstalled":
             return (sha256_obj(("office.reinstalled", e["seq"])),
-                    f"office.reinstalled: {e['summary']}. Run `office --run {run['id']} context` first.", human)
+                    f"office.reinstalled: {e['summary']}. Run `office --run {run['id']} context` first.", human, True)
 
     # A confirmed stall is only live while its fingerprint remains the latest
     # active watchdog state. Clearing the stall makes old event rows inert.
@@ -549,7 +562,7 @@ def _actionable_now(con, run: dict, seqs: list[int]) -> tuple[str, str, bool] | 
         payload = json.loads(e["payload_json"] or "{}")
         if payload.get("fingerprint") == stall["fingerprint"]:
             return (sha256_obj(("watchdog.stall", e["seq"], stall["fingerprint"])),
-                    "A confirmed silent stall requires orchestrator attention", human)
+                    "A confirmed silent stall requires orchestrator attention", human, True)
 
     # Terminal preflight stops can carry their own durable signal even when
     # guide.next_action still says "exceptions only" for the worker.
@@ -562,14 +575,14 @@ def _actionable_now(con, run: dict, seqs: list[int]) -> tuple[str, str, bool] | 
             payload = e["payload_json"] or ""
             return (sha256_obj(("worker.signal", e["task_id"], e["dispatch_id"], payload,
                                 task["status"])),
-                    f"Worker {e['task_id']} reported an unresolved stop or decision", human)
+                    f"Worker {e['task_id']} reported an unresolved stop or decision", human, True)
 
     # The same action-signature mechanism that protects office wait is derived
     # from phase, task/revision status, frozen requirements/plan and next action.
     sig = _authoritative_action_signature(con, current)
     if sig is None:
         return None
-    return sig, action, human
+    return sig, action, human, False
 
 
 def _coalesce_seconds() -> float:
@@ -668,9 +681,9 @@ def _claim(con, run: dict) -> tuple[dict, list[int], str, str, str, bool] | None
     if not seqs:
         return None
     basis = _claim_basis(con, rid)
-    actionable = _actionable_now(con, run, seqs)
-    settle = not actionable or actionable[0] == binding["last_action_signature"]
-    urgent = not settle and actionable[0] != _authoritative_action_signature(con, state.get_run(con, rid))
+    found = _derive_action(con, run, seqs)
+    settle = found is None or found[0] == binding["last_action_signature"]
+    urgent = found is not None and found[3]
     if not settle and _held_back(con, rid, now, urgent):
         return None
     with db.transaction(con):
@@ -700,7 +713,7 @@ def _claim(con, run: dict) -> tuple[dict, list[int], str, str, str, bool] | None
         con.executemany("UPDATE root_wake_intents SET state='claimed', token=?, "
                         "lease_until=?, attempts=attempts+1 WHERE run_id=? AND event_seq=?",
                         [(token, (parse_iso(now) + timedelta(seconds=30)).isoformat(), rid, seq) for seq in seqs])
-    return binding, seqs, token, *actionable
+    return binding, seqs, token, *found[:3]
 
 
 def _finish(con, run_id: str, seqs: list[int], token: str, state_name: str, error: str = "",

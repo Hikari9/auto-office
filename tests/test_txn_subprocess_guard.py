@@ -1,6 +1,7 @@
 """The guard that keeps processes and connections out of runs.db write transactions (#1698)."""
 from __future__ import annotations
 
+import contextlib
 import importlib
 import socket
 import subprocess
@@ -68,6 +69,13 @@ def test_the_owner_is_cleared_when_the_transaction_ends_either_way(con):
     assert db.in_write_transaction() is None
     _spawn()
     assert _taken() == []
+
+
+def test_a_transaction_entered_through_an_exit_stack_still_names_the_office_function(con):
+    scope = {"__name__": "office.made_up", "ExitStack": contextlib.ExitStack}
+    exec("def stacked(db, con, act):\n    with ExitStack() as s:\n        s.enter_context(db.transaction(con))\n        act()\n", scope)
+    scope["stacked"](db, con, _spawn)
+    assert [f.split(":")[0] for f in _taken()] == ["office.made_up.stacked"]
 
 
 def test_a_listed_cold_path_is_allowed_and_a_new_one_is_not(con, monkeypatch):

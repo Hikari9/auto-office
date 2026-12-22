@@ -407,6 +407,8 @@ def in_write_transaction() -> str | None:
 
 @contextmanager
 def _owned_by(frame) -> Iterator[None]:
+    while frame.f_back is not None and frame.f_globals.get("__name__") == "contextlib":
+        frame = frame.f_back  # past the context manager plumbing, to the function that opened the transaction
     _WRITER.owner = f"{frame.f_globals.get('__name__', '?')}.{frame.f_code.co_qualname}"
     try:
         yield
@@ -447,7 +449,7 @@ def transaction(con: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     db_lock.begin(record)  # one small write, now that BEGIN IMMEDIATE has succeeded
     try:
         _check_fence(con)
-        with _owned_by(sys._getframe(2)):  # past contextlib's __enter__: the function with the `with` statement
+        with _owned_by(sys._getframe(1)):
             yield con
     except BaseException:
         db_lock.end(record)
