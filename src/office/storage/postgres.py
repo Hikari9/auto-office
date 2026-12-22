@@ -700,6 +700,10 @@ ORDER BY a.xact_start NULLS LAST
 """
 
 
+def _state_name(holders: list | None) -> str:
+    return "missing" if holders is None else ("held" if holders else "free")
+
+
 class PostgresBackend(Backend):
     name = "postgres"
 
@@ -852,8 +856,7 @@ class PostgresBackend(Backend):
             con.close()
 
     def lock_state(self, db_path: Path) -> str:
-        holders = self._holders(db_path)
-        return "missing" if holders is None else ("held" if holders else "free")
+        return _state_name(self._holders(db_path))
 
     def inspect_lock(self, db_path: Path, now: float) -> dict:
         holders = self._holders(db_path)
@@ -866,6 +869,5 @@ class PostgresBackend(Backend):
             holder = {"pid": int(parts[1]) if ours else row["pid"], "argv": parts[2] if ours else "",
                       "started_at": datetime.fromtimestamp(since, timezone.utc).isoformat(timespec="seconds")}
             held_seconds = max(0.0, row["now"] - since)
-        lock = "missing" if holders is None else ("held" if holders else "free")
-        return {"database": str(db_path), "lock": lock, "holder": holder, "held_seconds": held_seconds,
+        return {"database": str(db_path), "lock": _state_name(holders), "holder": holder, "held_seconds": held_seconds,
                 "stale_record": None}
