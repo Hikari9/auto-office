@@ -24,14 +24,19 @@ CAUSES = ("other run", "machine-wide", "unattributed", "of a machine-wide transa
 def test_no_wait_for_another_run_or_a_machine_wide_transaction_passes_a_second(cluster, monkeypatch, round_):
     # The default mode: under SERIALIZABLE, runs that write at once are cancelled for sharing a page (the case below).
     monkeypatch.delenv("OFFICE_PG_SERIALIZABLE", raising=False)
-    result = storage_bench.bench("postgres", RUNS, 5.0, machine=True, cluster=cluster)
-    assert (result["failed_commands"], result["gave_up"]) == (0, 0), result["failures"]
-    assert result["dispatched"] == RUNS * storage_bench.TASKS
-    assert result["machine_wide_done"] > 0
-    assert result["waits"]["other run"]["count"] > 0 and result["waits"]["machine-wide"]["count"] > 0, result
-    slow = {cause: result["waits"][cause]["max"] for cause in CAUSES if result["waits"][cause]["max"] > LIMIT}
-    assert not slow, result
-    assert result["slowest_statement"] <= LIMIT, result
+    # A round proves nothing about a kind of wait it never produced, and on a busy host the short machine-wide hold
+    # can miss every run. Such a round is measured again. The limits apply to every round measured.
+    for _ in range(3):
+        result = storage_bench.bench("postgres", RUNS, 5.0, machine=True, cluster=cluster)
+        assert (result["failed_commands"], result["gave_up"]) == (0, 0), result["failures"]
+        assert result["dispatched"] == RUNS * storage_bench.TASKS
+        assert result["machine_wide_done"] > 0
+        slow = {cause: result["waits"][cause]["max"] for cause in CAUSES if result["waits"][cause]["max"] > LIMIT}
+        assert not slow, result
+        assert result["slowest_statement"] <= LIMIT, result
+        if result["waits"]["other run"]["count"] and result["waits"]["machine-wide"]["count"]:
+            return
+    pytest.fail(f"three rounds, none with both a wait on another run and one on a machine-wide transaction: {result}")
 
 
 def test_serializable_mode_cancels_a_run_for_sharing_an_index_page_with_another(pg_path, connections, monkeypatch):
