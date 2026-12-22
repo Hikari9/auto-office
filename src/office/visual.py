@@ -822,7 +822,7 @@ def _office_leftover(con, run: dict, pid: int) -> dict | None:
     if started is None or pgid <= 1 or pgid in (portable.getpgrp(), os.getpid()):
         return None
     for d in con.execute("SELECT id, worktree, started_at, ended_at, launcher, pane_closed_at FROM dispatches "
-                         "WHERE run_id=? AND role='executor' AND ended_at IS NOT NULL ORDER BY started_at DESC",
+                         "WHERE run_id=? AND role='executor' AND ended_at IS NOT NULL ORDER BY started_at DESC NULLS LAST",
                          (run["id"],)).fetchall():
         ddir = paths.run_dir(run["id"]) / "dispatches" / d["id"]
         try:

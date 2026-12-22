@@ -304,7 +304,7 @@ def attempt_history(con: sqlite3.Connection, *, run_id: str | None = None, task_
     # This run's own attempts come before unbound ones, so a pile of manual probes cannot push them out.
     ids = [r[0] for r in sorted(con.execute(
         f"SELECT attempt_id, MIN(seq) FROM route_discovery_events{where} GROUP BY attempt_id "
-        "ORDER BY MAX(run_id IS NULL), MIN(seq) DESC LIMIT ?", (*args, limit)).fetchall(), key=lambda r: r[1])]
+        "ORDER BY MAX(CASE WHEN run_id IS NULL THEN 1 ELSE 0 END), MIN(seq) DESC LIMIT ?", (*args, limit)).fetchall(), key=lambda r: r[1])]
     attempts = []
     for attempt_id in ids:
         events = _dicts(con.execute("SELECT * FROM route_discovery_events WHERE attempt_id=? ORDER BY seq", (attempt_id,)))
@@ -353,7 +353,7 @@ def derive_outcomes(con: sqlite3.Connection) -> list[dict]:
         f"{opt('terminal_classification')}, {opt('exit_code')}, d.outcome, d.attribution, {opt('stall_kind')}, "
         f"d.money_actual, {opt('descriptor_json')}, {opt('size_class')} FROM dispatches d "
         "WHERE d.role IN ('executor','worker') AND d.ended_at IS NOT NULL "
-        "ORDER BY d.ended_at, d.id").fetchall()
+        "ORDER BY d.ended_at NULLS FIRST, d.id").fetchall()
     if not rows:
         return []
     have_runs = _cols(con, "runs")
@@ -944,7 +944,12 @@ def refresh(con: sqlite3.Connection, role_priors: dict[str, dict[str, dict]] | N
     record_trial_outcomes(con, outcomes)
     now = datetime.now(timezone.utc).isoformat()
     for o in outcomes:
-        con.execute("INSERT OR REPLACE INTO route_attributions VALUES(?,?,?,?,?,?,?,?,?,?)",
+        con.execute("INSERT INTO route_attributions(dispatch_id, run_id, route, success, attribution, confidence, "
+                    "provenance, learn_weight, learner_version, derived_at) VALUES(?,?,?,?,?,?,?,?,?,?) "
+                    "ON CONFLICT(dispatch_id) DO UPDATE SET run_id=excluded.run_id, route=excluded.route, "
+                    "success=excluded.success, attribution=excluded.attribution, confidence=excluded.confidence, "
+                    "provenance=excluded.provenance, learn_weight=excluded.learn_weight, "
+                    "learner_version=excluded.learner_version, derived_at=excluded.derived_at",
                     (o["dispatch_id"], o["run_id"], o["route"], int(o["success"]), o["attribution"],
                      o["attribution_confidence"], o["attribution_provenance"], o["learn_weight"], LEARNER_VERSION, now))
     written = []

@@ -60,7 +60,7 @@ def inspect(con, run: dict, what: str | None, ident: str | None) -> Result:
             if ident:
                 query += " AND LOWER(scope)=LOWER(?)"
                 params.append(ident)
-            query += " ORDER BY created_at"
+            query += " ORDER BY created_at NULLS FIRST"
             data = {**data, "findings": [dict(f) for f in con.execute(query, params)]}
         return Result(lines=lines, data=data)
     raise Usage("unknown-view", f"cannot inspect {what!r}",
@@ -131,7 +131,7 @@ def _task(con, run, tid) -> Result:
                                            "AND kind IN ('planner.resumed','planner.fresh')", (run["id"], tid))}
     for d in con.execute("SELECT id, role, triple, status, terminal_classification, exit_code, applied_plan_version, worktree, "
                          "launcher, override_json, " + _optional_cols(con) + " FROM dispatches WHERE run_id=? AND task_id=? "
-                         "ORDER BY started_at",
+                         "ORDER BY started_at NULLS FIRST",
                          (run["id"], tid)).fetchall():
         ov = json.loads(d["override_json"] or "{}")
         from office import dispatch as dispatch_mod
@@ -145,7 +145,7 @@ def _task(con, run, tid) -> Result:
                      + (f" | pane {d['pane_id']}" if d['pane_id'] else "")
                      + (f" | session {d['session_id']}" if d["session_id"]
                         else f" | session unavailable: {harness or 'harness'} exposes none"))
-    for d in con.execute("SELECT id FROM dispatches WHERE run_id=? AND task_id=? ORDER BY started_at",
+    for d in con.execute("SELECT id FROM dispatches WHERE run_id=? AND task_id=? ORDER BY started_at NULLS FIRST",
                          (run["id"], tid)).fetchall():
         launch_file = paths.run_dir(run["id"]) / "dispatches" / d["id"] / "launch.json"
         try:
@@ -177,7 +177,7 @@ def _task(con, run, tid) -> Result:
             lines.append(f"  gate {g['id']} {g['kind']} {g['status']} {shown} {g['evidence_status'] or ''} "
                          f"round {g['round']}{' escalated' if g['escalated'] else ''} {g['route'] or ''} {(g['summary'] or '')[:100]}")
     for f in con.execute("SELECT code, gate_kind, severity, state, location, summary, action FROM findings WHERE run_id=? AND task_id=? "
-                         "ORDER BY created_at", (run["id"], tid)).fetchall():
+                         "ORDER BY created_at NULLS FIRST", (run["id"], tid)).fetchall():
         lines.append(f"finding {f['code']} {f['gate_kind']} {f['severity']} {f['state']} {f['location'] or ''} {f['summary']}" + (f" | required fix: {f['action']}" if f["action"] else ""))
     for dl in con.execute("SELECT amendment_id, status, target_version, delivered_count FROM deliveries WHERE run_id=? AND task_id=?",
                           (run["id"], tid)).fetchall():
@@ -345,7 +345,7 @@ def _route_task(con, run, tid) -> Result:
     attempts = route_learning.attempt_history(con, run_id=run["id"], task_id=tid)
     lines += _trial_lines(trials) + _attempt_lines(attempts)
     legacy = []
-    for d in con.execute("SELECT id, triple, route_json FROM dispatches WHERE run_id=? AND task_id=? ORDER BY started_at",
+    for d in con.execute("SELECT id, triple, route_json FROM dispatches WHERE run_id=? AND task_id=? ORDER BY started_at NULLS FIRST",
                          (run["id"], tid)).fetchall():
         route = loads(d["route_json"], {}) or {}
         if not route.get("audit_id") and not route.get("route_source"):

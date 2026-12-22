@@ -161,7 +161,7 @@ def _handoff(con, run: dict, dispatch: dict, tokens: int | None, cap: int) -> di
     diff = _git(wt, "diff", "--stat", "HEAD").strip().splitlines()[-1:]  # totals only: no file names
     findings = con.execute(
         "SELECT code, severity, summary, action FROM findings WHERE run_id=? AND task_id=? AND state='open' "
-        "ORDER BY created_at LIMIT 20", (run["id"], dispatch["task_id"])).fetchall()
+        "ORDER BY created_at NULLS FIRST LIMIT 20", (run["id"], dispatch["task_id"])).fetchall()
     return {
         "phase": REQUESTED, "created_at": now_iso(),
         "from_dispatch_id": dispatch["id"], "task_id": dispatch["task_id"],
@@ -470,7 +470,7 @@ def recent(con, run: dict) -> list[dict]:
         "SELECT d.id, d.task_id, d.ended_at, d.context_handoff_json, t.current_dispatch_id, t.status AS task_status "
         "FROM dispatches d LEFT JOIN tasks t ON t.run_id=d.run_id AND t.id=d.task_id "
         "WHERE d.run_id=? AND d.role='executor' AND d.context_handoff_json IS NOT NULL "
-        "ORDER BY d.started_at DESC, d.rowid DESC", (run["id"],)).fetchall()
+        "ORDER BY d.started_at DESC NULLS LAST, d.rowid DESC", (run["id"],)).fetchall()
     seen, result = set(), []
     for row in rows:
         if row["task_id"] in seen:

@@ -50,8 +50,9 @@ def _stored_auto(con: sqlite3.Connection, run_id: str | None) -> str | None:
 
 
 def _set_auto(con: sqlite3.Connection, run_id: str | None, mode: str, reason: str) -> None:
-    con.execute("INSERT OR REPLACE INTO sched_state(scope, auto_mode, reason, updated_at) VALUES(?,?,?,?)",
-                (_scope(run_id), mode, reason, now_iso()))
+    con.execute("INSERT INTO sched_state(scope, auto_mode, reason, updated_at) VALUES(?,?,?,?) "
+                "ON CONFLICT(scope) DO UPDATE SET auto_mode=excluded.auto_mode, reason=excluded.reason, "
+                "updated_at=excluded.updated_at", (_scope(run_id), mode, reason, now_iso()))
 
 
 def _emit(con, run_id: str | None, kind: str, summary: str, payload: dict) -> None:

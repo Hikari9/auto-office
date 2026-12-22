@@ -292,7 +292,7 @@ def unread_verdicts(con, run: dict) -> list[dict]:
     marks =",".join("?" for _ in REVIEW_GATE_KINDS)
     out = []
     for g in con.execute(f"SELECT * FROM gates WHERE run_id=? AND kind IN ({marks}) AND status='done' "
-                         "AND finished_at IS NOT NULL ORDER BY finished_at", (run["id"], *REVIEW_GATE_KINDS)).fetchall():
+                         "AND finished_at IS NOT NULL ORDER BY finished_at NULLS FIRST", (run["id"], *REVIEW_GATE_KINDS)).fetchall():
         cursor = con.execute("SELECT last_seq FROM cursors WHERE run_id=? AND consumer=?",
                              (run["id"], f"{REVIEW_READ}:{g['id']}")).fetchone()
         # Bounded by the next review of the same task (or plan) closing: its verdict is not this gate's.

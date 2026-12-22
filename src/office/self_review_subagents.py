@@ -151,7 +151,7 @@ def _valid(outcome: dict, commit: str, run: dict) -> tuple[bool, str]:
 
 def _reusable(con, run: dict, key: str):
     return con.execute("SELECT * FROM gates WHERE run_id=? AND kind='self_review_subagent' AND input_key=? "
-                       "AND review_status=? ORDER BY finished_at DESC LIMIT 1",
+                       "AND review_status=? ORDER BY finished_at DESC NULLS LAST LIMIT 1",
                        (run["id"], key, contract.COMPLETED)).fetchone()
 
 

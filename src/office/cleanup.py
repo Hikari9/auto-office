@@ -899,7 +899,7 @@ def older(con, *, skip_run: str | None = None, repo_common: str | None = None,
     out = []
     for row in con.execute("SELECT id FROM runs WHERE office_version IS NOT NULL AND "
                            "phase IN ('closed','abandoned') AND (pruned_at IS NULL OR prune_status!='complete') "
-                           "ORDER BY terminal_at DESC"):
+                           "ORDER BY terminal_at DESC NULLS LAST"):
         if row["id"] == skip_run:
             continue
         run = state.get_run(con, row["id"])
@@ -996,7 +996,7 @@ def _cap(con, out: dict, *, max_bytes: int, dry_run: bool, skip_run: str | None,
             "SELECT r.id FROM runs r LEFT JOIN cleanup_runs c ON c.run_id=r.id "
             "WHERE r.office_version IS NOT NULL AND r.phase IN ('closed','abandoned') "
             "AND (r.pruned_at IS NULL OR r.prune_status!='complete') "
-            "AND (c.status IS NULL OR c.status<>'declined') ORDER BY r.terminal_at ASC, r.id ASC").fetchall():
+            "AND (c.status IS NULL OR c.status<>'declined') ORDER BY r.terminal_at ASC NULLS FIRST, r.id ASC").fetchall():
         if total <= max_bytes:
             break
         if row["id"] == skip_run or row["id"] in done:

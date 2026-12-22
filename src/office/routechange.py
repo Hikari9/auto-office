@@ -376,7 +376,7 @@ def _invocation_model(con, run_id: str, route: str, harness: str, model_id: str,
     aliased routes (sonnet runs as claude-sonnet-5). A dispatch of the route records it. A route never dispatched (a
     skipped primary) has no dispatch row, so the shipped catalog resolves the alias instead."""
     row = con.execute("SELECT invocation_model_id FROM dispatches WHERE run_id=? AND triple=? "
-                      "AND invocation_model_id IS NOT NULL ORDER BY started_at DESC LIMIT 1", (run_id, route)).fetchone()
+                      "AND invocation_model_id IS NOT NULL ORDER BY started_at DESC NULLS LAST LIMIT 1", (run_id, route)).fetchone()
     if row:
         return row[0]
     from office import route_probe  # imported here: route_probe imports candidates, which imports this package's routing
@@ -499,7 +499,8 @@ def _available_text(route: str, basis: str) -> str:
 
 
 def _recorded(con, run_id: str, episode: int) -> bool:
-    return con.execute("SELECT 1 FROM events WHERE run_id=? AND kind=? AND json_extract(payload_json,'$.episode')=?",
+    return con.execute("SELECT 1 FROM events WHERE run_id=? AND kind=? "
+                       "AND CAST(json_extract(payload_json,'$.episode') AS INTEGER)=?",
                        (run_id, RECOVERED_KIND, episode)).fetchone() is not None
 
 

@@ -78,11 +78,11 @@ def measure(con: sqlite3.Connection, since: str | None = None, until: str | None
         args.append(until)
     sql = (
         "SELECT COUNT(*), "
-        f"COALESCE(SUM({_REVOKED}), 0), "
-        f"COALESCE(SUM(NOT {_REVOKED} AND {_UNAVAILABLE} AND {_LAUNCH_FAILED}), 0), "
-        f"COALESCE(SUM(NOT {_REVOKED} AND {_INVALID} AND NOT ({_UNAVAILABLE} AND {_LAUNCH_FAILED})), 0), "
-        f"COALESCE(SUM({_EVIDENCE_BLOCKED} AND NOT {_REVOKED} AND NOT {_INVALID} AND NOT {_UNAVAILABLE}), 0), "
-        f"COALESCE(SUM({_UNAVAILABLE} AND NOT {_REVOKED} AND NOT {_INVALID} AND NOT {_LAUNCH_FAILED}), 0) "
+        f"COALESCE(SUM(CAST({_REVOKED} AS INTEGER)), 0), "
+        f"COALESCE(SUM(CAST(NOT {_REVOKED} AND {_UNAVAILABLE} AND {_LAUNCH_FAILED} AS INTEGER)), 0), "
+        f"COALESCE(SUM(CAST(NOT {_REVOKED} AND {_INVALID} AND NOT ({_UNAVAILABLE} AND {_LAUNCH_FAILED}) AS INTEGER)), 0), "
+        f"COALESCE(SUM(CAST({_EVIDENCE_BLOCKED} AND NOT {_REVOKED} AND NOT {_INVALID} AND NOT {_UNAVAILABLE} AS INTEGER)), 0), "
+        f"COALESCE(SUM(CAST({_UNAVAILABLE} AND NOT {_REVOKED} AND NOT {_INVALID} AND NOT {_LAUNCH_FAILED} AS INTEGER)), 0) "
         "FROM gates g WHERE " + " AND ".join(where)
     )
     done, revoked, launch, invalid, blocked, other = con.execute(sql, args).fetchone()

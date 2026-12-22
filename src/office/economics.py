@@ -201,18 +201,33 @@ def _transcripts(harness: str, session_id: str) -> list[Path]:
 
 # ------------------------------------------------------------------ writes
 
+def _extreme(col: str, beats: str) -> str:
+    """The stored value or the new one, whichever `beats` the other (`>` keeps the larger); a NULL never wins."""
+    old = f"usage_events.{col}"
+    return f"{col}=CASE WHEN {old} IS NULL OR excluded.{col} {beats} {old} THEN excluded.{col} ELSE {old} END"
+
+
 def _rank(col: str) -> str:
     return f"(CASE {col} WHEN 'actual' THEN 3 WHEN 'quota' THEN 2 WHEN 'estimated-nominal' THEN 1 ELSE 0 END)"
 
 
 # Order-independent cost merge: actual > quota > estimated-nominal > unknown; a tie keeps the larger cost.
-_NEW_COST_WINS = (f"({_rank('excluded.cost_kind')} > {_rank('cost_kind')} OR ({_rank('excluded.cost_kind')} = "
-                  f"{_rank('cost_kind')} AND COALESCE(excluded.cost_usd, -1) > COALESCE(cost_usd, -1)))")
+_NEW_COST_WINS = (f"({_rank('excluded.cost_kind')} > {_rank('usage_events.cost_kind')} OR "
+                  f"({_rank('excluded.cost_kind')} = {_rank('usage_events.cost_kind')} AND "
+                  "COALESCE(excluded.cost_usd, -1) > COALESCE(usage_events.cost_usd, -1)))")
 
 # A stored office row with no dispatch link adopts the dispatch's link (task, role, phase) from a later in-window
 # transcript of the same run. An out-of-window or other-run writer never links a row, and a linked row keeps its link.
-_ADOPT = ("attribution='office' AND excluded.attribution='office' AND excluded.run_id=run_id "
-          "AND excluded.dispatch_id IS NOT NULL AND dispatch_id IS NULL")
+_ADOPT = ("usage_events.attribution='office' AND excluded.attribution='office' "
+          "AND excluded.run_id=usage_events.run_id AND excluded.dispatch_id IS NOT NULL "
+          "AND usage_events.dispatch_id IS NULL")
+
+
+def _adopted(col: str) -> str:
+    """An office row keeps its link unless it adopts one; any other row takes the new value."""
+    old = f"usage_events.{col}"
+    return (f"{col}=CASE WHEN usage_events.attribution='office' THEN CASE WHEN {_ADOPT} THEN excluded.{col} "
+            f"ELSE {old} END ELSE excluded.{col} END")
 
 _UPSERT = (
     "INSERT INTO usage_events(harness, session_id, turn_id, event_id, run_id, dispatch_id, task_id, role, phase, model, "
@@ -222,17 +237,15 @@ _UPSERT = (
     ":occurred_at,:source,:source_path,:input_tokens,:output_tokens,:cache_read_tokens,:cache_write_tokens,"
     ":cost_usd,:cost_kind,:quota_units,:ledger_version,:recorded_at) "
     "ON CONFLICT(harness, session_id, turn_id, event_id) DO UPDATE SET "
-    + ", ".join(f"{f}=MAX(COALESCE({f}, excluded.{f}), COALESCE(excluded.{f}, {f}))" for f in TOKEN_FIELDS)
-    + ", occurred_at=MIN(COALESCE(occurred_at, excluded.occurred_at), COALESCE(excluded.occurred_at, occurred_at))"
-    ", model=COALESCE(model, excluded.model)"
-    f", cost_usd=CASE WHEN {_NEW_COST_WINS} THEN excluded.cost_usd ELSE cost_usd END"
-    f", cost_kind=CASE WHEN {_NEW_COST_WINS} THEN excluded.cost_kind ELSE cost_kind END"
-    ", run_id=CASE WHEN attribution='office' THEN run_id ELSE excluded.run_id END"
-    f", dispatch_id=CASE WHEN attribution='office' THEN CASE WHEN {_ADOPT} THEN excluded.dispatch_id ELSE dispatch_id END ELSE excluded.dispatch_id END"
-    f", task_id=CASE WHEN attribution='office' THEN CASE WHEN {_ADOPT} THEN excluded.task_id ELSE task_id END ELSE excluded.task_id END"
-    f", role=CASE WHEN attribution='office' THEN CASE WHEN {_ADOPT} THEN excluded.role ELSE role END ELSE excluded.role END"
-    f", phase=CASE WHEN attribution='office' THEN CASE WHEN {_ADOPT} THEN excluded.phase ELSE phase END ELSE excluded.phase END"
-    ", attribution=CASE WHEN attribution='office' THEN attribution ELSE excluded.attribution END"
+    + ", ".join(_extreme(f, ">") for f in TOKEN_FIELDS)
+    + ", " + _extreme("occurred_at", "<")
+    + ", model=COALESCE(usage_events.model, excluded.model)"
+    f", cost_usd=CASE WHEN {_NEW_COST_WINS} THEN excluded.cost_usd ELSE usage_events.cost_usd END"
+    f", cost_kind=CASE WHEN {_NEW_COST_WINS} THEN excluded.cost_kind ELSE usage_events.cost_kind END"
+    ", run_id=CASE WHEN usage_events.attribution='office' THEN usage_events.run_id ELSE excluded.run_id END"
+    ", " + ", ".join(_adopted(c) for c in ("dispatch_id", "task_id", "role", "phase"))
+    + ", attribution=CASE WHEN usage_events.attribution='office' THEN usage_events.attribution "
+    "ELSE excluded.attribution END"
 )
 
 
@@ -324,7 +337,7 @@ def ingest(con, run: dict, *, file: str | None = None, harness: str | None = Non
     sources = []
     rows = [dict(d) for d in con.execute(
         "SELECT id, task_id, role, kind, harness, session_id, started_at, ended_at FROM dispatches "
-        "WHERE run_id=? AND session_id IS NOT NULL AND harness IS NOT NULL ORDER BY started_at, id", (run["id"],))]
+        "WHERE run_id=? AND session_id IS NOT NULL AND harness IS NOT NULL ORDER BY started_at NULLS FIRST, id", (run["id"],))]
     for i, d in enumerate(rows):
         # A resumed dispatch can share its predecessor's session: each dispatch owns only the turns inside
         # its own window, which ends when it ended or when the next dispatch on that session started.

@@ -263,7 +263,13 @@ def record_override(db_path, record: dict) -> dict:
     try:
         ensure_override_schema(con)
         con.execute(
-            "INSERT OR REPLACE INTO recorded_overrides VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO recorded_overrides(override_id, run_id, family_id, task_id, role, candidate_id, "
+            "bypass_stage, rationale, authorized_by, authorized_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(override_id) DO UPDATE SET run_id=excluded.run_id, family_id=excluded.family_id, "
+            "task_id=excluded.task_id, role=excluded.role, candidate_id=excluded.candidate_id, "
+            "bypass_stage=excluded.bypass_stage, rationale=excluded.rationale, "
+            "authorized_by=excluded.authorized_by, authorized_at=excluded.authorized_at, "
+            "expires_at=excluded.expires_at",
             (
                 record["override_id"], record.get("run_id"), record.get("family_id"),
                 record.get("task_id"), record.get("role"), record.get("candidate_id"),

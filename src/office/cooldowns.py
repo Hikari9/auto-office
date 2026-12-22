@@ -68,7 +68,7 @@ def bench(con, key: str, expires: datetime, now: datetime, *, until_reset: bool 
                 (key, expires.astimezone(timezone.utc).isoformat(), now.isoformat()))
     if until_reset:
         con.execute("CREATE TABLE IF NOT EXISTS route_cooldown_resets(route TEXT PRIMARY KEY)")
-        con.execute("INSERT OR IGNORE INTO route_cooldown_resets(route) VALUES(?)", (key,))
+        con.execute("INSERT INTO route_cooldown_resets(route) VALUES(?) ON CONFLICT DO NOTHING", (key,))
     elif _has_marks(con):
         con.execute("DELETE FROM route_cooldown_resets WHERE route=?", (key,))
 

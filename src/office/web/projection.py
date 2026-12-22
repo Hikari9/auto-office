@@ -89,7 +89,7 @@ class _Rows:
         self.snap = snap
         where, params = "", ()
         if run_ids is not None:
-            where = f"run_id IN ({','.join('?' * len(run_ids))})" if run_ids else "0"
+            where = f"run_id IN ({','.join('?' * len(run_ids))})" if run_ids else "1=0"
             params = tuple(run_ids)
         self.by_run = {}
         for table in ("tasks", "dispatches", "gates", "requirements", "authorizations", "route_audit"):
@@ -111,7 +111,7 @@ class _Rows:
 
 def workspace(snap, ctx: Context) -> dict:
     """Every run on this host, each fully projected, plus the repositories they belong to."""
-    runs = snap.table("runs", order="created_at, rowid")
+    runs = snap.table("runs", order="created_at NULLS FIRST, rowid")
     rows = _Rows(snap, None)
     projected = [_run(snap, ctx, r, rows) for r in runs]
     repos: dict[str, dict] = {}

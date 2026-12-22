@@ -108,7 +108,7 @@ def plan(con, *, cwd: Path | None = None, run_id: str | None = None) -> list[dic
     if run_id:
         rows = con.execute("SELECT id FROM runs WHERE id=?", (run_id,)).fetchall()
     else:
-        rows = con.execute("SELECT id FROM runs WHERE office_version IS NOT NULL ORDER BY created_at").fetchall()
+        rows = con.execute("SELECT id FROM runs WHERE office_version IS NOT NULL ORDER BY created_at NULLS FIRST").fetchall()
     out = []
     for r in rows:
         run = state.get_run(con, r["id"])

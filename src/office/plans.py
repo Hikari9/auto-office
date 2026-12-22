@@ -977,7 +977,7 @@ def blocking_findings(con, run: dict) -> list[dict]:
     (as a pseudo-finding naming what it affects)."""
     rows = [dict(r) for r in con.execute(
         "SELECT * FROM findings WHERE run_id=? AND gate_kind='plan_review' AND state='open' AND contract=? "
-        "ORDER BY created_at", (run["id"], contract.CONVERGENCE)).fetchall()]
+        "ORDER BY created_at NULLS FIRST", (run["id"], contract.CONVERGENCE)).fetchall()]
     gap = _pr(state.get_run(con, run["id"])).get("intake_gap")
     if gap:
         rows.append({"code": "INTAKE_GAP", "location": gap.get("affects") or "", "summary": gap.get("decision") or "",
@@ -1032,7 +1032,7 @@ def _review_state_convergence(con, run: dict) -> dict:
         "blocking": blocking_findings(con, run),
         "nonblocking": [dict(r) for r in con.execute(
             "SELECT * FROM findings WHERE run_id=? AND gate_kind='plan_review' AND state='nonblocking' AND "
-            "disposition IS NULL ORDER BY created_at", (run["id"],)).fetchall()],
+            "disposition IS NULL ORDER BY created_at NULLS FIRST", (run["id"],)).fetchall()],
         "intake_gap": pr.get("intake_gap"),
         "outstanding": pr.get("outstanding"),
     }
@@ -1119,7 +1119,7 @@ def reviewer_ended_without_verdict(con, gate: dict) -> str | None:
     if gate.get("verdict") or gate.get("review_status") == contract.COMPLETED:
         return None
     rows = con.execute("SELECT * FROM dispatches WHERE gate_id=? AND "
-                       "kind='reviewer' ORDER BY started_at, rowid", (gate["id"],)).fetchall()
+                       "kind='reviewer' ORDER BY started_at NULLS FIRST, rowid", (gate["id"],)).fetchall()
     if not rows or any(not r["ended_at"] and r["status"] not in ("exited", "failed", "cancelled") for r in rows):
         return None
     run = state.get_run(con, rows[-1]["run_id"]) or {}

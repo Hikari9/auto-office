@@ -263,7 +263,7 @@ def _gate_label(g: dict) -> str:
 
 
 def _findings(con, gate_id: str) -> list[dict]:
-    rows = con.execute("SELECT * FROM findings WHERE gate_id=? ORDER BY created_at, id", (gate_id,)).fetchall()
+    rows = con.execute("SELECT * FROM findings WHERE gate_id=? ORDER BY created_at NULLS FIRST, id", (gate_id,)).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -353,7 +353,7 @@ def card_state(con, run: dict) -> dict:
 
 def _route_lines(con, run_id: str) -> list[str]:
     rows = con.execute("SELECT role, task_id, holder_id, gate_id, triple, status, outcome FROM dispatches "
-                       "WHERE run_id=? ORDER BY COALESCE(launched_at, started_at), id", (run_id,)).fetchall()
+                       "WHERE run_id=? ORDER BY COALESCE(launched_at, started_at) NULLS FIRST, id", (run_id,)).fetchall()
     seen: dict[tuple, list] = {}
     for r in rows:
         who = r["task_id"] or r["holder_id"] or r["gate_id"] or "run"

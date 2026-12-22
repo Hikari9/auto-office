@@ -325,11 +325,11 @@ def tried_reviewer_routes(con, where: str, params: tuple) -> list[str]:
     # Drive from the selected gates and probe only their run's events (events_run is keyed by run_id): the probe
     # used to scan the whole events table once per dispatch of every run, a multi-minute read on a large runs.db.
     return [r[0] for r in con.execute(
-        "SELECT DISTINCT d.triple FROM gates g JOIN dispatches d ON d.gate_id=g.id "
+        "SELECT d.triple FROM gates g JOIN dispatches d ON d.gate_id=g.id "
         f"WHERE d.triple IS NOT NULL AND COALESCE(d.terminal_classification,'')!='revoked' AND {where} "
         "AND NOT EXISTS (SELECT 1 FROM events e WHERE e.run_id=g.run_id AND e.dispatch_id=d.id "
         "AND e.kind='dispatch.revoked') "
-        "ORDER BY d.started_at", params)]
+        "GROUP BY d.triple ORDER BY MIN(d.started_at) NULLS FIRST, MIN(d.rowid)", params)]
 
 
 def review_rerun_exclusions(con, run: dict, task: dict, code: dict, *, pin: dict | None = None) -> list[str]:
@@ -1087,7 +1087,7 @@ def review_attempts(con, gate_id: str) -> list[dict]:
     route lives in memory."""
     out = []
     for r in con.execute("SELECT id, triple, harness, route_json FROM dispatches WHERE gate_id=? AND kind='reviewer' "
-                         "ORDER BY started_at, rowid", (gate_id,)):
+                         "ORDER BY started_at NULLS FIRST, rowid", (gate_id,)):
         try:
             meta = (json.loads(r["route_json"] or "{}") or {}).get("review_attempt") or {}
         except ValueError:
@@ -3437,7 +3437,7 @@ def live_task_session(con, run_id: str, task_id: str, exclude: str | None = None
     person who started it stops it."""
     for r in con.execute("SELECT d.id, d.launcher, l.revoked_at FROM dispatches d LEFT JOIN leases l ON l.id=d.lease_id "
                          "WHERE d.run_id=? AND d.task_id=? AND d.ended_at IS NULL AND d.status IN ('launching','running') "
-                         "ORDER BY d.started_at DESC", (run_id, task_id)):
+                         "ORDER BY d.started_at DESC NULLS LAST", (run_id, task_id)):
         if r[0] == exclude or (r[1] == "external" and r[2]):
             continue
         if worker_live(con, r[0]):
@@ -3457,7 +3457,7 @@ def deliver_findings(con, run: dict, task: dict, gate: dict) -> None:
     """Route actionable findings: a live worker gets them on its next command;
     otherwise they wait for the orchestrator to run office rerun (R8)."""
     rows = con.execute("SELECT code, severity, location, summary FROM findings WHERE run_id=? AND task_id=? AND state='open' "
-                       "ORDER BY created_at", (run["id"], task["id"])).fetchall()
+                       "ORDER BY created_at NULLS FIRST", (run["id"], task["id"])).fetchall()
     text = "; ".join(f"{r['code']} {r['location'] or ''} {r['summary'][:100]}" for r in rows[:6])
     state.update_task(con, run["id"], task["id"], status="changes_required")
     if contract.is_convergence(run):
@@ -3481,7 +3481,7 @@ def deliver_findings(con, run: dict, task: dict, gate: dict) -> None:
 
 def required_gates(con, run: dict, task: dict, rev_id: str) -> list[dict]:
     rows = con.execute("SELECT * FROM gates WHERE run_id=? AND task_id=? AND revision_id=? AND status!='cancelled' "
-                       "ORDER BY created_at", (run["id"], task["id"], rev_id)).fetchall()
+                       "ORDER BY created_at NULLS FIRST", (run["id"], task["id"], rev_id)).fetchall()
     latest: dict[str, dict] = {}
     for r in rows:
         r = dict(r)
@@ -3790,7 +3790,7 @@ def orphaned_gates(con, run: dict) -> list[tuple[dict, dict]]:
             continue
         ended = "('failed','done')" if g["subject"] == "lane" else "('failed')"
         row = con.execute(f"SELECT id FROM outbox WHERE run_id=? AND status IN {ended} AND payload_json LIKE ? "
-                          "ORDER BY finished_at DESC LIMIT 1", (run["id"], f'%"{g["id"]}"%')).fetchone()
+                          "ORDER BY finished_at DESC NULLS LAST LIMIT 1", (run["id"], f'%"{g["id"]}"%')).fetchone()
         if row is not None:
             out.append((g, state.get_job(con, row["id"])))
     return out
