@@ -85,6 +85,46 @@ def identify(model_id: str | None, *, aliases: dict | None = None,
     return {**entry, "canonical_generation_id": target} if entry else None
 
 
+def is_lineage_ref(value: Any) -> bool:
+    """Whether a shipped policy's `model_id` names a lineage (`provider/series`) instead of one concrete model."""
+    return isinstance(value, str) and bool(LINEAGE_KEY_RE.fullmatch(value))
+
+
+def shipped(root: Path | None = None) -> tuple[list[dict], dict[str, dict]]:
+    """The catalog rows and generation manifest a policy under `root` expands its lineage references against."""
+    from office import shipped_catalog
+    return (shipped_catalog.load(root)["models"],
+            load(Path(root) / "catalog" / "lineages.yaml" if root is not None else None))
+
+
+def generations(lineage: str, manifest: dict[str, dict]) -> list[str]:
+    """Every registered generation of `lineage`; an unknown lineage fails closed."""
+    found = [model for model, entry in manifest.items() if entry["lineage_key"] == lineage]
+    if not found:
+        raise LineageError(f"unknown model lineage: {lineage}")
+    return found
+
+
+def newest_served(lineage: str, harness: str | None, rows: list[dict], manifest: dict[str, dict]) -> str | None:
+    """The newest released generation of `lineage` that `harness` (any harness when None) has a concrete route for.
+
+    A generation with a dispatchable route wins over a newer one without, so registering a benchmark-only or
+    unconformed generation does not take the defaults from a working one. None: the harness serves none.
+    """
+    released = {m for m in generations(lineage, manifest) if manifest[m]["release_status"] == "released"}
+    routes = [r for r in rows if not r.get("alias_family") and r.get("model_id") in released
+              and (harness is None or r.get("invocation_harness") == harness)]
+    pool = [r for r in routes if r.get("dispatchable") is not False] or routes
+    return max((r["model_id"] for r in pool), default=None,
+               key=lambda m: version_parts(manifest[m]["generation_version"]))
+
+
+def lineage_of(candidate: dict, *, manifest: dict[str, dict] | None = None) -> str | None:
+    """The lineage of a candidate's concrete model, following its alias target; None when unknown."""
+    identity = identify(candidate.get("model_id"), aliases=candidate, manifest=manifest)
+    return identity["lineage_key"] if identity else None
+
+
 def annotate(rows: list[dict], *, manifest: dict[str, dict] | None = None) -> list[dict]:
     """Copy rows with explicit lineage metadata; don't mutate shipped/user YAML."""
     manifest = load() if manifest is None else manifest
@@ -130,6 +170,8 @@ def partition(rows: list[dict], *, manifest: dict[str, dict] | None = None) -> d
 
 
 
-# Lineages whose newer qualified generation moves ahead of its predecessor in executor/worker
-# slates (adaptive._supersede, #811). Deliberate: no inferred policy for other families.
-EXECUTOR_SUPERSESSION_LINEAGES = frozenset({"openai/gpt-sol", "openai/gpt-terra"})
+# Lineages whose newer qualified generation moves ahead of its predecessor (adaptive._supersede, #811).
+# Deliberate: no inferred policy for other families. Claude's applies to every role, Sol and Terra's to
+# executor/worker slates only.
+CLAUDE_SUPERSESSION_LINEAGES = frozenset({"anthropic/claude-opus", "anthropic/claude-sonnet"})
+EXECUTOR_SUPERSESSION_LINEAGES = frozenset({"openai/gpt-sol", "openai/gpt-terra"}) | CLAUDE_SUPERSESSION_LINEAGES
