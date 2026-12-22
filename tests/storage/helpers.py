@@ -8,7 +8,6 @@ import sys
 from pathlib import Path
 
 from office import cli, db, version
-from office.storage import move, transfer
 
 SRC = Path(__file__).resolve().parents[2] / "src"
 NOW = "2026-01-01T00:00:00+00:00"
@@ -41,6 +40,7 @@ def add_event(con, run_id: str, summary: str) -> None:
 def seed(path: Path) -> None:
     """Rows in the shapes a copy can get wrong: gaps in rowids, a sequence past its last row, append-only tables,
     rows a trigger would refuse today, NULLs, floats, large integers, non-ASCII text, a table of its own."""
+    from office.storage import transfer
     con = db.connect(path)
     transfer.create_all(con)
     with db.transaction(con):
@@ -64,6 +64,7 @@ def seed(path: Path) -> None:
 
 def snapshot(path: Path) -> dict:
     """The manifest of the active database, whichever engine holds it."""
+    from office.storage import transfer
     con = db.connect(path)
     try:
         with db.transaction(con):
@@ -111,4 +112,5 @@ def cut_move(path: Path, to: str, step: str, how: str) -> subprocess.CompletedPr
 
 
 def move_to(path: Path, to: str) -> dict:
+    from office.storage import move
     return move.move(path, to)

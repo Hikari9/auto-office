@@ -52,7 +52,11 @@ def _value(value):
         return "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")
     if isinstance(value, (bytes, bytearray, memoryview)):
         return {"base64": base64.b64encode(bytes(value)).decode("ascii")}
-    if value is None or isinstance(value, (bool, int, float, str, list, dict)):
+    if isinstance(value, (list, tuple)):  # a Postgres array, or a selected JSON value
+        return [_value(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _value(item) for key, item in value.items()}
+    if value is None or isinstance(value, (bool, int, float, str)):
         return value
     return str(value)  # a Postgres type SQLite has not: a timestamp, an interval
 

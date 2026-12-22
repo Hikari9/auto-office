@@ -33,7 +33,8 @@ TARGET = "storage-postgres.json"  # the database `office db setup` made: where a
 JUNK = b"This is not a database. Office moved it to Postgres; run `office db status`.\n" * 4
 _SQLITE_HEADER = b"SQLite format 3\x00"
 WAIT_FOR_MOVER = 60.0
-CHECKPOINT_WAIT = 10.0
+CHECKPOINT_WAIT = 10.0  # the mover's own; a command that finishes someone else's move never waits for a reader
+_BEFORE_FENCE = ("started", "locked", "backed-up", "copying")  # steps at which the source cannot be fenced
 
 _busy = False  # this process is moving or settling, so its own opens do not settle
 
@@ -55,13 +56,28 @@ def read_record(db_path: Path) -> dict | None:
         raise StorageError(f"{record_path(db_path)} cannot be read ({exc})") from exc
 
 
+def _replace(source: Path, dest: Path) -> None:
+    """os.replace, retried briefly: Windows refuses it while another process has the destination open."""
+    for attempt in range(20):
+        try:
+            os.replace(source, dest)
+            return
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(0.1)
+
+
 def _write_atomic(path: Path, data: bytes) -> None:
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     with open(tmp, "wb") as fh:
         fh.write(data)
         fh.flush()
         os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    try:
+        _replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
     if os.name != "nt":  # the rename itself must survive a power cut
         fd = os.open(path.parent, os.O_RDONLY)
         try:
@@ -98,8 +114,9 @@ def _backend_name(db_path: Path) -> str:
 
 
 def settle(db_path: Path) -> None:
-    """Finish or undo a move whose process is gone. A move still running is left alone: before the switch the
-    source serves, and after it this waits for the mover to put the target in place."""
+    """Finish or undo a move whose process is gone. Whoever else holds the move lock, the mover or another
+    command recovering it, is left to it: while the source cannot be fenced yet it serves, and from then on this
+    waits. A finished move that only has the old file left to put aside (`pending`) never makes anyone wait."""
     db_path = Path(db_path).resolve()
     if _busy:
         return
@@ -110,7 +127,8 @@ def settle(db_path: Path) -> None:
                 if (record := read_record(db_path)) is not None:
                     _recover(db_path, record)
                 return
-        if _backend_name(db_path) != record["to"]:
+        switched = _backend_name(db_path) == record["to"]
+        if record.get("pending") or (not switched and record["step"] in _BEFORE_FENCE):
             return
         if time.monotonic() > deadline:
             raise StorageError("a database move is still switching over; run the command again")
@@ -119,7 +137,7 @@ def settle(db_path: Path) -> None:
 
 def _recover(db_path: Path, record: dict) -> None:
     if _backend_name(db_path) == record["to"]:
-        _finish(db_path, record)
+        _finish(db_path, record, wait=0)
     else:
         _undo(db_path, record)
 
@@ -159,9 +177,9 @@ def blockers(con, target: str) -> list[str]:
     for job in con.execute("SELECT id, kind, run_id FROM outbox WHERE status='claimed' ORDER BY id"):
         out.append(f"job {job['id']} ({job['kind']}) of run {job['run_id'][:8]} is claimed")
     now = datetime.now(timezone.utc).isoformat()
-    for lease in con.execute("SELECT id, run_id, task_id FROM leases WHERE role='executor' AND released_at IS NULL "
+    for lease in con.execute("SELECT id, run_id, role, task_id FROM leases WHERE released_at IS NULL "
                              "AND revoked_at IS NULL AND expires_at > ? ORDER BY id", (now,)):
-        out.append(f"executor lease {lease['id']} of run {lease['run_id'][:8]} task {lease['task_id']} is active")
+        out.append(f"{lease['role']} lease {lease['id']} of run {lease['run_id'][:8]} task {lease['task_id']} is active")
     return out
 
 
@@ -201,6 +219,9 @@ def plan(db_path: Path, to: str) -> dict:
         raise StorageError(f"there is no database at {db_path}")
     target = read_target(db_path) if to == "postgres" else None
     with closing(db.connect_readonly(db_path, timeout=10)) as con:
+        if storage.backend_of(con).drifted(con):  # an older release's file: the checks below would not read it
+            raise Refused("database-not-migrated", "the database predates this release's schema",
+                          preserved="nothing was changed", next_step="office doctor, then run the move again")
         tables = {t: con.execute(f"SELECT COUNT(*) FROM {transfer.quote(t)}").fetchone()[0]
                   for t in db.table_names(con) - transfer.INTERNAL}
         _refuse_blocked(con, to)
@@ -224,6 +245,9 @@ def move(db_path: Path, to: str) -> dict:
     db_path = Path(db_path).resolve()
     plan(db_path, to)
     with _move_lock(db_path) as mine:
+        if mine and (left := read_record(db_path)) is not None and left.get("pending"):
+            raise Refused("move-unfinished", "the last move still has the old runs.db to put aside: a process is "
+                          "reading it", preserved="nothing was changed", next_step="end that reader, then run this again")
         if not mine or read_record(db_path) is not None:
             raise Refused("move-running", "another database move is running", preserved="nothing was changed")
         record = {"to": to, "stamp": backup.stamp(), "step": "started"}
@@ -244,7 +268,7 @@ def move(db_path: Path, to: str) -> dict:
         try:
             (_to_postgres if to == "postgres" else _to_sqlite)(db_path, record, step)
             step("switched")
-            finished = _finish(db_path, record)
+            finished = _finish(db_path, record, wait=CHECKPOINT_WAIT)
         except BaseException:
             with suppress(Exception):  # the move's own error is the one to report; the next command retries this
                 _recover(db_path, record)
@@ -318,41 +342,47 @@ def _discard(path: Path) -> None:
 
 
 def _to_sqlite(db_path: Path, record: dict, step) -> None:
-    from office.storage import sqlite
     source = db.connect(db_path)
     try:
         transfer.create_all(source)
-        config = record["source"]
-        # Dumped before the lock: a program is never started while every other Office command waits on this one.
-        record["backup"] = str(backup.default_path(db_path, "postgres"))
-        Path(record["backup"]).parent.mkdir(parents=True, exist_ok=True)
-        dumped = backup.pg_dump(config, Path(record["backup"]))
-        held = backup.dumped_counts(config, Path(record["backup"]))
-        _check_backup(record, {t: m["rows"] for t, m in dumped.items() if m["rows"]},
-                      {t: rows for t, rows in held.items() if rows})
-        backup.write_manifest(Path(record["backup"]), "postgres", dumped, config)
-        step("backed-up")
-        with db.transaction(source):
-            step("locked")
-            _refuse_blocked(source, "sqlite")
-            side = transfer.PgSide(source)
-            expected = transfer.manifest(side)
-            incoming = _incoming(db_path)
-            _discard(incoming)
-            target = sqlite.BACKEND.connect(incoming, busy_timeout=None)
-            try:
-                transfer.create_all(target)
-                transfer.pg_to_sqlite(side, target, midway=lambda: step("copying"))
-                _checked(expected, transfer.manifest(transfer.SqliteSide(target)), record)
-                target.execute("PRAGMA journal_mode=DELETE")  # one file, with nothing left beside it to rename
-            finally:
-                target.close()
-            step("copied")
-            _fence_pg(source, record["stamp"])
+        # Held by the session from before the dump until the fence commits, so the dump holds every row that
+        # moves. The dump runs outside a transaction: a program is never started inside one.
+        with source.machine_lock():
+            _copy_to_sqlite(db_path, source, record, step)
         step("fenced")
         _switch(db_path, {"backend": "sqlite"})
     finally:
         source.close()
+
+
+def _copy_to_sqlite(db_path: Path, source, record: dict, step) -> None:
+    from office.storage import sqlite
+    config = record["source"]
+    record["backup"] = str(backup.default_path(db_path, "postgres"))
+    Path(record["backup"]).parent.mkdir(parents=True, exist_ok=True)
+    dumped = backup.pg_dump(config, Path(record["backup"]))
+    held = backup.dumped_counts(config, Path(record["backup"]))
+    _check_backup(record, {t: m["rows"] for t, m in dumped.items() if m["rows"]},
+                  {t: rows for t, rows in held.items() if rows})
+    backup.write_manifest(Path(record["backup"]), "postgres", dumped, config)
+    step("backed-up")
+    with db.transaction(source):
+        step("locked")
+        _refuse_blocked(source, "sqlite")
+        side = transfer.PgSide(source)
+        expected = transfer.manifest(side)
+        incoming = _incoming(db_path)
+        _discard(incoming)
+        target = sqlite.BACKEND.connect(incoming, busy_timeout=None)
+        try:
+            transfer.create_all(target)
+            transfer.pg_to_sqlite(side, target, midway=lambda: step("copying"))
+            _checked(expected, transfer.manifest(transfer.SqliteSide(target)), record)
+            target.execute("PRAGMA journal_mode=DELETE")  # one file, with nothing left beside it to rename
+        finally:
+            target.close()
+        step("copied")
+        _fence_pg(source, record["stamp"])
 
 
 # ------------------------------------------------------------------ fences
@@ -443,22 +473,26 @@ def _drop_copy(db_path: Path, record: dict) -> None:
         con.close()
 
 
-def _finish(db_path: Path, record: dict) -> bool:
-    """storage.json names the target: put the old path in order. False leaves the record for the next command."""
+def _finish(db_path: Path, record: dict, *, wait: float) -> bool:
+    """storage.json names the target: put the old path in order. False leaves the record, marked pending, for a
+    later command."""
     if record["to"] == "postgres":
-        done = _retire_sqlite(db_path, record["stamp"])
         con = _pg_backend(record["target"]).connect(db_path, busy_timeout=None)
         try:
             con._alive().execute(f"DROP TABLE IF EXISTS {pg_dialect.SCHEMA}.{transfer.MOVE_MARK}")
         finally:
             con.close()
+        done = _retire_sqlite(db_path, record["stamp"], wait)
     else:
         _place_sqlite(db_path)
         done = True
-    if done:
-        reached("placed")
-        record_path(db_path).unlink(missing_ok=True)
-    return done
+    if not done:
+        if not record.get("pending"):
+            _write_json(record_path(db_path), {**record, "pending": True})
+        return False
+    reached("placed")
+    record_path(db_path).unlink(missing_ok=True)
+    return True
 
 
 def _is_sqlite(path: Path) -> bool:
@@ -469,23 +503,27 @@ def _is_sqlite(path: Path) -> bool:
         return False
 
 
-def _retire_sqlite(db_path: Path, stamp: str) -> bool:
+def _retire_sqlite(db_path: Path, stamp: str, wait: float) -> bool:
     """Keep the fenced database under another name and put a file that is not a database at its path, with no
-    moment at which the path is free: a release that found nothing there would start an empty database."""
-    if _is_sqlite(db_path):
-        with closing(sqlite3.connect(str(db_path), timeout=CHECKPOINT_WAIT, isolation_level=None)) as con:
-            # The fence must be in the file itself before the file leaves its WAL behind.
-            if con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
-                return False  # a reader still holds the old snapshot; a later command finishes this
-        moved = db_path.with_name(f"{db_path.name}.moved-{stamp}")
-        if not moved.exists():
-            try:
-                os.link(db_path, moved)
-            except OSError:
-                shutil.copy2(db_path, moved)
-    _write_atomic(db_path, JUNK)
-    for suffix in ("-wal", "-shm"):
-        db_path.with_name(db_path.name + suffix).unlink(missing_ok=True)
+    moment at which the path is free: a release that found nothing there would start an empty database. False
+    while a reader holds it: an old snapshot, or on Windows an open file."""
+    try:
+        if _is_sqlite(db_path):
+            with closing(sqlite3.connect(str(db_path), timeout=wait, isolation_level=None)) as con:
+                # The fence must be in the file itself before the file leaves its WAL behind.
+                if con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                    return False
+            moved = db_path.with_name(f"{db_path.name}.moved-{stamp}")
+            if not moved.exists():
+                try:
+                    os.link(db_path, moved)
+                except OSError:
+                    shutil.copy2(db_path, moved)
+        _write_atomic(db_path, JUNK)
+        for suffix in ("-wal", "-shm"):
+            db_path.with_name(db_path.name + suffix).unlink(missing_ok=True)
+    except (sqlite3.OperationalError, PermissionError):
+        return False
     return True
 
 
@@ -494,7 +532,7 @@ def _place_sqlite(db_path: Path) -> None:
     if incoming.exists():
         for suffix in ("-wal", "-shm"):  # a connection to the old file may have left these at the path
             db_path.with_name(db_path.name + suffix).unlink(missing_ok=True)
-        os.replace(incoming, db_path)
+        _replace(incoming, db_path)
     elif not _is_sqlite(db_path):
         raise StorageError(f"the SQLite copy {incoming} is gone and {db_path} is not a database",
                            next_step="restore the newest file in the backups directory")

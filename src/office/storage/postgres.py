@@ -384,6 +384,29 @@ class Connection:
     def in_transaction(self) -> bool:
         return self._scope is not None
 
+    @contextmanager
+    def machine_lock(self) -> Iterator[None]:
+        """Hold the machine lock for the session, so that no Office transaction writes until the block ends,
+        between this connection's own transactions too. It queues in slices, as a machine-wide one does."""
+        psycopg = _driver()
+        raw = self._alive()
+        deadline = time.monotonic() + self.lock_wait
+        while True:
+            wait = max(1, int(min(QUEUE_SLICE, deadline - time.monotonic()) * 1000))
+            try:
+                raw.execute(f"SET lock_timeout = {wait}; SELECT pg_advisory_lock({MACHINE_LOCK})")
+                break
+            except psycopg.errors.LockNotAvailable as exc:
+                if time.monotonic() >= deadline:
+                    raise LockBusy("database is locked: gave up waiting for the machine-wide lock") from exc
+                time.sleep(random.uniform(0.02, 0.1))
+        try:
+            raw.execute("RESET lock_timeout")
+            yield
+        finally:
+            if not raw.closed:
+                raw.execute(f"SELECT pg_advisory_unlock({MACHINE_LOCK})")
+
     # -- running one statement
 
     def _run(self, sql: str, params: tuple = (), aliases: tuple = ()) -> tuple:

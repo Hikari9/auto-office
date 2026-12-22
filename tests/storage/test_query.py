@@ -36,6 +36,18 @@ def test_the_json_shape_of_a_refusal_and_that_nothing_is_written(database):
     assert not (database.parent / "x.db").exists()
 
 
+def test_a_postgres_array_is_a_json_array(pg_path):
+    make(pg_path)
+    code, answer = ask(pg_path, "SELECT ARRAY[1, NULL] AS n, ARRAY['NaN'::float8] AS f")
+    assert code == 1  # not SQLite's SQL: refused as a statement, never a traceback
+    code, answer = ask(pg_path, "SELECT array_agg(n ORDER BY id) AS n, array_agg(data ORDER BY id) AS d, "
+                                "array_agg(CAST('NaN' AS float8)) AS f, array_agg(current_date) AS t FROM shapes")
+    assert code == 0, answer
+    n, d, f, t = answer["rows"][0]
+    assert n == [3, None] and d == [{"base64": "AP8="}, None] and f == ["NaN", "NaN"]
+    assert len(t) == 2 and all(isinstance(x, str) for x in t)
+
+
 def test_a_database_that_cannot_be_opened_exits_3():
     path = home()
     for config in (None, '{"backend": "postgres", "host": "127.0.0.1", "port": 1, "database": "d", "role": "r"}'):

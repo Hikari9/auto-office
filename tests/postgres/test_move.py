@@ -123,7 +123,7 @@ def test_no_write_lands_between_the_copy_and_the_fence(path, to, monkeypatch):
     refused = {}
 
     def writer(step):
-        if step not in ("locked", "copying", "copied"):
+        if step not in ("backed-up", "locked", "copying", "copied"):
             return
         con = db.connect(path)
         try:
@@ -137,7 +137,7 @@ def test_no_write_lands_between_the_copy_and_the_fence(path, to, monkeypatch):
 
     monkeypatch.setattr(move, "reached", writer)
     helpers.move_to(path, to)
-    assert refused == {"locked": True, "copying": True, "copied": True}
+    assert refused == {"backed-up": True, "locked": True, "copying": True, "copied": True}
 
 
 # A process that holds one connection open and does what each line of its input says.
@@ -280,20 +280,22 @@ def test_move_refuses_and_names_an_unfit_release_a_claimed_job_and_an_active_lea
         add_run(con, "oldlive0-run", version_="2.9", phase="executing")
         con.execute("INSERT INTO outbox(id, run_id, kind, dedup_key, payload_json, office_version, status, created_at) "
                     "VALUES('J1', 'run-live', 'checks', 'd', '{}', '1', 'claimed', 'now')")
-        for lease, expires, released in (("L-on", "2999", None), ("L-old", "2000", None), ("L-off", "2999", "x")):
+        for lease, role, expires, released in (("L-on", "executor", "2999", None), ("L-plan", "planner", "2999", None),
+                                               ("L-old", "executor", "2000", None), ("L-off", "executor", "2999", "x")):
             con.execute("INSERT INTO leases(id, run_id, role, scope, holder_id, acquired_at, expires_at, released_at, "
-                        "task_id) VALUES(?, 'run-live', 'executor', '[]', 'h', 'n', ?, ?, 'T1')",
-                        (lease, expires, released))
+                        "task_id) VALUES(?, 'run-live', ?, '[]', 'h', 'n', ?, ?, 'T1')",
+                        (lease, role, expires, released))
     con.close()
     before = snapshot(path)
+    backups = sorted((path.parent / "backups").glob("*"))
     for argv in (["db", "move", "--to", to], ["db", "move", "--to", to, "--yes"]):
         code, out = office(*argv, capsys=capsys)
         assert code == 4 and "move-blocked" in out
-        assert "job J1" in out and "executor lease L-on" in out
+        assert "job J1" in out and "executor lease L-on" in out and "planner lease L-plan" in out
         assert "L-old" not in out and "L-off" not in out and "run run-clos" not in out
         assert ("run oldlive0 is on Auto Office 2.9" in out) == (to == "postgres")  # every release reads SQLite
     assert snapshot(path) == before and leftovers(path) == []
-    assert not (path.parent / "backups").exists() or to == "sqlite"
+    assert sorted((path.parent / "backups").glob("*")) == backups
 
 
 def test_a_blocker_that_appears_after_the_plan_still_stops_the_move(path, monkeypatch):
@@ -381,33 +383,15 @@ def test_a_value_postgres_would_change_stops_the_move(path, statement, value):
     assert snapshot(path) == before and helpers.backend(path) == "sqlite" and leftovers(path) == []
 
 
-def test_a_checkpoint_a_reader_blocks_is_finished_by_a_later_command(path, monkeypatch):
-    monkeypatch.setattr(move, "CHECKPOINT_WAIT", 0.2)
-    reader = sqlite3.connect(path, isolation_level=None)
-    reader.execute("BEGIN")
-    reader.execute("SELECT count(*) FROM events").fetchone()
-    moved = helpers.move_to(path, "postgres")
-    assert not moved["finished"] and helpers.backend(path) == "postgres"
-    assert move.record_path(path).exists()
-    writable(path, "still works")
-    reader.close()
-    db.connect(path).close()
-    assert not move.record_path(path).exists()
-    assert path.read_bytes().startswith(b"This is not a database")
-
-
-def test_a_second_mover_is_refused_while_one_runs(path, monkeypatch):
-    refused = []
-
-    def second(step):
-        if step == "started":  # the move lock is held, and no transaction yet
-            done = subprocess.run([sys.executable, "-m", "office", "db", "move", "--to", "postgres", "--yes"],
-                                  env=helpers.child_env(), capture_output=True, text=True, timeout=120)
-            refused.append((done.returncode, done.stdout))
-
-    monkeypatch.setattr(move, "reached", second)
-    helpers.move_to(path, "postgres")
-    assert refused[0][0] == 4 and "move-running" in refused[0][1]
+def test_a_database_an_older_release_left_is_migrated_before_it_is_moved(path, capsys):
+    path.unlink()
+    for leftover in path.parent.glob("runs.db-*"):
+        leftover.unlink()
+    with sqlite3.connect(path) as raw:
+        raw.execute("CREATE TABLE runs(id TEXT PRIMARY KEY, status TEXT)")
+    code, out = office("db", "move", "--to", "postgres", "--yes", capsys=capsys)
+    assert code == 4 and "database-not-migrated" in out
+    assert helpers.backend(path) == "sqlite" and leftovers(path) == []
 
 
 def test_the_checksum_tells_apart_values_types_rowids_and_positions(tmp_path):

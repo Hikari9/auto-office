@@ -67,6 +67,10 @@ def run(argv: list[str], *, as_json: bool) -> int:
         error = Refused(exc.category, exc.message, preserved=exc.preserved, next_step=exc.next_step)
     except OfficeError as exc:
         error = exc
+    except Exception as exc:
+        if not (isinstance(exc, (sqlite3.Error, OSError)) or type(exc).__module__.split(".")[0] == "psycopg"):
+            raise
+        error = Refused("database-error", f"{type(exc).__name__}: {exc}".strip(), next_step="office doctor")
     if not as_json:
         raise error
     print(json.dumps({"ok": False, "error": {"category": error.category, "message": error.message,
