@@ -12,7 +12,7 @@ import random
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from office import db
+from office import db, storage_rules
 from office.route_learning import ensure_schema as ensure_route_schema
 
 SCALES = {
@@ -137,10 +137,12 @@ def build_workspace(directory: str | Path, scale: str = "small", *, seed: int = 
     specials: dict[str, str] = {}
     con = db.connect(root / "runs.db")
     try:
-        with db.transaction(con):
-            ensure_route_schema(con)
-            for i in range(spec["runs"]):
-                _write_run(con, rng, i, spec, repos, runs_dir, prs, counts, specials)
+        ensure_route_schema(con)
+        for i in range(spec["runs"]):
+            run_id = f"{rng.getrandbits(64):016x}-synthetic{i:04d}"
+            # One transaction a run: a large workspace takes seconds, too long to hold the machine lock for.
+            with db.transaction(con, run_id, rules=(storage_rules.SESSION_BINDING,)):
+                _write_run(con, run_id, rng, i, spec, repos, runs_dir, prs, counts, specials)
     finally:
         con.close()
     github = {"seed": seed, "scale": scale, "repos": repos, "issues": issues, "prs": prs}
@@ -149,10 +151,9 @@ def build_workspace(directory: str | Path, scale: str = "small", *, seed: int = 
             "repos": len(repos), "issues": len(issues), "prs": len(prs), "specials": specials, **counts}
 
 
-def _write_run(con, rng, i: int, spec: dict, repos: list, runs_dir: Path, prs: list, counts: dict,
+def _write_run(con, run_id: str, rng, i: int, spec: dict, repos: list, runs_dir: Path, prs: list, counts: dict,
                specials: dict) -> None:
     repo = repos[i % len(repos)]
-    run_id = f"{rng.getrandbits(64):016x}-synthetic{i:04d}"
     legacy = i % 7 == 3
     terminal = i % 5 == 4
     issue = (i // (2 * len(repos))) % spec["issues_per_repo"] + 1  # repos share numbers; issues get two runs

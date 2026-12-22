@@ -338,7 +338,7 @@ def test_the_undelivered_amendment_notice_names_answer_when_the_scope_covers_the
                 def fetchone(self):
                     return {"amendment_id": "A6"}
             return Row()
-    monkeypatch.setattr(dispatch.db, "transaction", lambda con: __import__("contextlib").nullcontext())
+    monkeypatch.setattr(dispatch.db, "transaction", lambda con, *a, **k: __import__("contextlib").nullcontext())
     dispatch._amendment_undelivered(Con(), {"id": "r"}, {"task_id": "T1", "block_id": "B1", "amendment_id": "A6"},
                                     {"id": "D1"})
     assert emitted and emitted[0].count("office answer T1") == 1 and "A6 added the requested paths" in emitted[0], emitted

@@ -5789,9 +5789,8 @@ def _set_dispatch(dispatch_id: str, **cols) -> None:
         d = state.get_dispatch(con, dispatch_id)
         if d is None:
             return
-        # A session or pane belongs to one run, across runs.
-        rules = (storage_rules.SESSION_BINDING,) if {"session_id", "pane_id"} & cols.keys() else ()
-        with db.transaction(con, d["run_id"], rules=rules):
+        # The columns may name a session or a pane, and each belongs to one run.
+        with db.transaction(con, d["run_id"], rules=(storage_rules.SESSION_BINDING,)):
             sets = ", ".join(f"{k}=?" for k in cols)
             con.execute(f"UPDATE dispatches SET {sets} WHERE id=?", (*cols.values(), dispatch_id))
     finally:

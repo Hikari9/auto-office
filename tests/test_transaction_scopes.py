@@ -1,0 +1,253 @@
+"""Every write transaction names its run and its cross-run rules, and docs/storage-locking.md lists them all.
+
+SQLite ignores the scope, so no SQLite run can fail on a wrong one. These checks read the source instead: the list
+matches the code, a path every process runs is never machine-wide, a nested transaction asks for no more than its
+caller holds, and SQL that touches state shared by runs sits under that state's rule.
+"""
+from __future__ import annotations
+
+import ast
+import functools
+import re
+from collections import Counter
+from pathlib import Path
+
+from office import storage_rules as rules_module
+from tests import txn_guard
+
+ROOT = Path(__file__).resolve().parent.parent
+SOURCE = ROOT / "src" / "office"
+DOC = ROOT / "docs" / "storage-locking.md"
+BUNDLES = ("DISPATCHING", "RUN_END", "TRIAL_EVENTS")
+MACHINE, PASSTHROUGH = "machine", "caller's"
+
+# Modules whose every transaction is on a path that must not stall other runs.
+NEVER_MACHINE_MODULES = ("submit", "dispatch", "jobs", "gates", "guide", "root_wake", "hooks")
+
+# Writing one of these needs the rule: another run reads or writes the same rows. Any of the rules listed will do.
+WRITE_RULES = {
+    "route_cooldowns": ("ROUTE_COOLDOWNS",), "route_cooldown_resets": ("ROUTE_COOLDOWNS",),
+    "route_probes": ("ROUTE_PROBES",), "route_probe_reservations": ("ROUTE_PROBES",),
+    "route_trials": ("TRIAL_LIMITS",), "hydrogen_trial_opportunities": ("TRIAL_LIMITS",),
+    "route_discovery_events": ("TRIAL_LIMITS", "ROUTE_PROBES", "ROUTE_LEARNING"),
+    "session_bindings": ("SESSION_BINDING",),
+    "route_override_claims": ("OVERRIDE_RECEIPTS",), "route_override_uses": ("OVERRIDE_RECEIPTS",),
+    "learned_eligibility": ("ROUTE_LEARNING",), "route_attributions": ("ROUTE_LEARNING",),
+    "route_audit_retention": ("ROUTE_LEARNING",),
+    "sched_items": ("QUEUE",), "sched_state": ("QUEUE",), "commands": ("WEB_COMMANDS",),
+    "capability_proofs": ("CAPABILITY_TRUST",), "adapter_trust_acts": ("CAPABILITY_TRUST",),
+}
+
+# A function that decides from other runs' rows: a transaction that reaches it holds the rule before the read.
+DECIDING_READS = {
+    ("routing", "_concurrency_snapshot"): "ROUTE_CONCURRENCY",
+    ("hydrogen_trials", "book"): "TRIAL_LIMITS",
+    ("hydrogen_trials", "book_canary"): "TRIAL_LIMITS",
+    ("route_probe", "rolling"): "TRIAL_LIMITS",
+    ("route_override", "record_use"): "OVERRIDE_RECEIPTS",
+    ("discovery", "executor_session_dispatch"): "SESSION_BINDING",
+    ("route_learning", "compact_route_audit"): "ROUTE_LEARNING",
+}
+
+
+def _modules() -> dict[str, ast.Module]:
+    return {".".join(p.relative_to(SOURCE).with_suffix("").parts): ast.parse(p.read_text(encoding="utf-8"))
+            for p in sorted(SOURCE.rglob("*.py"))}
+
+
+def _called(call: ast.Call) -> str | None:
+    return call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", None)
+
+
+def _is_transaction(call: ast.Call) -> bool:
+    return _called(call) in ("transaction", "try_transaction")
+
+
+def _scope(call: ast.Call) -> tuple[bool, tuple[str, ...]] | None:
+    """(names a run, rule values) of one call; None when it passes its caller's scope on."""
+    if any(k.arg is None for k in call.keywords):
+        return None
+    first = 2 if _called(call) == "try_transaction" else 1
+    named = {k.arg: k.value for k in call.keywords}
+    run = named.get("run_id") or (call.args[first] if len(call.args) > first else None)
+    held = named.get("rules") or (call.args[first + 1] if len(call.args) > first + 1 else None)
+    value = () if held is None else eval(compile(ast.Expression(held), "rules", "eval"),  # noqa: S307 - our own source
+                                         {"storage_rules": rules_module})
+    return run is not None and not (isinstance(run, ast.Constant) and run.value is None), rules_module.ordered(value)
+
+
+def _label(scope) -> str:
+    if scope is None:
+        return PASSTHROUGH
+    has_run, held = scope
+    parts, left = ["run"] if has_run else [], list(held)
+    for name in BUNDLES:
+        bundle = getattr(rules_module, name)
+        if set(bundle) <= set(left):
+            parts.append(name)
+            left = [r for r in left if r not in bundle]
+    return " + ".join(parts + left) or MACHINE
+
+
+class Code:
+    """The transaction call sites of src/office, and which functions each block reaches."""
+
+    def __init__(self):
+        self.modules = _modules()
+        self.functions: dict[tuple[str, str], ast.AST] = {}
+        self.sites: list[tuple[str, str, ast.Call, ast.With | None]] = []
+        self.aliases = {name: self._aliases(tree) for name, tree in self.modules.items()}
+        for module, tree in self.modules.items():
+            self._walk(module, tree, [])
+
+    def _aliases(self, tree) -> dict[str, tuple]:
+        out = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "office":
+                base = node.module.partition(".")[2]
+                for name in node.names:
+                    full = f"{base}.{name.name}" if base else name.name
+                    out[name.asname or name.name] = ("module", full) if full in self.modules else ("name", (base, name.name))
+        return out
+
+    def _walk(self, module, node, qual, blocks=None):
+        for child in ast.iter_child_nodes(node):
+            inner = qual
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                inner = [*qual, child.name]
+                if not isinstance(child, ast.ClassDef):
+                    self.functions[module, ".".join(inner)] = child
+            if isinstance(child, ast.With):
+                blocks = {id(item.context_expr): child for item in child.items}
+                for extra in ast.walk(child):  # `with a if x else b:` opens its block from either arm
+                    for item in child.items:
+                        if isinstance(item.context_expr, ast.IfExp):
+                            blocks[id(item.context_expr.body)] = blocks[id(item.context_expr.orelse)] = child
+                    break
+            if isinstance(child, ast.Call) and _is_transaction(child):
+                self.sites.append((module, ".".join(qual), child, (blocks or {}).get(id(child))))
+            self._walk(module, child, inner, blocks)
+
+    def resolve(self, call: ast.Call, module: str, qual: str) -> tuple[str, str] | None:
+        func, aliases = call.func, self.aliases[module]
+        if isinstance(func, ast.Name):
+            parts = qual.split(".")
+            for i in range(len(parts), -1, -1):
+                if (key := (module, ".".join([*parts[:i], func.id]))) in self.functions:
+                    return key
+            kind, target = aliases.get(func.id, (None, None))
+            return target if kind == "name" and target in self.functions else None
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            kind, target = aliases.get(func.value.id, (None, None))
+            if kind == "module" and (target, func.attr) in self.functions:
+                return target, func.attr
+        return None
+
+    def reached(self, module: str, qual: str, body: list[ast.stmt]) -> tuple[set, list]:
+        """The functions a block calls, directly or through them, and every node of the block and of those functions."""
+        seen: set[tuple[str, str]] = set()
+        nodes, todo = [], [(module, qual, body)]
+        while todo:
+            owner, where, statements = todo.pop()
+            for statement in statements:
+                for node in ast.walk(statement):
+                    nodes.append((owner, where, node))
+                    if isinstance(node, ast.Call) and not _is_transaction(node):
+                        key = self.resolve(node, owner, where)
+                        if key and key not in seen:
+                            seen.add(key)
+                            todo.append((*key, self.functions[key].body))
+        return seen, nodes
+
+
+@functools.cache
+def code() -> Code:
+    return Code()
+
+
+def _listed() -> Counter:
+    rows = Counter()
+    table = DOC.read_text(encoding="utf-8").split("<!-- inventory -->")[1]
+    for line in table.splitlines():
+        cells = [c.strip().strip("`") for c in line.split("|")[1:-1]]
+        if len(cells) == 4 and cells[3].isdigit():
+            rows[cells[0], cells[1], cells[2]] += int(cells[3])
+    return rows
+
+
+def _actual() -> Counter:
+    return Counter((module, function, _label(_scope(call))) for module, function, call, _ in code().sites)
+
+
+def test_the_document_lists_every_transaction_site_with_its_scope():
+    listed, actual = _listed(), _actual()
+    missing, gone = actual - listed, listed - actual
+    assert not missing and not gone, (f"docs/storage-locking.md is out of date.\n  in the code only: {sorted(missing.items())}"
+                                      f"\n  in the document only: {sorted(gone.items())}")
+
+
+def test_every_machine_wide_site_has_a_reason_and_a_measured_hold_time():
+    section = DOC.read_text(encoding="utf-8").split("## Machine-wide sites")[1].split("\n## ")[0]
+    rows = [[c.strip().strip("`") for c in line.split("|")[1:-1]] for line in section.splitlines() if line.startswith("| `")]
+    wanted = {(m, f) for m, f, label in _actual() if label == MACHINE}
+    assert {(r[0], r[1]) for r in rows} == wanted
+    assert all(len(r) == 4 and r[2] and re.search(r"\d+(\.\d+)? ?ms\b", r[3]) for r in rows), rows
+
+
+def test_no_path_every_process_runs_is_machine_wide():
+    every_run = {name.removeprefix("office.") for name in txn_guard.HOT | txn_guard.COLD}
+    wide = [f"{m}.{f}" for m, f, label in _actual()
+            if label == MACHINE and (m in NEVER_MACHINE_MODULES or f"{m}.{f}" in every_run)]
+    assert wide == []
+
+
+def test_a_nested_transaction_asks_for_no_more_than_its_caller_holds():
+    sites = {}
+    for module, function, call, _ in code().sites:
+        sites.setdefault((module, function), []).append((call, _scope(call)))
+    uncovered = []
+    for module, function, call, block in code().sites:
+        outer = _scope(call)
+        if block is None or outer is None or _label(outer) == MACHINE:
+            continue
+        reached, nodes = code().reached(module, function, block.body)
+        inner = [(f"{m}.{f}", scope) for m, f in reached for _, scope in sites.get((m, f), [])]
+        inner += [(f"{m}.{f}", _scope(n)) for m, f, n in nodes if isinstance(n, ast.Call) and _is_transaction(n)]
+        for where, scope in inner:
+            if scope is not None and (_label(scope) == MACHINE or not set(scope[1]) <= set(outer[1])):
+                uncovered.append(f"{module}.{function} ({_label(outer)}) reaches {where} ({_label(scope)})")
+    assert sorted(set(uncovered)) == []
+
+
+_WRITE = re.compile(r"\b(?:INSERT(?: OR \w+)? INTO|UPDATE|DELETE FROM)\s+(\w+)")
+
+
+def _text(node) -> str:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(_text(v) or "{}" for v in node.values)
+    return ""
+
+
+def test_state_shared_by_runs_is_touched_only_under_its_rule():
+    missing = set()
+    for module, function, call, block in code().sites:
+        scope = _scope(call)
+        if block is None or scope is None or _label(scope) == MACHINE:
+            continue
+        held = set(scope[1])
+        reached, nodes = code().reached(module, function, block.body)
+        for owner, where, node in nodes:
+            for table in _WRITE.findall(_text(node)):
+                need = WRITE_RULES.get(table, ())
+                if need and not held & {getattr(rules_module, n) for n in need}:
+                    missing.add(f"{module}.{function} writes {table} ({owner}.{where}) without {need[0]}")
+        for key, rule in DECIDING_READS.items():
+            if key in reached and getattr(rules_module, rule) not in held:
+                missing.add(f"{module}.{function} decides through {'.'.join(key)} without {rule}")
+    assert sorted(missing) == []
+
+
+def test_every_function_the_read_table_names_still_exists():
+    assert [k for k in DECIDING_READS if k not in code().functions] == []

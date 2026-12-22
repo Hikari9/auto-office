@@ -966,7 +966,7 @@ def test_run_lane_merge_marks_each_task_pr_and_records_the_landing(tmp_path, mon
     monkeypatch.setattr(batch, "_run_lane", lambda con, lane, repo_, base: (run, [("t1", 1), ("t2", 2)]))
     monkeypatch.setattr(batch.paths, "runs_db", lambda: m)
     monkeypatch.setattr("office.db.connect", lambda: type("C", (), {"close": lambda self: None})())
-    monkeypatch.setattr("office.db.transaction", lambda con: contextlib.nullcontext())
+    monkeypatch.setattr("office.db.transaction", lambda con, *a, **k: contextlib.nullcontext())
     monkeypatch.setattr(batch.land, "_snapshot", lambda con, r: {"commit": "c"})
     monkeypatch.setattr(batch.land, "_land_lock", lambda r: contextlib.nullcontext())
     tasks = {"t1": {"pr": {"number": 1}}, "t2": {"pr": {"number": 2}}}
@@ -999,7 +999,7 @@ def test_run_lane_waived_without_code_approval_refuses_before_any_merge(tmp_path
     monkeypatch.setattr(batch, "_run_lane", lambda con, lane, repo_, base: (run, [("t1", 1), ("t2", 2)]))
     monkeypatch.setattr(batch.paths, "runs_db", lambda: m)
     monkeypatch.setattr("office.db.connect", lambda: type("C", (), {"close": lambda self: None})())
-    monkeypatch.setattr("office.db.transaction", lambda con: contextlib.nullcontext())
+    monkeypatch.setattr("office.db.transaction", lambda con, *a, **k: contextlib.nullcontext())
     monkeypatch.setattr(batch.land, "_snapshot", lambda con, r: {"commit": "c"})
     monkeypatch.setattr(batch.land, "_land_lock", lambda r: contextlib.nullcontext())
     monkeypatch.setattr(batch.state, "get_task", lambda con, rid, tid: {"pr": {"number": int(tid[1])}})
@@ -1051,7 +1051,7 @@ def _stub_run_lane(monkeypatch, repo, m, snapshot):
     monkeypatch.setattr(batch, "_run_lane", lambda con, lane, repo_, base: (run, [("t1", 1), ("t2", 2)]))
     monkeypatch.setattr(batch.paths, "runs_db", lambda: m)
     monkeypatch.setattr("office.db.connect", lambda: type("C", (), {"close": lambda self: None})())
-    monkeypatch.setattr("office.db.transaction", lambda con: contextlib.nullcontext())
+    monkeypatch.setattr("office.db.transaction", lambda con, *a, **k: contextlib.nullcontext())
     monkeypatch.setattr(batch.land, "_snapshot", snapshot)
     monkeypatch.setattr(batch.land, "_land_lock", lambda r: contextlib.nullcontext())
     tasks = {"t1": {"pr": {"number": 1}}, "t2": {"pr": {"number": 2}}}

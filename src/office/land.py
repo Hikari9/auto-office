@@ -514,7 +514,7 @@ def _rebase_locked(con, run: dict, tasks: list[dict]) -> Result:
                               next_step=COMPOSE_BY_HAND.format(base=base))
     finally:
         gates.remove_checkout(run, checkout)
-    with db.transaction(con, run["id"]):
+    with db.transaction(con, run["id"], rules=(storage_rules.REPOSITORY,)):
         _record(con, run, rebase={"from": old, "onto": new, "at": now_iso()})
         run = state.get_run(con, run["id"])
         integration._set_integration(con, run, status="pending", detail=f"rebasing onto {new[:12]}")

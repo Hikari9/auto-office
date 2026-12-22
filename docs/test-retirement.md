@@ -668,8 +668,9 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_takeover_advice_1643.py` | keep |  |
 | `tests/test_storage_seam.py` | keep |  |
 | `tests/test_storage_dialect.py` | keep |  |
+| `tests/test_transaction_scopes.py` | keep | added for the Postgres backend: every write transaction names its run and cross-run rules, listed in docs/storage-locking.md |
 
-Totals: {'keep': 423, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 424, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

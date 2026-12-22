@@ -901,7 +901,7 @@ def _idle_executors(con, run: dict, acts: dict | None = None, *, lock_wait: floa
         else:
             idle_since = d.get("idle_since") or now_iso()
         if (idle_since, act["hash"] or d.get("idle_hash")) != (d.get("idle_since"), d.get("idle_hash")):
-            watchdog._store(con, "UPDATE dispatches SET idle_since=?, idle_hash=? WHERE id=?",
+            watchdog._store(con, run["id"], "UPDATE dispatches SET idle_since=?, idle_hash=? WHERE id=?",
                             (idle_since, act["hash"] or d.get("idle_hash"), d["id"]), lock_wait)
         if idle_since is None:
             continue
@@ -910,7 +910,7 @@ def _idle_executors(con, run: dict, acts: dict | None = None, *, lock_wait: floa
             continue
         if watchdog.child_state(d) is not False:
             # A live child (a background monitor, `office wait`) is work in flight: restart the idle clock (#895).
-            watchdog._store(con, "UPDATE dispatches SET idle_since=? WHERE id=?", (now_iso(), d["id"]), lock_wait)
+            watchdog._store(con, run["id"], "UPDATE dispatches SET idle_since=? WHERE id=?", (now_iso(), d["id"]), lock_wait)
             continue
         tail = _write_pane_tail(run, d, act)
         prompt = f'office prompt {d["id"]} -- "<message>", ' if d["launcher"] == "herdr" else ""

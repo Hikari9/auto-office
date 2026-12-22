@@ -372,7 +372,7 @@ def _capture_inputs(monkeypatch, tmp_path, policy=None):
     monkeypatch.setattr(visual, "reference_path", lambda *_a: None)
     monkeypatch.setattr(visual, "_wait_url", lambda *_a, **_k: None)
     monkeypatch.setattr(visual, "_sleep", lambda _s: None)
-    monkeypatch.setattr(visual.db, "transaction", lambda _con: nullcontext())
+    monkeypatch.setattr(visual.db, "transaction", lambda _con, *a, **k: nullcontext())
     monkeypatch.setattr(visual.state, "record_evidence", lambda *_a, **_k: None)
     monkeypatch.delenv(visual.STORAGE_STATE_ENV, raising=False)
     run = {"id": "run-1", "office_version": "test", "repo_root": str(tmp_path), "policy": policy or {}}

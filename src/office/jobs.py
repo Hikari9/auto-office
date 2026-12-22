@@ -571,7 +571,7 @@ def spawn(job_id: str, run_id: str) -> None:
 
 
 def _runs_with_jobs(con) -> list[str]:
-    return [r[0] for r in con.execute("SELECT DISTINCT run_id FROM outbox WHERE status IN ('queued','claimed') "
+    return [r["run_id"] for r in con.execute("SELECT DISTINCT run_id FROM outbox WHERE status IN ('queued','claimed') "
                                       "ORDER BY run_id").fetchall()]
 
 

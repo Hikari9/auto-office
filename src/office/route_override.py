@@ -265,7 +265,7 @@ def revoke(con: sqlite3.Connection, receipt_id: str) -> bool:
     owner = con.execute("SELECT run_id FROM route_override_receipts WHERE id=?", (receipt_id,)).fetchone()
     if owner is None:
         return False
-    with db.transaction(con, owner[0], rules=(storage_rules.OVERRIDE_RECEIPTS,)):
+    with db.transaction(con, owner["run_id"], rules=(storage_rules.OVERRIDE_RECEIPTS,)):
         cur = con.execute("UPDATE route_override_receipts SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
                           (now_iso(), receipt_id))
     return cur.rowcount > 0

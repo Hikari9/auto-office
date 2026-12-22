@@ -123,6 +123,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_v3_instruction_contract.py` | keep |
 | `tests/test_version_serves.py` | keep |
 | `tests/test_txn_subprocess_guard.py` | keep |
+| `tests/test_transaction_scopes.py` | keep |
 | `tests/test_version_single_source.py` | keep |
 | `tests/test_worktree.py` | retire |
 | `tests/v31/test_adaptive_dispatch.py` | keep |

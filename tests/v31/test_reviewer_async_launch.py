@@ -968,7 +968,7 @@ def test_only_a_redispatch_starts_a_new_chain():
             raise AssertionError("not reached")
     import contextlib
     from unittest import mock
-    with mock.patch.object(gates.db, "transaction", lambda con: contextlib.nullcontext()), \
+    with mock.patch.object(gates.db, "transaction", lambda con, *a, **k: contextlib.nullcontext()), \
          mock.patch.object(gates.state, "enqueue", lambda con, run_, kind, payload, **k: (queued.append(payload["fallback"]), "J")[1]), \
          mock.patch.object(gates.state, "emit", lambda *a, **k: None):
         gates.queue_review_fallback(Con(), {**run, "id": "R1"}, gate, job, "no verdict", redispatch=True)

@@ -974,7 +974,7 @@ def _close(con, attempt_id: str, status_: str, detail: str, *, kind: str, outcom
     owner = con.execute("SELECT run_id FROM route_probe_reservations WHERE id=?", (attempt_id,)).fetchone()
     if owner is None:
         return False
-    with db.transaction(con, owner[0], rules=(storage_rules.ROUTE_PROBES, storage_rules.TRIAL_LIMITS)):
+    with db.transaction(con, _first(owner), rules=(storage_rules.ROUTE_PROBES, storage_rules.TRIAL_LIMITS)):
         cur = con.execute("UPDATE route_probe_reservations SET status=?, finished_at=? WHERE id=? AND status='reserved'",
                           (status_, now_iso(), attempt_id))
         if cur.rowcount != 1:

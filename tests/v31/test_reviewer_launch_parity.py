@@ -37,7 +37,7 @@ def test_pi_reviewer_keeps_a_headless_cli_form_for_the_fallback():
 def test_a_pane_capable_reviewer_that_ran_headless_is_announced(monkeypatch, launcher, announced):
     emitted = []
     monkeypatch.setattr(gates.state, "emit", lambda con, run, kind, summary, **kw: emitted.append((kind, summary)))
-    monkeypatch.setattr(gates.db, "transaction", lambda con: __import__("contextlib").nullcontext())
+    monkeypatch.setattr(gates.db, "transaction", lambda con, *a, **k: __import__("contextlib").nullcontext())
     d = {"id": "D1", "role": "code_reviewer", "task_id": "T1", "harness": "pi", "adapter_id": "pi",
          "triple": "pi@1/gpt-6-luna@high", "launcher": launcher}
     gates._note_headless_reviewer(None, {"id": "r1"}, d, "reviewer")
