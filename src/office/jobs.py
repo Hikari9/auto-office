@@ -521,10 +521,13 @@ def kick(con, run_id: str | None = None) -> int:
     if run_id:
         q += " AND run_id=?"
         args.append(run_id)
-    clause, skip = _unserved(con, run_id)
-    q, args = q + clause, args + skip
     if con.execute(q + " LIMIT 1", args).fetchone() is None and not reclaim_due(con, run_id):
         return 0
+    clause, skip = _unserved(con, run_id)  # after the first look, so a poll with nothing due pays nothing for it
+    if clause:
+        q, args = q + clause, args + skip
+        if con.execute(q + " LIMIT 1", args).fetchone() is None and not reclaim_due(con, run_id):
+            return 0
     version.current()  # a recovery writes events, which name it; a source checkout asks git the first time
     with db.transaction(con):
         reclaim(con, run_id)
