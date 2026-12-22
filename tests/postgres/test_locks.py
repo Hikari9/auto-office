@@ -300,15 +300,9 @@ def test_the_lock_holder_is_reported(pg_path, con):
 
 def test_a_scope_s_locks_and_its_begin_go_to_the_server_as_one_message(con, monkeypatch):
     """A transaction that holds its first lock then never waits for its own process to be scheduled to ask for the
-    next one, which on a loaded host was most of what other runs waited for."""
+    next one, which on a loaded host was a good part of what other runs waited for."""
     monkeypatch.delenv("OFFICE_PG_SERIALIZABLE", raising=False)  # that test mode takes its locks before BEGIN
-    sent, raw = [], postgres.Connection._raw
-
-    def spy(self, sql):
-        sent.append(sql)
-        return raw(self, sql)
-
-    monkeypatch.setattr(postgres.Connection, "_raw", spy)
+    sent = _messages_to_the_server(monkeypatch)
     with db.transaction(con, "a", storage_rules.DISPATCHING):
         opening, held_now = list(sent), con.execute(
             "SELECT COUNT(*) FROM pg_locks WHERE locktype='advisory' AND granted AND pid=pg_backend_pid()"
@@ -317,10 +311,24 @@ def test_a_scope_s_locks_and_its_begin_go_to_the_server_as_one_message(con, monk
     assert held_now == 2 + len(storage_rules.DISPATCHING) == opening[0].count("pg_advisory")
 
 
+def _messages_to_the_server(monkeypatch) -> list[str]:
+    """What goes out as transaction control and locks, one entry a round trip."""
+    sent, raw = [], postgres.Connection._raw
+
+    def spy(self, sql):
+        sent.append(sql)
+        return raw(self, sql)
+
+    monkeypatch.setattr(postgres.Connection, "_raw", spy)
+    return sent
+
+
 def test_locks_asked_for_together_still_share_one_time_limit(pg_path, connections, con, monkeypatch):
     """The wait for the second lock of a message gets what the first left, not the whole limit again."""
+    monkeypatch.delenv("OFFICE_PG_SERIALIZABLE", raising=False)
     mine = connections(pg_path)
     mine.lock_wait = 3.0
+    sent = _messages_to_the_server(monkeypatch)
     with held(pg_path, "a") as run_lock, held(pg_path, None, (Q,)):
         first_freed = threading.Timer(2.0, run_lock.set)
         first_freed.start()
@@ -330,6 +338,8 @@ def test_locks_asked_for_together_still_share_one_time_limit(pg_path, connection
                 pytest.fail("got the locks")
         waited = time.monotonic() - started
         assert run_lock.is_set()  # the run lock was had, so the limit ran out on the rule's
+        together = [sql for sql in sent if str(postgres.run_key("a")) in sql and f"2, {storage_rules.ORDER.index(Q)}" in sql]
+        assert together, sent  # both locks were asked for in one message, as the limit under test assumes
         first_freed.join()
     assert 2.7 <= waited < 4.5  # two limits in turn would be five seconds
     assert not mine.in_transaction
@@ -398,20 +408,28 @@ def test_row_and_table_locks_get_what_the_advisory_locks_left_of_the_wait(pg_pat
         monkeypatch.delenv("OFFICE_PG_SERIALIZABLE", raising=False)
     mine = connections(pg_path)
     mine.lock_wait = 6.0
+    sent = _messages_to_the_server(monkeypatch)
     with held(pg_path, "a") as run_lock:
         freed = threading.Timer(2.0, run_lock.set)
         freed.start()
+        sent.clear()
         with db.transaction(mine, "a"):
+            opening = [sql for sql in sent if "pg_advisory" in sql or sql.startswith("BEGIN")]
             left = int(mine.execute("SELECT setting FROM pg_settings WHERE name='lock_timeout'").fetchone()[0])
         freed.join()
     assert 0 < left <= 4200  # six seconds, two of them spent waiting
+    assert len(opening) == (2 if serial else 1), opening  # the locks together; SERIALIZABLE begins after them
 
 
-def test_a_table_this_connection_has_not_written_is_read_as_it_is_now(pg_path, connections, con):
+def test_a_table_this_connection_has_not_written_is_read_as_it_is_now(pg_path, connections, con, monkeypatch):
     con.execute("CREATE TABLE IF NOT EXISTS more(name TEXT)")
+    con.execute("CREATE TABLE IF NOT EXISTS other(name TEXT)")
     other_connection = connections(pg_path)
+    read = _names_read(monkeypatch)
     with db.transaction(con, "a"):
         con.execute("INSERT INTO marks VALUES('x')")  # reads every table's shape, `more` among them
+        con.execute('INSERT INTO "other" VALUES(?)', ("x",))
+    assert len([sql for sql in read if "attidentity" in sql]) == 1  # one reading served both tables
     other_connection.execute("ALTER TABLE more ADD COLUMN extra TEXT")
     with db.transaction(con, "a"):
         con.execute("INSERT INTO more VALUES('y', 'z')")
@@ -443,7 +461,7 @@ def test_a_transaction_that_does_not_share_the_database_reads_the_names_each_tim
     assert len(read) == 2
 
 
-def test_a_quoted_table_name_still_reports_the_inserted_row(con):
+def test_a_quoted_table_name_still_reports_the_inserted_row(con):  # as one not quoted does
     con.execute("CREATE TABLE IF NOT EXISTS ids(name TEXT)")
     with db.transaction(con, "a"):
         assert con.execute('INSERT INTO "ids" VALUES(?)', ("x",)).lastrowid == 1
