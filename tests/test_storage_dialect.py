@@ -23,8 +23,8 @@ _FRAGMENT = re.compile(r"\b(SELECT |WHERE |GROUP BY |ORDER BY |ON CONFLICT|DO UP
 
 def _dialect():
     """Imported in the test that needs it, so that a tree without the list fails there and not at collection."""
-    from office import sql_dialect
-    return sql_dialect
+    from office import dialect
+    return dialect
 
 
 def _sources() -> list[Path]:
@@ -73,7 +73,7 @@ def _statements(path: Path) -> tuple[tuple[int, str], ...]:
 def _call_sites():
     for path in _sources():
         name = path.relative_to(ROOT).as_posix()
-        if name not in _dialect().OTHER_DATABASES and name != "src/office/sql_dialect.py":
+        if name not in _dialect().OTHER_DATABASES and name != "src/office/dialect.py":
             for line, text in _statements(path):
                 yield name, line, text
 
