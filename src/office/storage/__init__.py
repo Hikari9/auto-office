@@ -68,6 +68,10 @@ def read_config(db_path: Path | None = None) -> dict | None:
 def active(db_path: Path | None = None):
     """The backend that holds the database at `db_path` (default: the resolved runs.db)."""
     from office.storage import sqlite
+    db_path = Path(db_path or default_db_path())
+    if config_path(db_path).with_name("storage-move.json").exists():
+        from office.storage import move
+        move.settle(db_path)  # a move whose process died is finished or undone before anything opens
     config = read_config(db_path)
     if config is None:
         return sqlite.BACKEND
