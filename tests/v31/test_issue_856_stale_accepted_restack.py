@@ -91,3 +91,73 @@ def test_parallel_stale_reruns_cannot_restack_twice_or_launch_two_workers(env, t
     restack_log = (barrier_dir / "restack.log").read_text().splitlines()
     restack_entries = [line for line in restack_log if line.startswith("enter:")]
     assert len(restack_entries) == 1, f"only the first process enters restack; got {restack_log}"
+
+
+def _restack_only_t2(env):
+    """T1 and T2 accepted, then T2 reopened for a restack onto T1, as reopen_stale_dependents leaves it."""
+    approved_run(env, plan=PLAN_STACK, integration_reviewer=[PASS], code_reviewer=[PASS],
+                 convergence_reviewer=[{"reply": "VERDICT: APPROVED\nNEXT proceed"}],
+                 executor=[{"write_by_task": {"T1": {"calc.py": GOOD_ADD}, "T2": {"mul.py": GOOD_MUL}},
+                            "submit": True}])
+    env.office("dispatch", "T1", check=0)
+    env.office("dispatch", "T2", check=0)
+    _sql(env, "UPDATE tasks SET status='changes_required', pause_reason='restack: T1 re-accepted on R9' WHERE id='T2'")
+
+
+def _sql(env, statement, *args):
+    con = env.con()
+    con.execute(statement, args)
+    con.commit()
+
+
+def _held(env):
+    from office import rerun, state
+    con = env.con()
+    run = state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
+    return rerun.restack_hold(con, run, "T2")
+
+
+@pytest.mark.parametrize("status", ["pending", "queued", "launching", "running", "submitted", "changes_required"])
+def test_restack_only_rerun_is_held_until_the_dependency_is_accepted(env, status):
+    """#1718."""
+    _restack_only_t2(env)
+    _sql(env, "UPDATE tasks SET status=? WHERE id='T1'", status)
+    before = env.con().execute("SELECT COUNT(*) FROM dispatches WHERE task_id='T2'").fetchone()[0]
+    code, out = env.office("rerun", "T2", "--fresh", env=EXTERNAL)
+    assert code == 4 and "restack-held" in out and f"T1 is {status}" in out, out
+    assert env.con().execute("SELECT COUNT(*) FROM dispatches WHERE task_id='T2'").fetchone()[0] == before
+    code, view = env.ojson("status")
+    if task_row(env, "T1")["status"] == status:  # status itself may settle a submitted task
+        assert "office rerun T2" not in view["next"], view
+    _sql(env, "UPDATE tasks SET status='accepted' WHERE id='T1'")
+    assert _held(env) is None
+    env.office("rerun", "T2", "--fresh", env=EXTERNAL, check=0)
+
+
+@pytest.mark.parametrize("status", ["paused", "blocked", "cancelled", "superseded"])
+def test_a_dependency_that_may_never_be_accepted_holds_nothing(env, status):
+    _restack_only_t2(env)
+    _sql(env, "UPDATE tasks SET status=? WHERE id='T1'", status)
+    assert _held(env) is None
+    env.office("rerun", "T2", "--fresh", env=EXTERNAL, check=0)
+
+
+def test_own_work_is_not_held_and_ignore_deps_overrides(env):
+    _restack_only_t2(env)
+    _sql(env, "UPDATE tasks SET status='running' WHERE id='T1'")
+    assert _held(env)
+    from office import rerun, state
+    con = env.con()
+    run = state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
+    for hint in (rerun.recovery_hint(con, run, "T2"), rerun.refused_route_next(con, run, "T2")):
+        assert hint.startswith("office wait ") and "office rerun" not in hint, hint
+    con.close()
+    _sql(env, "UPDATE tasks SET contract_version=contract_version+1 WHERE id='T2'")
+    assert _held(env) is None, "a changed contract reruns at once"
+    _sql(env, "UPDATE tasks SET contract_version=contract_version-1 WHERE id='T2'")
+    _sql(env, "INSERT INTO findings (id, run_id, task_id, code, severity, location, summary, state, created_at) "
+              "SELECT 'f9', id, 'T2', 'F9', 'medium', 'mul.py:1', 'wrong', 'open', '2026-01-01' FROM runs")
+    assert _held(env) is None, "a task with its own findings reruns at once"
+    _sql(env, "DELETE FROM findings WHERE id='f9'")
+    assert _held(env)
+    env.office("rerun", "T2", "--fresh", "--ignore-deps", env=EXTERNAL, check=0)

@@ -109,6 +109,32 @@ def test_other_pauses_and_blocks_stop(env):
 
 @pytest.mark.integration
 @pytest.mark.approved
+def test_a_later_passing_preflight_clears_the_stall_and_a_repeat_stop_is_reported_again(env):
+    """#1344: a stop that preflight has since passed is no longer reported by status or wait."""
+    from office import state
+    wenv, wt, d = _dispatched(env)
+    prior = task_row(env)["status"]
+
+    def stalled():
+        con = env.con()
+        return [s["summary"] for s in state.unread_signals(con, d["run_id"])], env.office("status")[1]
+
+    _set_task(env, status="blocked", pause_reason="worker ended (crash) without submitting")
+    assert env.office("preflight", cwd=wt, env=wenv)[0] == 4
+    unread, status = stalled()
+    assert unread and "preflight stop" in status, status
+    _set_task(env, status=prior, pause_reason=None)
+    assert env.office("preflight", cwd=wt, env=wenv)[0] == 0
+    unread, status = stalled()
+    assert unread == [] and "preflight stop" not in status, status
+    _set_task(env, status="blocked", pause_reason="worker ended (crash) without submitting")
+    assert env.office("preflight", cwd=wt, env=wenv)[0] == 4
+    unread, status = stalled()
+    assert unread and "preflight stop" in status, status
+
+
+@pytest.mark.integration
+@pytest.mark.approved
 def test_fix_round_without_findings_stops_and_names_the_escalation(env, tmp_path):
     wenv, wt, d = _dispatched(env)
     con = env.con()

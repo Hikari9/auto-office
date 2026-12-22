@@ -256,7 +256,7 @@ def _next_action(con, run: dict) -> str:
     for t in tasks:
         if t["status"] in ("submitted", "accepted"):
             stale = gates_mod.stale_dependency(con, run, t)
-            if stale:
+            if stale and not rerun.restack_hold(con, run, t["id"]):
                 return f"{t['id']} {stale}"
     ready = ready_tasks(con, run)
     if ready:
@@ -1050,13 +1050,15 @@ def open_signals(con, run: dict) -> list[str]:
     import json
     out = []
     for row in con.execute(
-            "SELECT e.task_id, e.dispatch_id, e.summary, e.payload_json FROM events e "
+            "SELECT e.seq, e.created_at, e.task_id, e.dispatch_id, e.summary, e.payload_json FROM events e "
             "JOIN dispatches d ON d.id=e.dispatch_id JOIN tasks t ON t.run_id=d.run_id AND t.id=d.task_id "
             "AND t.current_dispatch_id=d.id WHERE e.run_id=? AND e.kind=? AND d.role='executor' "
             "AND d.ended_at IS NULL AND d.status IN ('launching','running') "
             "AND e.seq=(SELECT MAX(seq) FROM events x WHERE x.run_id=e.run_id AND x.kind=e.kind AND x.dispatch_id=e.dispatch_id) "
             "AND NOT EXISTS (SELECT 1 FROM revisions r WHERE r.dispatch_id=d.id AND r.created_at>=e.created_at) "
             "ORDER BY e.seq", (run["id"], state.SIGNAL_KIND)).fetchall():
+        if state.preflight_stall_resolved(con, {**dict(row), "run_id": run["id"]}):
+            continue
         p = json.loads(row["payload_json"] or "{}")
         out.append(f"{row['task_id']} {row['dispatch_id']} {p.get('source', 'worker')}: "
                    f"{p.get('reason', row['summary'])}; next: {p.get('next', 'office status')}")

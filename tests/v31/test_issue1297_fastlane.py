@@ -241,6 +241,30 @@ def test_the_file_trigger_counts_files_outside_scope_and_past_twice_the_plan(tmp
     assert fastlane.files_reason(task, {"worktree": str(tmp_path / "gone"), "base_commit": base}) is None
 
 
+def test_the_file_trigger_ignores_office_evidence_and_untracked_environments(tmp_path):
+    """#1344: the ledger, the artifacts directory and an untracked environment are not out-of-scope work."""
+    repo = tmp_path / "wt"
+    (repo / "src").mkdir(parents=True)
+    _git(tmp_path, "init", "-q", str(repo))
+    (repo / "src" / "a.py").write_text("a = 1\n")
+    (repo / "README").write_text("x\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base")
+    base = _git(repo, "rev-parse", "HEAD")
+    task = {"id": "T1", "scope": ["src/a.py"]}
+    dispatch = {"worktree": str(repo), "base_commit": base}
+    for rel in ("OFFICE_SELF_REVIEW.md", "OFFICE_ARTIFACTS/log.txt", ".venv/lib/x.py", "web/node_modules/y.js"):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text("x\n")
+    (repo / "venv").symlink_to(tmp_path)
+    assert fastlane.files_reason(task, dispatch) is None
+    (repo / "src" / "venv.py").write_text("x\n")  # a real source file that only looks like an environment
+    assert fastlane.files_reason(task, dispatch)[1]["outside"] == ["src/venv.py"]
+    (repo / "src" / "venv.py").unlink()
+    (repo / "README").write_text("y\n")  # a tracked edit still counts
+    assert fastlane.files_reason(task, dispatch)[1]["outside"] == ["README"]
+
+
 def test_the_summary_line_names_the_policy_and_an_overflow():
     assert fastlane.summary({"gates": {}}) is None
     assert fastlane.summary({"gates": {"fastlane": OFF}}).startswith("fastlane: off")

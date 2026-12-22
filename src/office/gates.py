@@ -3632,6 +3632,7 @@ def reopen_stale_dependents(con, run: dict, task_id: str, rev) -> None:
                 downstream.add(t["id"])
                 grew = True
     reason = f"restack: {task_id} re-accepted on {rev['id']}"
+    reopened = []
     for t in tasks:
         if t["id"] == task_id or t["id"] not in downstream or t["status"] != "accepted" or not t.get("accepted_revision_id"):
             continue
@@ -3639,8 +3640,13 @@ def reopen_stale_dependents(con, run: dict, task_id: str, rev) -> None:
         if built is None or _is_ancestor(run, rev["commit_sha"], built["commit_sha"]):
             continue
         state.update_task(con, run["id"], t["id"], status="changes_required", pause_reason=reason)
+        reopened.append(t)
+    from office import rerun
+    # After every reopen, so a dependent sees that its own dependency is no longer accepted (#1718).
+    for t in reopened:
+        held = rerun.restack_hold(con, run, t["id"])
         state.emit(con, run, "task.restack_needed", f"{t['id']} {t['accepted_revision_id']} {reason}; reopened: "
-                   f"office rerun {t['id']} --resume merges it into the worktree first", task_id=t["id"])
+                   + (held or f"office rerun {t['id']} --resume merges it into the worktree first"), task_id=t["id"])
     if contract.is_convergence(run):
         from office import clean_restack
         # After reopening all descendants, only ready leaves of the dependency

@@ -29,6 +29,8 @@ VERSION = "fastlane-1"
 POLICIES = ("on", "off", "auto")
 CHECK_INTERVAL_SECONDS = 60
 FILE_FACTOR = 2  # touched files past this multiple of the files the scope planned is "far more files"
+ENV_DIRS = frozenset({".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache",
+                      ".ruff_cache", ".tox"})
 
 
 def pin(gear: str, flag: bool | None) -> dict | None:
@@ -171,6 +173,16 @@ def _git(wt: str, *args: str) -> list[str] | None:
     return [p for p in out.stdout.split("\0") if p]
 
 
+def _not_work(wt: str, rel: str) -> bool:
+    """True for an untracked path that is Office's own evidence or a local environment, never the task's work
+    (#1344): the self-review ledger, the artifacts directory, anything inside an environment directory, or a
+    link standing in for one."""
+    from office import briefs
+    parts = rel.split("/")
+    return (rel == briefs.LEDGER_FILE or parts[0] == briefs.ARTIFACTS_DIR or bool(ENV_DIRS.intersection(parts[:-1]))
+            or (parts[-1] in ENV_DIRS and os.path.islink(os.path.join(wt, rel))))
+
+
 def files_reason(task: dict, dispatch: dict | None) -> tuple[str, dict] | None:
     """Why the led task touches far more files than planned: any path outside its scope, or more than
     FILE_FACTOR x the base-tree files its scope matches. None when within plan or unmeasurable."""
@@ -184,6 +196,7 @@ def files_reason(task: dict, dispatch: dict | None) -> tuple[str, dict] | None:
     planned_tree = _git(wt, "ls-tree", "-r", "--name-only", "-z", base)
     if changed is None or untracked is None or planned_tree is None:
         return None
+    untracked = [f for f in untracked if not _not_work(wt, f)]
     touched = sorted({f for f in (*changed, *untracked) if not submit._harness_path(f)})
     outside = [f for f in touched if not planfile.path_in_scope(f, scope)]
     if outside:
