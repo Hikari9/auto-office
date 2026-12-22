@@ -1231,21 +1231,19 @@ def _dispatch_command(con, run, args, unknown, cwd, target) -> Result:
             return root_wake.arm_on_resume(con, current, explicit=args.auto_wake)
         return lifecycle.resume(con, target, harness=args.harness, session=args.session, cwd=cwd, wake=wake)
     if cmd == "status":
-        from office import guide, jobs, lifecycle, db, state
+        from office import guide, jobs, lifecycle, state
         if not state.is_terminal(run):
             from office import dispatch
             dispatch.reap_orphans(con, run)
-            with db.transaction(con):
-                lifecycle.reconcile(con, run)
+            lifecycle.settle(con, run)
             jobs.kick(con, run["id"])
         from office import root_wake
         if not os.environ.get("OFFICE_DISPATCH_ID"):
             root_wake.ensure(state.get_run(con, run["id"]))
         return guide.add_bug_hints(con, run, guide.status(con, run, verbose=args.verbose, probe_panes=True))
     if cmd == "wait":
-        from office import db, guide, lifecycle, root_wake, state
-        with db.transaction(con):
-            lifecycle.reconcile_repository(con, run)
+        from office import guide, lifecycle, root_wake, state
+        lifecycle.settle_repository(con, run)
         run = state.get_run(con, run["id"])
         if not os.environ.get("OFFICE_DISPATCH_ID"):
             root_wake.ensure(state.get_run(con, run["id"]))

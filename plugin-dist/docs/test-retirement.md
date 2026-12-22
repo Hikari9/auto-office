@@ -500,6 +500,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_quota_reserve_by_role.py` | keep |  |
 | `tests/v31/test_quota_routing.py` | keep |  |
 | `tests/v31/test_raise.py` | keep |  |
+| `tests/v31/test_read_first_lock.py` | keep | added by #1699: status, wait, the reaper, reconcile and kick take the write lock only to write |
 | `tests/v31/test_refused_submit_scope.py` | keep |  |
 | `tests/v31/test_request_scope_paths.py` | keep |  |
 | `tests/v31/test_rerun.py` | keep |  |
@@ -663,7 +664,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1644_visual_capture_recovery.py` | keep |  |
 | `tests/v31/test_takeover_advice_1643.py` | keep |  |
 
-Totals: {'keep': 417, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 418, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

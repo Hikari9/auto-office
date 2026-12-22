@@ -679,6 +679,29 @@ def _requeue(con, run: dict, scope: dict, reason: str) -> str | None:
                                    f"requeue:{uuid.uuid4().hex[:6]}", max_attempts=2)
 
 
+def _dropped_payload(scope_id: str, found: dict) -> dict:
+    return {"scope": scope_id, "kind": "dropped", "gates": sorted(g["id"] for g in found["gates"])}
+
+
+def _recoverable(con, run: dict, lane: dict) -> dict | None:
+    """The lane's stall when `recover_stalls` has something to write for it, else None. Reads only."""
+    found = stall(con, run, lane)
+    if found is None or _restack_pending(con, run, lane):
+        return None
+    if found["kind"] == "dropped" and con.execute(
+            "SELECT 1 FROM events WHERE run_id=? AND kind='convergence.stall' AND payload_json=?",
+            (run["id"], dumps(_dropped_payload(lane["id"], found)))).fetchone():
+        return None  # recorded once for these gates
+    return found
+
+
+def stall_recovery_due(con, run: dict | None) -> bool:
+    """Whether `recover_stalls` would write anything, asked before the write lock is taken (#1699)."""
+    if run is None or state.is_terminal(run) or not contract.is_convergence(run):
+        return False
+    return any(_recoverable(con, run, lane) for lane in lanes(con, run))
+
+
 def recover_stalls(con, run: dict) -> list[str]:
     """The lane half of the reclaim path (#1554, #1183): every office command that reclaims dead job claims (status,
     resume, wait, each job kick) also re-queues what a stalled lane is missing, so a queued round always has a job.
@@ -690,18 +713,14 @@ def recover_stalls(con, run: dict) -> list[str]:
         return []
     out = []
     for lane in lanes(con, run):
-        found = stall(con, run, lane)
-        if found is None or _restack_pending(con, run, lane):
+        found = _recoverable(con, run, lane)
+        if found is None:
             continue
         sid = lane["id"]
         if found["kind"] == "dropped":
             # Keep the #1228 review-only recovery and record it once for these gates.
-            payload = {"scope": sid, "kind": "dropped", "gates": sorted(g["id"] for g in found["gates"])}
-            if not con.execute("SELECT 1 FROM events WHERE run_id=? AND kind='convergence.stall' AND payload_json=?",
-                               (run["id"], dumps(payload))).fetchone():
-                state.emit(con, run, "convergence.stall",
-                           f"{sid} stalled ({found['detail']}); next: office review {sid}", audience="runtime",
-                           payload=payload)
+            state.emit(con, run, "convergence.stall", f"{sid} stalled ({found['detail']}); next: office review {sid}",
+                       audience="runtime", payload=_dropped_payload(sid, found))
             continue
         if found["kind"] == "unlaunched":
             for g in found["gates"]:
@@ -3414,12 +3433,8 @@ def _settle_dismissed(con, run: dict, scope_id: str, codes: list[str], *, note: 
     return f"{scope_id} settled ({', '.join(waived)} waived on the user's authority; the RECHECK verdict stands)"
 
 
-def _queue_dismissal_review(con, run: dict, scope: dict) -> str | None:
-    """Resume an already-authorized review after user dismissals release its repairs.
-
-    The old verdict remains evidence. A same-tree review needs its own outbox key
-    because the original composition job has already completed. Caller holds tx.
-    """
+def _dismissal_review(con, run: dict, scope: dict) -> tuple[str, int, int] | None:
+    """(composition key, cycle, round) of the review that user dismissals released for this scope, or None. Reads only."""
     scope_id = scope["id"]
     st = scope_state(run, scope_id)
     key = _key(con, run, scope)
@@ -3442,8 +3457,25 @@ def _queue_dismissal_review(con, run: dict, scope: dict) -> str | None:
             "AND disposition='dismissed' AND disposition_by='user' AND state='nonblocking' LIMIT 1", eligible).fetchone():
         return None
     cycle, round_no = int(st.get("cycle") or 1), int(st.get("round") or 1)
-    if round_no > contract.round_cap(run):
+    return None if round_no > contract.round_cap(run) else (key, cycle, round_no)
+
+
+def dismissal_review_due(con, run: dict) -> bool:
+    """Whether `reconcile_dismissals` would queue a review. Reads only."""
+    return (contract.is_convergence(run) and not state.is_terminal(run)
+            and any(_dismissal_review(con, run, scope) for scope in all_scopes(con, run)))
+
+
+def _queue_dismissal_review(con, run: dict, scope: dict) -> str | None:
+    """Resume an already-authorized review after user dismissals release its repairs.
+
+    The old verdict remains evidence. A same-tree review needs its own outbox key
+    because the original composition job has already completed. Caller holds tx.
+    """
+    released = _dismissal_review(con, run, scope)
+    if released is None:
         return None
+    scope_id, (key, cycle, round_no) = scope["id"], released
     _set_scope(con, run, scope_id, status="pending", key=key, carry_from=None, hold_key=None,
                detail="dismissed repairs released; independent review queued")
     state.enqueue(con, run, "converge", {"scope": scope_id, "key": key},

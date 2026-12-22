@@ -364,6 +364,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_quota_reserve_by_role.py` | keep |
 | `tests/v31/test_quota_routing.py` | keep |
 | `tests/v31/test_raise.py` | keep |
+| `tests/v31/test_read_first_lock.py` | keep |
 | `tests/v31/test_refused_submit_scope.py` | keep |
 | `tests/v31/test_request_scope_paths.py` | keep |
 | `tests/v31/test_rerun.py` | keep |

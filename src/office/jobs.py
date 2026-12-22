@@ -325,19 +325,26 @@ def recover(con, row, reason: str, diag: dict) -> str:
     return outcome
 
 
+def _dead_claims(con, run_id: str | None) -> list[tuple]:
+    """(outbox row, why) for each claim whose owner is proven dead."""
+    q = "SELECT * FROM outbox WHERE status='claimed'" + (" AND run_id=?" if run_id else "")
+    judged = [(row, *claim_state(row)) for row in con.execute(q, (run_id,) if run_id else ()).fetchall()]
+    return [(row, why) for row, liveness, why in judged if liveness == DEAD]
+
+
+def reclaim_due(con, run_id: str | None = None) -> bool:
+    """Whether `reclaim` would write anything. Reads only, so a command asks before it takes the write lock (#1699)."""
+    if _dead_claims(con, run_id):
+        return True
+    from office import convergence
+    return bool(run_id) and convergence.stall_recovery_due(con, state.get_run(con, run_id))
+
+
 def reclaim(con, run_id: str | None = None) -> int:
     """Recover claims whose owner is proven dead. A live or unknown owner keeps
     its claim. Caller holds the transaction."""
-    q = "SELECT * FROM outbox WHERE status='claimed'"
-    args: tuple = ()
-    if run_id:
-        q += " AND run_id=?"
-        args = (run_id,)
     n = 0
-    for row in con.execute(q, args).fetchall():
-        liveness, why = claim_state(row)
-        if liveness != DEAD:
-            continue
+    for row, why in _dead_claims(con, run_id):
         diag = {"claim": row["claim_token"], "claimed_by": row["claimed_by"], "pid": row["claimed_pid"],
                 "claimed_at": row["claimed_at"], "attempts": row["attempts"], "liveness": why,
                 "exit": "not observed: its supervisor is gone too, so no process saw how it ended",
@@ -491,14 +498,17 @@ def kick(con, run_id: str | None = None) -> int:
         return run_pending(con, run_id)
     now = datetime.now(timezone.utc)
     cutoff = (now - timedelta(seconds=KICK_THROTTLE_SECONDS)).isoformat()
+    q = ("SELECT id, run_id FROM outbox WHERE status='queued' AND (not_before IS NULL OR not_before<=?) "
+         "AND (kicked_at IS NULL OR kicked_at<?)")
+    args = [now.isoformat(), cutoff]
+    if run_id:
+        q += " AND run_id=?"
+        args.append(run_id)
+    if con.execute(q + " LIMIT 1", args).fetchone() is None and not reclaim_due(con, run_id):
+        return 0
+    version.current()  # a recovery writes events, which name it; a source checkout asks git the first time
     with db.transaction(con):
         reclaim(con, run_id)
-        q = ("SELECT id, run_id FROM outbox WHERE status='queued' AND (not_before IS NULL OR not_before<=?) "
-             "AND (kicked_at IS NULL OR kicked_at<?)")
-        args = [now.isoformat(), cutoff]
-        if run_id:
-            q += " AND run_id=?"
-            args.append(run_id)
         rows = con.execute(q, args).fetchall()
         for row in rows:
             con.execute("UPDATE outbox SET kicked_at=? WHERE id=?", (now.isoformat(), row["id"]))
@@ -540,8 +550,9 @@ def run_pending(con, run_id: str | None = None, limit: int = 200) -> int:
     """Synchronously drain runnable jobs (inline mode and tests)."""
     done = 0
     for _ in range(limit):
-        with db.transaction(con):
-            reclaim(con, run_id)
+        if reclaim_due(con, run_id):
+            with db.transaction(con):
+                reclaim(con, run_id)
         q = "SELECT id FROM outbox WHERE status='queued' AND (not_before IS NULL OR not_before<=?)"
         args = [now_iso()]
         if run_id:

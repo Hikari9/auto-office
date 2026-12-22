@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.51.2
+
+- `office status`, `office wait`, the orphan reaper, reconcile and the job kick no longer open a runs.db write transaction when there is nothing to change (#1699). Each asks with reads first (a dead claim, an orphaned review gate, an exited worker, a stalled lane, a submitted task ready for acceptance, a removed repository, a dismissal review to queue) and takes the lock only for a row that needs it, judging that row again inside the transaction, so a row another process changed in between is left alone. The Git answers a recovery needs (the repository anchor, the Office version a written event names) are read before the lock opens. The watchdog progress sample that `office status` takes waits at most 0.25 s for the lock and is skipped when it is busy; the supervisor's own watchdog still records it. `db.try_transaction` and `db.LockBusy` are the optional-write primitive. A usage-limit stall seen again, and a review episode already on record, take no lock. The test guard now lists these paths as hot and drops `_end_dispatch` and `_finish` from the cold list.
+
 ## 3.51.1
 
 - The root wake claim no longer holds the runs.db write lock while it derives the next action (#1698). It computes first, then re-checks the binding, due receipts and run state in a short transaction that only writes. Changed-file and ancestry answers about two fixed commits are kept for the life of the process. A test guard (`tests/txn_guard.py`) fails any test that starts a process or opens a connection inside a write transaction; the older paths that still do are listed there.

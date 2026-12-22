@@ -362,6 +362,7 @@ def _plan_next_convergence(con, run: dict, rs: dict) -> str | None:
     return None
 
 
+STATUS_LOCK_WAIT = 0.25  # seconds a status waits for the write lock to store a progress sample before it goes without (#1699)
 VERDICT_LINES = 3  # closed verdicts one status shows and marks read (#919)
 
 
@@ -489,14 +490,14 @@ def status(con, run: dict, *, resumed: bool = False, verbose: bool = False,
     held = [] if state.is_terminal(run) else open_signals(con, run)
     if probe_panes and not state.is_terminal(run):
         signalled = {line.split(" ", 2)[1] for line in held if len(line.split(" ", 2)) > 2}
-        held += [line for line in _idle_executors(con, run) if line.split(":", 1)[0].split()[-1] not in signalled]
+        held += [line for line in _idle_executors(con, run, lock_wait=STATUS_LOCK_WAIT) if line.split(":", 1)[0].split()[-1] not in signalled]
     for line in held:
         res.add(f"blocker: {line}")
     episodes, verdict_lines = [], []
     if not state.is_terminal(run):
         from office import db, watchdog
         verdicts = watchdog.unread_verdicts(con, run)
-        episodes = watchdog.review_episodes(con, run, probe=probe_panes, verdicts=verdicts)
+        episodes = watchdog.review_episodes(con, run, probe=probe_panes, verdicts=verdicts, lock_wait=STATUS_LOCK_WAIT)
         # A verdict is read only once its line is printed: an episode line, or one of at most a few verdict lines.
         # Session hooks cut the output by bytes, so a longer list would lose lines that were marked read.
         in_episode = {ep["episode"] for ep in episodes if ep["kind"] == "review.closed_unread"}
@@ -506,10 +507,11 @@ def status(con, run: dict, *, resumed: bool = False, verbose: bool = False,
         if len(pending) > len(shown):
             verdict_lines.append(f"{len(pending) - len(shown)} more closed verdicts unread; the next office status shows them")
         printed = in_episode | {v["gate"]["id"] for v in shown}
-        if episodes or verdicts:
+        read = [v for v in verdicts if v["gate"]["id"] in printed]
+        if read or watchdog.unrecorded(con, run, episodes):  # a stall already on record is only shown again
             with db.transaction(con):
                 watchdog.record_review_episodes(con, run, episodes)
-                watchdog.mark_review_verdicts_read(con, run, [v for v in verdicts if v["gate"]["id"] in printed])
+                watchdog.mark_review_verdicts_read(con, run, read)
     # Right after the header: a caller that truncates the output (session hooks) never loses a marked-read verdict.
     res.lines[1:1] = [*verdict_lines, *(f"blocker: {ep['text']}" for ep in episodes)]
     if probe_panes:
@@ -829,7 +831,7 @@ def _amendment_stalls(con, run: dict) -> list[str]:
     return out
 
 
-def _idle_executors(con, run: dict, acts: dict | None = None) -> list[str]:
+def _idle_executors(con, run: dict, acts: dict | None = None, *, lock_wait: float | None = None) -> list[str]:
     """Executors whose agent stopped without submitting. Nothing else ends that
     wait: the session is alive, so no exit is recorded and no job is pending.
     Liveness unknown (herdr unreachable) and operator queue pauses are never stalls."""
@@ -887,16 +889,15 @@ def _idle_executors(con, run: dict, acts: dict | None = None) -> list[str]:
             # A spinner, even a ticking spinner, is not progress by itself (#701).
             # Watchdog reports only after unchanged pane, worktree and log evidence.
             if act["busy"]:
-                hang = watchdog.check(con, run, d, role="executor", activity=act)
+                hang = watchdog.check(con, run, d, role="executor", activity=act, lock_wait=lock_wait)
                 if hang:
                     out.append(hang)
             idle_since = None
         else:
             idle_since = d.get("idle_since") or now_iso()
         if (idle_since, act["hash"] or d.get("idle_hash")) != (d.get("idle_since"), d.get("idle_hash")):
-            with db.transaction(con):
-                con.execute("UPDATE dispatches SET idle_since=?, idle_hash=? WHERE id=?",
-                            (idle_since, act["hash"] or d.get("idle_hash"), d["id"]))
+            watchdog._store(con, "UPDATE dispatches SET idle_since=?, idle_hash=? WHERE id=?",
+                            (idle_since, act["hash"] or d.get("idle_hash"), d["id"]), lock_wait)
         if idle_since is None:
             continue
         idle = (parse_iso(now_iso()) - parse_iso(idle_since)).total_seconds()
@@ -904,8 +905,7 @@ def _idle_executors(con, run: dict, acts: dict | None = None) -> list[str]:
             continue
         if watchdog.child_state(d) is not False:
             # A live child (a background monitor, `office wait`) is work in flight: restart the idle clock (#895).
-            with db.transaction(con):
-                con.execute("UPDATE dispatches SET idle_since=? WHERE id=?", (now_iso(), d["id"]))
+            watchdog._store(con, "UPDATE dispatches SET idle_since=? WHERE id=?", (now_iso(), d["id"]), lock_wait)
             continue
         tail = _write_pane_tail(run, d, act)
         prompt = f'office prompt {d["id"]} -- "<message>", ' if d["launcher"] == "herdr" else ""
@@ -962,62 +962,60 @@ def _usage_limit_stall(con, run: dict, d: dict, act: dict, limit: dict, who: str
               "limit_label": limit["label"], "limit_fingerprint": limit["fingerprint"]}
     # Persist the availability wall once per episode, not per status/wait poll.
     # This is a temporary provider quota cooldown, never a role-policy deny.
-    with db.transaction(con):
+    def judge() -> tuple[dict, bool, bool, bool, datetime | None, datetime]:
         latest = state.get_dispatch(con, d["id"]) or d
         now = datetime.now(timezone.utc)
         stored = parse_iso(latest["resets_at"]) if latest.get("resets_at") else None
+        same_screen = (latest.get("limit_fingerprint") == limit["fingerprint"]
+                       and latest.get("limit_label") == limit["label"])
+        same_stall = latest.get("stall_kind") == "usage_limit" and same_screen
         reset_advanced = (stored is not None and stored <= now and resets_at is not None and resets_at > stored)
-        passed = (stored is not None and stored <= now and (resets_at is None or resets_at > stored)
-                  and latest.get("limit_fingerprint") == limit["fingerprint"]
-                  and latest.get("limit_label") == limit["label"])
-        reset_resolved = (latest.get("stall_kind") == "usage_limit"
-                          and latest.get("limit_fingerprint") == limit["fingerprint"]
-                          and latest.get("limit_label") == limit["label"]
-                          and stored is None and resets_at is not None and resets_at > now)
+        passed = stored is not None and stored <= now and (resets_at is None or resets_at > stored) and same_screen
+        reset_resolved = same_stall and stored is None and resets_at is not None and resets_at > now
         # A repeated poll of the stored episode is not a new one. A later episode is: another screen or label,
         # or the persisted reset has passed and a later reset is now parsed.
-        episode = (latest.get("stall_kind") != "usage_limit"
-                   or latest.get("limit_fingerprint") != limit["fingerprint"]
-                   or latest.get("limit_label") != limit["label"]
-                   or reset_advanced)
+        episode = not same_stall or reset_advanced
         updates = fields.copy()
-        if (resets_at is None and stored is not None
-                and latest.get("stall_kind") == "usage_limit"
-                and latest.get("limit_fingerprint") == limit["fingerprint"]
-                and latest.get("limit_label") == limit["label"]):
+        if resets_at is None and stored is not None and same_stall:
             updates["resets_at"] = latest["resets_at"]
-        if any(latest.get(k) != v for k, v in updates.items()):
-            con.execute("UPDATE dispatches SET stall_kind=?, resets_at=?, limit_label=?, limit_fingerprint=? "
-                        "WHERE id=?", (*updates.values(), d["id"]))
-        if episode or reset_resolved:
-            model = d.get("invocation_model_id") or d.get("model")
-            pool = routing.shared_quota_pool_key(d.get("harness"), model)
-            from office import cooldowns
-            # A short, repeating cooldown, never the whole usage window (the pane's reset stays on the dispatch for
-            # display): an account switch can restore headroom long before the provider's reset.
-            expires_at = now + cooldowns.ttl(state.pinned_config(run))
-            expires = expires_at.isoformat()
-            keys = [routing.demotion_key(d.get("harness"), model, d.get("effort"))]
-            if pool:
-                keys.append(pool)
-            for key in keys:
-                con.execute("INSERT INTO route_cooldowns(route, expires_at, updated_at) VALUES(?,?,?) "
-                            "ON CONFLICT(route) DO UPDATE SET expires_at=excluded.expires_at, updated_at=excluded.updated_at",
-                            (key, expires, now.isoformat()))
-            if episode:
-                state.emit(con, run, "route.failed",
-                           f"{d['task_id']} route {d.get('triple')} hit usage_limit; availability cooldown "
-                           f"until {expires[:16]}Z" + (f" (shared {pool})" if pool else ""),
-                           task_id=d["task_id"], dispatch_id=d["id"],
-                           payload={"route": d.get("triple"), "harness": d.get("harness"), "model": model,
-                                    "effort": d.get("effort"), "reason": "usage_limit", "classification": "usage_limit",
-                                    "demoted_until": expires, "quota_pool": pool, "declared": bool(d.get("override_json"))})
+        changed = any(latest.get(k) != v for k, v in updates.items())
+        return updates, changed, episode, episode or reset_resolved, stored if passed else None, now
+    updates, changed, episode, cooldown, passed_reset, now = judge()
+    if changed or cooldown:  # a poll that sees the stored episode again takes no write lock (#1699)
+        with db.transaction(con):
+            updates, changed, episode, cooldown, passed_reset, now = judge()
+            if changed:
+                con.execute("UPDATE dispatches SET stall_kind=?, resets_at=?, limit_label=?, limit_fingerprint=? "
+                            "WHERE id=?", (*updates.values(), d["id"]))
+            if cooldown:
+                model = d.get("invocation_model_id") or d.get("model")
+                pool = routing.shared_quota_pool_key(d.get("harness"), model)
+                from office import cooldowns
+                # A short, repeating cooldown, never the whole usage window (the pane's reset stays on the dispatch for
+                # display): an account switch can restore headroom long before the provider's reset.
+                expires_at = now + cooldowns.ttl(state.pinned_config(run))
+                expires = expires_at.isoformat()
+                keys = [routing.demotion_key(d.get("harness"), model, d.get("effort"))]
+                if pool:
+                    keys.append(pool)
+                for key in keys:
+                    con.execute("INSERT INTO route_cooldowns(route, expires_at, updated_at) VALUES(?,?,?) "
+                                "ON CONFLICT(route) DO UPDATE SET expires_at=excluded.expires_at, updated_at=excluded.updated_at",
+                                (key, expires, now.isoformat()))
+                if episode:
+                    state.emit(con, run, "route.failed",
+                               f"{d['task_id']} route {d.get('triple')} hit usage_limit; availability cooldown "
+                               f"until {expires[:16]}Z" + (f" (shared {pool})" if pool else ""),
+                               task_id=d["task_id"], dispatch_id=d["id"],
+                               payload={"route": d.get("triple"), "harness": d.get("harness"), "model": model,
+                                        "effort": d.get("effort"), "reason": "usage_limit", "classification": "usage_limit",
+                                        "demoted_until": expires, "quota_pool": pool, "declared": bool(d.get("override_json"))})
     tail = paths.run_dir(run["id"]) / "dispatches" / d["id"] / "pane-tail.txt"
     atomic_write_text(tail, "\n".join(act["text"].splitlines()[-40:]) + "\n")
     when = (f"resets {resets_at.strftime('%Y-%m-%dT%H:%MZ')}" + (f" ({limit['tz']} {limit['local']})" if limit["tz"] else "")
             if resets_at else f"resets {limit['label'] or 'at an unknown time'} (time not resolved)")
-    if passed:
-        when += (f"; the same limit screen was stored with reset {stored.strftime('%Y-%m-%dT%H:%MZ')}, now past, "
+    if passed_reset:
+        when += (f"; the same limit screen was stored with reset {passed_reset.strftime('%Y-%m-%dT%H:%MZ')}, now past, "
                  f"so if this is that limit `continue` may already work")
     return f"{who}: usage_limit, {when}; pane tail in {tail}; next: office prompt {d['id']} -- continue"
 
@@ -1183,9 +1181,7 @@ def wait(con, run: dict, *, timeout: float, poll: float = 10.0) -> Result:
     first = True
     while True:
         dispatch.reap_orphans(con, run)
-        with db.transaction(con):
-            lifecycle.reconcile(con, run)
-            jobs.reclaim(con, run["id"])
+        lifecycle.settle(con, run)
         jobs.kick(con, run["id"])
         amend.confirm_launch_deliveries(con, run)
         signals, signals_seq = worker_signals(con, run)

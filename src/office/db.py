@@ -407,13 +407,45 @@ def in_write_transaction() -> str | None:
 
 @contextmanager
 def _owned_by(frame) -> Iterator[None]:
-    while frame.f_back is not None and frame.f_globals.get("__name__") == "contextlib":
+    while frame.f_back is not None and (frame.f_globals.get("__name__") == "contextlib"
+                                        or frame.f_code is _TRY_TRANSACTION_CODE):
         frame = frame.f_back  # past the context manager plumbing, to the function that opened the transaction
     _WRITER.owner = f"{frame.f_globals.get('__name__', '?')}.{frame.f_code.co_qualname}"
     try:
         yield
     finally:
         _WRITER.owner = None
+
+
+class LockBusy(sqlite3.OperationalError):
+    """Another writer held the database for the whole wait a caller allowed; nothing was written."""
+
+
+@contextmanager
+def _bounded(con: sqlite3.Connection, wait: float) -> Iterator[None]:
+    """Give the connection a lock budget of `wait` seconds, or less when it already has a tighter one."""
+    held, ends = con.lock_deadline, time.monotonic() + wait
+    timeout = con.execute("PRAGMA busy_timeout").fetchone()[0]
+    con.lock_deadline = ends if held is None else min(held, ends)
+    con.execute("PRAGMA busy_timeout=0")  # `transaction` does the waiting, clipped to the budget (see `connect`)
+    try:
+        yield
+    finally:
+        con.lock_deadline = held
+        con.execute(f"PRAGMA busy_timeout={int(timeout)}")
+
+
+@contextmanager
+def try_transaction(con: sqlite3.Connection, wait: float) -> Iterator[sqlite3.Connection]:
+    """`transaction` for a write the caller can do without: raises `LockBusy` when no write lock is free in `wait` seconds."""
+    if con.in_transaction:
+        yield con
+        return
+    with _bounded(con, wait), transaction(con):
+        yield con
+
+
+_TRY_TRANSACTION_CODE = try_transaction.__wrapped__.__code__
 
 
 @contextmanager
@@ -437,7 +469,7 @@ def transaction(con: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
             if deadline is not None:
                 left = deadline - time.monotonic()
                 if left <= 0:
-                    raise sqlite3.OperationalError("runs.db stayed locked past this connection's lock budget") from exc
+                    raise LockBusy("runs.db stayed locked past this connection's lock budget") from exc
                 time.sleep(min(delay, left))
                 delay = min(delay * 2, 0.25)
                 continue
