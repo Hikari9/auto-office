@@ -61,7 +61,7 @@ No rule beyond X1 to X12 was needed. `storage_rules.py` adds three combinations 
 
 ## Postgres
 
-Transactions are READ COMMITTED and take advisory locks: the machine lock, then the run's lock, then each rule's lock. A machine-wide request stays queued for at most 500 ms, holding back new writers, then steps out and tries again until its wait limit (30 s by default), where it stops with nothing written.
+Transactions are READ COMMITTED and take advisory locks: the machine lock, then the run's lock, then each rule's lock. `BEGIN` and the locks go to the server as one message, and the locks in it share one wait limit. A transaction that shares the database reads each kind of catalog name once, and every table's shape in one query. A machine-wide one reads the names each time, because a move changes the schema inside its own transaction. A machine-wide request stays queued for at most 500 ms, holding back new writers, then steps out and tries again until its wait limit (30 s by default), where it stops with nothing written.
 
 `OFFICE_PG_SERIALIZABLE=1` is a test mode: the locks are taken for the session before a SERIALIZABLE transaction begins, so a serialization failure points at two transactions that did not share a lock. It is not proof of a missing one: Postgres tracks what a serializable transaction read by page and by table, not by row, so runs that write at the same moment can cancel each other while touching only their own rows. Two tests therefore run in the default mode. `tests/postgres/test_load.py` keeps 12 runs writing at once, where the job claim, the launch and the task update were cancelled this way. Each of those reads and writes is keyed by its own run or row id. `tests/postgres/test_rule_races.py` runs its no-lock cases there because SERIALIZABLE would refuse the second writer before the damage the case is there to show.
 
@@ -105,7 +105,48 @@ Postgres, with machine-wide transactions throughout:
 
 The queue limit of a machine-wide request was 200 ms at first. At 12 runs, three 30 s rounds each gave a worst machine-wide wait of 541 to 637 ms at 200 ms and 302 to 385 ms at 500 ms, with no worse wait for the runs. One earlier 200 ms round reached 1008 ms.
 
-The 1 s bound holds with room to spare only while the host has spare cores. With other work already running on it (load average 22 to 31 on 18 cores), most rounds of `tests/postgres/test_load.py` still passed, but waits of 1.023 s and 1.448 s were recorded. A trace of five such rounds showed the long waits are queues: up to 12 runs waiting for the same cross-run rule locks of the dispatch transaction, each holder keeping them for up to 170 ms.
+### What held the dispatch locks
+
+At 12 runs the long waits are queues: runs waiting one after another for the cross-run rule locks that the dispatch transaction takes. With other work already on the host (load average 22 to 31 on 18 cores), `tests/postgres/test_load.py` recorded waits of 1.023 s and 1.448 s, over its 1 s limit. A trace of each holder found no git, no child process and a commit under 1 ms. Most of the time was round trips to Postgres, and each one also waits for a CPU on a loaded host:
+
+- `CREATE TABLE IF NOT EXISTS` and "does this table exist" each read the whole catalog, at 3 ms a read. `dispatch.dispatch` did that 5 times and `plans.show_diagram` 15 times.
+- Each table written was described by two queries, 14 in `dispatch.dispatch`.
+- `BEGIN` and the locks were one message each, ten for a dispatch transaction, sent while the earlier locks were already held.
+
+Those three are fixed in `storage.postgres`. Which locks a transaction holds, their order and when it takes them did not change, and SQLite is untouched.
+
+| Holder | Rule locks | Statements under the locks, before | After | Mean hold after | Worst hold after |
+|---|---|---|---|---|---|
+| `dispatch.dispatch` | 6 | 50 | 33 | 51 ms | 150 ms |
+| `plans.submit_plan` | 6 | 34 | 27 | 22 ms | 62 ms |
+| `plans.show_diagram` | 1 | 25 | 9 | 17 ms | 32 ms |
+| `jobs.kick` | 6 | 10 | 10 | 12 ms | 67 ms |
+| `lifecycle.start` | 7 | 15 | 8 | 57 ms | 161 ms |
+
+The hold times are from one 5 s round at load average 32. The trace before the change ran at a lower load, so only the statement counts compare.
+
+Ten rounds of 12 runs, before and after, with busy processes holding the load average at 30 or more (other work on the host took it higher in the second set). The figure is the worst wait of any kind in the round:
+
+| Round | Load before | Worst before | Load after | Worst after |
+|---|---|---|---|---|
+| 1 | 28 | 0.37 s | 40 | 0.40 s |
+| 2 | 43 | 0.43 s | 46 | 0.38 s |
+| 3 | 42 | 0.57 s | 59 | 0.45 s |
+| 4 | 35 | 0.81 s | 56 | 0.36 s |
+| 5 | 30 | 0.52 s | 57 | 0.63 s |
+| 6 | 29 | 0.82 s | 66 | 0.62 s |
+| 7 | 38 | 0.42 s | 66 | 0.40 s |
+| 8 | 36 | 0.52 s | 60 | 0.44 s |
+| 9 | 33 | 0.40 s | 50 | 0.42 s |
+| 10 | 32 | 0.53 s | 43 | 0.30 s |
+
+Left as they are:
+
+- `dispatch.dispatch` builds the launch instructions it prints while it holds the locks, about 6 ms. Routing, the quota probes and the pull request settings already run before them.
+- `lifecycle.start` writes files while it holds its locks. It runs once for a run.
+- No site was given fewer rules.
+
+If waits pass 1 s again, those are the next places, together with the rows a dispatch reads more than once.
 
 ## Notes for a parallel backend
 
