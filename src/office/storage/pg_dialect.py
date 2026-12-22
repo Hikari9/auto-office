@@ -1,0 +1,426 @@
+"""SQLite's dialect, rewritten for Postgres. Pure text work: no driver is imported here.
+
+Callers write SQL once. What Postgres takes unchanged is left alone; everything this module rewrites, or
+supplies as a function in the `office` schema (FUNCTIONS), is listed in TRANSLATED. A construct outside that
+list has to be portable at its call site.
+"""
+from __future__ import annotations
+
+import re
+from functools import lru_cache
+from typing import NamedTuple
+
+SCHEMA = "office"
+ROWID = "office_rowid"  # the column that stands in for SQLite's rowid; hidden from `SELECT *` results
+
+TRANSLATED = (
+    "?", "%", "rowid", "IS", "IS NOT", "LIKE", "==", "ORDER BY (NULL placement)", "CAST AS INTEGER/REAL",
+    "BEGIN", "SAVEPOINT", "CREATE TABLE", "ALTER TABLE ADD COLUMN", "CREATE INDEX", "CREATE TRIGGER",
+    "INSERT without a column list", "json_extract", "json_valid", "json_each", "json_type", "instr", "group_concat",
+)
+
+_TOKEN = re.compile(r"""
+      (?P<space>\s+)
+    | (?P<comment>--[^\n]*|/\*.*?\*/)
+    | (?P<string>'(?:[^']|'')*')
+    | (?P<quoted>"(?:[^"]|"")*")
+    | (?P<word>[A-Za-z_][A-Za-z0-9_$]*)
+    | (?P<number>\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)
+    | (?P<op><>|!=|==|<=|>=|\|\||<<|>>|.)
+""", re.S | re.X)
+
+_NOT_A_VALUE = {"NULL", "NOT", "DISTINCT", "TRUE", "FALSE", "UNKNOWN", "JSON"}
+_PATTERN_END = {"AND", "OR", "THEN", "ELSE", "END", "WHEN", "ORDER", "GROUP", "LIMIT", "OFFSET", "FROM", "WHERE",
+                "UNION", "EXCEPT", "INTERSECT", "RETURNING", "HAVING", "AS"}
+_ORDER_END = {"LIMIT", "OFFSET", "ROWS", "RANGE", "GROUPS", "UNION", "EXCEPT", "INTERSECT", "RETURNING", "FOR"}
+_COMPARISONS = {"=", "==", "!=", "<>", "<", ">", "<=", ">="}
+_TYPES = {"TEXT": 'TEXT COLLATE "C"', "INTEGER": "BIGINT", "REAL": "DOUBLE PRECISION", "BLOB": "BYTEA"}
+_TABLE_CONSTRAINTS = {"PRIMARY", "UNIQUE", "CHECK", "FOREIGN", "CONSTRAINT"}
+
+
+class Token(NamedTuple):
+    kind: str
+    text: str
+
+    @property
+    def upper(self) -> str:
+        return self.text.upper() if self.kind == "word" else self.text
+
+
+def tokenize(sql: str) -> list[Token]:
+    """The significant tokens: whitespace and comments are dropped."""
+    return [Token(m.lastgroup, m.group()) for m in _TOKEN.finditer(sql) if m.lastgroup not in ("space", "comment")]
+
+
+def _depths(tokens: list[Token]) -> list[int]:
+    """The parenthesis depth of each token; a parenthesis carries the depth outside it."""
+    out, depth = [], 0
+    for t in tokens:
+        if t.text == ")":
+            depth -= 1
+        out.append(depth)
+        if t.text == "(":
+            depth += 1
+    return out
+
+
+def _word(tokens: list[Token], i: int) -> str:
+    return tokens[i].upper if 0 <= i < len(tokens) else ""
+
+
+def _close(tokens: list[Token], opening: int) -> int:
+    depth = 0
+    for i in range(opening, len(tokens)):
+        depth += {"(": 1, ")": -1}.get(tokens[i].text, 0)
+        if depth == 0:
+            return i
+    return len(tokens) - 1
+
+
+def _join(tokens: list[Token] | list[str]) -> str:
+    out: list[str] = []
+    for t in tokens:
+        text = t if isinstance(t, str) else t.text
+        if out and not (text in (".", ",", ")") or out[-1] in (".", "(")):
+            out.append(" ")
+        out.append(text)
+    return "".join(out)
+
+
+class Statement(NamedTuple):
+    sql: str
+    kind: str               # read | write | ddl | begin | commit | rollback | savepoint | release | rollback_to
+    name: str = ""          # savepoint name; the table or index of a DDL or INSERT
+    exists: str = ""        # for CREATE ... IF NOT EXISTS: table | index | trigger
+    immediate: bool = False  # BEGIN IMMEDIATE or EXCLUSIVE
+    positional: bool = False  # INSERT without a column list
+    returning: bool = False
+
+
+def _control(tokens: list[Token], words: list[str]) -> Statement | None:
+    head = words[0]
+    if head == "BEGIN":
+        return Statement("BEGIN", "begin", immediate=bool({"IMMEDIATE", "EXCLUSIVE"} & set(words)))
+    if head in ("COMMIT", "END"):
+        return Statement("COMMIT", "commit")
+    if head == "SAVEPOINT":
+        return Statement(_join(tokens), "savepoint", name=words[1])
+    if head == "RELEASE":
+        return Statement(_join(tokens), "release", name=words[-1])
+    if head == "ROLLBACK":
+        if "TO" in words:
+            return Statement(_join(tokens), "rollback_to", name=words[-1])
+        return Statement("ROLLBACK", "rollback")
+    return None
+
+
+def _kind(words: list[str]) -> str:
+    if words[0] in ("CREATE", "ALTER", "DROP"):
+        return "ddl"
+    writes = {"INSERT", "UPDATE", "DELETE", "REPLACE", "TRUNCATE"}
+    if words[0] in writes or (words[0] == "WITH" and writes & set(words)):
+        return "write"
+    return "read"
+
+
+def _select_items(tokens: list[Token], depths: list[int]) -> list[tuple[int, int]]:
+    """(start, end) token spans of every item of every SELECT list."""
+    spans = []
+    for i, t in enumerate(tokens):
+        if t.upper != "SELECT":
+            continue
+        depth, start = depths[i], i + 1
+        if _word(tokens, start) in ("DISTINCT", "ALL"):
+            start += 1
+        for j in range(start, len(tokens) + 1):
+            end = j == len(tokens) or depths[j] < depth or (depths[j] == depth and tokens[j].upper in (
+                "FROM", "WHERE", "UNION", "EXCEPT", "INTERSECT", "ORDER", "GROUP", "LIMIT"))
+            if end or (depths[j] == depth and tokens[j].text == ","):
+                spans.append((start, j))
+                start = j + 1
+            if end:
+                break
+    return spans
+
+
+def _numeric(value) -> bool:
+    return isinstance(value, (int, float))
+
+
+def _rewrite(tokens: list[Token], number_params: frozenset[int], escape_percent: bool) -> list[str]:
+    depths = _depths(tokens)
+    out = [t.text for t in tokens]
+    before: dict[int, list[str]] = {}
+
+    def insert(at: int, text: str) -> None:
+        before.setdefault(at, []).append(text)
+
+    params = [i for i, t in enumerate(tokens) if t.text == "?"]
+    numbers = {params[n] for n in number_params if n < len(params)}
+    whole_items = {}  # first token of an item that is one column or one call, optionally aliased
+    for start, end in _select_items(tokens, depths):
+        last = end
+        if last - 2 >= start and _word(tokens, last - 2) == "AS":
+            last -= 2
+        whole_items[start] = last
+
+    for i, t in enumerate(tokens):
+        word = t.upper
+        if t.text == "?":
+            out[i] = "%s"
+        elif t.text == "==":
+            out[i] = "="
+        elif t.kind == "word" and word == "ROWID":
+            start = i - 2 if _word(tokens, i - 1) == "." else i
+            aliased = _word(tokens, i + 1) == "AS"
+            out[i] = ROWID if aliased or whole_items.get(start) != i + 1 else f"{ROWID} AS rowid"
+        elif word == "IS":
+            negated = _word(tokens, i + 1) == "NOT"
+            if _word(tokens, i + 1 + negated) not in _NOT_A_VALUE:
+                out[i] = "IS DISTINCT FROM" if negated else "IS NOT DISTINCT FROM"
+                if negated:
+                    out[i + 1] = ""
+        elif word == "LIKE":
+            out[i] = "ILIKE"  # with the C collation this folds ASCII only, as SQLite's LIKE does
+            end, depth = i + 2, depths[i]
+            while end < len(tokens):
+                if depths[end] < depth or (depths[end] == depth
+                                           and (tokens[end].upper in _PATTERN_END or tokens[end].text in ",);"
+                                                or tokens[end].upper == "ESCAPE")):
+                    break
+                end += 1
+            if _word(tokens, end) != "ESCAPE":
+                insert(end, "ESCAPE ''")  # SQLite has no default escape character
+        elif word == "CAST" and _word(tokens, i + 1) == "(":
+            end = _close(tokens, i + 1)
+            if _word(tokens, end - 2) == "AS" and _word(tokens, end - 1) in ("INTEGER", "REAL"):
+                out[end - 1] = _TYPES[_word(tokens, end - 1)]
+        elif word == "ORDER" and _word(tokens, i + 1) == "BY":
+            depth, start, j = depths[i], i + 2, i + 2
+            while True:
+                stop = j >= len(tokens) or depths[j] < depth or (depths[j] == depth and (
+                    tokens[j].upper in _ORDER_END or tokens[j].text in (")", ";")))
+                if stop or (depths[j] == depth and tokens[j].text == ","):
+                    if j > start and "NULLS" not in (_word(tokens, k) for k in range(start, j)):
+                        # SQLite sorts NULL below every value; Postgres sorts it above.
+                        insert(j, "NULLS LAST" if _word(tokens, j - 1) == "DESC" else "NULLS FIRST")
+                    start = j + 1
+                if stop:
+                    break
+                j += 1
+        elif word == "JSON_EXTRACT" and _word(tokens, i + 1) == "(":
+            end = _close(tokens, i + 1)
+            compared = _word(tokens, end + 1)
+            if compared in _COMPARISONS and end + 2 in numbers:
+                out[i] = "json_extract_number"  # a number in the document compared with a number parameter
+            elif whole_items.get(i) == end + 1:
+                out[i] = "json_extract_value"  # selected as it is: the caller gets the value's own type
+
+    if escape_percent:
+        out = [text if text == "%s" else text.replace("%", "%%") for text in out]
+    merged: list[str] = []
+    for i, text in enumerate(out):
+        merged.extend(before.get(i, ()))
+        if text:
+            merged.append(text)
+    merged.extend(before.get(len(out), ()))
+    return merged
+
+
+def _column_def(tokens: list[Token]) -> tuple[str, str | None]:
+    """A column definition for Postgres, and the column's name when it is an INTEGER PRIMARY KEY."""
+    words = [t.upper for t in tokens]
+    if words[0] in _TABLE_CONSTRAINTS:
+        return _join(tokens), None
+    out, key = [t.text for t in tokens], None
+    if len(tokens) > 1 and words[1] in _TYPES:
+        out[1] = _TYPES[words[1]]
+        if words[1:4] == ["INTEGER", "PRIMARY", "KEY"]:
+            key = tokens[0].text
+            if words[4:5] == ["AUTOINCREMENT"]:
+                out[1] = "BIGINT GENERATED BY DEFAULT AS IDENTITY"
+                out[4] = ""
+    return _join([text for text in out if text]), key
+
+
+def _create_table(tokens: list[Token]) -> tuple[str, str]:
+    opening = next(i for i, t in enumerate(tokens) if t.text == "(")
+    closing = _close(tokens, opening)
+    depths = _depths(tokens)
+    columns, start = [], opening + 1
+    for i in range(opening + 1, closing + 1):
+        if i == closing or (tokens[i].text == "," and depths[i] == depths[opening] + 1):
+            columns.append(tokens[start:i])
+            start = i + 1
+    defs, integer_key = [], None
+    for column in columns:
+        text, key = _column_def(column)
+        defs.append(text)
+        integer_key = integer_key or key
+    defs.append(f"{ROWID} BIGINT GENERATED ALWAYS AS ({integer_key}) STORED" if integer_key
+                else f"{ROWID} BIGINT GENERATED BY DEFAULT AS IDENTITY UNIQUE")
+    name = tokens[opening - 1].text
+    return f"{_join(tokens[:opening])} ({', '.join(defs)}){_join(tokens[closing + 1:])}", name
+
+
+_TRIGGER = re.compile(
+    r"\s*CREATE\s+TRIGGER\s+IF\s+NOT\s+EXISTS\s+(\w+)\s+BEFORE\s+(INSERT|UPDATE|DELETE)\s+ON\s+(\w+)\s+"
+    r"(?:WHEN\s+(.*?)\s+)?BEGIN\s+SELECT\s+RAISE\s*\(\s*ABORT\s*,\s*'((?:[^']|'')*)'\s*\)\s*;\s*END\s*;?\s*",
+    re.I | re.S)
+
+
+def _create_trigger(sql: str) -> Statement:
+    """The one trigger shape the schema uses: refuse a row, always or when a condition holds. The result is a
+    function and its trigger; the backend skips both when the trigger exists."""
+    match = _TRIGGER.fullmatch(sql)
+    if not match:
+        raise ValueError(f"no Postgres form for this trigger: {sql.strip()[:120]}")
+    name, event, table, condition, message = match.groups()
+    condition = _join(_rewrite(tokenize(condition), frozenset(), False)) if condition else "TRUE"
+    row = "OLD" if event.upper() == "DELETE" else "NEW"
+    return Statement(
+        f"CREATE OR REPLACE FUNCTION {SCHEMA}.trigger_{name}() RETURNS trigger LANGUAGE plpgsql "
+        f"SET search_path = {SCHEMA} AS $office$ BEGIN IF {condition} THEN "
+        f"RAISE EXCEPTION USING ERRCODE = '23000', MESSAGE = '{message}'; END IF; RETURN {row}; END $office$; "
+        f"CREATE TRIGGER {name} BEFORE {event.upper()} ON {table} FOR EACH ROW "
+        f"EXECUTE FUNCTION {SCHEMA}.trigger_{name}()", "ddl", name=name, exists="trigger")
+
+
+def number_positions(params) -> frozenset[int]:
+    return frozenset(i for i, value in enumerate(params) if _numeric(value))
+
+
+@lru_cache(maxsize=1024)
+def translate(sql: str, number_params: frozenset[int] = frozenset(), has_params: bool = False) -> Statement:
+    """`sql` as Postgres takes it. With `has_params` the result is in the driver's `%s` style."""
+    tokens = tokenize(sql)
+    while tokens and tokens[-1].text == ";" and "TRIGGER" not in (t.upper for t in tokens[:3]):
+        tokens.pop()
+    if not tokens:
+        return Statement("", "read")
+    words = [t.upper for t in tokens]
+    if words[:2] == ["CREATE", "TRIGGER"]:
+        return _create_trigger(sql)
+    if control := _control(tokens, words):
+        return control
+    if words[:2] == ["CREATE", "TABLE"]:
+        text, name = _create_table(tokens)
+        return Statement(text, "ddl", name=name, exists="table" if "EXISTS" in words[2:5] else "")
+    if words[:1] == ["CREATE"] and "INDEX" in words[1:3]:
+        at = words.index("ON")
+        return Statement(_join(_rewrite(tokens, frozenset(), False)), "ddl", name=tokens[at - 1].text,
+                         exists="index" if "EXISTS" in words[:at] else "")
+    if words[:2] == ["ALTER", "TABLE"] and words[3:5] == ["ADD", "COLUMN"]:
+        return Statement(f"{_join(tokens[:5])} {_column_def(tokens[5:])[0]}", "ddl", name=tokens[2].text)
+    kind = _kind(words)
+    name, positional = "", False
+    if words[0] == "INSERT" and "INTO" in words[:4]:
+        at = words.index("INTO") + 1
+        name = tokens[at].text
+        positional = _word(tokens, at + 1) == "VALUES"
+    text = _join(_rewrite(tokens, number_params, has_params))
+    return Statement(text, kind, name=name, positional=positional, returning="RETURNING" in words)
+
+
+# ------------------------------------------------------------------ functions SQLite has and Postgres lacks
+
+# Invalid JSON raises this, and the backend turns it into the OperationalError SQLite raises.
+MALFORMED_JSON = "OF001"
+
+_PARSE = f"""
+  IF doc IS NULL THEN RETURN NULL; END IF;
+  BEGIN value := doc::json;
+  EXCEPTION WHEN others THEN RAISE EXCEPTION USING ERRCODE = '{MALFORMED_JSON}', MESSAGE = 'malformed JSON';
+  END;"""
+
+
+def _function(signature: str, returns: str, body: str, *, language: str = "sql") -> str:
+    return (f"CREATE OR REPLACE FUNCTION {SCHEMA}.{signature} RETURNS {returns} LANGUAGE {language} IMMUTABLE "
+            f"SET search_path = {SCHEMA} AS $office$ {body} $office$")
+
+
+FUNCTIONS = {
+    "json_path": [_function("json_path(path text)", "text[]", r"""
+  SELECT ARRAY(SELECT coalesce(m[1], m[2], m[3])
+               FROM regexp_matches(substr(path, 2), '\."([^"]*)"|\.([^.\[]+)|\[([0-9]+)\]', 'g') AS m)""")],
+    "json_minify": [_function("json_minify(value json)", "text", """
+  BEGIN
+    IF json_typeof(value) = 'object' THEN
+      RETURN '{' || coalesce((SELECT string_agg(to_json(e.key)::text || ':' || json_minify(e.value), ',')
+                              FROM json_each(value) AS e), '') || '}';
+    ELSIF json_typeof(value) = 'array' THEN
+      RETURN '[' || coalesce((SELECT string_agg(json_minify(e.v), ',') FROM json_array_elements(value) AS e(v)), '')
+             || ']';
+    END IF;
+    RETURN value::text;
+  END""", language="plpgsql")],
+    "json_text": [_function("json_text(value json)", "text", """
+  SELECT CASE json_typeof(value)
+           WHEN 'null' THEN NULL
+           WHEN 'string' THEN value #>> '{}'
+           WHEN 'boolean' THEN CASE value::text WHEN 'true' THEN '1' ELSE '0' END
+           WHEN 'number' THEN value::text
+           ELSE json_minify(value)
+         END""")],
+    "json_at": [_function("json_at(doc text, path text)", "json", f"""
+  DECLARE value json;
+  BEGIN{_PARSE}
+    RETURN value #> json_path(path);
+  END""", language="plpgsql")],
+    "json_extract": [_function("json_extract(doc text, path text)", "text",
+                               "SELECT json_text(json_at(doc, path))")],
+    "json_extract_number": [_function("json_extract_number(doc text, path text)", "numeric", """
+  SELECT CASE json_typeof(v) WHEN 'number' THEN (v::text)::numeric
+                             WHEN 'boolean' THEN CASE v::text WHEN 'true' THEN 1 ELSE 0 END END
+  FROM (SELECT json_at(doc, path) AS v) AS found""")],
+    # jsonb is used for no column, so the backend reads a jsonb result as "a selected JSON value".
+    "json_extract_value": [_function("json_extract_value(doc text, path text)", "jsonb", """
+  SELECT CASE WHEN json_typeof(v) IN ('object', 'array') THEN to_jsonb(json_minify(v))  -- jsonb would reorder keys
+              WHEN json_typeof(v) <> 'null' THEN v::jsonb END
+  FROM (SELECT json_at(doc, path) AS v) AS found""")],
+    "json_valid": [_function("json_valid(doc text)", "bigint", """
+  BEGIN
+    IF doc IS NULL THEN RETURN NULL; END IF;
+    PERFORM doc::json;
+    RETURN 1;
+  EXCEPTION WHEN others THEN RETURN 0;
+  END""", language="plpgsql")],
+    "json_type": [
+        _function("json_type_of(value json)", "text", """
+  SELECT CASE json_typeof(value)
+           WHEN 'string' THEN 'text'
+           WHEN 'boolean' THEN value::text
+           WHEN 'number' THEN CASE WHEN value::text ~ '[.eE]' THEN 'real' ELSE 'integer' END
+           ELSE json_typeof(value)
+         END"""),
+        _function("json_type(doc text, path text)", "text", "SELECT json_type_of(json_at(doc, path))"),
+        _function("json_type(doc text)", "text", "SELECT json_type_of(json_at(doc, '$'))"),
+    ],
+    "json_each": [
+        _function("json_each(doc text, path text)", "TABLE(key text, value text, type text)", """
+  DECLARE root json := json_at(doc, path);
+  BEGIN
+    IF root IS NULL THEN RETURN; END IF;
+    IF json_typeof(root) = 'object' THEN
+      RETURN QUERY SELECT e.key, json_text(e.value), json_type_of(e.value) FROM json_each(root) AS e;
+    ELSIF json_typeof(root) = 'array' THEN
+      RETURN QUERY SELECT (e.n - 1)::text, json_text(e.v), json_type_of(e.v)
+                   FROM json_array_elements(root) WITH ORDINALITY AS e(v, n);
+    ELSE
+      RETURN QUERY SELECT NULL::text, json_text(root), json_type_of(root);
+    END IF;
+  END""", language="plpgsql"),
+        _function("json_each(doc text)", "TABLE(key text, value text, type text)",
+                  "SELECT * FROM json_each(doc, '$')"),
+    ],
+    "instr": [_function("instr(haystack text, needle text)", "bigint", "SELECT strpos(haystack, needle)::bigint")],
+    "group_concat": [
+        _function("group_concat_step(state text, value text, separator text)", "text",
+                  "SELECT CASE WHEN value IS NULL THEN state WHEN state IS NULL THEN value "
+                  "ELSE state || coalesce(separator, '') || value END"),
+        _function("group_concat_step(state text, value text)", "text", "SELECT group_concat_step(state, value, ',')"),
+        f"CREATE OR REPLACE AGGREGATE {SCHEMA}.group_concat(text, text) "
+        f"(SFUNC = {SCHEMA}.group_concat_step, STYPE = text)",
+        f"CREATE OR REPLACE AGGREGATE {SCHEMA}.group_concat(text) (SFUNC = {SCHEMA}.group_concat_step, STYPE = text)",
+    ],
+}

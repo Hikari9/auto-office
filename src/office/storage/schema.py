@@ -203,6 +203,13 @@ WHEN EXISTS (SELECT 1 FROM route_discovery_events WHERE id=NEW.id OR seq=NEW.seq
 BEGIN SELECT RAISE(ABORT, 'route discovery events are append-only'); END;
 """)
 
+INDEXES = (
+    "CREATE INDEX IF NOT EXISTS runs_repo ON runs(git_common_dir, phase)",
+    "CREATE INDEX IF NOT EXISTS findings_task ON findings(run_id, task_id, state)",
+    "CREATE INDEX IF NOT EXISTS dispatches_run ON dispatches(run_id, task_id)",
+    "CREATE INDEX IF NOT EXISTS dispatches_route_concurrency ON dispatches(harness, model, status, ended_at)",
+)
+
 _TABLES = re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", LEGACY_DDL + OFFICE_DDL)
 _ROUTE_INDEXES = {"route_probe_inflight", "route_probe_run", "route_trial_run", "route_discovery_attempt",
                   "route_discovery_run", "route_discovery_probe", "route_discovery_trial_terminal",
