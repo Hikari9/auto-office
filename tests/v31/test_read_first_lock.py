@@ -181,6 +181,27 @@ def test_kick_never_starts_a_job_another_process_finished_in_between(env, spy, m
 
 
 @pytest.mark.approved
+def test_an_older_runtime_leaves_the_jobs_of_an_upgraded_run_queued(env, spy, monkeypatch):
+    """#1712: an old release's supervisor outlives the upgrade. It neither starts nor claims that run's jobs, and does
+    not stamp them as kicked, so the release the run moved to can start them at once."""
+    con, run, job = _submitted(env, monkeypatch)
+    monkeypatch.setenv("OFFICE_JOBS", "spawn")
+    spawned = []
+    monkeypatch.setattr(jobs, "spawn", lambda job_id, run_id: spawned.append(job_id))
+    pinned = run["office_version"]
+    con.execute("UPDATE runs SET office_version='3.999' WHERE id=?", (run["id"],))
+    before = dict(con.execute("SELECT * FROM outbox WHERE id=?", (job["id"],)).fetchone())
+    spy.take()
+    assert jobs.kick(con, run["id"]) == 0 and jobs.kick(con) == 0 and jobs.run_pending(con, run["id"]) == 0
+    assert spawned == [] and spy.take() == 0
+    assert jobs.execute(con, job["id"]) == 0  # a process started just before the upgrade
+    assert dict(con.execute("SELECT * FROM outbox WHERE id=?", (job["id"],)).fetchone()) == before
+    assert _events(con, "job.failed") == []
+    con.execute("UPDATE runs SET office_version=? WHERE id=?", (pinned, run["id"]))
+    assert jobs.kick(con, run["id"]) == 1 and spawned == [job["id"]]
+
+
+@pytest.mark.approved
 def test_a_dead_claim_is_found_by_kick_too(env, spy, monkeypatch):
     con, run, job = _submitted(env, monkeypatch)
     monkeypatch.setenv("OFFICE_JOBS", "spawn")

@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.53.2
+
+- An older release's supervisor no longer claims the jobs of a run that moved to a newer release line (#1712). `jobs.kick`, `jobs.run_pending` and the claim itself skip them and leave them queued for the newer runtime. Before, the old runtime claimed such a job, refused it and marked it failed, which blocked the lane. A supervisor started from 3.53.1 or earlier keeps the old behavior until it exits.
+
 ## 3.53.1
 
 - The root wake claim no longer holds the runs.db write lock while it derives the next action (#1698). It computes first, then re-checks the binding, due receipts and run state in a short transaction that only writes. Changed-file and ancestry answers about two fixed commits are kept for the life of the process. Every write transaction resolves the Office version before it takes the lock, so the first event of a process in a source checkout runs its git outside it. A test guard (`tests/txn_guard.py`) fails any test that starts a process or opens a connection inside a write transaction; the older paths that still do are listed there.
