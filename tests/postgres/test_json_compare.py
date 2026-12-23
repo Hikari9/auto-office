@@ -261,3 +261,24 @@ def test_sorting_a_json_value_raises_on_postgres(both, sql):
 ])
 def test_a_cast_or_a_selected_alias_sorts_the_same(both, sql):
     assert same(both, sql, ordered=True)
+
+
+def test_one_case_of_each_comparison_review_found_wrong(both):
+    """A case of each in one short test: the tests above hold the full set."""
+    lite, pg = both
+    for sql, params in (
+            (f"SELECT d.id FROM docs d WHERE {J} IN (:x, :y)", {"x": 5, "y": 6}),  # named parameters in a list
+            (f"SELECT d.id FROM docs d WHERE {J} IN (?, ?)", ("5", None)),  # a NULL in the list
+            ("SELECT d.id, CAST(json_extract(d.j, '$.n') AS TEXT) FROM docs d", ()),  # real numbers as SQLite writes them
+            (PAIRS + f"{J} = k.k", ())):  # a number column
+        assert same(both, sql, params)
+    same_or_refused(both, f"SELECT d.id FROM docs d WHERE {J} > ''")  # an order against the empty string
+    handed_on = f"SELECT d.id FROM docs d WHERE coalesce({J}, '') = '5'"
+    lite.execute(handed_on).fetchall()
+    with pytest.raises(sqlite3.OperationalError, match="json_needs_cast"):
+        pg.execute(handed_on)
+    for con in both:  # the second `=` of a SET is an assignment, not a comparison
+        con.execute("CREATE TABLE copies(id INTEGER PRIMARY KEY, label TEXT, other TEXT)")
+        con.execute("INSERT INTO copies VALUES(1, 'x', 'x')")
+        con.execute("UPDATE copies SET label='y', other=json_extract(?, '$.s') WHERE id=1", ('{"s": "abc"}',))
+    assert rows(pg, "SELECT label, other FROM copies") == rows(lite, "SELECT label, other FROM copies") == [("y", "abc")]
