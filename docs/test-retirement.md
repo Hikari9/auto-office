@@ -307,6 +307,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_discovery_dispatch.py` | keep |  |
 | `tests/v31/test_discovery_pinning.py` | keep |  |
 | `tests/v31/test_dispatch_fence_361.py` | keep |  |
+| `tests/v31/test_dispatch_locked_reads.py` | keep | added for #1716: dispatch reads a written task again and builds launch instructions after its locks |
 | `tests/v31/test_dispatch_override.py` | keep |  |
 | `tests/v31/test_doctor_repairs.py` | keep |  |
 | `tests/v31/test_dormant_lease.py` | keep |  |
@@ -689,7 +690,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_pg_exclusions.py` | keep | added for the Postgres backend: the list of tests the Postgres run leaves out: what it lets through and what fails |
 | `tests/test_storage_bench.py` | keep | added for the Postgres backend: scripts/storage_bench.py puts each wait down to its cause |
 
-Totals: {'keep': 443, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 444, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

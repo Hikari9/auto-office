@@ -170,6 +170,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_discovery_dispatch.py` | keep |
 | `tests/v31/test_discovery_pinning.py` | keep |
 | `tests/v31/test_dispatch_fence_361.py` | keep |
+| `tests/v31/test_dispatch_locked_reads.py` | keep |
 | `tests/v31/test_dispatch_override.py` | keep |
 | `tests/v31/test_doctor_repairs.py` | keep |
 | `tests/v31/test_dormant_lease.py` | keep |
