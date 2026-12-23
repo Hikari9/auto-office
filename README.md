@@ -626,9 +626,9 @@ This lets a long run learn that a newly cataloged route now satisfies an intelli
 
 ## State, durability, and resume
 
-`runs.db` is the lifecycle authority. JSON under a run directory is a generated view/evidence surface, not writable state.
+The database is the lifecycle authority: `runs.db` by default, or Postgres after `office db move` (see [docs/storage.md](docs/storage.md)). JSON under a run directory is a generated view/evidence surface, not writable state.
 
-A semantic transition and the outside work it requires are coupled transactionally: the transition writes an **outbox** row in the same SQLite transaction; short-lived `office _job` processes claim those rows and record their result. If the process dies after the state transition, the work is delayed—not forgotten.
+A semantic transition and the outside work it requires are coupled transactionally: the transition writes an **outbox** row in the same transaction; short-lived `office _job` processes claim those rows and record their result. If the process dies after the state transition, the work is delayed—not forgotten.
 
 That design enables:
 
@@ -750,7 +750,7 @@ What it cannot do:
 - Authorize a plan. When Office waits for plan authorization, the UI shows the copyable `office approve plan --quote "<words>"` command for you to run in a terminal.
 - Show CPU, RAM, quota or progress it did not measure. Unknown values are shown as unavailable.
 
-Security model: the server binds loopback only, checks the `Host` header (DNS rebinding) and `Origin`, and requires a per-process random token on every POST. runs.db stays the lifecycle authority and GitHub stays the issue and PR authority. The browser holds no authoritative state, and every web mutation runs the `office` CLI and is recorded as a receipt in runs.db. See [docs/web-ui.md](docs/web-ui.md).
+Security model: the server binds loopback only, checks the `Host` header (DNS rebinding) and `Origin`, and requires a per-process random token on every POST. The database stays the lifecycle authority and GitHub stays the issue and PR authority. The browser holds no authoritative state, and every web mutation runs the `office` CLI and is recorded as a receipt in the database. See [docs/web-ui.md](docs/web-ui.md).
 
 ---
 

@@ -21,7 +21,7 @@ Setup needs a Postgres server on this machine and an admin role that may create 
 office db setup --host 127.0.0.1 --port 5432 --database office --role office --admin-user <admin role>
 ```
 
-The defaults are port 5432, database `office` and role `office`. Without `--host`, or with a loopback host (`127.0.0.1`, `::1` or `localhost`), setup's first connection uses the server's local socket when one answers. Otherwise that connection goes over TCP to the host you gave, or to `127.0.0.1` when you gave none. Setup creates the database and the login role if they are missing, and it records the connection in `storage-postgres.json` beside `runs.db`. That file holds no password: keep the role's password in `~/.pgpass`. Setup moves nothing. Office stays on SQLite until you move it.
+The defaults are port 5432, database `office` and role `office`. Without `--host`, or with a loopback host (`127.0.0.1`, `::1` or `localhost`), setup's first connection uses the server's local socket when one answers. Otherwise that connection goes over TCP to the host you gave, or to `127.0.0.1` when you gave none. If you gave a loopback `--host`, a server answers on that TCP port, and the server on the socket does not listen there, setup stops and creates nothing. Pass the socket directory as `--host` when the socket's server is the one you mean. Setup creates the database and the login role if they are missing, and it records the connection in `storage-postgres.json` beside `runs.db`. That file holds no password: keep the role's password in `~/.pgpass`. Setup moves nothing. Office stays on SQLite until you move it.
 
 ## Move to Postgres
 
@@ -119,11 +119,11 @@ For Postgres:
 office db backup --verify --admin-user <admin role>
 ```
 
-The command writes `backups/runs-<stamp>.sqlite` (SQLite) or `backups/runs-<stamp>.dump` (Postgres), with a `.manifest.json` beside it that records each table's row count and checksum. `--verify` restores the file into a throwaway database and compares the result with the manifest. It fails when they differ. A file that fails is not a backup: take a new one, and find out why the two differed before you rely on the schedule.
+The command writes `backups/runs-<stamp>.sqlite` (SQLite) or `backups/runs-<stamp>.dump` (Postgres), with a `.manifest.json` beside it that records each table's row count and checksum. `--verify` restores the file into a throwaway database and compares the result with the manifest. It fails when they differ. A file that fails is not a backup: take a new one, and find out why the two differed before you rely on the schedule. The command names the file in its error and leaves it in place, so remove it yourself once you have looked at it.
 
 A backup counts only once it has been restored and compared. A file that was written but not verified is not a backup yet. Check an older backup at any time with `office db verify <backup file>`. It restores the file into a throwaway database and does not touch the live one.
 
-For Postgres, `--admin-user` must be a role that may create databases. Office's own role cannot do this. The check creates a throwaway database, restores into it, and drops it.
+For Postgres, `--admin-user` must be a role that may create databases. Office's own role cannot do this. The check creates a throwaway database, restores into it, and drops it. The check needs a `pg_restore` of exactly the server's major version. Office refuses any other version, a newer one too, and the error names the versions it found; set `OFFICE_PG_BIN` to the directory that holds the right one when it is not on `PATH`. The backup itself uses `pg_dump` of the server's version or a newer one.
 
 Schedule it once a day, for example at 03:15 in cron:
 

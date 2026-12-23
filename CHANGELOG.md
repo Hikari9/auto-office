@@ -4,7 +4,7 @@ One line or short list per version, newest first. The version itself lives only 
 
 ## 3.54.0
 
-- Postgres is an optional second database backend, and SQLite stays the default. `office db setup`, `move`, `status`, `verify`, `backup` and `query` manage it, and only `office db move` changes the engine (`docs/storage.md`, `docs/adr/0002-two-storage-backends-one-authority.md`).
+- Postgres is an optional second database backend, and SQLite stays the default. `office db setup`, `move`, `status`, `verify`, `backup` and `query` manage it, and only `office db move` changes the engine. Postgres writes take named run and cross-run locks with no SERIALIZABLE retries, and a backup counts only once `office db backup --verify` has restored and compared it (`docs/storage.md`, `docs/adr/0002-two-storage-backends-one-authority.md`).
 
 ## 3.53.2
 
