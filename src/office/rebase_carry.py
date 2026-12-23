@@ -157,6 +157,15 @@ def _lane_approvals(con, run: dict, scope: dict) -> tuple[list[dict], str | None
     return out, None
 
 
+def _reviewed(con, run: dict, scope: dict) -> tuple[dict, dict] | None:
+    """The S-rebase approval record and its passing review gate, when it still speaks for what is accepted now."""
+    approved = convergence.scope_state(state.get_run(con, run["id"]), SCOPE).get("approved") or {}
+    if not approved.get("base") or not _current(con, run, scope, approved):
+        return None
+    gate = convergence._latest(con, run, SCOPE, approved["commit"]).get("convergence_review")
+    return (approved, gate) if _approves(gate) else None
+
+
 def _reference(con, run: dict, scope: dict) -> tuple[dict | None, str | None]:
     """The approved composition to compare with: an earlier approved or carried S-rebase of the same revisions,
     else the lanes' approvals (`commit` None: compose the accepted revisions on the run base)."""
@@ -170,13 +179,14 @@ def _reference(con, run: dict, scope: dict) -> tuple[dict | None, str | None]:
         return None, f"the last {SCOPE} review did not approve (gate {last['id']})"
     st = convergence.scope_state(run, SCOPE)
     approved, carried = st.get("approved") or {}, st.get("carry")
-    if approved and _current(con, run, scope, approved):
-        if carried and carried["commit"] == approved.get("commit"):
-            return {"commit": carried["commit"], "base": carried["new_base"], "approved": carried["approved"]}, None
-        if last and last["input_key"] == f"{SCOPE}:{approved.get('commit')}" and approved.get("base"):
-            return {"commit": approved["commit"], "base": approved["base"],
-                    "approved": [{"scope": SCOPE, "tasks": scope["tasks"], "commit": approved["commit"],
-                                  "gate": last["id"]}]}, None
+    if carried and carried["commit"] == approved.get("commit") and _current(con, run, scope, approved):
+        return {"commit": carried["commit"], "base": carried["new_base"], "approved": carried["approved"]}, None
+    reviewed = _reviewed(con, run, scope)
+    if reviewed:
+        approved, gate = reviewed
+        return {"commit": approved["commit"], "base": approved["base"],
+                "approved": [{"scope": SCOPE, "tasks": scope["tasks"], "commit": approved["commit"],
+                              "gate": gate["id"]}]}, None
     return {"commit": None, "base": run["base_sha"], "approved": lanes}, None
 
 
@@ -223,8 +233,8 @@ def check_failure(con, run: dict, commit: str, commands: list[str]) -> str | Non
     try:
         checkout = gates.detached_checkout(run, commit, f"carry-{uuid.uuid4().hex[:8]}", purpose="check",
                                            require_setup=True)
-        rev = {"id": f"carry@{commit[:10]}", "commit_sha": commit, "base_commit": None, "dispatch_id": None}
-        outcome = gates.run_commands(con, run, commands, checkout, rev, {"id": None, "task_id": None}, check_tree=False)
+        outcome = gates.run_commands(con, run, commands, checkout, convergence._rev("carry", commit),
+                                     {"id": None, "task_id": None}, check_tree=False)
     except (paths.GitError, Refused, OSError) as exc:
         return f"the checks could not run: {str(exc)[:200]}"
     finally:
@@ -245,6 +255,8 @@ def attempt(con, run: dict, scope: dict, composed: dict, key: str) -> tuple[dict
     `convergence.job_converge` outside any transaction."""
     run = state.get_run(con, run["id"])
     st = convergence.scope_state(run, SCOPE)
+    if convergence._defect_reports(con, run, scope):
+        return None, None  # the job holds the scope for the disposition
     if st.get("carry_from") and st.get("tree") == composed["tree"] and not st.get("carry"):
         return None, None  # the same tree as an earlier S-rebase review: that review carries over (#452)
     try:
@@ -286,8 +298,11 @@ def attempt(con, run: dict, scope: dict, composed: dict, key: str) -> tuple[dict
                                    detail=detail)
             state.emit(con, run, "convergence.carry_discarded", f"{sid}: carry discarded: {detail}")
             return {"status": "discarded", "moved": moved}, None
-        if _reference(con, run, scope)[1] or _declared_checks(con, run, scope["tasks"]) != declared \
-                or convergence._defect_reports(con, run, scope):
+        if convergence._defect_reports(con, run, scope):
+            convergence._set_scope(con, run, sid, status="pending", key=None, carry_waiting=None,
+                                   detail="executor defect disposition pending")
+            return {"skipped": "executor defect disposition pending"}, None
+        if _reference(con, run, scope)[1] or _declared_checks(con, run, scope["tasks"]) != declared:
             convergence._requeue(con, run, scope, "approvals or checks changed while the carry checks ran")
             return {"status": "discarded"}, None
         record = {"approved": decision.reference["approved"], "reference": decision.reference["commit"],
@@ -323,9 +338,11 @@ def carried_for(con, run: dict, task_id: str) -> dict | None:
     st = convergence.scope_state(run, SCOPE)
     record = st.get("carry")
     scope = convergence.find_scope(con, run, SCOPE)
+    approved = st.get("approved") or {}
     if not record or scope is None or st.get("status") != "approved" \
-            or record["new_base"] != integration.compose_base(run) or st.get("key") != convergence._key(con, run, scope):
-        return None
+            or record["new_base"] != integration.compose_base(run) or st.get("key") != convergence._key(con, run, scope) \
+            or record["commit"] != approved.get("commit") or not _current(con, run, scope, approved):
+        return None  # a repair accepted since the carry was never compared with it
     entry = next((a for a in record["approved"] if task_id in a["tasks"]), None)
     return entry and {"commit": entry["commit"], "gate": entry["gate"], "new_base": record["new_base"],
                       "identity": record["identity"]}
@@ -355,8 +372,11 @@ def prove_head(con, run: dict, task: dict, head: str, base: str) -> dict:
     commits = {t["id"]: con.execute("SELECT commit_sha FROM revisions WHERE id=?",
                                     (t["accepted_revision_id"],)).fetchone()[0] for t in accepted}
     reviewed = integration.final_commit(con, run)
-    if not reviewed or not all(gates._is_ancestor(run, c, head) for c in (new_base, commits[tid])):
-        raise refuse(f"it does not contain both origin/{base} and the accepted revision, or there is no accepted "
+    # A restacked or recovered branch holds the head Office pushed, not the accepted commit itself.
+    pushed = [(task.get("pr") or {}).get(k, {}).get("commit") for k in ("recovered", "recovering", "restacked")]
+    mine = next((c for c in [*pushed, commits[tid]] if c and gates._is_ancestor(run, c, head)), None)
+    if not reviewed or not mine or not gates._is_ancestor(run, new_base, head):
+        raise refuse(f"it does not contain both origin/{base} and the branch Office pushed, or there is no accepted "
                      "integration")
     merged = [t["id"] for t in accepted if (state.get_task(con, run["id"], t["id"]).get("pr") or {}).get("merged")]
     ref_base = integration.compose_base(run)
@@ -380,7 +400,7 @@ def prove_head(con, run: dict, task: dict, head: str, base: str) -> dict:
         found = compare(approved, new, patch(repo, ref_base, reviewed), patch(repo, landed, new_base))
         if found.why:
             raise refuse(found.why)
-        alone = integration._merge_tree(repo, new_base, commits[tid])
+        alone = integration._merge_tree(repo, new_base, mine)
         if alone[1] or alone[0] != paths.git(repo, "rev-parse", f"{head}^{{tree}}"):
             raise refuse(f"its tree is not origin/{base} plus the accepted revision")
     except paths.GitError as exc:
@@ -395,12 +415,19 @@ def prove_head(con, run: dict, task: dict, head: str, base: str) -> dict:
     failure = check_failure(con, run, combined["commit"], commands)
     if failure:
         raise refuse(failure)
-    subprocess.run(["git", "-C", repo, "fetch", "-q", "origin", base], capture_output=True)
+    refetched = subprocess.run(["git", "-C", repo, "fetch", "-q", "origin", base], capture_output=True)
+    if refetched.returncode != 0:
+        raise refuse(f"could not fetch origin/{base} again after the checks", "office land again")
     if paths.git(repo, "rev-parse", f"origin/{base}") != new_base:
         raise refuse(f"origin/{base} moved again while the checks ran", "office land again")
     scope = convergence.find_scope(con, run, SCOPE) or {  # an unmoved run has no S-rebase scope
         "id": SCOPE, "tasks": list(commits), "lanes": [s["id"] for s in convergence.lanes(con, run)]}
-    reference, why = _reference(con, run, scope)
+    reviewed_here = _reviewed(con, run, scope)
+    if reviewed_here and reviewed_here[0]["base"] == new_base:  # reviewed on this very base: `office land --rebase`
+        reference, why = {"approved": [{"commit": reviewed_here[0]["commit"], "gate": reviewed_here[1]["id"],
+                                        "tasks": scope["tasks"]}]}, None
+    else:
+        reference, why = _reference(con, run, scope)
     entry = None if why else next((a for a in reference["approved"] if tid in a["tasks"]), None)
     if entry is None:
         raise refuse(why or "no approval covers it")

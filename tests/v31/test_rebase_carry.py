@@ -140,7 +140,7 @@ def test_an_identical_patch_carries_without_a_review_and_the_land_comment_says_s
     assert scope["status"] == "approved" and scope["basis"] == "carried", scope
     assert (record["old_base"], record["new_base"]) == (old_base, new_base)
     assert record["commit"] == scope["commit"] and record["tree"] == scope["tree"]
-    assert record["identity"].startswith("sha256:") or len(record["identity"]) >= 32
+    assert record["identity"] == rebase_carry.identity_of(rebase_carry.patch(env.repo, new_base, record["commit"]))
     # One lane: the approved commit and gate are its convergence review's.
     lane = next(iter(lanes.values()))
     assert [a["commit"] for a in record["approved"]] == [lane["commit"]]
@@ -305,6 +305,10 @@ def test_patch_is_compared_by_path_mode_and_blob(tmp_path):
     both = rebase_carry.patch(repo, base, "HEAD")
     assert list(content) == list(both) == ["a b.txt"]
     assert (content["a b.txt"][3], both["a b.txt"][3]) == ("100644", "100755")
+    (repo / "a b.txt").write_text("three\n")
+    _git(repo, "commit", "-qam", "another blob, same mode")
+    other = rebase_carry.compare(both, rebase_carry.patch(repo, base, "HEAD"), both, {})
+    assert other.identity is None and other.differing == ("a b.txt",), other
     found = rebase_carry.compare(content, both, both, {})
     assert found.identity is None and found.differing == ("a b.txt",)
     same = rebase_carry.compare(content, content, content, {})
@@ -348,22 +352,32 @@ def test_every_path_class_has_one_table_row():
 
 # ------------------------------------------------------------------ update-branch
 
-def _behind_once(env, bare: Path, monkeypatch, move) -> list:
-    """GitHub refuses the first merge as behind after `move`, and update-branch merges main into the PR branch."""
+def _behind_once(env, bare: Path, monkeypatch, move, *, merge: int = 1, extra: str | None = None,
+                 again=None) -> list:
+    """GitHub refuses merge number `merge` as behind after `move`, and update-branch merges main into the PR branch.
+    `extra` also commits that file to the PR branch; `again` moves main once more after the first update."""
     from office import land
-    real, calls = land._gh, []
+    real, calls, merges = land._gh, [], []
 
     def fake(run, *args, timeout=120):
-        if args[:2] == ("pr", "merge") and not calls:
-            move()
-            calls.append("behind")
-            return subprocess.CompletedProcess(args, 1, "", "Head branch is not up to date with the base branch")
+        if args[:2] == ("pr", "merge"):
+            merges.append(args)
+            if len(merges) == merge:
+                move()
+                calls.append("behind")
+                return subprocess.CompletedProcess(args, 1, "", "Head branch is not up to date with the base branch")
         if args[:2] == ("pr", "update-branch"):
             pr = next(p for p in gh(env)["prs"] if str(p["number"]) == args[2])
             clone = _clone(env, bare, pr["head"])
             _git(clone, "merge", "-q", "--no-edit", "origin/main")
+            if extra:
+                (clone / extra).write_text("never reviewed\n")
+                _git(clone, "add", extra)
+                _git(clone, "commit", "-qm", "pushed after the review")
             _git(clone, "push", "-q", "origin", pr["head"])
             calls.append(remote_head(bare, pr["head"]))
+            if again and len(calls) == 2:
+                again()
             return subprocess.CompletedProcess(args, 0, "", "")
         return real(run, *args, timeout=timeout)
 
@@ -371,8 +385,8 @@ def _behind_once(env, bare: Path, monkeypatch, move) -> list:
     return calls
 
 
-def _approvals(env) -> list[str]:
-    return [c for c in gh(env)["prs"][0]["comments"] if c.startswith("REVIEW: APPROVED head ")]
+def _approvals(env, index: int = 0) -> list[str]:
+    return [c for c in gh(env)["prs"][index]["comments"] if c.startswith("REVIEW: APPROVED head ")]
 
 
 def test_update_branch_head_is_approved_only_after_the_same_patch_is_proven(env, monkeypatch):
@@ -401,3 +415,168 @@ def test_an_unproven_update_branch_head_merges_nothing(env, monkeypatch, plan, m
         assert code == 4 and "approval-not-carried" in out and why in out and "office land --rebase" in out, out
     assert [p["state"] for p in gh(env)["prs"]] == ["open", "open"]
     assert not any(c.startswith(f"REVIEW: APPROVED head {calls[1]}") for c in _approvals(env))
+
+
+@pytest.mark.parametrize("case,why", [
+    ({"extra": "evil.txt"}, "its tree is not origin/main plus the accepted revision"),
+    ({"classes": True}, "both the run and the default branch changed a anything"),
+    ({"build": True}, "composed Next.js build: exit 1"),
+    ({"during": True}, "origin/main moved again while the checks ran"),
+])
+def test_update_branch_refuses_what_it_cannot_prove(env, monkeypatch, case, why):
+    bare, _, _ = _run(env, monkeypatch, _plan("merge"))
+    calls = _behind_once(env, bare, monkeypatch, lambda: _move_main(env, bare, {"NOTES.md": "one\n"}),
+                         extra=case.get("extra"))
+    if case.get("classes"):
+        monkeypatch.setattr(rebase_carry, "PATH_CLASSES", (("anything", lambda parts: "", "AMDT"),))
+    if case.get("build"):
+        monkeypatch.setattr(convergence, "_check_production_build",
+                            lambda *a: {"status": "blocked", "detail": "composed Next.js build: exit 1"})
+    if case.get("during"):
+        real = rebase_carry.check_failure
+
+        def moving(con, run, commit, commands):
+            out = real(con, run, commit, commands)
+            _move_main(env, bare, {"LATER.md": "two\n"})
+            return out
+
+        monkeypatch.setattr(rebase_carry, "check_failure", moving)
+    code, out = env.office("land")
+    assert code == 4 and "approval-not-carried" in out and why in out, out
+    assert [p["state"] for p in gh(env)["prs"]] == ["open", "open"]
+    assert not any(c.startswith(f"REVIEW: APPROVED head {calls[1]}") for c in _approvals(env))
+
+
+def test_update_branch_runs_again_when_main_moves_after_it(env, monkeypatch):
+    bare, _, _ = _run(env, monkeypatch, _plan("merge"))
+    moved = []
+    calls = _behind_once(env, bare, monkeypatch, lambda: _move_main(env, bare, {"NOTES.md": "one\n"}),
+                         again=lambda: moved.append(_move_main(env, bare, {"LATER.md": "two\n"})))
+    code, out = env.office("land")
+    assert code == 0 and "T2 #2 merged" in out, out
+    assert len(calls) == 3, calls  # behind, the first update, the second update
+    assert f"new base {moved[0]}" in _approvals(env)[-1]
+
+
+def test_a_stacked_pr_behind_after_its_parent_merged_is_proven(env, monkeypatch):
+    bare, _, _ = _run(env, monkeypatch, _plan("merge"))
+    calls = _behind_once(env, bare, monkeypatch, lambda: _move_main(env, bare, {"NOTES.md": "one\n"}), merge=2)
+    code, out = env.office("land")
+    assert code == 0 and "T1 #1 merged" in out and "T2 #2 merged" in out, out
+    approval = _approvals(env, 1)[-1]
+    assert approval.splitlines()[0] == f"REVIEW: APPROVED head {calls[1]}", approval
+    assert "carries the earlier approval over an identical patch" in approval, approval
+
+
+def test_an_unpinned_run_updates_a_behind_branch_as_before(env, monkeypatch):
+    bare, _, _ = _run(env, monkeypatch, _plan("merge"))
+    gates_ = json.loads(_sql(env, "SELECT gates_json FROM runs")[0][0])
+    del gates_["rebase_carry"]
+    _sql(env, "UPDATE runs SET gates_json=?", json.dumps(gates_))
+    _behind_once(env, bare, monkeypatch, lambda: _move_main(env, bare, executable="calc.py"))
+    code, out = env.office("land")
+    assert code == 0 and "T1 #1 merged" in out and "T2 #2 merged" in out, out
+    assert not any("carries" in c for pr in gh(env)["prs"] for c in pr["comments"])
+    assert not any("update_branch" in (r[0] or "") for r in _sql(env, "SELECT pr_json FROM tasks"))
+
+
+@pytest.mark.parametrize("target,reason", [("classes", "both the run and the default branch changed a anything"),
+                                           ("build", "")])
+def test_land_rebase_writes_no_record_for_a_class_hit_or_a_failed_build(env, monkeypatch, target, reason):
+    bare, _, _ = _run(env, monkeypatch, PLAN_STACKED)
+    _move_main(env, bare, {"NOTES.md": "unrelated\n"})
+    if target == "classes":
+        monkeypatch.setattr(rebase_carry, "PATH_CLASSES", (("anything", lambda parts: "", "AMDT"),))
+        env.script(convergence_reviewer=[APPROVE])
+    else:
+        monkeypatch.setattr(convergence, "_check_production_build",
+                            lambda *a: {"status": "blocked", "detail": "composed Next.js build: exit 1"})
+    _rebase(env)
+    assert not _s_rebase(env).get("carry")
+    if target == "classes":
+        assert any(reason in s for s in _events(env, "convergence.carry_stopped"))
+        assert _sql(env, "SELECT COUNT(*) FROM gates WHERE scope='S-rebase'")[0][0] == 1
+    else:
+        assert _s_rebase(env)["status"] == "blocked"
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE tasks SET checks_json='[\"true\"]' WHERE id='T1'",
+    "UPDATE gates SET verdict='RECHECK' WHERE kind='convergence_review'",
+])
+def test_an_approval_or_check_that_changes_while_checks_run_discards_the_carry(env, monkeypatch, change):
+    bare, _, _ = _run(env, monkeypatch, PLAN_STACKED)
+    _move_main(env, bare, {"NOTES.md": "one\n"})
+    env.script(convergence_reviewer=[APPROVE])
+    real = rebase_carry.check_failure
+    seen = []
+
+    def changing(con, run, commit, commands):
+        out = real(con, run, commit, commands)
+        if not seen:
+            seen.append(commands)
+            _sql(env, change)
+        return out
+
+    monkeypatch.setattr(rebase_carry, "check_failure", changing)
+    _rebase(env)
+    assert seen
+    carried = _events(env, "convergence.carry_approved")
+    if "checks_json" in change:  # decided again with the new checks
+        assert len(carried) == 1 and "true" in _s_rebase(env)["carry"]["checks"], _s_rebase(env)
+    else:
+        assert not carried and not _s_rebase(env).get("carry")
+
+
+def test_a_later_move_compares_with_an_approved_s_rebase_and_never_with_a_rejected_one(env, monkeypatch):
+    bare, _, _ = _run(env, monkeypatch, PLAN_STACKED)
+    _move_main(env, bare, executable="calc.py")
+    env.script(convergence_reviewer=[APPROVE])
+    _rebase(env)
+    reviewed = _s_rebase(env)["commit"]
+    _move_main(env, bare, {"NOTES.md": "one\n"})
+    _rebase(env)
+    record = _s_rebase(env)["carry"]
+    assert record["reference"] == reviewed and [a["scope"] for a in record["approved"]] == ["S-rebase"], record
+    assert _sql(env, "SELECT COUNT(*) FROM gates WHERE scope='S-rebase'")[0][0] == 1
+    _sql(env, "UPDATE gates SET verdict='RECHECK' WHERE scope='S-rebase'")
+    _move_main(env, bare, {"NOTES.md": "two\n"})
+    env.script(convergence_reviewer=[APPROVE])
+    _rebase(env)
+    assert not _s_rebase(env).get("carry")
+    assert any("review did not approve" in s for s in _events(env, "convergence.carry_stopped"))
+
+
+def test_a_discarded_carry_whose_rebase_is_refused_blocks_the_scope(env, monkeypatch):
+    bare, _, _ = _run(env, monkeypatch, PLAN_STACKED)
+    _move_main(env, bare, {"NOTES.md": "one\n"})
+    real = rebase_carry.check_failure
+
+    def conflicting(con, run, commit, commands):
+        out = real(con, run, commit, commands)
+        _move_main(env, bare, {"calc.py": "def add(a, b):\n    return 0\n"})
+        return out
+
+    monkeypatch.setattr(rebase_carry, "check_failure", conflicting)
+    _rebase(env)
+    scope = _s_rebase(env)
+    assert scope["status"] == "blocked" and not scope.get("carry"), scope
+    assert "calc.py" in scope["detail"], scope
+
+
+def test_a_carry_is_not_cited_once_the_accepted_revision_changes(env, monkeypatch):
+    bare, _, _ = _run(env, monkeypatch, PLAN_STACKED)
+    _move_main(env, bare, {"NOTES.md": "one\n"})
+    _rebase(env)
+    con = env.con()
+    run_id = con.execute("SELECT id FROM runs").fetchone()[0]
+    assert rebase_carry.carried_for(con, state.get_run(con, run_id), "T1")["gate"]
+    landing = json.loads(con.execute("SELECT landing_json FROM runs").fetchone()[0])
+    con.execute("UPDATE tasks SET accepted_revision_id='R-repair' WHERE id='T1'")
+    run = state.get_run(con, run_id)
+    # The APPROVED cleanup after a repair moves only the scope key.
+    scope = convergence.find_scope(con, run, "S-rebase")
+    landing["convergence"]["S-rebase"]["key"] = convergence._key(con, run, scope)
+    con.execute("UPDATE runs SET landing_json=?", (json.dumps(landing),))
+    assert rebase_carry.carried_for(con, state.get_run(con, run_id), "T1") is None
+    con.close()

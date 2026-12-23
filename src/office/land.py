@@ -814,12 +814,22 @@ def _required_head(run: dict, task: dict, number: int) -> str:
     return head
 
 
+def _head_has_base(con, run: dict, task: dict, head: str, base: str) -> bool:
+    branch = state.get_dispatch(con, task["current_dispatch_id"])["branch"]
+    _git(run["repo_root"], "fetch", "-q", "origin", base, branch)
+    return paths.is_ancestor(run["repo_root"], f"origin/{base}", head)
+
+
 def _merge_pinned(con, run: dict, task: dict, pr: dict, base: str, method: str, res: Result):
     """Post the approval for the PR's current head, then merge pinned to that head."""
     head = _required_head(run, task, pr["number"])
     carried = None
     if pr.get("update_branch") and head not in _office_heads(con, task, pr):
         from office import rebase_carry  # #1719: a head update-branch made is approved only by proof
+        if not _head_has_base(con, run, task, head, base):  # the default branch moved again: update once more
+            pr = _update_branch(con, run, task, pr)
+            _wait_checks(run, pr["number"])
+            head = _required_head(run, task, pr["number"])
         carried = rebase_carry.prove_head(con, run, {**task, "pr": pr}, head, base)
     _post_approval(con, run, task, pr, head, base, res, carried=carried)
     return _gh(run, "pr", "merge", str(pr["number"]), prs.MERGE_FLAGS[method], "--match-head-commit", head)
