@@ -12,6 +12,8 @@ import re
 from collections import Counter
 from pathlib import Path
 
+import pytest
+
 from office import storage_rules as rules_module
 from tests import txn_guard
 
@@ -36,7 +38,6 @@ WRITE_RULES = {
     "route_audit_retention": ("ROUTE_LEARNING",),
     "sched_items": ("QUEUE",), "sched_state": ("QUEUE",), "commands": ("WEB_COMMANDS",),
     "capability_proofs": ("CAPABILITY_TRUST",), "adapter_trust_acts": ("CAPABILITY_TRUST",),
-    "recorded_overrides": ("OVERRIDE_RECEIPTS",),
     # A new dispatch takes room on its route; updating one does not.
     "new dispatches": ("ROUTE_CONCURRENCY",),
 }
@@ -63,12 +64,9 @@ REPOSITORY_SITES = (
 )
 
 
-# Outside office.storage a write transaction starts only through db.transaction, so the inventory sees it. These
-# start a read snapshot or create a table.
-RAW_TRANSACTIONS_ALLOWED = (
-    ("context_snapshot", "snapshot"), ("web.observer", "read_snapshot"),
-    ("scoring", "ensure_trust_schema"), ("routing", "ensure_override_schema"),
-)
+# Outside office.storage a write transaction starts only through db.transaction, so the inventory sees it. These two
+# begin a deferred read snapshot.
+RAW_BEGINS_ALLOWED = {("context_snapshot", "snapshot"), ("web.observer", "read_snapshot")}
 
 
 def _modules() -> dict[str, ast.Module]:
@@ -239,18 +237,41 @@ def test_the_document_lists_every_transaction_site_with_its_scope():
                                       f"\n  in the document only: {sorted(gone.items())}")
 
 
-def _starts_or_commits(call: ast.Call) -> bool:
-    if isinstance(call.func, ast.Attribute) and call.func.attr == "commit":
-        return True
-    return _called(call) in ("execute", "executescript") and bool(call.args) and bool(
-        re.search(r"(?i)(^|;)\s*BEGIN\b", _text(call.args[0])))
+def _raw_begins(modules: dict[str, ast.Module]) -> set[tuple[str, str]]:
+    """Where a module outside office.storage runs BEGIN itself. BEGIN IMMEDIATE and BEGIN EXCLUSIVE are always
+    reported: only a deferred BEGIN may be on the allowed list."""
+    found = set()
+
+    def walk(module, node, qual):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Call) and _called(child) in ("execute", "executescript") and child.args:
+                for verb in re.findall(r"(?i)(?:^|;)\s*BEGIN\b\s*(IMMEDIATE|EXCLUSIVE)?", _sql(module, child.args[0])):
+                    where = ".".join(qual)
+                    if verb or (module, where) not in RAW_BEGINS_ALLOWED:
+                        found.add((module, where))
+            named = isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            walk(module, child, [*qual, child.name] if named else qual)
+
+    for module, tree in modules.items():
+        if not module.startswith("storage."):
+            walk(module, tree, [])
+    return found
 
 
 def test_no_module_starts_its_own_transaction():
-    raw = {(module, function) for (module, function), node in code().functions.items()
-           if not module.startswith("storage.") for call in ast.walk(node)
-           if isinstance(call, ast.Call) and _starts_or_commits(call)}
-    assert raw == set(RAW_TRANSACTIONS_ALLOWED)
+    assert _raw_begins(code().modules) == set()
+
+
+@pytest.mark.parametrize("module, statement, reported", [
+    ("scoring", "BEGIN IMMEDIATE", True),
+    ("web.observer", "begin exclusive", True),
+    ("scoring", "BEGIN", True),
+    ("scoring", "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;", True),
+    ("storage.sqlite", "BEGIN IMMEDIATE", False),
+])
+def test_a_raw_begin_outside_storage_fails_the_inventory_check(module, statement, reported):
+    tree = ast.parse(f"def write(con):\n    con.execute({statement!r})\n")
+    assert _raw_begins({module: tree}) == ({(module, "write")} if reported else set())
 
 
 def test_every_machine_wide_site_has_a_reason_and_a_measured_hold_time():

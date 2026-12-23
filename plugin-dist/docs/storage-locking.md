@@ -57,7 +57,8 @@ No rule beyond X1 to X12 was needed. `storage_rules.py` adds three combinations 
 - A run expression can be empty at run time: a probe reservation without a run, or a queue item with no run. Such a transaction holds only its rules.
 - `economics.ingest` can update a `usage_events` row another run recorded. It is one upsert keyed on harness, session, turn and event, so the row lock is enough.
 - Events are followed per run. The run lock keeps their sequence numbers in commit order within a run.
-- Only `office.storage` starts a write transaction itself. Elsewhere `BEGIN` and `.commit()` are limited to read snapshots and to creating a table on first use.
+- Outside `office.storage`, `BEGIN` only starts a deferred read snapshot (`context_snapshot.snapshot`, `web.observer.read_snapshot`). A write starts with `db.transaction`.
+- No run owns an adapter trust act, so `scoring.record_trust_acts` holds `capability-trust` alone. A caller with a transaction already open holds that rule itself; no caller in `src/office` does today. Hold on SQLite: 0.36 ms median, 1.42 ms worst of 20 two-act batches, timed from the lock to the end of the block (2026-12-23, load average 15).
 - Check slots, job locks, the quota cache and the landing lock are file locks, not database locks.
 
 ## Notes for a parallel backend
@@ -296,7 +297,6 @@ The backend move (X12) has no transaction site yet.
 | `routechange` | `change_route` | `run['id']` | `run + DISPATCHING` | 1 |
 | `routechange` | `sweep_recovered` | `run['id']` | `run` | 1 |
 | `routecmd` | `cooldown` | `-` | `route-cooldowns + route-learning` | 1 |
-| `routing` | `record_override` | `record.get('run_id')` | `run + override-receipts` | 1 |
 | `run_options` | `amend` | `run['id']` | `run` | 1 |
 | `scoring` | `record_trust_acts` | `-` | `capability-trust` | 1 |
 | `self_review_proof` | `gate` | `run['id']` | `run` | 1 |
