@@ -21,7 +21,8 @@ import difflib
 from dataclasses import dataclass
 from pathlib import Path
 
-from office import contract, convergence, db, gates, integration, paths, state, storage_rules, verification_coverage
+from office import (contract, convergence, db, gates, integration, paths, state, storage_rules, verification_coverage,
+                    visual_carry)
 from office.state import Refused
 from office.util import now_iso, sha256_obj
 
@@ -360,13 +361,14 @@ def difference_text(run: dict, record: dict) -> str:
 
 
 def _s_rebase_approval(con, run: dict) -> tuple[dict, dict, dict] | None:
-    """(run, scope state, scope) when S-rebase holds an approval of what is accepted now on the compose base."""
+    """(run, scope state, scope) when S-rebase holds an approval of what is accepted now on the compose base. A
+    "waived" scope counts too: its callers check the code approval, and the land comment names the waiver."""
     run = state.get_run(con, run["id"])
     st = convergence.scope_state(run, SCOPE)
     scope = convergence.find_scope(con, run, SCOPE)
     approved = st.get("approved") or {}
-    if scope is None or st.get("status") != "approved" or st.get("key") != convergence._key(con, run, scope) \
-            or approved.get("base") != integration.compose_base(run) or not _current(con, run, scope, approved):
+    if scope is None or st.get("status") not in ("approved", "waived") \
+            or st.get("key") != convergence._key(con, run, scope) or approved.get("base") != integration.compose_base(run) or not _current(con, run, scope, approved):
         return None  # a repair accepted since was never compared with it
     return run, st, scope
 
@@ -382,7 +384,14 @@ def difference_for(con, run: dict, task_id: str) -> dict | None:
     if not record or st.get("carry") or record["tree"] != st.get("tree") or task_id not in scope["tasks"]:
         return None
     gate = convergence._latest(con, run, SCOPE, st["commit"]).get("convergence_review")
-    return {"gate": gate["id"], "round": gate["round"], "built_on": built_on(record)} if _approves(gate) else None
+    return {"gate": gate["id"], "round": gate["round"], "built_on": built_on(record),
+            "waivers": _visual_waivers(con, run, st["commit"])} if _approves(gate) else None
+
+
+def _visual_waivers(con, run: dict, commit: str) -> list[dict]:
+    """A waiver of S-rebase's own visual gate, which no lane gate carries."""
+    waiver = convergence.waiver_for(con, run, SCOPE, "visual", commit)
+    return [waiver] if waiver else []
 
 
 # ------------------------------------------------------------------ a conflicting move
@@ -529,14 +538,23 @@ def attempt(con, run: dict, scope: dict, composed: dict, key: str) -> tuple[dict
         convergence._set_scope(con, run, sid, commit=commit, tree=composed["tree"], branch=composed["branch"],
                                key=key, base=record["new_base"], carry=record, carry_waiting=None, carry_from=None,
                                hold_key=None, fallback_available=False, fallback_kind=None, difference=None,
+                               screens=None,
                                reviewed_versions=convergence._contract_versions(con, run, scope),
                                reviewed_requirements=run["requirements_version"])
         state.emit(con, run, "convergence.carry_approved", f"{sid}: approval carried onto {record['new_base'][:12]} "
                    f"over an identical patch (composed {commit[:10]}, patch identity {record['identity']})",
                    payload=record, audience="runtime")
-        convergence._converge_scope(con, run, scope, basis="carried",
-                                    detail=f"carried the earlier approval over an identical patch onto "
-                                           f"{record['new_base'][:12]}")
+        detail = f"carried the earlier approval over an identical patch onto {record['new_base'][:12]}"
+        if visual_carry.targets(con, run, scope):  # its screens are captured again before the scope converges
+            st = convergence.scope_state(run, sid)
+            round_no, cycle = int(st.get("round") or 1), int(st.get("cycle") or 1)
+            convergence._set_scope(con, run, sid, status="reviewing", round=round_no, cycle=cycle,
+                                   detail=f"{detail}; its screens are being captured again")
+            gid, _ = convergence._new_gate(con, run, scope, convergence._rev(sid, commit), "visual", round_no, cycle)
+            state.enqueue(con, run, "lane_visual", {"gate_id": gid, "scope": sid}, dedup_key=f"visual:{gid}",
+                          max_attempts=2)
+        else:
+            convergence._converge_scope(con, run, scope, basis="carried", detail=detail)
     return {"status": "carried", "tree": composed["tree"]}, None, None
 
 
@@ -560,7 +578,8 @@ def carried_for(con, run: dict, task_id: str) -> dict | None:
         return None
     entry = next((a for a in record["approved"] if task_id in a["tasks"]), None)
     return entry and {"commit": entry["commit"], "gate": entry["gate"], "new_base": record["new_base"],
-                      "identity": record["identity"]}
+                      "identity": record["identity"], "screens": st.get("screens"),
+                      "waivers": _visual_waivers(con, run, record["commit"])}
 
 
 def prove_head(con, run: dict, task: dict, head: str, base: str) -> dict:
@@ -630,6 +649,12 @@ def prove_head(con, run: dict, task: dict, head: str, base: str) -> dict:
     failure = check_failure(con, run, combined["commit"], commands)
     if failure:
         raise refuse(failure)
+    # The reviewed tree's screens are settled; another tree's are captured and compared before it merges.
+    if paths.git(repo, "rev-parse", f"{combined['commit']}^{{tree}}") \
+            != paths.git(repo, "rev-parse", f"{reviewed}^{{tree}}"):
+        stale = visual_carry.proof(con, run, [s["id"] for s in convergence.lanes(con, run)], combined["commit"])
+        if stale:
+            raise refuse(stale)
     refetched = subprocess.run(["git", "-C", repo, "fetch", "-q", "origin", base], capture_output=True)
     if refetched.returncode != 0:
         raise refuse(f"could not fetch origin/{base} again after the checks", "office land again")

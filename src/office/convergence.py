@@ -385,7 +385,8 @@ def visual_tasks(con, run: dict, scope: dict) -> list[tuple[dict, dict]]:
     user-visible. Planner-declared, runtime-guarded: acceptance that reads
     user-visible without a visual block is `probe` and still gets a gate."""
     if scope.get("shared"):
-        return []
+        from office import visual_carry
+        return visual_carry.targets(con, run, scope)  # #1719: only S-rebase of a pinned run, else none
     from office import visual
     out = []
     for tid in scope["tasks"]:
@@ -1078,7 +1079,7 @@ def job_converge(con, run: dict, job: dict) -> dict:
                    branch=composed["branch"], cycle=cycle, round=round_no,
                    detail=queued + (f"; no carry: {no_carry}" if no_carry else ""),
                    hold_key=None, carry_from=None, fallback_available=False, fallback_kind=None,
-                   carry=None, carry_waiting=None, difference=found,
+                   carry=None, carry_waiting=None, difference=found, screens=None,
                    # #1036: the contract the reviewer is shown, not whatever it is when the verdict lands.
                    reviewed_versions=_contract_versions(con, run, scope))
         if no_carry:
@@ -1111,10 +1112,12 @@ def _carry_over(con, run: dict, scope: dict, st: dict, composed: dict) -> bool:
     was blocked or in RECHECK carries only that way. Caller holds tx."""
     prior, old = st.get("carry_from"), st.get("commit")
     if not prior or not old or st.get("tree") != composed["tree"] or st.get("carry"):
-        return False  # a carried composition has no gates of its own: the rebase carry decides it again
+        return False  # a carried composition has no code gate of its own: the rebase carry decides it again
+    from office import visual_carry
     new = composed["commit"]
     latest = _latest(con, run, scope["id"], old)
-    if any(gate_members(g) is not None and gate_members(g) != scope["tasks"] for g in latest.values()):
+    if any(gate_members(g) is not None and gate_members(g) != visual_carry.gate_tasks(con, run, scope, g["kind"])
+           for g in latest.values()):
         # The same bytes do not prove an expanded task contract. A new lane
         # member needs a fresh packet/review even when it changes no file (#687).
         return False
@@ -1204,12 +1207,13 @@ def _carry_code_review(con, run: dict, scope: dict, st: dict, composed: dict, ol
 
 
 def _new_gate(con, run: dict, scope: dict, rev: dict, kind: str, round_no: int, cycle: int) -> tuple[str, str]:
+    from office import visual_carry
     gid = "G" + uuid.uuid4().hex[:8]
     con.execute("INSERT INTO gates(id, run_id, subject, revision_id, plan_version, kind, input_key, status, round, created_at, "
                 "contract, scope, cycle, members_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (gid, run["id"], "lane", rev["id"], run["plan_version"], kind, f"{scope['id']}:{rev['commit_sha']}",
                  "queued", round_no, now_iso(), contract.CONVERGENCE, scope["id"], cycle,
-                 dumps(sorted(scope["tasks"], key=_tid_key))))
+                 dumps(visual_carry.gate_tasks(con, run, scope, kind))))
     if kind == "visual":
         _set_scope(con, run, scope["id"], reviewed_visual=_visual_digest(con, run, scope))
     return gid, kind
@@ -1650,7 +1654,7 @@ def _executor_artifacts(con, run: dict, tasks: list[dict]) -> dict[str, list[Pat
 
 
 def job_lane_visual(con, run: dict, job: dict) -> dict:
-    from office import conformance, visual
+    from office import conformance, visual, visual_carry
     gate = dict(con.execute("SELECT * FROM gates WHERE id=?", (job["payload"]["gate_id"],)).fetchone())
     if gate["status"] not in ("queued", "running"):
         return {"skipped": gate["status"]}
@@ -1661,7 +1665,8 @@ def job_lane_visual(con, run: dict, job: dict) -> dict:
             # #1183: the same test as the convergence review job. A visual review of a composition whose members
             # moved would record a verdict nothing can settle beside the stale code review.
             or _key(con, run, scope) != st.get("key")
-            or (gate_members(gate) is not None and gate_members(gate) != scope["tasks"])):
+            or (gate_members(gate) is not None
+                and gate_members(gate) != visual_carry.gate_tasks(con, run, scope, "visual"))):
         with db.transaction(con, run["id"]):
             con.execute("UPDATE gates SET status='stale', stale_reason='scope recomposed', finished_at=? WHERE id=?",
                         (now_iso(), gate["id"]))
@@ -1753,9 +1758,16 @@ def job_lane_visual(con, run: dict, job: dict) -> dict:
         with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
             ingest(con, state.get_run(con, run["id"]), gate["id"], outcome)
         return {"verdict": "RECHECK", "deterministic": len(failures)}
+    screens = None
+    if visual_carry.recaptures(run, scope):
+        screens = visual_carry.compare(con, run, [t["id"] for t, _ in targets], frames, exclude=gate["id"])
+        visual_carry.record(con, run, gate, screens)
+        if not screens.differing:
+            return visual_carry.match(con, run, gate, screens)
     conformance.ensure_vision_route(con, run, state.pinned_config(run))
-    images, lines = [], []
-    for f in frames:
+    images, lines = visual_carry.review_inputs(screens, lane_receipt.parent / f"{gate['id']}-screens") \
+        if screens else ([], [])
+    for f in frames if not screens else []:
         if f.get("screenshot"):
             images.append(Path(f["screenshot"]))
             lines.append(f"{f['task']} candidate {f['viewport']} state {f['state']}"
@@ -1765,12 +1777,13 @@ def job_lane_visual(con, run: dict, job: dict) -> dict:
             images.append(Path(f["reference_screenshot"]))
             lines.append(f"{f['task']} reference {f['viewport']} state {f['state']}: {Path(f['reference_screenshot']).name}")
     # #1544: what the executor captured itself (other roles, widths, before/after) reaches the reviewer too.
-    for tid, files in _executor_artifacts(con, run, [t for t, _ in targets]).items():
+    for tid, files in (_executor_artifacts(con, run, [t for t, _ in targets]) if not screens else {}).items():
         for p in files:
             if p.suffix.lower() in briefs.ARTIFACT_IMAGE_SUFFIXES:
                 images.append(p)
                 lines.append(f"{tid} executor-captured (from {briefs.ARTIFACTS_DIR}/, producer evidence): {p.name}")
-    measurements = [m for f in frames for m in (f.get("measurements") or [])]
+    shown = frames if not screens else [d["new"] for d in screens.differing if d["new"]]
+    measurements = [m for f in shown for m in (f.get("measurements") or [])]
     requirements = state.current_requirements(con, run["id"])
     brief = "\n".join([
         "ROLE independent visual reviewer (read-only). You did not build this UI.",
@@ -2101,7 +2114,17 @@ def settle(con, run: dict, scope: dict) -> None:
         return  # wait for the parallel gate before deciding (one consolidated repair set)
     marks = {k: _satisfied(con, run, scope["id"], g, commit) for k, g in latest.items()}
     if all(marks.values()):
-        _converge_scope(con, run, scope, basis="waived" if "waived" in marks.values() else "approved")
+        carried = st.get("carry")
+        if "waived" in marks.values():
+            _converge_scope(con, run, scope, basis="waived")
+        elif carried and carried["commit"] == commit:  # #1719: only the screens of a carried composition had a gate
+            from office import visual_carry
+            screens = st.get("screens")
+            _converge_scope(con, run, scope, basis="carried",
+                            detail=f"carried the earlier approval over an identical patch onto {carried['new_base'][:12]}"
+                                   + (f"; screens: {visual_carry.counted(screens)}" if screens else ""))
+        else:
+            _converge_scope(con, run, scope, basis="approved")
         return
     unmet = {k: g for k, g in latest.items() if not marks[k]}
     blocked = [g for g in unmet.values() if g.get("review_status") != contract.COMPLETED]
@@ -3654,6 +3677,10 @@ def inspect_lines(con, run: dict, scope_id: str | None = None) -> list[str]:
             approvals = ", ".join(f"{a['commit'][:10]} (gate {a['gate']})" for a in record["approved"])
             lines.append(f"  carried approval of {approvals} onto {record['new_base'][:12]}: composed "
                          f"{record['commit'][:10]}, old base {record['old_base'][:12]}, patch identity {record['identity']}")
+        if screens := scope_state(run, s["id"]).get("screens"):
+            from office import visual_carry
+            lines.append(f"  screens (gate {screens['gate']}): {visual_carry.counted(screens)}; "
+                         f"{len(screens['differing'])} differ")
         if found := _difference_of(scope_state(run, s["id"])):
             from office import rebase_carry
             lines.append(f"  {rebase_carry.DIFFERENCE} of {', '.join(found['paths'])} ({found['lines']} line(s)), "

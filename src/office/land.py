@@ -806,16 +806,23 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
                 f"moved, building on {difference['built_on']}. The rest of the change was approved earlier and is "
                 f"unchanged; landing on {base} through office land, merge pinned to this head.")
     elif carried:
+        screens = carried.get("screens")
+        ran = "No new review ran;"
+        if screens:
+            from office import visual_carry
+            judged = (f", and visual gate {screens['gate']} judged the other {len(screens['differing'])}"
+                      if screens["differing"] else "")
+            ran = f"No new code review ran. Screens on the new tree: {visual_carry.counted(screens)}{judged};"
         body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} carries the earlier approval over an identical "
                 f"patch: approved commit {carried['commit']} (convergence review gate {carried['gate']}), new base "
-                f"{carried['new_base']}, patch identity {carried['identity']}. No new review ran; landing on {base} "
+                f"{carried['new_base']}, patch identity {carried['identity']}. {ran} landing on {base} "
                 "through office land, merge pinned to this head.")
     else:
         body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} {kind} {gate['verdict']} "
                 f"(gate {gate['id']}, round {gate['round']}) on revision {gate['revision_id'] or '-'}; "
                 f"landing on {base} through office land, merge pinned to this head. "
                 "This is the PR's independent review; no separate /review is needed.")
-    for w in dict(gate).get("waivers") or []:
+    for w in [*(dict(gate).get("waivers") or []), *((carried or difference or {}).get("waivers") or [])]:
         target = (w.get("target") or "").split("@", 1)[0]
         quote = " ".join((w.get("quote") or "").replace("`", "'").split())[:200]  # one inline line, no markup
         body += (f"\n\nWaived on this composition: {target} by {w.get('authorized_by') or 'unknown'} "

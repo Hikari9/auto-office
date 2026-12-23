@@ -434,24 +434,14 @@ def auth_wall(final_url: str, requested_url: str, password_visible: bool) -> str
     return None
 
 
-def png_dominant_ratio(path: Path) -> float | None:
-    """Share of a PNG's pixels that have its most common colour, or None when it cannot be read (not an 8-bit,
-    non-interlaced PNG). Stdlib only: a screenshot with one colour is near 1.0, any real page well below."""
-    import struct
-    import zlib
-    try:
-        return _png_dominant_ratio(Path(path).read_bytes())
-    except (OSError, ValueError, IndexError, struct.error, zlib.error):
-        return None  # an unreadable screenshot is not evidence of a blank page
-
-
-def _png_dominant_ratio(data: bytes) -> float | None:
-    import collections
+def _png_scanlines(data: bytes) -> tuple[tuple, list[bytes], int, int, bytes] | None:
+    """(IHDR fields, palette chunks, channels, compressed size, filtered scanlines) of an 8-bit, non-interlaced PNG,
+    else None."""
     import struct
     import zlib
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         return None
-    pos, idat, header = 8, [], None
+    pos, idat, header, palette = 8, [], None, []
     while pos + 8 <= len(data):
         size, tag = struct.unpack(">I4s", data[pos:pos + 8])
         body = data[pos + 8:pos + 8 + size]
@@ -459,6 +449,8 @@ def _png_dominant_ratio(data: bytes) -> float | None:
             header = struct.unpack(">IIBBBBB", body[:13])
         elif tag == b"IDAT":
             idat.append(body)
+        elif tag in (b"PLTE", b"tRNS"):
+            palette.append(tag + body)
         pos += 12 + size
     if header is None or not idat:
         return None
@@ -466,21 +458,19 @@ def _png_dominant_ratio(data: bytes) -> float | None:
     channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(ctype)
     if depth != 8 or channels is None or interlace or not width or not height:
         return None
-    stride = width * channels
-    compressed = sum(len(c) for c in idat)
-    expected = (stride + 1) * height
+    expected = (width * channels + 1) * height
     if expected > _MAX_PNG_BYTES:
         return None
     raw = zlib.decompressobj().decompress(b"".join(idat), expected)  # bounded: a crafted PNG cannot balloon
     if len(raw) < expected:
         return None
-    if compressed > 0.05 * len(raw):
-        return 0.0  # a near-uniform image deflates to almost nothing
-    counts: collections.Counter = collections.Counter()
+    return header, palette, channels, sum(len(c) for c in idat), raw
+
+
+def _png_rows(raw: bytes, stride: int, channels: int):
+    """Each scanline unfiltered, top down. ValueError on an unknown filter type."""
     prev = bytearray(stride)
-    total = width * height
-    for row in range(height):
-        base = row * (stride + 1)
+    for base in range(0, len(raw), stride + 1):
         kind, line = raw[base], bytearray(raw[base + 1:base + 1 + stride])
         if kind == 1:
             for i in range(channels, stride):
@@ -499,8 +489,54 @@ def _png_dominant_ratio(data: bytes) -> float | None:
                 pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
                 line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
         elif kind != 0:
-            return None
+            raise ValueError(f"unknown PNG filter {kind}")
         prev = line
+        yield line
+
+
+def png_same_pixels(a: Path, b: Path) -> bool:
+    """Whether two screenshots have the same size and decoded pixels (#1719). A file that cannot be read or decoded is
+    the same only when the bytes are."""
+    import struct
+    import zlib
+    try:
+        first, second = Path(a).read_bytes(), Path(b).read_bytes()
+        if first == second:
+            return True
+        x, y = _png_scanlines(first), _png_scanlines(second)
+        if x is None or y is None or x[:2] != y[:2]:
+            return False
+        if x[4] == y[4]:
+            return True
+        stride, channels = x[0][0] * x[2], x[2]
+        return all(p == q for p, q in zip(_png_rows(x[4], stride, channels), _png_rows(y[4], stride, channels)))
+    except (OSError, ValueError, IndexError, struct.error, zlib.error):
+        return False
+
+
+def png_dominant_ratio(path: Path) -> float | None:
+    """Share of a PNG's pixels that have its most common colour, or None when it cannot be read (not an 8-bit,
+    non-interlaced PNG). Stdlib only: a screenshot with one colour is near 1.0, any real page well below."""
+    import struct
+    import zlib
+    try:
+        return _png_dominant_ratio(Path(path).read_bytes())
+    except (OSError, ValueError, IndexError, struct.error, zlib.error):
+        return None  # an unreadable screenshot is not evidence of a blank page
+
+
+def _png_dominant_ratio(data: bytes) -> float | None:
+    import collections
+    scan = _png_scanlines(data)
+    if scan is None:
+        return None
+    header, _palette, channels, compressed, raw = scan
+    width, height = header[:2]
+    if compressed > 0.05 * len(raw):
+        return 0.0  # a near-uniform image deflates to almost nothing
+    counts: collections.Counter = collections.Counter()
+    total = width * height
+    for row, line in enumerate(_png_rows(raw, width * channels, channels)):
         first = bytes(line[:channels])
         if line == bytearray(first * width):
             counts[tuple(first)] += width
