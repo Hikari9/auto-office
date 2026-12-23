@@ -126,8 +126,20 @@ def verify(file: Path, *, admin_user: str | None = None) -> dict:
         restored = _restore_pg(record["server"], file, admin_user) if backend == "postgres" else _restore_sqlite(file)
     except sqlite3.DatabaseError as exc:
         raise StorageError(f"{file} cannot be restored: {exc}") from exc
+    compared = _without_later_ids(expected, restored) if backend == "postgres" else restored
     return {"file": str(file), "backend": backend, "tables": restored,
-            "differences": transfer.differences(expected, restored)}
+            "differences": transfer.differences(expected, compared)}
+
+
+def _without_later_ids(expected: dict, restored: dict) -> dict:
+    """A dump reads sequences outside its snapshot, so ids handed out while it ran leave a restored position past
+    the manifest's. Only an earlier one would hand an id out twice."""
+    out = {}
+    for name, table in restored.items():
+        was = expected.get(name, {}).get("position")
+        later = was is not None and table["position"] is not None and table["position"] > was
+        out[name] = {**table, "position": was} if later else table
+    return out
 
 
 def _restore_sqlite(file: Path) -> dict:

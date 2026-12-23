@@ -57,6 +57,8 @@ No rule beyond X1 to X12 was needed. `storage_rules.py` adds three combinations 
 - A run expression can be empty at run time: a probe reservation without a run, or a queue item with no run. Such a transaction holds only its rules.
 - `economics.ingest` can update a `usage_events` row another run recorded. It is one upsert keyed on harness, session, turn and event, so the row lock is enough.
 - Events are followed per run. The run lock keeps their sequence numbers in commit order within a run. Across runs a lower number can commit after a higher one, so a reader of several runs must not ask only for numbers above the highest it has seen: the web poller rebuilds when `data_version` moves, which the late commit does.
+- Outside `office.storage`, `BEGIN` only starts a deferred read snapshot (`context_snapshot.snapshot`, `web.observer.read_snapshot`). A write starts with `db.transaction`.
+- No run owns an adapter trust act, so `scoring.record_trust_acts` holds `capability-trust` alone. A caller with a transaction already open holds that rule itself; no caller in `src/office` does today. Hold on SQLite: 0.36 ms median, 1.42 ms worst of 20 two-act batches, timed from the lock to the end of the block (2026-12-23, load average 15).
 - Check slots, job locks, the quota cache and the landing lock are file locks, not database locks.
 
 ## Postgres
@@ -70,10 +72,21 @@ Transactions are READ COMMITTED and take advisory locks: the machine lock, then 
 SQLite compares and sorts a `json_extract` or `json_each` value by its own type, which Postgres cannot do on text. Office translates each comparison from what is on the other side, using the column types in the catalog. Where it cannot know the answer, it raises an error instead of returning a different one. The error usually names `json_needs_cast` (`function json_needs_cast(...) does not exist`). Some forms fail with Postgres's own type error instead, such as `ORDER BY coalesce(json_extract(j, '$.n'), 0)` (`COALESCE types text and integer cannot be matched`) and arithmetic on a `json_extract` value (`operator does not exist: text + integer`). The remedy for all of these is the same cast. These are the forms that raise:
 
 - A comparison with an expression whose type cannot be told from its form or its column, such as `coalesce(?, '5')` or a scalar subquery.
+- A JSON value in an `IN` list whose left side is not a TEXT column, such as `'5' IN (json_extract(j, '$.n'))`.
 - A JSON value handed on by `coalesce`, `ifnull`, `nullif`, `iif`, a `CASE` or a subquery column and then compared, and the `CASE value WHEN ...` form.
 - `<`, `<=`, `>`, `>=` or `BETWEEN` between two JSON values, against an empty string, or against text the statement computes.
 - `BETWEEN` when the two bounds need different conversions.
+- A `UNION`, `INTERSECT` or `EXCEPT` subquery after `IN` with a JSON value in one of its arms.
 - `MIN` and `MAX` over a JSON value, and `ORDER BY` one that is not a plain `json_extract` or `json_each` value (or whose arguments hold a parameter or a call). The plain forms sort as on SQLite: numbers by value, then strings by their bytes.
+
+Two forms raise a Postgres error of their own rather than naming `json_needs_cast`. SQLite accepts both, and no statement in `src/office` uses either:
+
+- `CAST(... AS INTEGER)` of a `coalesce`, `nullif` or `CASE` that mixes a JSON value with text, as in `CAST(coalesce(json_extract(j, '$.n'), '') AS INTEGER)`.
+- `GROUP BY` or `DISTINCT` on a `json_extract` or `json_each` value together with an `ORDER BY` or `HAVING` on it.
+
+Write the JSON value as `CAST(... AS TEXT)` in them. Ordering that text follows the database's collation.
+
+A TEXT column compared with a `json_each` value is escaped, so Postgres cannot use that column's index for the comparison. No statement in `src/office` looks up an indexed column this way.
 
 Write a cast, which means the same on both: `CAST(json_extract(j, '$.n') AS INTEGER) BETWEEN 1 AND 10`, `ORDER BY CAST(json_extract(j, '$.n') AS REAL)`.
 
@@ -140,15 +153,40 @@ Ten rounds of 12 runs, on the tree committed as `bac8d1ae`, as `tests/postgres/t
 | 9 | 39 | 85 | 283 ms | 188 ms | 283 ms |
 | 10 | 45 | 84 | 334 ms | 177 ms | 334 ms |
 
+### The 1.22 s wait
+
+On `45621065` the load test, run beside the rest of the suite, recorded one machine-wide wait of 1.22 s against its 1.0 s limit. The holders of that wait were not recorded, so its cause is not proven. The limit and the 12 runs are unchanged.
+
+Measured afterwards on the same commit, 2026-12-23:
+
+- 26 further rounds were all under 1 s. The worst wait was 0.774 s, at load average 20 to 46.
+- In the 25 longest waits nearly all of the time was a queue of 9 to 16 transactions holding all six `DISPATCHING` locks (mean hold 31 ms, p90 78 ms, max 251 ms), plus one machine-wide hold of about 0.16 s.
+- A queued machine-wide request added little, so the 500 ms queue limit of a machine-wide request is unchanged.
+- In one round, plain reads that need no lock took 0.39 s at the same moment a lock was free and not yet taken up. That points to the host stalling.
+
+Three changes followed:
+
+- `dispatch.dispatch` builds the launch instructions it prints after its transaction has committed.
+- It reads the run row once, and the task rows once through `state.TaskRows`. `state.update_task` is the only writer of a task's row, and after any call of it the next read goes to the database again. No row read before the locks is used by a check under them. The locks, their order and the checks are unchanged.
+- Routing records and the route plan are read from the stored diagram without also reading every task.
+
+| Statements `dispatch.dispatch` runs under its locks, a run's first and second dispatch | Before (`45621065`) | After (`b1b2e07d`) |
+|---|---|---|
+| Postgres | 33 | 27 |
+| SQLite | 36 | 30 |
+
+A third dispatch runs one more statement on either engine, before and after. A task row is still read again where the transaction has written a task since the last read.
+
+The load test now runs alone ([validation.md](validation.md#the-load-test)), so other tests no longer add to the waits it times. When it fails it prints the longest wait with each conflicting holder, any queued machine-wide request, the statements over 0.2 s near it and the host load. One run of it on `b1b2e07d`, three rounds at load average 15 to 17, passed. That load is lower than in the rounds above, so it says nothing about the size of the gain.
+
 Left as they are:
 
-- `dispatch.dispatch` builds the launch instructions it prints while it holds the locks, about 6 ms. Routing, the quota probes and the pull request settings already run before them.
 - `lifecycle.start` writes files while it holds its locks. It runs once for a run.
 - No site was given fewer rules.
 
-The latest full Postgres run, the load test's three rounds included, is in [validation.md](validation.md#both-storage-backends).
+The latest full Postgres run is in [validation.md](validation.md#both-storage-backends).
 
-If waits pass 1 s again, those are the next places, together with the rows a dispatch reads more than once.
+If waits pass 1 s again, start from what the failed test prints.
 
 ## Notes for a parallel backend
 
@@ -394,6 +432,7 @@ The move and `verify` times grow with the database: they read every row. A move 
 | `routechange` | `sweep_recovered` | `run['id']` | `run` | 1 |
 | `routecmd` | `cooldown` | `-` | `route-cooldowns + route-learning` | 1 |
 | `run_options` | `amend` | `run['id']` | `run` | 1 |
+| `scoring` | `record_trust_acts` | `-` | `capability-trust` | 1 |
 | `self_review_proof` | `gate` | `run['id']` | `run` | 1 |
 | `self_review_subagents` | `_prepare` | `run['id']` | `run` | 1 |
 | `self_review_subagents` | `_queue_compose` | `run['id']` | `run` | 1 |

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import configure
+from tests.postgres.conftest import configure
 from office import db, hooks, storage
 from tests import pg_cluster
 

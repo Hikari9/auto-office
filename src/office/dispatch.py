@@ -371,11 +371,12 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
             if chosen.get("status") == "selected" and (full := routing.filled_since(con, chosen.get("candidate"), counted)):
                 raise Refused("route-full", full, scope=tid, next_step=f"office dispatch {' '.join(task_ids)} again")
         run = state.get_run(con, run["id"])
-        graph = {t["id"]: t["depends"] for t in state.tasks(con, run["id"])}
+        rows = state.TaskRows(con, run["id"])  # read under the locks, and again after any write to a task
+        graph = {t["id"]: t["depends"] for t in rows.first if t["role"] != "planner"}
+        launched: list[tuple[int, str]] = []  # (line of `res`, dispatch) for the instructions built after the locks
         if len(task_ids) > 1:
             from office import delegation_shadow
-            shadow = delegation_shadow.propose(
-                [state.get_task(con, run["id"], tid) for tid in task_ids], parallel_requested=parallel)
+            shadow = delegation_shadow.propose([rows.get(tid) for tid in task_ids], parallel_requested=parallel)
             state.emit(con, run, "delegation.shadow",
                        f"shadow proposal {shadow['proposal']} vs actual {shadow['actual']}; no policy effect",
                        audience="runtime", payload=shadow)
@@ -388,14 +389,14 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
                                                      gates.get("run_gear_recommendation")):
                 res.add(line)
         for tid in task_ids:
-            task = state.get_task(con, run["id"], tid)
+            task = rows.get(tid)
             if reroute:
                 _reroute_live_guard(con, run, tid)  # recheck inside transaction, not just preflight
             if tid not in routes:
                 # A submitted revision blocked only by an UNAVAILABLE code
                 # review needs its review re-run, not a fresh executor.
                 from office import gates
-                gid = gates.rerun_unavailable_review(con, run, state.get_task(con, run["id"], tid),
+                gid = gates.rerun_unavailable_review(con, run, task,
                                                      pin=gates.review_pin(review_as, review_cli, review_external, quote=quote))
                 if gid is None:
                     raise Refused("state-changed", f"{tid} is no longer blocked on its code review; re-run dispatch",
@@ -406,20 +407,22 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
                 previous = tid
                 continue
             after = task.get("stack_after")
-            released = stack_released(con, run, after) if task["status"] == "queued" and after else None
+            released = (stack_released(con, run, after, rows=rows)
+                        if task["status"] == "queued" and after else None)
             if released:
                 # Stacked after a task that was accepted, or that submitted and whose session
                 # ended, before this dispatch: nothing else starts it, so launch it now.
                 state.update_task(con, run["id"], tid, stack_after=None, pause_reason=None)
+                task = rows.get(tid)
                 decision = routes.get(tid) if (routes.get(tid) or {}).get("status") == "selected" else None
                 if decision:
                     decision = settle_discovery(con, run, task, decision, launching=True)
-                    _record_routing(con, run, decision)
+                    _record_routing(con, run, decision, rows=rows)
                     note_route(con, run, task, decision)
                 parts: list = []
                 did = request_launch(con, run, tid, role="executor", decision=decision,
-                                     base=_base_for(con, run, task, graph, after, parents=parts),
-                                     extra={"base_parents": parts})
+                                     base=_base_for(con, run, task, graph, after, parents=parts, rows=rows),
+                                     extra={"base_parents": parts}, rows=rows)
                 if decision:
                     record_discovery(con, run, task, decision, did)
                 res.add(f"{tid} was stacked after {after}, which {released} -> {did} launching")
@@ -439,13 +442,13 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
                 res.add(f"{tid} not started: it stacks after {waiting_on}, which waits for a route")
                 no_launch.add(tid)
                 continue
-            plans.require_scope_clear(con, run, tid)
+            plans.require_scope_clear(con, run, tid, rows=rows)
             stack_after = None if parallel or previous is None else previous
-            holder = (state.get_task(con, run["id"], stack_after) or {}) if stack_after else {}
+            holder = (rows.get(stack_after) if stack_after else None) or {}
             holder_accepted = holder.get("status") == "accepted"
             parts = []
             base = _base_for(con, run, task, graph, stack_after, queued=bool(stack_after) and not holder_accepted,
-                             parents=parts)
+                             parents=parts, rows=rows)
             if holder_accepted:
                 # Nothing would release a stack on an accepted task: launch now,
                 # based on its accepted revision (base above).
@@ -459,16 +462,18 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
                 raise Refused("no-route", _route_failure(tid, decision) + _fastlane_route_note(con, run, task), scope=tid,
                               preserved="plan and other dispatches", next_step=_route_next(decision, tid, run))
             decision = settle_discovery(con, run, task, decision, launching=not stack_after)
-            _record_routing(con, run, decision)
+            _record_routing(con, run, decision, rows=rows)
             if review_as:
                 from office import gates
                 gates.store_review_pin(con, run, tid, [tid], gates.review_pin(review_as, review_cli, review_external, quote=quote))
                 inert = gates.review_pin_inert(run)
                 if inert:
                     res.notices.append(f"{tid} --review-as {review_as} recorded, but {inert}")
+                task = rows.get(tid)  # the pin wrote it
             if stack_after:
                 state.update_task(con, run["id"], tid, status="queued", stack_after=stack_after,
                                   pause_reason=f"stacked after {stack_after}")
+                task = rows.get(tid)
                 con.execute("INSERT INTO artifact_versions(id, run_id, kind, version, content_hash, created_at) "
                             "VALUES(?,?,?,?,?,?)", (uuid.uuid4().hex, run["id"], "stack", 0,
                                                      sha256_obj({"task": tid, "after": stack_after, "route": decision["selected"]}), now_iso()))
@@ -481,7 +486,7 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
                     res.add(drift)
                 note_route(con, run, task, decision)
                 did = request_launch(con, run, tid, role="executor", decision=decision, base=base,
-                                     extra={"base_parents": parts})
+                                     extra={"base_parents": parts}, rows=rows)
                 record_discovery(con, run, task, decision, did)
                 mode = decision.get("execution_mode") or {}
                 if mode.get("mode") == "inline":
@@ -507,7 +512,7 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
                 res.add(f"{tid} -> {did} executor/{decision['selection_disclosure']['triple']} {verb}"
                         + (" (user override)" if decision.get("override") else "")
                         + (f" ({decision['route_note']})" if decision.get("route_note") else ""))
-                res.lines.extend(f"  {line}" for line in launch_instructions(run, state.get_dispatch(con, did)))
+                launched.append((len(res.lines), did))
             previous = tid
         if run["phase"] == "planning":
             state.update_run(con, run["id"], phase="executing")
@@ -515,6 +520,8 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
         if started:  # an already-accepted task launched nothing: no "dispatched" claim for it (#1220)
             state.emit(con, run, "dispatch", f"dispatched {' '.join(started)}{' in parallel' if parallel else ''}",
                        payload={"tasks": started, "parallel": parallel})
+    for at, did in reversed(launched):  # reads adapter files and no row another command decides by
+        res.lines[at:at] = [f"  {line}" for line in launch_instructions(run, state.get_dispatch(con, did))]
     jobs.kick(con, run["id"])
     res.next = "exceptions only; office status"
     return res
@@ -868,7 +875,7 @@ def qualify_recorded_route(con, run: dict, task: dict, route: dict, *, observe: 
 def _planned_slate(con, run: dict, tid: str) -> dict | None:
     """The approved plan's route plan for `tid` (#300), or None for a legacy preview."""
     from office import plan_view
-    pv = plan_view.load(con, run["id"], run["plan_version"]) if run.get("plan_version") else None
+    pv = plan_view.stored(con, run["id"], run["plan_version"]) if run.get("plan_version") else None
     entry = ((pv or {}).get("tasks") or {}).get(tid) or {}
     plan = entry.get("route_plan")
     return {**plan, "audit_id": entry.get("audit_id"), "decision_hash": entry.get("decision_hash")} \
@@ -1067,7 +1074,7 @@ def note_daily_budget(con, run: dict, cand: dict | None, *, task_id: str | None 
                task_id=task_id, payload={"key": b["key"], "used": used, "budget": b["budget"]})
 
 
-def _record_routing(con, run: dict, decision: dict) -> None:
+def _record_routing(con, run: dict, decision: dict, *, rows: state.TaskRows | None = None) -> None:
     note_daily_budget(con, run, decision.get("candidate"))
     req = decision.get("request") or {}
     con.execute("INSERT INTO routing_decisions(id, run_id, role, request_hash, selected_triple, decision_hash, created_at) "
@@ -1078,7 +1085,8 @@ def _record_routing(con, run: dict, decision: dict) -> None:
         from office import plan_view
         planned = decision.get("planned") or {}
         source = decision.get("route_source") or "router"
-        task = state.get_task(con, run["id"], req.get("task_id")) if req.get("task_id") else None
+        tid = req.get("task_id")
+        task = state.read_task(con, run["id"], tid, rows) if tid else None
         sizing = (task or {}).get("descriptor") or {}
         preferred, fallbacks = _preferred_routes(decision)
         audit = {**decision["routing"], "phase": "reroute" if source == "reroute" else "dispatch",
@@ -1543,7 +1551,7 @@ def launch_instructions(run: dict, d: dict, *, output: str | None = None) -> lis
 
 
 def _base_for(con, run: dict, task: dict, graph: dict, stack_after: str | None, *, queued: bool = False,
-              parents: list | None = None) -> str | None:
+              parents: list | None = None, rows: state.TaskRows | None = None) -> str | None:
     """Base commit: the run base, or one commit combining every dependency revision this task builds on.
 
     Each dependency contributes its accepted revision. One with none is not used silently: only the
@@ -1556,7 +1564,7 @@ def _base_for(con, run: dict, task: dict, graph: dict, stack_after: str | None, 
     from office import integration
     heads = []
     for dep in dict.fromkeys([*task["depends"], *([stack_after] if stack_after else [])]):
-        d = state.get_task(con, run["id"], dep) or {}
+        d = state.read_task(con, run["id"], dep, rows) or {}
         rev_id = d.get("accepted_revision_id")
         accepted = bool(rev_id)
         if not accepted and (queued or dep == stack_after or contract.of(run) == contract.LEGACY):
@@ -1587,7 +1595,8 @@ def _base_for(con, run: dict, task: dict, graph: dict, stack_after: str | None, 
         parents_for_base.insert(0, ("rebased default branch", onto))
     try:
         return integration.combine(run, parents_for_base, shared={
-            h["task"]: integration.shared_paths(state.get_task(con, run["id"], h["task"])) for h in heads})
+            h["task"]: integration.shared_paths(state.read_task(con, run["id"], h["task"], rows))
+            for h in heads})
     except integration.CombineConflict as exc:
         raise Refused("dependency-conflict", f"{task['id']} cannot build on both {exc.left} and {exc.right}: their "
                       f"accepted revisions conflict on {', '.join(exc.paths[:6])}", scope=task["id"],
@@ -1623,13 +1632,14 @@ NOT_REQUIREMENTS_DELIVERY = ("NOT EXISTS (SELECT 1 FROM amendments a WHERE a.run
 
 def request_launch(con, run: dict, task_id: str, *, role: str, decision: dict | None = None,
                    base: str | None = None, extra: dict | None = None, fix_of: str | None = None,
-                   replaces: str | None = None) -> str:
+                   replaces: str | None = None, rows: state.TaskRows | None = None) -> str:
     """Create the dispatch row, lease and launch job. Caller holds the tx.
 
     Routing for executors happens before the transaction; planner and fix
     rounds route here from pinned state because they have no orchestrator turn.
+    A caller that passes `rows` read them inside the transaction.
     """
-    task = state.get_task(con, run["id"], task_id)
+    task = state.read_task(con, run["id"], task_id, rows)
     if role in ("executor", "planner"):
         from office import gates
         live = gates.live_task_session(con, run["id"], task_id, exclude=replaces)
@@ -1652,13 +1662,14 @@ def request_launch(con, run: dict, task_id: str, *, role: str, decision: dict | 
         raise Refused("no-route", f"{task_id}: no route recorded for relaunch", scope=task_id)
     if role == "executor" and not decision.get("_qualified"):
         decision = qualify_recorded_route(con, run, task, decision)
-        _record_routing(con, run, decision)
+        _record_routing(con, run, decision, rows=rows)
         note_route(con, run, task, decision)
+        task = state.read_task(con, run["id"], task_id, rows)  # note_route wrote it
     cand = decision["candidate"]
     # A --cli override runs its own argv: record the harness that executable is, not the routed one.
     executing = cli_harness((decision.get("launch") or {}).get("cli")) or cand["harness"]
     dispatch_id = "D" + uuid.uuid4().hex[:8]
-    lease = acquire_lease(con, run, task, dispatch_id, role)
+    lease = acquire_lease(con, run, task, dispatch_id, role, rows=rows)
     executor = role == "executor"
     # Evidence links: the executor this one replaces (same run and task only), and the task's
     # first executor, recorded once and left NULL on a task whose earlier executors predate it.
@@ -1743,22 +1754,22 @@ def revoked_without_live_lease(con, run_id: str, task_id: str) -> bool:
     return gates.live_task_session(con, run_id, task_id) is None
 
 
-def scope_holder(con, run: dict, task: dict) -> str | None:
+def scope_holder(con, run: dict, task: dict, *, rows: state.TaskRows | None = None) -> str | None:
     """The task whose live session holds a scope overlapping `task`'s, or None. Read-only."""
     for row in con.execute("SELECT * FROM leases WHERE run_id=? AND released_at IS NULL AND revoked_at IS NULL "
                            "AND task_id IS NOT ?", (run["id"], task["id"])).fetchall():
-        other = state.get_task(con, run["id"], row["task_id"]) if row["task_id"] else None
+        other = state.read_task(con, run["id"], row["task_id"], rows) if row["task_id"] else None
         other_scope = other["scope"] if other else json.loads(row["scope"] or "[]")
         if planfile.scopes_overlap(task["scope"], other_scope) and not lease_dormant(con, run["id"], row):
             return row["task_id"] or row["holder_id"]
     return None
 
 
-def acquire_lease(con, run: dict, task: dict, holder: str, role: str) -> dict:
+def acquire_lease(con, run: dict, task: dict, holder: str, role: str, *, rows: state.TaskRows | None = None) -> dict:
     """One fenced lease per task scope. Overlapping live scopes are refused; a dormant
     lease (no live session of its task) does not hold its scope."""
     now = datetime.now(timezone.utc)
-    other = scope_holder(con, run, task)
+    other = scope_holder(con, run, task, rows=rows)
     if other:
         raise Refused("scope-held", f"{task['id']} scope overlaps {other}, which holds a live lease",
                       scope=task["id"], preserved="both tasks' work",
@@ -7582,11 +7593,11 @@ def _launch_or_block(con, run: dict, task_id: str, **kw) -> str | None:
         return None
 
 
-def stack_released(con, run: dict, holder_id: str) -> str | None:
+def stack_released(con, run: dict, holder_id: str, *, rows: state.TaskRows | None = None) -> str | None:
     """Why a task stacked after `holder_id` may start now (a phrase), or None. The holder was
     accepted, or it submitted and no session of it is live: in a convergence RECHECK a submitted
     task can wait on its lane for a long time, and its ended session edits nothing (#398)."""
-    holder = state.get_task(con, run["id"], holder_id) or {}
+    holder = state.read_task(con, run["id"], holder_id, rows) or {}
     if holder.get("status") == "accepted":
         return "is already accepted"
     if (holder.get("current_revision_id") and holder.get("status") not in ("running", "launching")

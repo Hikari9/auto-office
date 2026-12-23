@@ -86,6 +86,13 @@ class PgSide:
         return {name: _PG_TYPES.get(kind, "TEXT") for name, kind, _, _ in self._attributes(table)
                 if name != pg_dialect.ROWID}
 
+    def lock_writes(self) -> None:
+        """Until the transaction ends no session writes a row of these tables. An advisory lock binds only
+        Office; a table lock binds every session. Reads go on."""
+        if tables := self.tables():
+            names = ", ".join(f"{pg_dialect.SCHEMA}.{quote(table)}" for table in tables)
+            self.con._guarded_raw(f"LOCK TABLE {names} IN EXCLUSIVE MODE")
+
     def writable_rowid(self, table: str) -> bool:
         """False when the rowid column is computed from an INTEGER PRIMARY KEY."""
         return any(name == pg_dialect.ROWID and not generated for name, _, _, generated in self._attributes(table))

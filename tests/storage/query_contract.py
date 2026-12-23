@@ -43,6 +43,17 @@ def check_answers(path: Path) -> None:
                                                   "count(n) AS some FROM shapes;")
     assert (code, answer) == (0, {"ok": True, "columns": ["Rows", "total", "mean", "some"],
                                   "rows": [[2, 3, 2.5, 1]]})
+    for sql, columns, rows in (  # with no alias, SQLite names a column after its expression's own text
+            ("SELECT count(*), max(id), sum( n )  Total FROM shapes;", ["count(*)", "max(id)", "Total"], [[2, 2, 3]]),
+            ("SELECT s.id, n + 1, -- next\n 'x', NULL, n IS NULL FROM shapes s WHERE id = 1",
+             ["id", "n + 1", "'x'", "NULL", "n IS NULL"], [[1, 4, "x", None, 0]]),
+            ("SELECT 7, *, id  +  0 FROM shapes WHERE id = 2",
+             ["7", "id", "n", "big", "ratio", "label", "data", "id  +  0"], [[7, 2, None, None, None, None, None, 2]]),
+            ("SELECT CASE WHEN 1 = 1 THEN 2 END \"The End\", coalesce(NULL, 3)", ["The End", "coalesce(NULL, 3)"], [[2, 3]]),
+            ("SELECT 2 UNION SELECT 1 ORDER BY 1", ["2"], [[1], [2]]),
+    ):
+        code, answer = query(path, sql)
+        assert (code, answer) == (0, {"ok": True, "columns": columns, "rows": rows}), sql
     code, answer = query(path, "SELECT id FROM shapes WHERE label LIKE 'nothing%' AND n IS NULL")
     assert (code, answer) == (0, {"ok": True, "columns": ["id"], "rows": []})
     code, answer = query(path, "WITH two AS (SELECT id FROM shapes) SELECT max(id) AS top FROM two", "--json")

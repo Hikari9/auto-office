@@ -1255,7 +1255,7 @@ def _carried(con, run: dict, scope_id: str, kind: str) -> list[dict]:
     # One row per code: the oldest one.
     rows = con.execute("SELECT code, level, severity, blocking, location, summary FROM ("
                        "SELECT code, level, severity, blocking, location, summary, created_at, ROW_NUMBER() OVER "
-                       "(PARTITION BY code ORDER BY created_at NULLS LAST, rowid) AS nth FROM findings "
+                       "(PARTITION BY code ORDER BY created_at NULLS LAST, task_id NULLS FIRST, rowid) AS nth FROM findings "
                        "WHERE run_id=? AND scope=? AND gate_kind=? AND state='open') AS ranked "
                        "WHERE nth=1 ORDER BY created_at NULLS FIRST, code NULLS FIRST",
                        (run["id"], scope_id, kind)).fetchall()
@@ -1272,14 +1272,34 @@ _DISMISSAL_QUOTE = ("(SELECT a.quote FROM authorizations a WHERE " + _BOUND_DISM
                     + " ORDER BY a.rowid DESC LIMIT 1)")
 
 
+def _each_once(con, cols: str, rows_sql: str, args: tuple) -> list[dict]:
+    """Each combination of `cols` once, in the order SQLite's `SELECT DISTINCT ... ORDER BY` over findings listed them:
+    a combination's first row in findings_task order (task, state, insertion) gives the time that places it.
+    `rows_sql` selects `cols`, `listed_at`, `task_id`, `state` and `seq`."""
+    scan = "task_id NULLS FIRST, state NULLS FIRST, seq"
+    return [dict(r) for r in con.execute(
+        f"SELECT {cols} FROM (SELECT found.*, ROW_NUMBER() OVER (PARTITION BY {cols} ORDER BY {scan}) AS nth "
+        f"FROM ({rows_sql}) AS found) AS ranked WHERE nth=1 ORDER BY listed_at NULLS FIRST, {scan}", args)]
+
+
 def _dismissed(con, run: dict, scope_id: str) -> list[dict]:
-    cols = "code, location, summary, gate_kind, disposition_by, disposition_note, authority_quote"
-    rows = con.execute(f"SELECT {cols} FROM (SELECT f.code, f.location, f.summary, f.gate_kind, f.disposition_by, "
-                       f"f.disposition_note, {_DISMISSAL_QUOTE} AS authority_quote, f.disposition_at, f.rowid AS nth "
-                       "FROM findings f WHERE f.run_id=? AND f.scope=? AND f.disposition='dismissed') AS dismissed "
-                       f"GROUP BY {cols} ORDER BY MIN(disposition_at) NULLS FIRST, MIN(nth)",
-                       (run["id"], scope_id)).fetchall()
-    return [dict(r) for r in rows]
+    return _each_once(
+        con, "code, location, summary, gate_kind, disposition_by, disposition_note, authority_quote",
+        f"SELECT f.code, f.location, f.summary, f.gate_kind, f.disposition_by, f.disposition_note, "
+        f"{_DISMISSAL_QUOTE} AS authority_quote, f.disposition_at AS listed_at, f.task_id, f.state, f.rowid AS seq "
+        "FROM findings f WHERE f.run_id=? AND f.scope=? AND f.disposition='dismissed'", (run["id"], scope_id))
+
+
+def _dispositions(con, run: dict) -> list[dict]:
+    rows = _each_once(
+        con, "scope, code, gate_kind, level, disposition, disposition_note, disposition_by, blocking, authority_quote",
+        f"SELECT f.scope, f.code, f.gate_kind, f.level, f.disposition, f.disposition_note, f.disposition_by, "
+        f"f.blocking, {_DISMISSAL_QUOTE} AS authority_quote, f.created_at AS listed_at, f.task_id, f.state, "
+        "f.rowid AS seq FROM findings f WHERE f.run_id=? AND f.contract=? AND f.disposition IS NOT NULL",
+        (run["id"], contract.CONVERGENCE))
+    for d in rows:
+        d["blocking"] = bool(d["blocking"])
+    return rows
 
 
 def _earlier_requirements_quotes(con, run: dict, version: int) -> list[dict]:
@@ -3526,17 +3546,8 @@ def receipt(con, run: dict) -> dict:
                         "unresolved_findings": meta.get("unresolved_findings") or [],
                         "landing_authority": False if meta.get("cap_waiver") else None,
                         **({"reviewer_launch": meta["reviewer_launch"]} if meta.get("reviewer_launch") else {})})
-    cols = "scope, code, gate_kind, level, disposition, disposition_note, disposition_by, blocking, authority_quote"
-    dispositions = [dict(r) for r in con.execute(
-        f"SELECT {cols} FROM (SELECT f.scope, f.code, f.gate_kind, f.level, f.disposition, f.disposition_note, "
-        f"f.disposition_by, f.blocking, {_DISMISSAL_QUOTE} AS authority_quote, f.created_at, f.rowid AS nth "
-        "FROM findings f WHERE f.run_id=? AND f.contract=? AND f.disposition IS NOT NULL) AS disposed "
-        f"GROUP BY {cols} ORDER BY MIN(created_at) NULLS FIRST, MIN(nth)",
-        (run["id"], contract.CONVERGENCE))]
-    for d in dispositions:
-        d["blocking"] = bool(d["blocking"])
     return {"review_contract": contract.of(run), "risk": risk_mod.summary(run), "scopes": scopes, "waivers": waivers,
-            "dispositions": dispositions, "integrated_review": integrated_review(con, run),
+            "dispositions": _dispositions(con, run), "integrated_review": integrated_review(con, run),
             "degraded": [f"{s['id']}:{r['kind']}" for s in scopes for r in s["reviews"]
                          if r["independence"] == contract.DEGRADED],
             "orchestrator_reviews": [f"{s['id']}:{r['kind']}" for s in scopes for r in s["reviews"]

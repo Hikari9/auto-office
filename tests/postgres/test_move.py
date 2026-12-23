@@ -5,11 +5,14 @@ import json
 import sqlite3
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
 from office import db
+from office.state import Refused
 from office.storage import StorageError, backup, move, transfer
 from tests.storage import helpers
 from tests.storage.helpers import add_event, add_run, office, seed, snapshot, target
@@ -108,6 +111,31 @@ def test_a_move_cut_off_at_any_step_leaves_one_working_database_with_every_row(p
         writable(path, "moved")
 
 
+def test_a_record_a_reader_holds_open_is_removed_on_a_retry(path, monkeypatch):
+    real, held = Path.unlink, []
+
+    def unlink(self, missing_ok=False):  # as Windows answers while another process has the file open
+        if self.name == "storage-move.json" and not held:
+            held.append(self)
+            raise PermissionError("held")
+        real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert helpers.move_to(path, "postgres")["finished"]
+    assert held and leftovers(path) == []
+
+
+def test_a_cut_off_second_move_puts_the_fence_back(path, cluster):
+    helpers.move_to(path, "postgres")
+    helpers.move_to(path, "sqlite")
+    before = snapshot(path)
+    helpers.cut_move(path, "postgres", "copied", "kill")
+    assert snapshot(path) == before and leftovers(path) == []
+    with cluster.admin(helpers_config(path)["database"]) as admin:
+        names = [r[0] for r in admin.execute("SELECT tablename FROM pg_tables WHERE schemaname='office'")]
+    assert names == ["office_fence"]  # or a process still on Postgres could make tables there and fill them
+
+
 def test_the_target_is_never_left_holding_a_half_copy(path, cluster):
     helpers.cut_move(path, "postgres", "copied", "kill")
     snapshot(path)
@@ -159,13 +187,20 @@ if kind == "old":  # what a release from before storage.json does on every open
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("SELECT count(*) FROM runs").fetchone()
 for line in sys.stdin:
-    what = line.strip()
+    what, _, route = line.strip().partition(" ")
     try:
         if what == "read":
             out = con.execute("SELECT count(*) FROM events").fetchone()[0]
         elif what == "write":
             con.execute("INSERT INTO route_cooldowns(route, expires_at, updated_at) VALUES('held', '1', '2')")
             out = "written"
+        elif what == "prepared":
+            con.execute("INSERT INTO route_cooldowns(route, expires_at, updated_at) VALUES(%s, '1', '2')", (route,),
+                        prepare=True)
+            out = con.execute("SELECT count(*) FROM pg_prepared_statements").fetchone()[0]
+        elif what in ("begin", "commit"):
+            con.execute(what)
+            out = what
         else:  # a release opening the database creates what it finds missing
             for statement in ("CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, summary TEXT)",
                               "CREATE TABLE IF NOT EXISTS route_cooldown_resets(route TEXT PRIMARY KEY)",
@@ -269,6 +304,102 @@ def test_a_command_opened_between_the_fence_and_the_switch_cannot_write(path, mo
     helpers.move_to(path, "postgres")
     helpers.move_to(path, "sqlite")
     assert len(seen) == 2 and all("moved" in message for message in seen)
+
+
+def waits_on_a_lock(admin) -> bool:
+    return admin.execute("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                         "AND wait_event_type = 'Lock'").fetchone()[0] > 0
+
+
+@pytest.mark.parametrize("prepared", [False, True], ids=["plain", "prepared"])
+@pytest.mark.parametrize("step", ["locked", "copying", "copied"])
+def test_a_writer_that_is_not_office_cannot_slip_a_row_past_the_copy(path, cluster, monkeypatch, step, prepared):
+    helpers.move_to(path, "postgres")
+    writer = Holder("psycopg", path.with_name("storage-postgres.json"))  # takes none of Office's advisory locks
+    answers: list[str] = []
+    what = "prepared held" if prepared else "write"
+    thread = threading.Thread(target=lambda: answers.append(writer.do(what)), daemon=True)
+    waited = []
+
+    def write_during(name):
+        if name != step:
+            return
+        thread.start()
+        deadline = time.monotonic() + 20
+        with cluster.admin(helpers_config(path)["database"]) as admin:
+            while thread.is_alive() and not waits_on_a_lock(admin):
+                assert time.monotonic() < deadline, "the writer neither answered nor waited"
+                time.sleep(0.02)
+        waited.append(thread.is_alive())
+
+    try:
+        assert writer.do("read") == "ok 4"
+        if prepared:  # the server holds the statement, planned against the table the move is about to rename
+            assert writer.do("prepared warm") == "ok 1"
+        monkeypatch.setattr(move, "reached", write_during)
+        helpers.move_to(path, "sqlite")
+        thread.join(30)
+        assert waited == [True] and answers and answers[0].startswith("err "), (waited, answers)
+        with cluster.admin(helpers_config(path)["database"]) as admin:
+            (moved,), = admin.execute("SELECT nspname FROM pg_namespace WHERE nspname LIKE 'office\\_moved\\_%'")
+            rows = [r[0] for r in admin.execute(f"SELECT route FROM {moved}.route_cooldowns")]
+        assert "held" not in rows and ("warm" in rows) == prepared, rows
+        con = db.connect(path)
+        copied = [r[0] for r in con.execute("SELECT route FROM route_cooldowns")]
+        con.close()
+        assert sorted(copied) == sorted(rows)
+    finally:
+        writer.proc.kill()
+
+
+def test_an_uncommitted_row_from_another_writer_stops_the_move_until_it_ends(path, monkeypatch):
+    """Its insert holds a table lock the move cannot take; the row is not in any dump yet."""
+    from office.storage import postgres
+
+    helpers.move_to(path, "postgres")
+    before = snapshot(path)
+    writer = Holder("psycopg", path.with_name("storage-postgres.json"))
+    try:
+        assert writer.do("begin") == "ok begin" and writer.do("write") == "ok written"
+        started = time.monotonic()
+        with monkeypatch.context() as patch:  # undo() would also drop the fixtures' isolated homes
+            patch.setitem(postgres.Connection.__init__.__kwdefaults__, "lock_wait", 2.0)
+            with pytest.raises(Refused, match="open transaction on the Office tables") as refused:
+                helpers.move_to(path, "sqlite")
+        assert time.monotonic() - started < 30 and "run the move again" in refused.value.next_step
+        assert helpers.backend(path) == "postgres" and leftovers(path) == []
+        assert snapshot(path) == before
+        writable(path, "still on postgres")  # the move let go of its own locks
+        assert writer.do("commit") == "ok commit"
+        written = snapshot(path)
+        helpers.move_to(path, "sqlite")
+        assert helpers.backend(path) == "sqlite" and snapshot(path) == written
+        con = db.connect(path)
+        assert con.execute("SELECT count(*) FROM route_cooldowns WHERE route='held'").fetchone()[0] == 1
+        con.close()
+    finally:
+        writer.proc.kill()
+
+
+def test_a_row_another_writer_adds_after_the_dump_stops_the_move(path, monkeypatch):
+    helpers.move_to(path, "postgres")
+    writer = Holder("psycopg", path.with_name("storage-postgres.json"))
+
+    def write_after_dump(name):
+        if name == "backed-up":
+            assert writer.do("write") == "ok written"
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(move, "reached", write_after_dump)
+            with pytest.raises(StorageError, match="changed while it was being backed up.*route_cooldowns"):
+                helpers.move_to(path, "sqlite")
+    finally:
+        writer.close()
+    written = snapshot(path)
+    assert helpers.backend(path) == "postgres" and leftovers(path) == []
+    helpers.move_to(path, "sqlite")  # the row is in the next backup, and moves
+    assert snapshot(path) == written
 
 
 @pytest.mark.parametrize("to", ["postgres", "sqlite"])

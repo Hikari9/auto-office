@@ -58,9 +58,9 @@ def test_issue_539_rechecks_older_stack_after_unrelated_lease_released(monkeypat
         {"id": "T3", "status": "queued", "stack_after": "T4", "depends": []},
     ]
     monkeypatch.setattr(state, "tasks", lambda con, run_id: tasks)
-    monkeypatch.setattr(dispatch, "stack_released", lambda con, run, tid: "accepted" if tid in ("T4", "T2") else None)
-    monkeypatch.setattr(dispatch, "scope_holder", lambda con, run, t: None)
-    monkeypatch.setattr(dispatch, "_base_for", lambda con, run, t, graph, after, parents: "base:" + after)
+    monkeypatch.setattr(dispatch, "stack_released", lambda con, run, tid, **_: "accepted" if tid in ("T4", "T2") else None)
+    monkeypatch.setattr(dispatch, "scope_holder", lambda con, run, t, **_: None)
+    monkeypatch.setattr(dispatch, "_base_for", lambda con, run, t, graph, after, parents, **_: "base:" + after)
     launches = []
     monkeypatch.setattr(dispatch, "_launch_or_block", lambda con, run, tid, **kw: launches.append((tid, kw["base"])) or "D1")
     assert dispatch.start_stacked(None, {"id": "run"}, "T2") == ["T3"]

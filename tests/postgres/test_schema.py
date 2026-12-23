@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import configure
+from tests.postgres.conftest import configure
 from office import db
 from office.storage import pg_dialect, schema
 

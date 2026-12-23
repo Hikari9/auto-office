@@ -57,6 +57,8 @@ def run(tmp_path: Path, listed: str, select: str) -> subprocess.CompletedProcess
     ("test_sample.py::test_skips | host: needs Windows\n", "test_skips", True, "1 skipped"),
     ("test_sample.py::test_passes | host: needs Windows\n", "test_passes", True, "1 passed"),
     ("test_sample.py::test_fails | host: needs Windows\n", "test_fails", False, "1 failed"),
+    ("test_sample.py::test_skips | opt-in: --some-option\n", "test_skips", True, "1 skipped"),
+    ("test_sample.py::test_passes | opt-in: --some-option\n", "test_passes", True, "1 passed"),
 ])
 def test_a_listed_test_must_fail_or_skip_and_an_unlisted_skip_fails(tmp_path, listed, select, passes, says):
     proc = run(tmp_path, listed, select)
@@ -95,3 +97,19 @@ def test_every_listed_test_exists():
         if not set(parts[1:]) <= names:
             missing.append(node_id)
     assert missing == []
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("option", [(), ("--load-test",)])
+def test_the_load_test_runs_only_when_asked_for_and_is_listed_otherwise(option):
+    proc = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "--all", "--setup-plan", "-rs", *option,
+                           "tests/postgres/test_load.py", "-k", "test_no_wait"],
+                          cwd=ROOT, capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    if option:
+        assert "3 deselected" not in proc.stdout and "SKIPPED" not in proc.stdout, proc.stdout
+        assert "SETUP    S cluster" in proc.stdout, proc.stdout
+    else:
+        assert "3 skipped" in proc.stdout and "runs only with --load-test" in proc.stdout, proc.stdout
+    node = "tests/postgres/test_load.py::test_no_wait_for_another_run_or_a_machine_wide_transaction_passes_a_second[2]"
+    assert pg_exclusions.reason_for(node, pg_exclusions.load()).startswith(pg_exclusions.OPT_IN)
