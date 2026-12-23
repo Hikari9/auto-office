@@ -2,14 +2,19 @@
 from __future__ import annotations
 
 import json
+import shlex
+import socket
 import sqlite3
+import tempfile
+from pathlib import Path
 
 import pytest
 
 from office import db, doctor, frontdoor, version
 from office.state import Refused
-from office.storage import StorageError, hooks, move, provision
+from office.storage import StorageError, hooks, move, pgtools, provision
 from office.result import Result
+from tests import pg_cluster
 from tests.storage import helpers
 from tests.storage.helpers import add_run, office, seed, target
 
@@ -85,8 +90,108 @@ def test_the_socket_is_used_where_the_server_has_one_and_loopback_where_not(clus
         assert provision.find_host(cluster.port) == cluster.host
     monkeypatch.delenv("PGHOST")
     assert provision.find_host(cluster.port) == "127.0.0.1"
-    (tmp_path / f".s.PGSQL.{cluster.port}").touch()
-    assert provision.find_host(cluster.port) == str(tmp_path)
+    (tmp_path / f".s.PGSQL.{cluster.port}").touch()  # a file nothing answers on is not a socket
+    assert provision.find_host(cluster.port) == "127.0.0.1"
+
+
+class BothTransports(pg_cluster.Cluster):
+    """A throwaway cluster on its private socket and on a free loopback port; `listen=""` turns TCP off."""
+
+    def __init__(self, listen: str):
+        super().__init__()
+        self.listen, self.port = listen, self._free_port()
+
+    def start(self) -> None:
+        options = f"-h {shlex.quote(self.listen)} -k {shlex.quote(str(self.root))} -p {self.port} -c fsync=off"
+        self._run("pg_ctl", "start", "-D", str(self.data), "-l", str(self.log), "-w", "-o", options)
+        self.running = True
+
+
+@pytest.fixture
+def transports(cluster, monkeypatch):
+    """`make(listen)` starts a cluster whose socket directory is the only one searched, so no installed server
+    can be reached."""
+    if cluster.tcp:
+        pytest.skip("unix sockets only")
+    monkeypatch.delenv("PGHOST", raising=False)
+    made = []
+
+    def make(listen: str = "127.0.0.1") -> BothTransports:
+        made.append(server := BothTransports(listen))
+        server.start()
+        monkeypatch.setattr(provision, "_SOCKET_DIRS", (server.host,))
+        return server
+
+    yield make
+    for server in made:
+        server.destroy()
+
+
+@pytest.fixture
+def connections_made(monkeypatch):
+    """Each connection setup opens: the host asked for and the server address it reached, None over a socket."""
+    made, connect = [], pgtools.connect
+
+    def spy(config, **kwargs):
+        made.append([config["host"], "refused"])
+        con = connect(config, **kwargs)
+        address = con.execute("SELECT host(inet_server_addr())").fetchone()[0]
+        made[-1][1] = address
+        return con
+
+    monkeypatch.setattr(pgtools, "connect", spy)
+    return made
+
+
+def plain_setup(server, capsys, name: str, *host: str) -> tuple[int, str]:
+    return office("db", "setup", *host, "--port", str(server.port), "--admin-user", "office", "--database", name,
+                  "--role", name, capsys=capsys)
+
+
+def recorded_host() -> str:
+    return json.loads(helpers.home().with_name("storage-postgres.json").read_text())["host"]
+
+
+def test_setup_takes_the_socket_over_loopback_from_the_first_connection(transports, connections_made, capsys):
+    server = transports()
+    for n, host in enumerate([(), ("--host", "127.0.0.1"), ("--host", "localhost"), ("--host", "::1")]):
+        connections_made.clear()
+        code, out = plain_setup(server, capsys, f"both_{n}", *host)
+        assert code == 0, out
+        assert connections_made == [[server.host, None], [server.host, None]], host
+        assert recorded_host() == server.host
+
+
+def test_setup_with_a_loopback_host_needs_no_tcp(transports, capsys):
+    server = transports(listen="")
+    code, out = plain_setup(server, capsys, "no_tcp", "--host", "127.0.0.1")
+    assert code == 0, out
+    assert recorded_host() == server.host
+
+
+@pytest.mark.parametrize("searched", ["a stale socket", "no socket"])
+def test_setup_uses_loopback_first_where_no_searched_socket_answers(transports, connections_made, monkeypatch,
+                                                                    capsys, searched):
+    server = transports()
+    with tempfile.TemporaryDirectory(prefix="opg-", dir="/tmp") as directory:
+        if searched == "a stale socket":
+            with socket.socket(socket.AF_UNIX) as stale:
+                stale.bind(str(Path(directory) / f".s.PGSQL.{server.port}"))
+        monkeypatch.setattr(provision, "_SOCKET_DIRS", (directory,))
+        code, out = plain_setup(server, capsys, "fallback", "--host", "127.0.0.1")
+    assert code == 0, out
+    assert connections_made[0] == ["127.0.0.1", "127.0.0.1"]
+    assert recorded_host() == server.host  # the server names its socket, in a directory Office does not search
+
+
+def test_setup_reports_a_login_refused_on_the_socket_and_does_not_try_tcp(transports, connections_made, capsys):
+    server = transports()
+    (server.data / "pg_hba.conf").write_text("local all all reject\nhost all all 127.0.0.1/32 trust\n")
+    server._run("pg_ctl", "reload", "-D", str(server.data))
+    code, out = plain_setup(server, capsys, "refused", "--host", "127.0.0.1")
+    assert code == 4 and f"cannot connect to Postgres at {server.host}:{server.port}" in out and "reject" in out, out
+    assert connections_made == [[server.host, "refused"]]
+    assert not helpers.home().with_name("storage-postgres.json").exists()
 
 
 def test_doctor_names_the_backend_the_server_version_and_the_lock_holders(cluster, capsys):

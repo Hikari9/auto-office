@@ -252,6 +252,15 @@ def _postgres_provisioner(request, tmp_path_factory):
         cluster.destroy()
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _postgres_module_engine(request, _postgres_provisioner):
+    """Set for a module before its own module-scoped fixtures open a database, whatever test ran last."""
+    if _postgres_provisioner is not None:
+        module = Path(str(request.fspath))
+        _postgres_provisioner.enabled = (module.parent.name not in _OWN_BACKEND_DIRS
+                                         and module.name not in _OWN_BACKEND_FILES)
+
+
 @pytest.fixture(autouse=True)
 def _postgres_databases(request, _postgres_provisioner, _clean_office_identity, monkeypatch):
     """Drop the databases one test made, and keep the SERIALIZABLE test mode past the environment scrub."""
@@ -261,8 +270,6 @@ def _postgres_databases(request, _postgres_provisioner, _clean_office_identity, 
     if request.config.office_pg_serializable:
         monkeypatch.setenv("OFFICE_PG_SERIALIZABLE", "1")
     mine = request.getfixturevalue("tmp_path").resolve()
-    module = Path(str(request.fspath))
-    _postgres_provisioner.enabled = module.parent.name not in _OWN_BACKEND_DIRS and module.name not in _OWN_BACKEND_FILES
     yield
     _postgres_provisioner.drop([path for path in _postgres_provisioner.owners if path.is_relative_to(mine)])
 

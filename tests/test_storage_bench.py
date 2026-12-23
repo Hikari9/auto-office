@@ -1,6 +1,7 @@
 """scripts/storage_bench.py: each wait is put down to what held the lock, and a small SQLite round runs."""
 from __future__ import annotations
 
+import io
 import sys
 from pathlib import Path
 
@@ -59,3 +60,32 @@ def test_a_round_on_sqlite_drives_two_runs_through_dispatch():
     assert result["machine_wide_done"] > 0 and result["transactions"] > result["dispatched"]
     text = storage_bench.render(result)
     assert "sqlite, 2 runs" in text and "wait other run" in text
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake harnesses of the bench are shebang scripts")
+def test_machine_wide_transactions_run_until_the_last_run_ends(monkeypatch):
+    entries, analyse = [], storage_bench.analyse
+    monkeypatch.setattr(storage_bench, "analyse",
+                        lambda found, backend: entries.extend(found) or analyse(found, backend))
+    storage_bench.bench("sqlite", 1, 0.0, machine=True)  # no time asked for: the run's writes outlast it
+    movers = {e["pid"] for e in entries if "machine_wide" in e}
+    workers = {e["pid"] for e in entries if "commands" in e}
+
+    def last_release(pids):
+        return max((e["released"] for e in entries if "released" in e and e["pid"] in pids), default=0.0)
+
+    assert last_release(movers) > last_release(workers) > 0
+    first = min(e["asked"] for e in entries if "released" in e and e["pid"] in workers)
+    during = [e for e in entries if "released" in e and e["pid"] in movers
+              and first < e["released"] < last_release(workers)]
+    assert len(during) >= 3  # over and over while the run writes, not only at its two ends
+
+
+def test_the_machine_process_ends_when_its_stdin_closes(tmp_path, monkeypatch):
+    """What a bench() that dies leaves behind: a closed pipe, so no process is orphaned."""
+    monkeypatch.setenv("OFFICE_DATA_HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("go\n"))
+    monkeypatch.setattr(storage_bench, "_watch", lambda log: None)
+    storage_bench.machine_wide(tmp_path)
+    assert (tmp_path / "waits-machine.jsonl").read_text(encoding="utf-8").count('"machine_wide"') == 1
