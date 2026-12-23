@@ -74,6 +74,14 @@ def test_an_entry_needs_a_reason_and_appears_once(tmp_path):
     assert pg_exclusions.load(path) == {"a::b[x | y]": "why"}
 
 
+@pytest.mark.parametrize("which", ["oldest", "newest"])
+def test_a_host_with_one_postgres_major_leaves_no_unlisted_skip(which):
+    """The two-major backup test skips itself there, and an unlisted skip fails the Postgres run."""
+    node = f"tests/storage/test_backup.py::test_a_real_dump_verifies_with_another_major_searched_first[{which}]"
+    reason = pg_exclusions.reason_for(node, pg_exclusions.load())
+    assert reason and reason.startswith(pg_exclusions.HOST)
+
+
 def test_every_listed_test_exists():
     missing = []
     for node_id in pg_exclusions.load():

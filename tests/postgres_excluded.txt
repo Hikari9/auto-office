@@ -139,6 +139,8 @@ tests/test_routecmd_hydrogen.py::test_policy_uses_exact_probe_and_enabled_config
 
 # Tests that need something this host may not have. None depends on the backend.
 
+# tests/storage/test_backup.py
+tests/storage/test_backup.py::test_a_real_dump_verifies_with_another_major_searched_first | host: only one Postgres major is installed
 # tests/test_hermes_adapter.py
 tests/test_hermes_adapter.py::test_the_real_hermes_wrapper_shape_resolves_when_installed | host: no git-installed hermes wrapper on this host
 
