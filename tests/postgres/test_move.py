@@ -5,6 +5,8 @@ import json
 import sqlite3
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -269,6 +271,62 @@ def test_a_command_opened_between_the_fence_and_the_switch_cannot_write(path, mo
     helpers.move_to(path, "postgres")
     helpers.move_to(path, "sqlite")
     assert len(seen) == 2 and all("moved" in message for message in seen)
+
+
+def waits_on_a_lock(admin) -> bool:
+    return admin.execute("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                         "AND wait_event_type = 'Lock'").fetchone()[0] > 0
+
+
+@pytest.mark.parametrize("step", ["locked", "copying", "copied"])
+def test_a_writer_that_is_not_office_cannot_slip_a_row_past_the_copy(path, cluster, monkeypatch, step):
+    helpers.move_to(path, "postgres")
+    writer = Holder("psycopg", path.with_name("storage-postgres.json"))  # takes none of Office's advisory locks
+    answers: list[str] = []
+    thread = threading.Thread(target=lambda: answers.append(writer.do("write")), daemon=True)
+
+    def write_during(name):
+        if name != step:
+            return
+        thread.start()
+        deadline = time.monotonic() + 20
+        with cluster.admin(helpers_config(path)["database"]) as admin:
+            while thread.is_alive() and not waits_on_a_lock(admin):
+                assert time.monotonic() < deadline, "the writer neither answered nor waited"
+                time.sleep(0.02)
+
+    try:
+        assert writer.do("read") == "ok 4"
+        monkeypatch.setattr(move, "reached", write_during)
+        helpers.move_to(path, "sqlite")
+        thread.join(30)
+        con = db.connect(path)
+        copied = con.execute("SELECT count(*) FROM route_cooldowns WHERE route='held'").fetchone()[0]
+        con.close()
+        assert answers and (answers[0].startswith("err ") or copied == 1), (answers, copied)
+    finally:
+        writer.proc.kill()
+
+
+def test_a_row_another_writer_adds_after_the_dump_stops_the_move(path, monkeypatch):
+    helpers.move_to(path, "postgres")
+    writer = Holder("psycopg", path.with_name("storage-postgres.json"))
+
+    def write_after_dump(name):
+        if name == "backed-up":
+            assert writer.do("write") == "ok written"
+
+    try:
+        monkeypatch.setattr(move, "reached", write_after_dump)
+        with pytest.raises(StorageError, match="changed while it was being backed up.*route_cooldowns"):
+            helpers.move_to(path, "sqlite")
+    finally:
+        writer.close()
+    monkeypatch.undo()
+    written = snapshot(path)
+    assert helpers.backend(path) == "postgres" and leftovers(path) == []
+    helpers.move_to(path, "sqlite")  # the row is in the next backup, and moves
+    assert snapshot(path) == written
 
 
 @pytest.mark.parametrize("to", ["postgres", "sqlite"])

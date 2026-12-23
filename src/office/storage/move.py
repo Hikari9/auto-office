@@ -9,8 +9,9 @@ The fence is inside the old database, because a process that already has it open
 that was only renamed. SQLite: every table is renamed and a view over a dropped table takes its name, in the
 transaction that held the write lock through the copy, so reads, writes and an old release's
 `CREATE TABLE IF NOT EXISTS` all fail or do nothing. Then the file is renamed and one that is not a database takes
-its place. Postgres: the `office` schema is renamed under the machine lock, and a schema holding only the fence
-mark takes its place.
+its place. Postgres: in the transaction that holds the machine lock and every table's write lock through the copy,
+the `office` schema is renamed and a schema holding only the fence mark takes its place. A writer that was waiting
+for a table finds it gone.
 """
 from __future__ import annotations
 
@@ -345,8 +346,8 @@ def _to_sqlite(db_path: Path, record: dict, step) -> None:
     source = db.connect(db_path)
     try:
         transfer.create_all(source)
-        # Held by the session from before the dump until the fence commits, so the dump holds every row that
-        # moves. The dump runs outside a transaction: a program is never started inside one.
+        # Held by the session from before the dump until the fence commits, so Office writes nothing in between. The
+        # dump runs outside a transaction (a program is never started inside one), so the copy checks it.
         with source.machine_lock():
             _copy_to_sqlite(db_path, source, record, step)
         step("fenced")
@@ -367,10 +368,14 @@ def _copy_to_sqlite(db_path: Path, source, record: dict, step) -> None:
     backup.write_manifest(Path(record["backup"]), "postgres", dumped, config)
     step("backed-up")
     with db.transaction(source):
+        side = transfer.PgSide(source)
+        side.lock_writes()
         step("locked")
         _refuse_blocked(source, "sqlite")
-        side = transfer.PgSide(source)
         expected = transfer.manifest(side)
+        if wrong := transfer.differences(dumped, expected):
+            raise StorageError("the database changed while it was being backed up: " + "; ".join(wrong),
+                               next_step="end whatever else writes it, then run the move again")
         incoming = _incoming(db_path)
         _discard(incoming)
         target = sqlite.BACKEND.connect(incoming, busy_timeout=None)
