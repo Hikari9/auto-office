@@ -105,6 +105,14 @@ def _review_brief(env) -> str:
     return next(env.state.rglob(f"{did}/brief.md")).read_text()
 
 
+def _difference(env) -> dict:
+    return _landing(env)["convergence"]["S-rebase"]["difference"]
+
+
+def _stopped(env) -> str:
+    return " ".join(r[0] for r in _sql(env, "SELECT summary FROM events WHERE kind='convergence.carry_stopped'"))
+
+
 def _lane_commit(env) -> str:
     return _landing(env)["convergence"]["L-T1"]["approved"]["commit"]
 
@@ -245,6 +253,8 @@ def test_a_conflict_reopens_the_first_task_and_its_repair_is_reviewed_once(env, 
     assert _landing(env)["convergence"]["S-rebase"]["status"] == "approved"
     brief = _review_brief(env)
     assert "DIFFERENCE REVIEW" in brief and "PATH calc.py" in brief and "mul.py, sub.py" in brief, brief
+    # main's two added lines, and the two blank lines the resolution put between them and the run's own.
+    assert _difference(env)["lines"] == 4, _difference(env)
     assert _landing(env)["integration"]["status"] == "accepted", _landing(env)["integration"]
 
 
@@ -258,6 +268,9 @@ def test_each_conflicting_task_is_reopened_in_turn(env, monkeypatch):
     repair = _landing(env)["rebase"]["repair"]
     # T2 was stacked after T1, so it merges the base with T1's repaired work, not the bare base it cannot resolve.
     assert (repair["task"], repair["files"]) == ("T2", ["mul.py"]) and repair["merge"] != base, repair
+    repaired = _sql(env, "SELECT r.commit_sha FROM tasks t JOIN revisions r ON r.id=t.accepted_revision_id "
+                         "WHERE t.id='T1'")[0][0]
+    _git(env.repo, "merge-base", "--is-ancestor", repaired, repair["merge"])
     assert "S-rebase" not in _gates(env)
     _repair(env, "T2", GOOD_MUL + "\n\n" + CONFLICT, "mul.py")
     assert _tasks(env) == {"T1": "accepted", "T2": "accepted"}, env.office("status")[1]
@@ -304,3 +317,127 @@ def test_an_unpinned_run_still_refuses_a_conflicting_rebase(env, monkeypatch):
     assert code == 4 and "rebase-conflict" in out, out
     assert f"T1 conflicts with origin/main {base[:12]} on calc.py" in out and "compose by hand" in out, out
     assert "rebase" not in _landing(env) and _tasks(env) == {"T1": "accepted", "T2": "accepted"}
+
+
+def test_a_rejected_difference_is_repaired_and_reviewed_again(env, monkeypatch):
+    bare = _run(env, monkeypatch)
+    _move_main(env, bare, {"calc.py": "# from main\n" + PADDING})
+    fixed = "# from main\n" + PADDING + GOOD_ADD + "# fixed\n"
+    finding = "FINDING F-1 | medium | blocking | calc.py:1 | breaks on the new base | fix it | owner: T1"
+    env.script(convergence_reviewer=[{"reply": f"VERDICT: RECHECK\n{finding}\nNEXT fix it"}, APPROVE])
+    _rebase(env)
+    assert _tasks(env) == {"T1": "changes_required", "T2": "accepted"}, env.office("status")[1]
+    code, data = env.ojson("status")
+    assert "office rerun T1" in data["next"], data
+
+    env.script(executor=[{"write": {"calc.py": fixed}, "submit": True}], convergence_reviewer=[APPROVE])
+    code, out = env.office("rerun", "T1", "--fresh")
+    assert code == 0, out
+    assert _tasks(env) == {"T1": "accepted", "T2": "accepted"}, env.office("status")[1]
+    assert _gates(env) == {"L-T1": 1, "S-rebase": 2}
+    brief = _review_brief(env)
+    assert "DIFFERENCE REVIEW" in brief and "+# fixed" in brief, brief
+    assert _landing(env)["integration"]["status"] == "accepted", _landing(env)["integration"]
+
+
+def test_a_later_move_builds_on_the_approved_difference_review(env, monkeypatch):
+    bare = _run(env, monkeypatch)
+    first = _move_main(env, bare, {"calc.py": "# from main\n" + PADDING})
+    _rebase(env)
+    approved = _landing(env)["convergence"]["S-rebase"]["approved"]["commit"]
+    gate = _sql(env, "SELECT id FROM gates WHERE scope='S-rebase'")[0][0]
+    _move_main(env, bare, {"calc.py": "# from main\n# again\n" + PADDING})
+    _rebase(env)
+    brief = _review_brief(env)
+    assert _gates(env)["S-rebase"] == 2 and "DIFFERENCE REVIEW" in brief, brief
+    assert f"approved commit {approved} (gate {gate})" in brief, brief
+    assert f"DEFAULT BRANCH CHANGE (git diff {first[:12]} " in brief, brief
+
+
+def test_only_a_later_independent_task_merges_the_bare_base(env, monkeypatch):
+    bare = _run(env, monkeypatch, PLAN_TWO)
+    base = _move_main(env, bare, {"mul.py": CONFLICT})
+    _rebase(env)
+    assert _tasks(env) == {"T1": "accepted", "T2": "changes_required"}
+    assert _landing(env)["rebase"]["repair"] == {"task": "T2", "merge": base, "files": ["mul.py"]}
+
+
+def test_a_waived_lane_with_two_conflicting_tasks_reopens_each(env, monkeypatch):
+    plan = PLAN_TWO.replace("depends: none", "depends: none\nlane: core")
+    bare = _run(env, monkeypatch, plan)
+    landing = _landing(env)
+    landing["convergence"]["L-core"]["status"] = "waived"  # no APPROVED cleanup: the lane is composed again
+    _sql(env, "UPDATE runs SET landing_json=?", json.dumps(landing))
+    _move_main(env, bare, {"calc.py": PADDING + CONFLICT, "mul.py": CONFLICT})
+    _rebase(env)
+    assert _tasks(env) == {"T1": "changes_required", "T2": "accepted"}
+    _repair(env, "T1", PADDING + GOOD_ADD + "\n\n" + CONFLICT, "calc.py")
+    assert _tasks(env) == {"T1": "accepted", "T2": "changes_required"}, env.office("status")[1]
+    assert _landing(env)["rebase"]["repair"]["task"] == "T2"
+
+
+def test_a_large_conflict_resolution_gets_the_full_review(env, monkeypatch):
+    bare = _run(env, monkeypatch)
+    _move_main(env, bare, {"calc.py": PADDING + CONFLICT})
+    _rebase(env)
+    _repair(env, "T1", PADDING + GOOD_ADD + CONFLICT + "".join(f"# resolved {i}\n" for i in range(200)), "calc.py")
+    assert _tasks(env) == {"T1": "accepted", "T2": "accepted"}, env.office("status")[1]
+    assert "DIFFERENCE REVIEW" not in _review_brief(env)
+    assert "changed lines, past the 150" in _stopped(env), _stopped(env)
+
+
+def test_a_difference_too_large_to_show_whole_gets_the_full_review(env, monkeypatch):
+    from office import gates
+    bare = _run(env, monkeypatch)
+    _move_main(env, bare, {"calc.py": "# from main\n" + PADDING})
+    monkeypatch.setattr(gates, "MAX_DIFF_CHARS", 400)  # one changed line, but its patches do not fit
+    _rebase(env)
+    assert "DIFFERENCE REVIEW" not in _review_brief(env)
+    assert "too large to show whole" in _stopped(env), _stopped(env)
+
+
+def test_a_binary_path_in_the_difference_gets_the_full_review(env, monkeypatch):
+    bare = _run(env, monkeypatch)
+    monkeypatch.setattr(rebase_carry, "PATH_CLASSES", ANY_PATH)
+    _move_main(env, bare, {"blob.bin": "\0\1\2"})
+    _rebase(env)
+    assert "DIFFERENCE REVIEW" not in _review_brief(env)
+    assert "a file git cannot show as text" in _stopped(env), _stopped(env)
+
+
+def test_a_conflict_reaches_an_executor_that_is_still_running(env, monkeypatch):
+    (env.repo / "calc.py").write_text(PADDING)
+    _git(env.repo, "add", "calc.py")
+    _git(env.repo, "commit", "-qm", "calc exists")
+    bare = github(env, monkeypatch)
+    env.trust()
+    env.script(convergence_reviewer=[APPROVE])
+    start_inline(env, extra=("--issue", "7"))
+    env.office("approve", "plan", "--quote", "go end to end", check=0)
+    env.office("dispatch", "T1", env={"OFFICE_WORKER_LAUNCHER": "external"}, check=0)
+    did, worktree, lease = _sql(env, "SELECT id, worktree, lease_id FROM dispatches WHERE task_id='T1'")[0]
+    wt = Path(worktree)
+
+    def submit(text: str) -> None:
+        (wt / "calc.py").write_text(text)
+        _git(wt, "commit", "-qam", "work")
+        lenses = "".join(f"LENS {n} reviewed\n" for n in ("security", "edge-cases", "platform", "test-strength"))
+        (wt / "OFFICE_SELF_REVIEW.md").write_text(f"COMMIT {_git(wt, 'rev-parse', 'HEAD')}\nROUND 1\n{lenses}")
+        env.office("submit", cwd=wt, env={"OFFICE_DISPATCH_ID": did}, check=0)
+
+    submit(PADDING + GOOD_ADD)
+    assert _tasks(env) == {"T1": "accepted"}, env.office("status")[1]
+    base = _move_main(env, bare, {"calc.py": PADDING + CONFLICT})
+    _rebase(env)
+    assert _tasks(env) == {"T1": "changes_required"}
+    new_lease, dispatch_base = _sql(env, "SELECT lease_id, base_commit FROM dispatches WHERE id=?", did)[0]
+    assert new_lease != lease and dispatch_base == base
+    told = _sql(env, "SELECT payload_json FROM outbox WHERE kind='notify_worker' AND payload_json LIKE '%git merge%'")
+    assert len(told) == 1 and f"git merge {base}" in told[0][0], told
+    code, data = env.ojson("status")
+    assert data["next"].startswith('office prompt T1 -- "merge the new base, resolve the conflict'), data
+
+    subprocess.run(["git", "-C", str(wt), "merge", "--no-edit", base], capture_output=True)
+    submit(PADDING + GOOD_ADD + CONFLICT)
+    assert _tasks(env) == {"T1": "accepted"}, env.office("status")[1]
+    assert _gates(env) == {"L-T1": 1, "S-rebase": 1}

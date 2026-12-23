@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import subprocess
 import uuid
-from collections import Counter
+import difflib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -267,12 +267,12 @@ def _diff(repo: Path | str, base: str, head: str, path: str, *options: str) -> s
                      base, head, "--", f":(literal){path}")
 
 
-def _signed_lines(repo: Path | str, base: str, head: str, path: str) -> Counter | None:
-    """The added and removed lines of one path, else None for a file git cannot show as text."""
+def _signed_lines(repo: Path | str, base: str, head: str, path: str) -> list[str] | None:
+    """The added and removed lines of one path in file order, else None for a file git cannot show as text."""
     header, mark, body = _diff(repo, base, head, path, "-U0").partition("\n@@")
     if not mark and "Binary files " in header:
         return None
-    return Counter(line for line in (mark + body).splitlines() if line[:1] in ("+", "-"))
+    return [line for line in (mark + body).splitlines() if line[:1] in ("+", "-")]
 
 
 def _difference_lines(repo: Path | str, record: dict) -> int | None:
@@ -285,7 +285,9 @@ def _difference_lines(repo: Path | str, record: dict) -> int | None:
         move = _signed_lines(repo, record["reference_base"], record["base"], path)
         if old is None or new is None or move is None:
             return None
-        total += sum(((old - new) + (new - old)).values()) + sum(move.values())
+        # In order, so a resolution that only moves the run's lines around is counted too.
+        changed = difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+        total += sum(i2 - i1 + j2 - j1 for tag, i1, i2, j1, j2 in changed if tag != "equal") + len(move)
     return total
 
 
@@ -316,8 +318,11 @@ def difference(con, run: dict, scope: dict, composed: dict) -> tuple[dict | None
     if lines > MAX_DIFFERENCE_LINES:
         return None, (f"the difference is {lines} changed lines, past the {MAX_DIFFERENCE_LINES} a difference "
                       "review covers")
+    record["lines"] = lines
+    if len(difference_text(run, record)) > gates.MAX_DIFF_CHARS:  # the line limit does not bound the patches
+        return None, "the difference's patches are too large to show whole in one brief"
     paths.git(repo, "update-ref", f"refs/office/{run['id'][:8]}/carry/{reference['commit']}", reference["commit"])
-    return {**record, "lines": lines}, None
+    return record, None
 
 
 def kept_difference(con, run: dict, scope: dict, st: dict, composed: dict) -> dict | None:
@@ -351,7 +356,7 @@ def difference_text(run: dict, record: dict) -> str:
         for title, a, b in (("APPROVED PATCH", old_base, old), ("NEW PATCH", base, commit),
                             ("DEFAULT BRANCH CHANGE", old_base, base)):
             out += [f"{title} (git diff {a[:12]} {b[:12]}):", _diff(repo, a, b, path) or "(no change)"]
-    return gates.cap_diff("\n".join(out))
+    return "\n".join(out)  # never cut: `difference` refuses one too large to show whole
 
 
 def _s_rebase_approval(con, run: dict) -> tuple[dict, dict, dict] | None:

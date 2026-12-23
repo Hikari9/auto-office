@@ -411,14 +411,18 @@ def _restack(con, run: dict, task: dict, worktree: str | None) -> dict | None:
         elif dt and (rev_id or dt["status"] == "changes_required"):
             reopened.append({"task": dep, "status": dt["status"], "revision": rev_id})
     note = ", ".join(f"{r['task']} is {r['status']} and was not restacked" for r in reopened)
+
+    def combine_accepted() -> str:
+        return integration.combine(run, accepted, shared={
+            dep: integration.shared_paths(state.get_task(con, run["id"], dep)) for dep, _ in accepted
+            if dep in task["depends"]})
+
     tips = {sha for _, sha in integration.dependency_tips(run, [(dep, sha) for dep, _, sha in pending])}
     pending = [item for item in pending if item[2] in tips]
     if not pending:
         if accepted:
             try:
-                base = integration.combine(run, accepted, shared={
-                    dep: integration.shared_paths(state.get_task(con, run["id"], dep)) for dep, _ in accepted
-                    if dep in task["depends"]})
+                base = combine_accepted()
             except (integration.CombineConflict, paths.GitError) as exc:
                 raise Refused("rebase-conflict" if rebased else "dependency-conflict",
                               f"{task['id']} cannot combine the current base with accepted dependencies: {exc}",
@@ -458,7 +462,7 @@ def _restack(con, run: dict, task: dict, worktree: str | None) -> dict | None:
                     if rebased and pinned:
                         # The new dispatch is measured against the moved base it is about to merge.
                         try:
-                            base = integration.combine(run, accepted)
+                            base = combine_accepted()
                         except (integration.CombineConflict, paths.GitError):
                             base = onto
                     unmerged = [{"task": t, "revision": r, "commit": c, **({"files": files} if c == sha else {}),
@@ -469,9 +473,7 @@ def _restack(con, run: dict, task: dict, worktree: str | None) -> dict | None:
                                     "task HEAD unchanged"}
                 merged.append({"task": dep, "revision": rev_id, "commit": sha})
             try:
-                base = integration.combine(run, accepted, shared={
-                    dep: integration.shared_paths(state.get_task(con, run["id"], dep)) for dep, _ in accepted
-                    if dep in task["depends"]})
+                base = combine_accepted()
             except (integration.CombineConflict, paths.GitError) as exc:
                 if rebased:
                     raise Refused("rebase-conflict", f"{task['id']} cannot combine rebased base: {exc}",

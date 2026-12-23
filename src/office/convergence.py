@@ -1016,15 +1016,14 @@ def job_converge(con, run: dict, job: dict) -> dict:
     composed = _compose(con, run, scope)
     if composed["status"] == "composed":
         composed = _check_production_build(con, run, scope, composed, job["id"])
+    from office import rebase_carry
     no_carry = found = None
-    pinned_move = scope["id"] == "S-rebase" and contract.has_rebase_carry(run)
-    if composed["status"] == "composed" and pinned_move:
-        from office import rebase_carry
+    pinned_move = contract.has_rebase_carry(run) and _rebased(run)
+    if composed["status"] == "composed" and pinned_move and scope["id"] == "S-rebase":
         done, no_carry, found = rebase_carry.attempt(con, run, scope, composed, job["payload"]["key"])
         if done is not None:
             return done
     if pinned_move and composed.get("task"):
-        from office import rebase_carry
         composed = rebase_carry.conflict_on(con, run, composed, _base(run))
     with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
         run = state.get_run(con, run["id"])
@@ -1043,7 +1042,6 @@ def job_converge(con, run: dict, job: dict) -> dict:
             state.emit(con, run, f"convergence.{composed['status']}", f"{scope['id']} {composed['status'].upper()}: "
                        f"{composed['detail']}")
             if pinned_move and composed.get("task"):
-                from office import rebase_carry
                 rebase_carry.reopen_conflict(con, run, composed)
             return composed
         _set_scope(con, run, scope["id"], base=_base(run), reviewed_requirements=run["requirements_version"])
@@ -1071,8 +1069,7 @@ def job_converge(con, run: dict, job: dict) -> dict:
         round_no = int(st.get("round") or 1)
         rev = _rev(scope["id"], composed["commit"])
         queued = f"round {round_no} review queued"
-        if pinned_move:
-            from office import rebase_carry
+        if pinned_move and scope["id"] == "S-rebase":
             found = found or rebase_carry.kept_difference(con, run, scope, st, composed)
             if found:
                 queued = (f"{rebase_carry.DIFFERENCE}: round {round_no} review queued of {len(found['paths'])} path(s), "
