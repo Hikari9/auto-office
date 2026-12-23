@@ -258,11 +258,16 @@ def execution_line(mode: dict) -> str:
             + (f"; outcome {mode['outcome']['status']}" if mode.get("outcome") else ""))
 
 
+def stored(con, run_id: str, version: int) -> dict | None:
+    """The diagram as the plan stored it."""
+    row = con.execute("SELECT preview_json FROM plans WHERE run_id=? AND version=?", (run_id, version)).fetchone()
+    return loads(row["preview_json"], None) if row else None
+
+
 def load(con, run_id: str, version: int) -> dict | None:
     """The stored diagram, with each dispatched task's recorded execution mode and outcome laid over the
     planned preview: the plan predicts who will execute a task, the task records who did and how it went."""
-    row = con.execute("SELECT preview_json FROM plans WHERE run_id=? AND version=?", (run_id, version)).fetchone()
-    pv = loads(row["preview_json"], None) if row else None
+    pv = stored(con, run_id, version)
     for task in state.tasks(con, run_id) if pv else ():
         mode = loads(task.get("route_json"), {}).get("execution_mode")
         entry = pv["tasks"].get(task["id"])
@@ -399,7 +404,7 @@ def render(run: dict, version: int, pv: dict) -> list[str]:
 
 def task_wave(con, run: dict, tid: str | None) -> int | None:
     """The wave the current plan places a task in (None when no preview is stored)."""
-    pv = load(con, run["id"], run["plan_version"]) if tid and run.get("plan_version") else None
+    pv = stored(con, run["id"], run["plan_version"]) if tid and run.get("plan_version") else None
     return ((pv or {}).get("tasks") or {}).get(tid, {}).get("wave")
 
 

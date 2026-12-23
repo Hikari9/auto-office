@@ -1,4 +1,4 @@
-# Tests --backend postgres leaves out: <node id> | <why>. A `host:` reason is a condition of the machine, not of Postgres. See tests/pg_exclusions.py and docs/validation.md.
+# Tests --backend postgres leaves out: <node id> | <why>. A `host:` reason is a condition of the machine, not of Postgres, and `opt-in:` a pytest option the run did not give. See tests/pg_exclusions.py and docs/validation.md.
 
 # tests/test_doctor_lock.py
 tests/test_doctor_lock.py::test_office_doctor_lock_json_reports_a_held_lock_past_the_threshold | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
@@ -341,3 +341,6 @@ tests/web/browser/test_workbench.py::test_run_sidebar_is_backed_by_office_snapsh
 tests/web/browser/test_workbench.py::test_selected_run_repo_is_expanded_and_visible | host: could not import 'playwright.sync_api': No module named 'playwright'
 tests/web/browser/test_workbench.py::test_settings_toggle_stores_the_default_interface | host: could not import 'playwright.sync_api': No module named 'playwright'
 tests/web/browser/test_workbench.py::test_task_inspector_reads_flat_office_task_collection | host: could not import 'playwright.sync_api': No module named 'playwright'
+
+# tests/postgres/test_load.py
+tests/postgres/test_load.py::test_no_wait_for_another_run_or_a_machine_wide_transaction_passes_a_second | opt-in: --load-test; it runs alone, because tests beside it add to the waits it times

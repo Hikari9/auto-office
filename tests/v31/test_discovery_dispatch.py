@@ -57,7 +57,7 @@ class Cold(World):
                      "planned", 3, 3, 3, now, now))
         self.run = state.get_run(self.con, "run-A")
         monkeypatch.setattr(plans, "require_dispatchable", lambda con, run: None)
-        monkeypatch.setattr(plans, "require_scope_clear", lambda con, run, tid: None)
+        monkeypatch.setattr(plans, "require_scope_clear", lambda con, run, tid, **_: None)
         monkeypatch.setattr(prs, "settings", lambda con, run: None)
 
     def dispatch(self, *tasks, parallel=False):
@@ -1363,7 +1363,7 @@ def test_each_gate_is_rechecked_before_the_fallback_lease(cold, monkeypatch, wha
     from office.state import Refused
     d, wt, ddir = in_flight(cold)
     if what == "scope":
-        monkeypatch.setattr(plans, "require_scope_clear", lambda con, run, tid: (_ for _ in ()).throw(Refused("plan-defect", "open defect")))
+        monkeypatch.setattr(plans, "require_scope_clear", lambda con, run, tid, **_: (_ for _ in ()).throw(Refused("plan-defect", "open defect")))
     elif what == "terminal":
         with db.transaction(cold.con):
             cold.con.execute("UPDATE runs SET phase='closed' WHERE id='run-A'")

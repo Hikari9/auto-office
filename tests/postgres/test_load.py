@@ -20,6 +20,17 @@ RUNS, LIMIT = 12, 1.0
 CAUSES = ("other run", "machine-wide", "unattributed", "of a machine-wide transaction")
 
 
+def check(result: dict) -> None:
+    """The limits of one round. A broken one prints the longest wait and what was going on around it."""
+    def told() -> str:
+        return f"{storage_bench.report_longest(result)}\n{result}"
+
+    slow = {cause: result["waits"][cause]["max"] for cause in CAUSES if result["waits"][cause]["max"] > LIMIT}
+    assert not slow, f"waits over {LIMIT} s: {slow}\n{told()}"
+    assert result["slowest_statement"] <= LIMIT, told()
+
+
+@pytest.mark.load_test
 @pytest.mark.parametrize("round_", [1, 2, 3])
 def test_no_wait_for_another_run_or_a_machine_wide_transaction_passes_a_second(cluster, monkeypatch, round_):
     # The default mode: under SERIALIZABLE, runs that write at once are cancelled for sharing a page (the case below).
@@ -28,9 +39,7 @@ def test_no_wait_for_another_run_or_a_machine_wide_transaction_passes_a_second(c
     assert (result["failed_commands"], result["gave_up"]) == (0, 0), result["failures"]
     assert result["dispatched"] == RUNS * storage_bench.TASKS
     assert result["machine_wide_done"] > 0
-    slow = {cause: result["waits"][cause]["max"] for cause in CAUSES if result["waits"][cause]["max"] > LIMIT}
-    assert not slow, result
-    assert result["slowest_statement"] <= LIMIT, result
+    check(result)
     # The limits say nothing about a kind of wait the round never produced.
     assert result["waits"]["other run"]["count"] and result["waits"]["machine-wide"]["count"], result
 

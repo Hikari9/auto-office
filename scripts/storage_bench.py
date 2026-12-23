@@ -218,28 +218,54 @@ def _conflicts(a: dict, b: dict, one_writer: bool) -> bool:
             or bool(set(a["rules"]) & set(b["rules"])))
 
 
+def _end_of_wait(e: dict) -> float:
+    """When it got the lock, or gave up."""
+    return e["held"] if e["held"] is not None else e["released"]
+
+
+def _around(wait: dict, cause: str, holders: list[dict], transactions: list[dict], entries: list[dict]) -> dict:
+    """One wait with what was going on: who held a conflicting lock, the machine-wide requests queued meanwhile and
+    the slow statements near it. Times are in seconds from when the wait began."""
+    start, got = wait["asked"], _end_of_wait(wait)
+
+    def seen(e: dict) -> dict:
+        times = {key: None if e[key] is None else round(e[key] - start, 3) for key in ("asked", "held", "released")}
+        return {"pid": e["pid"], "run": e["run"], "rules": e["rules"], "machine": e["machine"], **times}
+
+    queued = [e for e in transactions if e["machine"] and e is not wait and e["asked"] < got
+              and _end_of_wait(e) > start]
+    near = [{"pid": e["pid"], "asked": round(e["asked"] - start, 3), "held": round(e["held"] - start, 3),
+             "sql": e["statement"]} for e in entries
+            if "statement" in e and e["asked"] < got + SLOW_STATEMENT and e["held"] > start - SLOW_STATEMENT]
+    return {"cause": cause, "seconds": round(got - start, 3), **seen(wait),
+            "holders": [seen(h) for h in sorted(holders, key=lambda h: h["held"])],
+            "queued_machine_wide": [seen(e) for e in queued], "statements": near}
+
+
 def analyse(entries: list[dict], backend: str) -> dict:
     """Waits by cause. SQLite has one writer, so every other transaction conflicts with every one."""
+    longest = None  # of the waits another run or a machine-wide transaction had a part in
     transactions = [e for e in entries if "released" in e]
     waits: dict[str, list[float]] = {"same run": [], "other run": [], "machine-wide": [], "unattributed": [],
                                      "of a machine-wide transaction": []}
     for w in transactions:
-        got = w["held"] if w["held"] is not None else w["released"]
+        got = _end_of_wait(w)
         seconds = got - w["asked"]
         if seconds <= WAITED:
             continue
-        if w["machine"]:
-            waits["of a machine-wide transaction"].append(seconds)
-            continue
         holders = [h for h in transactions if h["pid"] != w["pid"] and h["held"] is not None and h["held"] < got
                    and h["released"] > w["asked"] and _conflicts(w, h, backend == "sqlite")]
-        if any(h["machine"] for h in holders):
+        if w["machine"]:
+            cause = "of a machine-wide transaction"
+        elif any(h["machine"] for h in holders):
             cause = "machine-wide"
         elif any(h["run"] != w["run"] for h in holders):
             cause = "other run"
         else:
             cause = "same run" if holders else "unattributed"
         waits[cause].append(seconds)
+        if cause != "same run" and (longest is None or seconds > longest[0]):
+            longest = (seconds, w, cause, holders)
     statements = [e["held"] - e["asked"] for e in entries if "statement" in e]
     return {
         "transactions": len(transactions),
@@ -253,7 +279,33 @@ def analyse(entries: list[dict], backend: str) -> dict:
         "slowest_statement": round(max(statements, default=0.0), 3),
         "waits": {cause: {"count": len(found), "median": round(statistics.median(found), 4) if found else 0.0,
                           "max": round(max(found, default=0.0), 3)} for cause, found in waits.items()},
+        "longest": _around(*longest[1:], transactions, entries) if longest else None,
     }
+
+
+def _load() -> list[float] | None:
+    return [round(n, 1) for n in os.getloadavg()] if hasattr(os, "getloadavg") else None
+
+
+def report_longest(result: dict) -> str:
+    """The longest wait of a round and what was going on around it, for a failure of the load test."""
+    def line(t: dict) -> str:
+        held = "gave up" if t["held"] is None else f"held {t['held']:+.3f}"
+        return (f"  pid {t['pid']} run {t['run'] or '-'} {'machine-wide ' if t['machine'] else ''}"
+                f"rules {','.join(t['rules']) or '-'}: asked {t['asked']:+.3f} {held} released {t['released']:+.3f}")
+
+    lines = [f"host load (1, 5, 15 min) before {result.get('load_before')} after {result.get('load_after')}, "
+             f"{os.cpu_count()} cores"]
+    if not (wait := result["longest"]):
+        return "\n".join([*lines, "no wait was recorded"])
+    lines += [f"longest wait {wait['seconds']:.3f} s, cause {wait['cause']}; times are seconds from when it began:",
+              line(wait)]
+    for title, found in (("conflicting holders", wait["holders"]),
+                         ("queued machine-wide requests", wait["queued_machine_wide"])):
+        lines += [f"{title}: {len(found)}", *map(line, found)]
+    lines.append(f"statements over {SLOW_STATEMENT} s near it: {len(wait['statements'])}")
+    lines += [f"  pid {s['pid']} {s['asked']:+.3f} to {s['held']:+.3f}: {s['sql']}" for s in wait["statements"]]
+    return "\n".join(lines)
 
 
 # ------------------------------------------------------------------ the parent
@@ -332,6 +384,7 @@ def bench(backend: str, runs: int, seconds: float = 5.0, *, machine: bool = Fals
             spawn("--worker", str(index))
         if machine:
             spawn("--machine-process")
+        load_before = _load()
         for proc in processes:
             proc.stdin.write("go\n")
             proc.stdin.flush()
@@ -340,10 +393,11 @@ def bench(backend: str, runs: int, seconds: float = 5.0, *, machine: bool = Fals
                 proc.stdin.close()
             if proc.wait(seconds + 300):
                 raise RuntimeError((root / f"stderr-{number}").read_text()[-2000:])
+        load_after = _load()
         entries = [json.loads(line) for path in sorted(root.glob("waits-*.jsonl"))
                    for line in path.read_text(encoding="utf-8").splitlines() if line.endswith("}")]
         return {"backend": backend, "runs": runs, "seconds": seconds, "machine_wide": machine,
-                **analyse(entries, backend)}
+                "load_before": load_before, "load_after": load_after, **analyse(entries, backend)}
     finally:
         for proc in processes:
             if proc.poll() is None:

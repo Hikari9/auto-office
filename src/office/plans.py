@@ -605,14 +605,15 @@ def require_dispatchable(con, run: dict) -> None:
                           next_step="the planner must fix it; an independent reviewer clears it (office status)")
 
 
-def require_scope_clear(con, run: dict, task_id: str) -> None:
+def require_scope_clear(con, run: dict, task_id: str, *, rows: state.TaskRows | None = None) -> None:
+    """A caller that passes `rows` read them, and `run`, inside the open transaction."""
     if contract.is_convergence(run):
-        for f in blocking_findings(con, run):
+        for f in blocking_findings(con, run, current=run if rows is not None else None):
             ids = _task_ids_in(f.get("location") or "")
             if not ids or task_id in _with_dependants(con, run, ids):
                 raise Refused("plan-recheck", f"{task_id} waits on plan finding {f['code']}: {f['summary'][:100]}",
                               scope=task_id, next_step="dispatch unaffected tasks; the plan revision is reviewed again")
-        task = state.get_task(con, run["id"], task_id)
+        task = state.read_task(con, run["id"], task_id, rows)
         if task["status"] == "paused" and (task.get("pause_reason") or "").startswith("plan "):
             raise Refused("plan-recheck", f"{task_id} is paused: {task['pause_reason']}", scope=task_id)
         return
@@ -621,7 +622,7 @@ def require_scope_clear(con, run: dict, task_id: str) -> None:
         if not ids or task_id in ids:
             raise Refused("plan-defect", f"{task_id} is blocked by open plan defect {d['code']}: {d['summary'][:100]}",
                           scope=task_id, next_step="dispatch unaffected tasks; the defect clears only by independent review")
-    task = state.get_task(con, run["id"], task_id)
+    task = state.read_task(con, run["id"], task_id, rows)
     if task["status"] == "paused" and task.get("pause_reason", "").startswith("plan defect"):
         raise Refused("plan-defect", f"{task_id} is paused: {task['pause_reason']}", scope=task_id)
 
@@ -974,13 +975,13 @@ def substantive_rounds(con, run: dict) -> int:
     return len([g for g in _cycle_gates(con, run) if g["status"] == "done" and g.get("review_status") == contract.COMPLETED])
 
 
-def blocking_findings(con, run: dict) -> list[dict]:
+def blocking_findings(con, run: dict, *, current: dict | None = None) -> list[dict]:
     """What holds dispatch: open blocking plan findings, and an open intake gap
-    (as a pseudo-finding naming what it affects)."""
+    (as a pseudo-finding naming what it affects). `current` is the run row, when the open transaction read it."""
     rows = [dict(r) for r in con.execute(
         "SELECT * FROM findings WHERE run_id=? AND gate_kind='plan_review' AND state='open' AND contract=? "
         "ORDER BY created_at NULLS FIRST", (run["id"], contract.CONVERGENCE)).fetchall()]
-    gap = _pr(state.get_run(con, run["id"])).get("intake_gap")
+    gap = _pr(current or state.get_run(con, run["id"])).get("intake_gap")
     if gap:
         rows.append({"code": "INTAKE_GAP", "location": gap.get("affects") or "", "summary": gap.get("decision") or "",
                      "blocking": 1})

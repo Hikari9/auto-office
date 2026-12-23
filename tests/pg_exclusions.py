@@ -6,7 +6,8 @@ strict xfail: one that passes fails the run, so an entry cannot outlive its reas
 the run too.
 
 An entry whose reason starts with `host:` is for a test this host cannot run at all, whatever the backend: its own
-skip condition keeps it out. It is not made an xfail, so it runs as usual on a host that can run it.
+skip condition keeps it out. One that starts with `opt-in:` is for a test a pytest option turns on. Neither is made
+an xfail, so both run as usual where they can.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import pytest
 
 LIST = Path(__file__).resolve().parent / "postgres_excluded.txt"
 HOST = "host:"
+OPT_IN = "opt-in:"
 
 
 def load(path: Path = LIST) -> dict[str, str]:
@@ -51,7 +53,7 @@ class Exclusions:
     def pytest_collection_modifyitems(self, items):
         for item in items:
             reason = reason_for(item.nodeid, self.entries)
-            if reason and not reason.startswith(HOST):
+            if reason and not reason.startswith((HOST, OPT_IN)):
                 item.add_marker(pytest.mark.xfail(reason=f"--backend postgres: {reason}", strict=True))
 
     def _note(self, report) -> None:

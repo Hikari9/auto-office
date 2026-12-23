@@ -152,7 +152,7 @@ class LiveEnv:
             )
         self.run = state.get_run(self.con, "run-1428")
         monkeypatch.setattr(plans, "require_dispatchable", lambda con, run: None)
-        monkeypatch.setattr(plans, "require_scope_clear", lambda con, run, tid: None)
+        monkeypatch.setattr(plans, "require_scope_clear", lambda con, run, tid, **_: None)
         monkeypatch.setattr(prs, "settings", lambda con, run: None)
 
     def write_rules(self, *rules: dict) -> None:

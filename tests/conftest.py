@@ -277,6 +277,7 @@ def _postgres_databases(request, _postgres_provisioner, _clean_office_identity, 
 # Tiers: the default run is unit-only. integration, legacy, slow and e2e are deselected unless --all is
 # given or the user passes their own -m expression. --all still leaves out slow and e2e (the long tail
 # measured in tests/slow_tests.txt); --slow adds them back. See docs/validation.md.
+LOAD_TEST_SKIP = "runs only with --load-test, alone: tests beside it would add to the waits it times"
 _NON_UNIT = ("integration", "legacy", "slow", "e2e")
 _OPT_IN = ("slow", "e2e")
 _SLOW_MANIFEST = Path(__file__).resolve().parent / "slow_tests.txt"
@@ -309,11 +310,14 @@ def pytest_addoption(parser):
                      help="run every integration, legacy and unit test; slow and e2e stay out unless --slow is also given")
     parser.addoption("--slow", action="store_true", default=False,
                      help="also run the tests marked slow or e2e, including those listed in tests/slow_tests.txt")
+    parser.addoption("--load-test", action="store_true", default=False,
+                     help="also run the tests that time lock waits under load; run them alone (docs/validation.md)")
 
 
 def pytest_configure(config):
     # Read here: every test drops OFFICE_* from its environment.
     config.office_pg_serializable = os.environ.get("OFFICE_PG_SERIALIZABLE") == "1"
+    config.addinivalue_line("markers", "load_test: times lock waits under load, so it runs only with --load-test")
     if _wants_postgres(config) and pg_cluster.required() and (reason := pg_cluster.unavailable_reason()):
         raise pytest.UsageError(f"--backend postgres with OFFICE_REQUIRE_POSTGRES=1: {reason}")
     if _wants_postgres(config) and not pg_cluster.unavailable_reason():
@@ -340,6 +344,8 @@ def pytest_collection_modifyitems(config, items):
         listed = manifest.get(item.nodeid)
         if listed:
             item.add_marker(getattr(pytest.mark, listed))
+        if item.get_closest_marker("load_test") and not config.getoption("--load-test"):
+            item.add_marker(pytest.mark.skip(reason=LOAD_TEST_SKIP))
     if config.getoption("markexpr"):
         return
     # --all keeps integration and legacy, --slow keeps slow and e2e; a tier without its flag is dropped.

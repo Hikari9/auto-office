@@ -286,7 +286,7 @@ def test_recheck_guidance_obeys_the_same_scope_lease_as_rerun(env, monkeypatch):
         # T2's *real* launch gate is the common lease checker. Simulate an
         # overlapping scope while the parent repair session is running.
         owner = {"T1": None, "T2": "T1"}
-        monkeypatch.setattr(dispatch, "scope_holder", lambda c, r, t: owner[t["id"]])
+        monkeypatch.setattr(dispatch, "scope_holder", lambda c, r, t, **_: owner[t["id"]])
         initial = convergence.next_action(con, run)
         assert "office rerun T1" in initial and "office rerun T2" not in initial, initial
         assert "T2 waits for T1" in initial, initial

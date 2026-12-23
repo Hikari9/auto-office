@@ -32,6 +32,29 @@ def test_a_wait_is_put_down_to_what_held_a_conflicting_lock(holder, waiter, caus
     assert waits[cause]["max"] == 1
 
 
+def test_a_broken_limit_prints_the_longest_wait_and_what_was_around_it():
+    """What the 12-run test says when it fails, without a round: the holders of the wait, the machine-wide request
+    queued meanwhile, the slow statement and the load."""
+    from tests.postgres import test_load
+
+    entries = [held(1, "a", 0, 0, 0.9, rules=["queue"]), held(2, "b", 0.1, 0.9, 1.4, rules=["queue"]),
+               held(3, None, 0.5, 1.6, 1.8, machine=True), held(4, "c", 0.2, 1.4, 1.5, rules=["queue"]),
+               {"pid": 2, "statement": "UPDATE tasks SET status", "asked": 1.0, "held": 1.3},
+               {"pid": 9, "statement": "SELECT long_before", "asked": -9, "held": -8}]
+    result = {"load_before": [3.0, 2.0, 1.0], "load_after": [4.0, 2.0, 1.0],
+              **storage_bench.analyse(entries, "postgres")}
+    with pytest.raises(AssertionError) as failed:
+        test_load.check(result)
+    told = str(failed.value)
+    for said in ("longest wait 1.200 s, cause other run", "pid 4 run c rules queue: asked +0.000 held +1.200",
+                 "conflicting holders: 2", "pid 1 run a rules queue: asked -0.200 held -0.200 released +0.700",
+                 "queued machine-wide requests: 1", "pid 3 run - machine-wide rules -: asked +0.300 held +1.400",
+                 "statements over 0.2 s near it: 1", "+0.800 to +1.100: UPDATE tasks SET status",
+                 "before [3.0, 2.0, 1.0] after [4.0, 2.0, 1.0]"):
+        assert said in told, told
+    assert "long_before" not in told
+
+
 def test_one_writer_makes_every_other_transaction_a_possible_holder():
     pair = [held(1, "a", 0, 0, 2), held(2, "b", 1, 2, 3)]
     assert storage_bench.analyse(pair, "sqlite")["waits"]["other run"]["count"] == 1
