@@ -147,6 +147,7 @@ def _restore_pg(config: dict, file: Path, admin_user: str | None) -> dict:
     name = f"office_verify_{uuid.uuid4().hex[:12]}"
     with closing(pgtools.connect(config, user=admin_user, database="postgres")) as admin:
         major = server_major(admin)
+        pgtools.program("pg_restore", major, exact=True)  # refused before there is a database to drop
         try:
             admin.execute(f"CREATE DATABASE {name} TEMPLATE template0 ENCODING 'UTF8'")
         except Exception as exc:  # psycopg's, without importing it
@@ -154,7 +155,7 @@ def _restore_pg(config: dict, file: Path, admin_user: str | None) -> dict:
                                next_step="pass --admin-user with a role that may create databases") from exc
         try:
             pgtools.run("pg_restore", major, config, ["-d", name, "--no-owner", "--exit-on-error", str(file)],
-                        user=admin_user)
+                        user=admin_user, exact=True)
             con = Connection(PostgresBackend({**config, "database": name, "role": admin_user}), file)
             try:
                 con._alive().execute("BEGIN")  # the streaming cursor needs a transaction

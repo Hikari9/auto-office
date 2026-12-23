@@ -34,28 +34,47 @@ def _major(exe: Path) -> int:
     return int(found.group(1)) if found else 0
 
 
-def program(name: str, server_major: int) -> str:
-    """`pg_dump` or `pg_restore` at least as new as the server: OFFICE_PG_BIN, then PATH, then the usual
-    install locations."""
+def _installed(name: str) -> list[Path]:
+    """Every `name` program there is, in the order searched: OFFICE_PG_BIN, then PATH, then the usual install
+    locations."""
     suffix = ".exe" if os.name == "nt" else ""
     found = [Path(os.environ["OFFICE_PG_BIN"]) / (name + suffix)] if os.environ.get("OFFICE_PG_BIN") else []
     if on_path := shutil.which(name):
         found.append(Path(on_path))
     found += [Path(directory) / (name + suffix) for pattern in _SEARCH for directory in glob.glob(pattern)]
-    for exe in found:
-        if exe.is_file() and _major(exe) >= server_major:
+    return [exe for exe in found if exe.is_file()]
+
+
+def program(name: str, server_major: int, *, exact: bool = False) -> str:
+    """`pg_dump` or `pg_restore` of the server's own major, else the lowest newer one, never an older one; the first
+    searched among equals. `exact` refuses a newer one too: restoring into a server, it can send settings that server
+    does not know."""
+    seen, newer = set(), None
+    for exe in _installed(name):
+        major = _major(exe)
+        if major == server_major:
             return str(exe)
-    raise StorageError(f"no {name} of version {server_major} or newer was found",
-                       next_step="install the Postgres client programs, or name their directory in OFFICE_PG_BIN")
+        seen.add(major)
+        if major > server_major and (newer is None or major < newer[0]):
+            newer = (major, exe)
+    if newer and not exact:
+        return str(newer[1])
+    wanted = f"version {server_major}" if exact else f"version {server_major} or newer"
+    versions = ", ".join(str(major) for major in sorted(seen - {0})) or "none"
+    raise StorageError(f"no {name} of {wanted} was found (versions found: {versions})",
+                       next_step=f"install the Postgres {server_major} client programs, or name their directory in "
+                                 f"OFFICE_PG_BIN")
 
 
-def _argv(name: str, server_major: int, config: dict, args: list[str], user: str | None) -> list[str]:
-    return [program(name, server_major), "--no-password", "-h", config["host"], "-p", str(config["port"]),
-            "-U", user or config["role"], *args]
+def _argv(name: str, server_major: int, config: dict, args: list[str], user: str | None,
+          exact: bool = False) -> list[str]:
+    return [program(name, server_major, exact=exact), "--no-password", "-h", config["host"],
+            "-p", str(config["port"]), "-U", user or config["role"], *args]
 
 
-def run(name: str, server_major: int, config: dict, args: list[str], *, user: str | None = None) -> None:
-    done = subprocess.run(_argv(name, server_major, config, args, user), capture_output=True, text=True,
+def run(name: str, server_major: int, config: dict, args: list[str], *, user: str | None = None,
+        exact: bool = False) -> None:
+    done = subprocess.run(_argv(name, server_major, config, args, user, exact), capture_output=True, text=True,
                           errors="replace", env=environment())
     if done.returncode:
         raise StorageError(f"{name} failed: {done.stderr.strip()[:2000]}")

@@ -95,31 +95,36 @@ def test_the_socket_is_used_where_the_server_has_one_and_loopback_where_not(clus
 
 
 class BothTransports(pg_cluster.Cluster):
-    """A throwaway cluster on its private socket and on a free loopback port; `listen=""` turns TCP off."""
+    """A throwaway cluster on its private socket and on a free loopback port; `listen=""` turns TCP off, and
+    `socketed=False` the socket."""
 
-    def __init__(self, listen: str):
+    def __init__(self, listen: str, port: int | None = None, socketed: bool = True):
         super().__init__()
-        self.listen, self.port = listen, self._free_port()
+        self.listen, self.port, self.socketed = listen, port or self._free_port(), socketed
+        if not socketed:
+            self.host = listen  # where `admin` reaches it
 
     def start(self) -> None:
-        options = f"-h {shlex.quote(self.listen)} -k {shlex.quote(str(self.root))} -p {self.port} -c fsync=off"
+        sockets = shlex.quote(str(self.root)) if self.socketed else "''"
+        options = f"-h {shlex.quote(self.listen)} -k {sockets} -p {self.port} -c fsync=off"
         self._run("pg_ctl", "start", "-D", str(self.data), "-l", str(self.log), "-w", "-o", options)
         self.running = True
 
 
 @pytest.fixture
 def transports(cluster, monkeypatch):
-    """`make(listen)` starts a cluster whose socket directory is the only one searched, so no installed server
-    can be reached."""
+    """`make(listen)` starts a cluster; the socket directory of the last one with a socket is the only one searched,
+    so no installed server can be reached."""
     if cluster.tcp:
         pytest.skip("unix sockets only")
     monkeypatch.delenv("PGHOST", raising=False)
     made = []
 
-    def make(listen: str = "127.0.0.1") -> BothTransports:
-        made.append(server := BothTransports(listen))
+    def make(listen: str = "127.0.0.1", **kwargs) -> BothTransports:
+        made.append(server := BothTransports(listen, **kwargs))
         server.start()
-        monkeypatch.setattr(provision, "_SOCKET_DIRS", (server.host,))
+        if server.socketed:
+            monkeypatch.setattr(provision, "_SOCKET_DIRS", (server.host,))
         return server
 
     yield make
@@ -167,6 +172,63 @@ def test_setup_with_a_loopback_host_needs_no_tcp(transports, capsys):
     code, out = plain_setup(server, capsys, "no_tcp", "--host", "127.0.0.1")
     assert code == 0, out
     assert recorded_host() == server.host
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+def test_setup_refuses_a_socket_and_a_loopback_port_that_are_two_servers(transports, capsys, host):
+    socketed = transports(listen="")
+    over_tcp = transports(port=socketed.port, socketed=False)
+    before = server_state(socketed), server_state(over_tcp)
+    code, out = plain_setup(socketed, capsys, "which_one", "--host", host)
+    assert code == 4, out
+    assert f"socket in {socketed.host} does not listen on {host}" in out, out
+    assert f"{host}:{socketed.port}" in out and f"--host {socketed.host}" in out, out
+    assert (server_state(socketed), server_state(over_tcp)) == before
+    assert not helpers.home().with_name("storage-postgres.json").exists()
+
+    for name, args in (("named", ("--host", socketed.host)), ("unnamed", ())):  # neither asks for loopback
+        code, out = plain_setup(socketed, capsys, name, *args)
+        assert code == 0 and recorded_host() == socketed.host, out
+    assert server_state(over_tcp) == before[1]
+
+
+def test_a_demand_for_ssl_in_the_environment_does_not_skip_the_listener_check(transports, monkeypatch, capsys):
+    socketed = transports(listen="")
+    transports(port=socketed.port, socketed=False)
+    monkeypatch.setenv("PGSSLMODE", "require")  # neither throwaway server offers SSL
+    code, out = plain_setup(socketed, capsys, "with_ssl", "--host", "127.0.0.1")
+    assert code == 4 and "does not listen on 127.0.0.1" in out, out
+
+
+def test_setup_takes_the_socket_of_a_server_listening_on_localhost(transports, capsys):
+    server = transports(listen="localhost")
+    for n, host in enumerate(["127.0.0.1", "localhost", "::1"]):
+        code, out = plain_setup(server, capsys, f"named_{n}", "--host", host)
+        assert code == 0 and recorded_host() == server.host, out
+
+
+@pytest.mark.parametrize("listed,host,taken", [
+    ("*", "127.0.0.1", True), ("*", "::1", True), ("0.0.0.0", "localhost", True), ("::", "::1", True),
+    ("10.0.0.5, 127.0.0.1", "127.0.0.1", True), ("localhost", "::1", True),
+    ("", "127.0.0.1", False), ("0.0.0.0", "::1", False), ("::", "127.0.0.1", False), ("::1", "localhost", False),
+    ("10.0.0.5", "127.0.0.1", False),
+])
+def test_which_listen_addresses_cover_a_loopback_host(monkeypatch, listed, host, taken):
+    monkeypatch.setattr(provision, "_answers", lambda **where: True)
+
+    class Admin:
+        def execute(self, query):
+            assert query == "SHOW listen_addresses"
+            return self
+
+        def fetchone(self):
+            return (listed,)
+
+    if taken:
+        provision._require_listener(Admin(), "/a/socket", host, 5432)
+    else:
+        with pytest.raises(StorageError, match=f"does not listen on {host}"):
+            provision._require_listener(Admin(), "/a/socket", host, 5432)
 
 
 @pytest.mark.parametrize("searched", ["a stale socket", "no socket"])
