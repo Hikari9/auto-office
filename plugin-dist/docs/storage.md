@@ -97,7 +97,7 @@ Use the cast when you compare a number stored in JSON. It reads the value as a n
 
 Use `AS INTEGER` only for whole numbers. It truncates a decimal on both engines, so 5.7 counts as 5. For decimals, use `AS REAL`. In the same test, `CAST(... AS REAL) > 5.5` gave the same count on both engines.
 
-Where Office cannot translate a JSON comparison or sort, it raises an error instead of returning a different answer. The error usually names `json_needs_cast`. Some forms fail with Postgres's own type error instead, such as `ORDER BY coalesce(json_extract(payload_json, '$.n'), 0)` or arithmetic on a `json_extract` value. The remedy for all of them is the same cast. The forms are listed in [storage-locking.md](storage-locking.md#json-values). Text from outside a JSON document that is the control character chr(1) followed by a number equals that JSON number on Postgres.
+Where Office cannot translate a JSON comparison or sort, it raises an error instead of returning a different answer. The error usually names `json_needs_cast`. Some forms fail with Postgres's own type error instead, such as `ORDER BY coalesce(json_extract(payload_json, '$.n'), 0)` or arithmetic on a `json_extract` value. The remedy for all of them is the same cast. The forms are listed in [storage-locking.md](storage-locking.md#json-values). On Postgres, a string literal that is the control character chr(1) followed by a number in its shortest decimal form equals that JSON number.
 
 ## Routing evidence report
 

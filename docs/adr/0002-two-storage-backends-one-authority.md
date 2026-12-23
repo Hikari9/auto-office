@@ -24,12 +24,12 @@ Office keeps its run state in one database: runs, dispatches, leases, jobs, even
 
 Measured 2026-12-23 on an Apple M5 Pro (18 cores) with other agents working. Load average was 11 to 28 for the SQLite series and 21 to 47 for the Postgres rounds, so these waits are an upper view of an idle machine's. The full tables are in `docs/storage-locking.md`.
 
-Twelve runs at once, each submitting and approving a plan, dispatching three tasks, and repeating `status`, `context` and `queue` for 30 s:
+Twelve runs at once, each submitting and approving a plan, dispatching three tasks, and repeating `status`, `context` and `queue`:
 
-- SQLite: 2,166 waits on another run, median 14 ms, worst 1,092 ms.
+- SQLite, 30 s: 2,166 waits on another run, median 14 ms, worst 1,092 ms.
 - Postgres: ten rounds of 12 runs as `tests/postgres/test_load.py` runs them (5 s each, machine-wide transactions until the last run ends). The worst wait of any kind was 0.42 s, and the worst wait per round ranged from 0.28 s to 0.42 s. No command failed and no transaction gave up.
 
-Why 500 ms and not 200 ms: at 12 runs, three 30 s rounds at 200 ms gave a worst machine-wide wait of 541 to 637 ms. Three 30 s rounds at 500 ms gave 302 to 385 ms. The runs' waits were no worse at 500 ms. One earlier round at 200 ms reached 1008 ms. The measurements show the effect. They do not establish the mechanism.
+Why 500 ms and not 200 ms: at 12 runs, three 30 s rounds at 200 ms gave a worst machine-wide wait of 541 to 637 ms. Three 30 s rounds at 500 ms gave 302 to 385 ms. The runs' waits were no worse at 500 ms. One earlier round at 200 ms reached 1008 ms. In these rounds the machine-wide process stopped after the 30 s. The measurements show the effect. They do not establish the mechanism.
 
 ## Consequences
 
