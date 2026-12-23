@@ -36,6 +36,7 @@ WRITE_RULES = {
     "route_audit_retention": ("ROUTE_LEARNING",),
     "sched_items": ("QUEUE",), "sched_state": ("QUEUE",), "commands": ("WEB_COMMANDS",),
     "capability_proofs": ("CAPABILITY_TRUST",), "adapter_trust_acts": ("CAPABILITY_TRUST",),
+    "recorded_overrides": ("OVERRIDE_RECEIPTS",),
     # A new dispatch takes room on its route; updating one does not.
     "new dispatches": ("ROUTE_CONCURRENCY",),
 }
@@ -59,6 +60,14 @@ REPOSITORY_SITES = (
     ("lifecycle", "start"), ("lifecycle", "resume"), ("lifecycle", "settle"), ("lifecycle", "settle_repository"),
     ("lifecycle", "close"), ("lifecycle", "abandon"), ("lifecycle", "_close_landed_externally"),
     ("land", "_record"), ("land", "_record_deployed"), ("land", "_rebase_locked"), ("prune", "_prune_one"),
+)
+
+
+# Outside office.storage a write transaction starts only through db.transaction, so the inventory sees it. These
+# start a read snapshot or create a table.
+RAW_TRANSACTIONS_ALLOWED = (
+    ("context_snapshot", "snapshot"), ("web.observer", "read_snapshot"),
+    ("scoring", "ensure_trust_schema"), ("routing", "ensure_override_schema"),
 )
 
 
@@ -228,6 +237,20 @@ def test_the_document_lists_every_transaction_site_with_its_scope():
     missing, gone = actual - listed, listed - actual
     assert not missing and not gone, (f"docs/storage-locking.md is out of date.\n  in the code only: {sorted(missing.items())}"
                                       f"\n  in the document only: {sorted(gone.items())}")
+
+
+def _starts_or_commits(call: ast.Call) -> bool:
+    if isinstance(call.func, ast.Attribute) and call.func.attr == "commit":
+        return True
+    return _called(call) in ("execute", "executescript") and bool(call.args) and bool(
+        re.search(r"(?i)(^|;)\s*BEGIN\b", _text(call.args[0])))
+
+
+def test_no_module_starts_its_own_transaction():
+    raw = {(module, function) for (module, function), node in code().functions.items()
+           if not module.startswith("storage.") for call in ast.walk(node)
+           if isinstance(call, ast.Call) and _starts_or_commits(call)}
+    assert raw == set(RAW_TRANSACTIONS_ALLOWED)
 
 
 def test_every_machine_wide_site_has_a_reason_and_a_measured_hold_time():

@@ -57,6 +57,7 @@ No rule beyond X1 to X12 was needed. `storage_rules.py` adds three combinations 
 - A run expression can be empty at run time: a probe reservation without a run, or a queue item with no run. Such a transaction holds only its rules.
 - `economics.ingest` can update a `usage_events` row another run recorded. It is one upsert keyed on harness, session, turn and event, so the row lock is enough.
 - Events are followed per run. The run lock keeps their sequence numbers in commit order within a run.
+- Only `office.storage` starts a write transaction itself. Elsewhere `BEGIN` and `.commit()` are limited to read snapshots and to creating a table on first use.
 - Check slots, job locks, the quota cache and the landing lock are file locks, not database locks.
 
 ## Notes for a parallel backend
@@ -295,7 +296,9 @@ The backend move (X12) has no transaction site yet.
 | `routechange` | `change_route` | `run['id']` | `run + DISPATCHING` | 1 |
 | `routechange` | `sweep_recovered` | `run['id']` | `run` | 1 |
 | `routecmd` | `cooldown` | `-` | `route-cooldowns + route-learning` | 1 |
+| `routing` | `record_override` | `record.get('run_id')` | `run + override-receipts` | 1 |
 | `run_options` | `amend` | `run['id']` | `run` | 1 |
+| `scoring` | `record_trust_acts` | `-` | `capability-trust` | 1 |
 | `self_review_proof` | `gate` | `run['id']` | `run` | 1 |
 | `self_review_subagents` | `_prepare` | `run['id']` | `run` | 1 |
 | `self_review_subagents` | `_queue_compose` | `run['id']` | `run` | 1 |
