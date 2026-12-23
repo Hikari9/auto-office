@@ -231,7 +231,7 @@ def _next_action(con, run: dict) -> str:
             if (t.get("pause_reason") or "").endswith("the session ended without submitting"):
                 return (f"{t['id']} {t['pause_reason']}: {rerun.recovery_hint(con, run, t['id'])} "
                         "(resubmit on the amended contract)")
-            if (t.get("pause_reason") or "").startswith("restack:"):
+            if (t.get("pause_reason") or "").startswith(("restack:", "rebase conflict:")):
                 return f"{t['id']} {t['pause_reason']}: {rerun.recovery_hint(con, run, t['id'])}"
             awaiting_ack = con.execute(
                 "SELECT amendment_id FROM deliveries WHERE run_id=? AND task_id=? "
@@ -254,7 +254,10 @@ def _next_action(con, run: dict) -> str:
         gates_mod.worker_live(con, t.get("current_dispatch_id")) or bool(gates_mod.live_task_session(con, run["id"], t["id"]))
     )]
     if live_repairs:
-        return " ; ".join(f'office prompt {t["id"]} -- "fix findings, then office submit"' for t in live_repairs)
+        return " ; ".join(
+            f'office prompt {t["id"]} -- "' + ("merge the new base, resolve the conflict"
+            if (t.get("pause_reason") or "").startswith("rebase conflict:") else "fix findings")
+            + ', then office submit"' for t in live_repairs)
     for t in tasks:
         if t["status"] in ("submitted", "accepted"):
             stale = gates_mod.stale_dependency(con, run, t)

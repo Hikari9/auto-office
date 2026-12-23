@@ -3,8 +3,9 @@
 When the default branch moves after the run was approved, `office land --rebase` moves the compose base and the
 S-rebase scope composes the accepted revisions onto it. A run that pinned `gates.rebase_carry` approves that
 composition without a new review when its patch on the new base is identical to the approved one and the checks
-pass on the new tree. Everything else keeps the S-rebase review. `office land` applies the same proof to the head
-GitHub's update-branch makes.
+pass on the new tree. A patch that differs gets one S-rebase review of only the difference, while the difference
+stays small. Everything else keeps the full S-rebase review. `office land` applies the carry proof to the head
+GitHub's update-branch makes. A move that conflicts reopens the first task that conflicts, to resolve it.
 
 A patch is the whole change of a composition against its own base: (old mode, old blob, new mode, new blob) per
 changed path, never a git patch-id. An identical patch can still be a different change when the run and the
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import subprocess
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,6 +27,11 @@ from office.util import now_iso, sha256_obj
 
 SCOPE = "S-rebase"
 WAITING = "carry waiting for checks"
+DIFFERENCE = "difference review"
+CONFLICT = "rebase conflict"
+# The difference one focused read can judge; a larger resolution is new design work and gets the full review.
+MAX_DIFFERENCE_LINES = 150
+MAX_DIFFERENCE_PATHS = 8
 _INDEPENDENT = (contract.INDEPENDENT, contract.INDEPENDENT_ORCHESTRATOR)
 
 _MANIFESTS = frozenset((
@@ -208,6 +215,210 @@ def decide(con, run: dict, scope: dict, composed: dict) -> Decision:
     return Decision(found.why, reference, found.identity, found.differing)
 
 
+# ------------------------------------------------------------------ the difference review
+
+def _unchanged_contract(con, run: dict, scope: dict, approved: dict) -> bool:
+    """No member contract, acceptance or requirements version changed since this approval. The accepted revisions
+    may have: a conflict repair is the difference under review."""
+    return (approved.get("versions") == convergence._contract_versions(con, run, scope)
+            and approved.get("requirements") == state.get_run(con, run["id"])["requirements_version"])
+
+
+def _approved_composition(con, run: dict, scope: dict) -> tuple[dict | None, str | None]:
+    """The latest approved composition a difference can build on: {commit, base, approved: [...]}, else why none. An
+    earlier carried or approved S-rebase, else the lanes' approved commits combined on their base."""
+    st = convergence.scope_state(state.get_run(con, run["id"]), SCOPE)
+    record, carried = st.get("approved") or {}, st.get("carry")
+    if record.get("base") and _unchanged_contract(con, run, scope, record):
+        if carried and carried["commit"] == record.get("commit"):
+            return {"commit": carried["commit"], "base": carried["new_base"], "approved": carried["approved"]}, None
+        gate = convergence._latest(con, run, SCOPE, record["commit"]).get("convergence_review")
+        if _approves(gate):
+            return {"commit": record["commit"], "base": record["base"],
+                    "approved": [{"scope": SCOPE, "tasks": scope["tasks"], "commit": record["commit"],
+                                  "gate": gate["id"]}]}, None
+    approvals, bases, heads, shared = [], [], [], {}
+    for lane in convergence.lanes(con, run):
+        sid = lane["id"]
+        st = convergence.scope_state(state.get_run(con, run["id"]), sid)
+        record = st.get("approved") or {}
+        gate = convergence._latest(con, run, sid, record["commit"]).get("convergence_review") \
+            if record.get("commit") else None
+        if st.get("status") != "approved" or record.get("tasks") != lane["tasks"] or not _approves(gate) \
+                or not _unchanged_contract(con, run, lane, record):
+            return None, f"lane {sid} has no independent approval of its current contract and requirements"
+        approvals.append({"scope": sid, "tasks": lane["tasks"], "commit": record["commit"], "gate": gate["id"]})
+        bases.append(record.get("base") or run["base_sha"])
+        heads.append((sid, record["commit"]))
+        shared[sid] = {p for tid in lane["tasks"]
+                       for p in integration.shared_paths(state.get_task(con, run["id"], tid))}
+    base = bases[0]
+    for other in bases[1:]:  # every base is a commit of the default branch, which only moves forward
+        base = other if gates._is_ancestor(run, base, other) else base
+    try:
+        commit = integration.combine(run, [("base", base), *heads], shared=shared)
+    except integration.CombineConflict as exc:
+        return None, f"the approved lanes cannot be composed again: {str(exc)[:200]}"
+    return {"commit": commit, "base": base, "approved": approvals}, None
+
+
+def _diff(repo: Path | str, base: str, head: str, path: str, *options: str) -> str:
+    return paths.git(repo, "diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", *options,
+                     base, head, "--", f":(literal){path}")
+
+
+def _signed_lines(repo: Path | str, base: str, head: str, path: str) -> Counter | None:
+    """The added and removed lines of one path, else None for a file git cannot show as text."""
+    header, mark, body = _diff(repo, base, head, path, "-U0").partition("\n@@")
+    if not mark and "Binary files " in header:
+        return None
+    return Counter(line for line in (mark + body).splitlines() if line[:1] in ("+", "-"))
+
+
+def _difference_lines(repo: Path | str, record: dict) -> int | None:
+    """What is new since the approval on the differing paths: the default branch's changed lines, plus the lines by
+    which the run's own patch changed. None when a path cannot be read as text."""
+    total = 0
+    for path in record["paths"]:
+        old = _signed_lines(repo, record["reference_base"], record["reference"], path)
+        new = _signed_lines(repo, record["base"], record["commit"], path)
+        move = _signed_lines(repo, record["reference_base"], record["base"], path)
+        if old is None or new is None or move is None:
+            return None
+        total += sum(((old - new) + (new - old)).values()) + sum(move.values())
+    return total
+
+
+def difference(con, run: dict, scope: dict, composed: dict) -> tuple[dict | None, str | None]:
+    """(what the S-rebase review of only the difference covers, None), else (None, why the full review runs)."""
+    reference, why = _approved_composition(con, run, scope)
+    if why:
+        return None, why
+    repo = run["repo_root"]
+    new_base = integration.compose_base(run)
+    approved = patch(repo, reference["base"], reference["commit"])
+    new = patch(repo, new_base, composed["commit"])
+    found = compare(approved, new, {**approved, **new}, patch(repo, reference["base"], new_base))
+    if not found.differing:
+        return None, None
+    if len(found.differing) > MAX_DIFFERENCE_PATHS:
+        return None, (f"the difference spans {len(found.differing)} paths, past the {MAX_DIFFERENCE_PATHS} a "
+                      "difference review covers")
+    record = {"commit": composed["commit"], "tree": composed["tree"], "base": new_base,
+              "reference": reference["commit"], "reference_base": reference["base"],
+              "approved": reference["approved"], "paths": list(found.differing),
+              "unchanged": sorted(set(new) - set(found.differing)), "why": found.why,
+              "versions": convergence._contract_versions(con, run, scope),
+              "requirements": state.get_run(con, run["id"])["requirements_version"]}
+    lines = _difference_lines(repo, record)
+    if lines is None:
+        return None, "the difference includes a file git cannot show as text"
+    if lines > MAX_DIFFERENCE_LINES:
+        return None, (f"the difference is {lines} changed lines, past the {MAX_DIFFERENCE_LINES} a difference "
+                      "review covers")
+    paths.git(repo, "update-ref", f"refs/office/{run['id'][:8]}/carry/{reference['commit']}", reference["commit"])
+    return {**record, "lines": lines}, None
+
+
+def kept_difference(con, run: dict, scope: dict, st: dict, composed: dict) -> dict | None:
+    """The scope's recorded difference when it still describes this composition."""
+    prior = st.get("difference")
+    if prior and prior["tree"] == composed["tree"] and _unchanged_contract(con, run, scope, prior):
+        return prior
+    return None
+
+
+def built_on(record: dict) -> str:
+    """"approved commit <sha> (gate <id>)" of each approval a difference review builds on."""
+    return ", ".join(f"approved commit {a['commit']} (gate {a['gate']})" for a in record["approved"])
+
+
+def difference_text(run: dict, record: dict) -> str:
+    """The part of the S-rebase review brief that replaces the full diff."""
+    repo = run["repo_root"]
+    old_base, old, base, commit = (record[k] for k in ("reference_base", "reference", "base", "commit"))
+    out = [f"DIFFERENCE REVIEW: the run's change was approved earlier and now lands on a newer default branch. It builds "
+           f"on {built_on(record)}. Review ONLY the difference below, {len(record['paths'])} path(s) and "
+           f"{record['lines']} changed line(s): does the change still hold on the new default branch, and is every "
+           "resolution right.",
+           f"WHY IT DIFFERS: {record['why']}",
+           "UNCHANGED: the rest of the change was approved earlier and is unchanged: "
+           + (", ".join(record["unchanged"]) or "no other path"),
+           f"The full checkout stays readable. Approved composition {old} on base {old_base}; new composition "
+           f"{commit} on base {base}."]
+    for path in record["paths"]:
+        out.append(f"\nPATH {path}")
+        for title, a, b in (("APPROVED PATCH", old_base, old), ("NEW PATCH", base, commit),
+                            ("DEFAULT BRANCH CHANGE", old_base, base)):
+            out += [f"{title} (git diff {a[:12]} {b[:12]}):", _diff(repo, a, b, path) or "(no change)"]
+    return gates.cap_diff("\n".join(out))
+
+
+def _s_rebase_approval(con, run: dict) -> tuple[dict, dict, dict] | None:
+    """(run, scope state, scope) when S-rebase holds an approval of what is accepted now on the compose base."""
+    run = state.get_run(con, run["id"])
+    st = convergence.scope_state(run, SCOPE)
+    scope = convergence.find_scope(con, run, SCOPE)
+    approved = st.get("approved") or {}
+    if scope is None or st.get("status") != "approved" or st.get("key") != convergence._key(con, run, scope) \
+            or approved.get("base") != integration.compose_base(run) or not _current(con, run, scope, approved):
+        return None  # a repair accepted since was never compared with it
+    return run, st, scope
+
+
+def difference_for(con, run: dict, task_id: str) -> dict | None:
+    """What the land comment of `task_id` states when a difference review approved the current S-rebase
+    composition: {gate, round, built_on}."""
+    found = _s_rebase_approval(con, run)
+    if not found:
+        return None
+    run, st, scope = found
+    record = st.get("difference")
+    if not record or st.get("carry") or record["tree"] != st.get("tree") or task_id not in scope["tasks"]:
+        return None
+    gate = convergence._latest(con, run, SCOPE, st["commit"]).get("convergence_review")
+    return {"gate": gate["id"], "round": gate["round"], "built_on": built_on(record)} if _approves(gate) else None
+
+
+# ------------------------------------------------------------------ a conflicting move
+
+def conflict_on(con, run: dict, found: dict, base: str) -> dict:
+    """The conflict `convergence._compose` reported on `base`, with the commit its task has to merge. That is the base,
+    unless the base alone conflicts elsewhere or not at all (the task carries, or collides with, an earlier task's
+    work): then it is the base with the earlier tasks composed on it. Runs git, so call it outside a transaction."""
+    task = state.get_task(con, run["id"], found["task"])
+    commit = con.execute("SELECT commit_sha FROM revisions WHERE id=?", (task["accepted_revision_id"],)).fetchone()[0]
+    alone = integration._merge_tree(run["repo_root"], base, commit)[1]
+    merge = base if alone and set(alone) <= set(found["files"]) else found["before"]
+    paths.git(run["repo_root"], "update-ref", f"refs/office/{run['id'][:8]}/carry/{merge}", merge)
+    return {**found, "base": base, "merge": merge}
+
+
+def reopen_conflict(con, run: dict, found: dict) -> None:
+    """Reopen the first task that conflicts on the moved base, for its executor to resolve. Other accepted tasks reopen
+    only through the stale-dependency rule. Caller holds the transaction."""
+    run = state.get_run(con, run["id"])
+    tid, files = found["task"], ", ".join(found["files"]) or "files"
+    task = state.get_task(con, run["id"], tid)
+    base, merge = found["base"], found["merge"]
+    landing = dict(run.get("landing") or {})
+    landing["rebase"] = {**(landing.get("rebase") or {}), "repair": {"task": tid, "merge": merge,
+                                                                    "files": found["files"]}}
+    state.update_run(con, run["id"], landing=landing)
+    reason = f"{CONFLICT}: {tid} conflicts with base {base[:12]} on {files}"
+    state.update_task(con, run["id"], tid, status="changes_required", pause_reason=reason)
+    state.emit(con, run, "task.rebase_conflict", f"{reason}; its rerun gets the conflict to resolve", task_id=tid)
+    did = task.get("current_dispatch_id")
+    if gates.worker_live(con, did):
+        from office import dispatch
+        dispatch.relet_released_lease(con, run, task)
+        # The live session submits against the new base, so the default branch's files are not counted as its own.
+        con.execute("UPDATE dispatches SET base_commit=? WHERE id=?", (merge, did))
+        state.enqueue(con, run, "notify_worker", {"dispatch_id": did, "task_id": tid, "text":
+                      f"{reason}. Run `git merge {merge}`, resolve the conflicts, commit the merge, run your checks, "
+                      "then office submit."}, dedup_key=f"notify:rebase:{tid}:{merge}", max_attempts=1)
+
+
 # ------------------------------------------------------------------ checks on the combined tree
 
 def _declared_checks(con, run: dict, task_ids: list[str]) -> tuple[list[str], list[str]]:
@@ -249,46 +460,47 @@ def check_failure(con, run: dict, commit: str, commands: list[str]) -> str | Non
 
 # ------------------------------------------------------------------ the S-rebase compose job
 
-def attempt(con, run: dict, scope: dict, composed: dict, key: str) -> tuple[dict | None, str | None]:
-    """Try to carry the approval onto `composed`. (job result, None) when the job is done here: carried, or
-    discarded because something moved. (None, why) when the S-rebase review runs as before. Called by
-    `convergence.job_converge` outside any transaction."""
+def attempt(con, run: dict, scope: dict, composed: dict, key: str) -> tuple[dict | None, str | None, dict | None]:
+    """Try to carry the approval onto `composed`. (job result, None, None) when the job is done here: carried, or
+    discarded because something moved. (None, why, difference) when the S-rebase review runs: of only the difference
+    when one is returned, else in full. Called by `convergence.job_converge` outside any transaction."""
     run = state.get_run(con, run["id"])
     st = convergence.scope_state(run, SCOPE)
     if convergence._defect_reports(con, run, scope):
-        return None, None  # the job holds the scope for the disposition
+        return None, None, None  # the job holds the scope for the disposition
     if st.get("carry_from") and st.get("tree") == composed["tree"] and not st.get("carry"):
-        return None, None  # the same tree as an earlier S-rebase review: that review carries over (#452)
+        return None, None, None  # the same tree as an earlier S-rebase review: that review carries over (#452)
     try:
         # Anchored: a later compose moves the S-rebase branch, and this commit may be the next move's reference.
         paths.git(run["repo_root"], "update-ref", f"refs/office/{run['id'][:8]}/carry/{composed['commit']}",
                   composed["commit"])
         decision = decide(con, run, scope, composed)
+        if decision.why:
+            found, past = difference(con, run, scope, composed)
+            return None, "; ".join(x for x in (decision.why, past) if x), found
     except paths.GitError as exc:
-        return None, f"the patch could not be compared: {str(exc)[:200]}"
-    if decision.why:
-        return None, decision.why
+        return None, f"the patch could not be compared: {str(exc)[:200]}", None
     commit, sid = composed["commit"], scope["id"]
     declared = _declared_checks(con, run, scope["tasks"])
     commands = _commands(run, commit, declared)
     if not commands:
-        return None, "there are no run-level or task checks to run on the new tree"
+        return None, "there are no run-level or task checks to run on the new tree", None
     with db.transaction(con, run["id"]):
         if convergence._key(con, state.get_run(con, run["id"]), scope) != key:
-            return {"skipped": "scope changed while composing"}, None
+            return {"skipped": "scope changed while composing"}, None, None
         convergence._set_scope(con, run, sid, status="pending", key=key, carry_waiting=True,
                                detail=f"{WAITING} on composed {commit[:10]}")
         state.emit(con, run, "convergence.carry_waiting", f"{sid}: the patch is identical on the moved base; "
                    f"{WAITING} on composed {commit[:10]}", audience="runtime")
     failure = check_failure(con, run, commit, commands)
     if failure:
-        return None, failure
+        return None, failure, None
     moved = integration.moved_base(con, state.get_run(con, run["id"]))
     with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
         run = state.get_run(con, run["id"])
         scope = convergence.find_scope(con, run, sid)
         if scope is None or convergence._key(con, run, scope) != key:
-            return {"skipped": "scope changed while the carry checks ran"}, None
+            return {"skipped": "scope changed while the carry checks ran"}, None, None
         if moved:
             queued = state.enqueue(con, run, "auto_rebase", {"onto": moved},
                                    dedup_key=f"auto_rebase:{run['id']}:{moved}", max_attempts=1)
@@ -297,21 +509,21 @@ def attempt(con, run: dict, scope: dict, composed: dict, key: str) -> tuple[dict
             convergence._set_scope(con, run, sid, status="pending" if queued else "blocked", carry_waiting=None,
                                    detail=detail)
             state.emit(con, run, "convergence.carry_discarded", f"{sid}: carry discarded: {detail}")
-            return {"status": "discarded", "moved": moved}, None
+            return {"status": "discarded", "moved": moved}, None, None
         if convergence._defect_reports(con, run, scope):
             convergence._set_scope(con, run, sid, status="pending", key=None, carry_waiting=None,
                                    detail="executor defect disposition pending")
-            return {"skipped": "executor defect disposition pending"}, None
+            return {"skipped": "executor defect disposition pending"}, None, None
         if _reference(con, run, scope)[1] or _declared_checks(con, run, scope["tasks"]) != declared:
             convergence._requeue(con, run, scope, "approvals or checks changed while the carry checks ran")
-            return {"status": "discarded"}, None
+            return {"status": "discarded"}, None, None
         record = {"approved": decision.reference["approved"], "reference": decision.reference["commit"],
                   "commit": commit, "tree": composed["tree"], "old_base": decision.reference["base"],
                   "new_base": integration.compose_base(run), "identity": decision.identity, "checks": commands,
                   "at": now_iso()}
         convergence._set_scope(con, run, sid, commit=commit, tree=composed["tree"], branch=composed["branch"],
                                key=key, base=record["new_base"], carry=record, carry_waiting=None, carry_from=None,
-                               hold_key=None, fallback_available=False, fallback_kind=None,
+                               hold_key=None, fallback_available=False, fallback_kind=None, difference=None,
                                reviewed_versions=convergence._contract_versions(con, run, scope),
                                reviewed_requirements=run["requirements_version"])
         state.emit(con, run, "convergence.carry_approved", f"{sid}: approval carried onto {record['new_base'][:12]} "
@@ -320,7 +532,7 @@ def attempt(con, run: dict, scope: dict, composed: dict, key: str) -> tuple[dict
         convergence._converge_scope(con, run, scope, basis="carried",
                                     detail=f"carried the earlier approval over an identical patch onto "
                                            f"{record['new_base'][:12]}")
-    return {"status": "carried", "tree": composed["tree"]}, None
+    return {"status": "carried", "tree": composed["tree"]}, None, None
 
 
 def rebase_refused(con, run: dict, detail: str) -> None:
@@ -334,15 +546,13 @@ def rebase_refused(con, run: dict, detail: str) -> None:
 
 def carried_for(con, run: dict, task_id: str) -> dict | None:
     """What the land comment of `task_id` states when the current S-rebase composition is a carry, else None."""
-    run = state.get_run(con, run["id"])
-    st = convergence.scope_state(run, SCOPE)
+    found = _s_rebase_approval(con, run)
+    if not found:
+        return None
+    run, st, _ = found
     record = st.get("carry")
-    scope = convergence.find_scope(con, run, SCOPE)
-    approved = st.get("approved") or {}
-    if not record or scope is None or st.get("status") != "approved" \
-            or record["new_base"] != integration.compose_base(run) or st.get("key") != convergence._key(con, run, scope) \
-            or record["commit"] != approved.get("commit") or not _current(con, run, scope, approved):
-        return None  # a repair accepted since the carry was never compared with it
+    if not record or record["new_base"] != integration.compose_base(run) or record["commit"] != st["approved"]["commit"]:
+        return None
     entry = next((a for a in record["approved"] if task_id in a["tasks"]), None)
     return entry and {"commit": entry["commit"], "gate": entry["gate"], "new_base": record["new_base"],
                       "identity": record["identity"]}

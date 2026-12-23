@@ -386,9 +386,14 @@ def _restack(con, run: dict, task: dict, worktree: str | None) -> dict | None:
         return None
     wt = Path(worktree)
     head = paths.git(wt, "rev-parse", "HEAD")
-    from office import integration
+    from office import contract, integration
     onto = integration.compose_base(run)
     rebased = onto != run["base_sha"]
+    pinned = contract.has_rebase_carry(run)  # #1719: the executor resolves a conflict with the moved base
+    repair = ((run.get("landing") or {}).get("rebase") or {}).get("repair") or {}
+    moved_to = onto
+    if repair.get("task") == task["id"]:
+        onto = repair["merge"]  # the base, or the base with the earlier tasks composed on it
     accepted, pending, reopened = [], [], []
     if rebased:
         accepted.append(("rebased default branch", onto))
@@ -441,17 +446,27 @@ def _restack(con, run: dict, task: dict, worktree: str | None) -> dict | None:
                                        f"office: restack {task['id']} onto {dep} {rev_id}", sha],
                                       capture_output=True, text=True, encoding="utf-8", env=env)
                 if proc.returncode != 0:
+                    files = paths.git(scratch, "diff", "--name-only", "--diff-filter=U", check=False).splitlines()
                     subprocess.run(["git", "-C", str(scratch), "merge", "--abort"], capture_output=True)
-                    if rebased and dep == "rebased default branch":
+                    if rebased and dep == "rebased default branch" and not pinned:
                         raise Refused("rebase-conflict", f"{task['id']} cannot restack onto {dep} {sha[:12]}; "
                                       "executor not launched",
                                       preserved="original task HEAD and worktree",
                                       next_step=f"merge {sha[:12]} into the task branch by hand in its worktree, "
                                                 f"commit the resolution, then office rerun {task['id']} --fresh")
-                    return {"base": None, "merged": [], "conflict": {"task": dep, "revision": rev_id,
-                            "commit": sha}, "unmerged": [
-                            {"task": t, "revision": r, "commit": c} for t, r, c in pending],
-                            "reopened": reopened, "line": f"restack onto {dep} conflicts; task HEAD unchanged"}
+                    base = None
+                    if rebased and pinned:
+                        # The new dispatch is measured against the moved base it is about to merge.
+                        try:
+                            base = integration.combine(run, accepted)
+                        except (integration.CombineConflict, paths.GitError):
+                            base = onto
+                    unmerged = [{"task": t, "revision": r, "commit": c, **({"files": files} if c == sha else {}),
+                                 **({"base": moved_to} if r == "base" else {})} for t, r, c in pending]
+                    return {"base": base, "merged": [], "conflict": {"task": dep, "revision": rev_id, "commit": sha,
+                            "files": files}, "unmerged": unmerged, "reopened": reopened,
+                            "line": f"restack onto {dep} {sha[:12]} conflicts on {', '.join(files) or 'files'}; "
+                                    "task HEAD unchanged"}
                 merged.append({"task": dep, "revision": rev_id, "commit": sha})
             try:
                 base = integration.combine(run, accepted, shared={
@@ -838,8 +853,10 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
             instruction = restack["line"]
             if restack.get("conflict"):
                 missing = restack.get("unmerged") or [restack["conflict"]]
-                instruction = ("RESTACK FIRST: merge the accepted dependencies "
-                               + ", ".join(f"{m['task']} {m['commit']}" for m in missing)
+                instruction = ("RESTACK FIRST: merge " + ("" if missing[0]["revision"] == "base" else "the accepted dependencies ")
+                               + ", ".join(f"{m['task']} {m['commit']}"
+                                           + (f" (conflicts on {', '.join(m['files'])})" if m.get("files") else "")
+                                           for m in missing)
                                + "; resolve conflicts inside your scope, commit each merge, then run checks and submit. "
                                "Read the updated brief for every required merge; do not rebase or force-push")
             extra["resume"]["findings"] = "; ".join(x for x in (instruction, extra["resume"]["findings"]) if x)
