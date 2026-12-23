@@ -54,7 +54,8 @@ def _require_listener(admin, socket: str, host: str, port: int) -> None:
     """A socket and a loopback port of one number can belong to two servers. Where `host` answers over TCP, the server
     on the socket has to be one that listens there, or setup would make the role and database on the wrong one."""
     address = "127.0.0.1" if host == "localhost" else host  # as pgtools.connect dials it
-    if not _answers(host=address, hostaddr=address, port=port):
+    # A ping that PGSSLMODE makes fail on the client's side would read as no server.
+    if not _answers(host=address, hostaddr=address, port=port, sslmode="disable", gssencmode="disable"):
         return
     listed = admin.execute("SHOW listen_addresses").fetchone()[0]
     covering = ("*", "localhost", "::" if ":" in address else "0.0.0.0", address)

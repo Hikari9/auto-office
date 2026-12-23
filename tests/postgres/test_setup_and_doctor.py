@@ -192,6 +192,14 @@ def test_setup_refuses_a_socket_and_a_loopback_port_that_are_two_servers(transpo
     assert server_state(over_tcp) == before[1]
 
 
+def test_a_demand_for_ssl_in_the_environment_does_not_skip_the_listener_check(transports, monkeypatch, capsys):
+    socketed = transports(listen="")
+    transports(port=socketed.port, socketed=False)
+    monkeypatch.setenv("PGSSLMODE", "require")  # neither throwaway server offers SSL
+    code, out = plain_setup(socketed, capsys, "with_ssl", "--host", "127.0.0.1")
+    assert code == 4 and "does not listen on 127.0.0.1" in out, out
+
+
 def test_setup_takes_the_socket_of_a_server_listening_on_localhost(transports, capsys):
     server = transports(listen="localhost")
     for n, host in enumerate(["127.0.0.1", "localhost", "::1"]):

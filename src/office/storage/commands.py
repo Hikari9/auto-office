@@ -186,7 +186,11 @@ def _backup(args, *, as_json: bool) -> int:
     rows = sum(t["rows"] for t in made["tables"].values())
     lines = [f"backup: {made['file']} ({len(made['tables'])} tables, {rows} rows)"]
     if args.verify:
-        found = backup.verify(Path(made["file"]), admin_user=args.admin_user)
+        try:
+            found = backup.verify(Path(made["file"]), admin_user=args.admin_user)
+        except StorageError as exc:  # the file is written and stays: say which one it is
+            raise StorageError(f"{made['file']} was written but not verified: {exc.message}",
+                               next_step=exc.next_step) from exc
         _require_equal(found)
         lines.append("verified: restored into a throwaway database, counts and checksums match")
     return _show({**made, "verified": bool(args.verify)}, lines, as_json)
