@@ -146,6 +146,8 @@ Left as they are:
 - `lifecycle.start` writes files while it holds its locks. It runs once for a run.
 - No site was given fewer rules.
 
+At commit `c675ae7e` the full Postgres run, the load test's three rounds included, passed at load average about 46.
+
 If waits pass 1 s again, those are the next places, together with the rows a dispatch reads more than once.
 
 ## Notes for a parallel backend

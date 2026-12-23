@@ -31,12 +31,12 @@ OFFICE_REQUIRE_POSTGRES=1 uv run --no-project --with-editable '.[test]' python -
 
 `--backend postgres` starts a throwaway cluster from the installed server binaries and gives every runs.db under the session's temp directory its own database. `OFFICE_REQUIRE_POSTGRES=1` fails the run instead of skipping when there is no server to start. `tests/postgres/` and `tests/storage/` name their engine themselves and run the same either way.
 
-Results on 2026-12-23 at commit `967df407`, on an 18-core Mac that was also running other work:
+Results on 2026-12-23 at commit `c675ae7e`, on an 18-core Mac that was also running other work (load average 40 to 60):
 
 | Backend | Passed | Failed | Skipped | Expected failures | Wall time |
 | --- | --- | --- | --- | --- | --- |
-| SQLite | 8370 | 0 | 177 | 3 | 6 min 18 s |
-| Postgres | 8237 | 0 | 177 | 136 | 15 min 26 s |
+| SQLite | 8382 | 0 | 177 | 3 | 14 min 6 s |
+| Postgres | 8249 | 0 | 177 | 136 | 18 min 44 s |
 
 These two commands leave out the `slow` and `e2e` tiers. Run both backends with `--slow` as well after a change to storage: that is where amending a run was found to fail on Postgres.
 
