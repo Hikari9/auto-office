@@ -8,9 +8,14 @@ from pathlib import Path
 
 import pytest
 
-from office import config, contract, convergence, integration, rebase_carry, state
-from test_land import _plan, _run
+from office import config, contract, convergence, integration, state
+from test_land import SQUASH_ONLY, _plan, _run
 from test_task_prs import PLAN_STACKED, gh, remote_head
+
+try:
+    from office import rebase_carry
+except ImportError:  # without the module each test that needs it fails, rather than the file failing to collect
+    rebase_carry = None
 
 APPROVE = {"reply": "VERDICT: APPROVED\nNEXT proceed"}
 
@@ -300,15 +305,15 @@ def test_patch_is_compared_by_path_mode_and_blob(tmp_path):
     (repo / "a b.txt").write_text("two\n")
     _git(repo, "commit", "-qam", "content")
     content = rebase_carry.patch(repo, base, "HEAD")
+    (repo / "a b.txt").write_text("three\n")
+    _git(repo, "commit", "-qam", "another blob, same mode")
+    other = rebase_carry.compare(content, rebase_carry.patch(repo, base, "HEAD"), content, {})
+    assert other.identity is None and other.differing == ("a b.txt",), other
     _git(repo, "update-index", "--chmod=+x", "a b.txt")
     _git(repo, "commit", "-qm", "mode")
     both = rebase_carry.patch(repo, base, "HEAD")
     assert list(content) == list(both) == ["a b.txt"]
     assert (content["a b.txt"][3], both["a b.txt"][3]) == ("100644", "100755")
-    (repo / "a b.txt").write_text("three\n")
-    _git(repo, "commit", "-qam", "another blob, same mode")
-    other = rebase_carry.compare(both, rebase_carry.patch(repo, base, "HEAD"), both, {})
-    assert other.identity is None and other.differing == ("a b.txt",), other
     found = rebase_carry.compare(content, both, both, {})
     assert found.identity is None and found.differing == ("a b.txt",)
     same = rebase_carry.compare(content, content, content, {})
@@ -422,6 +427,7 @@ def test_an_unproven_update_branch_head_merges_nothing(env, monkeypatch, plan, m
     ({"classes": True}, "both the run and the default branch changed a anything"),
     ({"build": True}, "composed Next.js build: exit 1"),
     ({"during": True}, "origin/main moved again while the checks ran"),
+    ({"gone": True}, "could not fetch origin/main again after the checks"),
 ])
 def test_update_branch_refuses_what_it_cannot_prove(env, monkeypatch, case, why):
     bare, _, _ = _run(env, monkeypatch, _plan("merge"))
@@ -441,7 +447,19 @@ def test_update_branch_refuses_what_it_cannot_prove(env, monkeypatch, case, why)
             return out
 
         monkeypatch.setattr(rebase_carry, "check_failure", moving)
+    gone = bare.with_name(bare.name + ".gone")
+    if case.get("gone"):
+        real = rebase_carry.check_failure
+
+        def unreachable(con, run, commit, commands):
+            out = real(con, run, commit, commands)
+            bare.rename(gone)
+            return out
+
+        monkeypatch.setattr(rebase_carry, "check_failure", unreachable)
     code, out = env.office("land")
+    if case.get("gone"):
+        gone.rename(bare)
     assert code == 4 and "approval-not-carried" in out and why in out, out
     assert [p["state"] for p in gh(env)["prs"]] == ["open", "open"]
     assert not any(c.startswith(f"REVIEW: APPROVED head {calls[1]}") for c in _approvals(env))
@@ -459,13 +477,32 @@ def test_update_branch_runs_again_when_main_moves_after_it(env, monkeypatch):
 
 
 def test_a_stacked_pr_behind_after_its_parent_merged_is_proven(env, monkeypatch):
-    bare, _, _ = _run(env, monkeypatch, _plan("merge"))
+    bare, _, _ = _run(env, monkeypatch, _plan("merge"), repo=SQUASH_ONLY)  # the child is restacked
     calls = _behind_once(env, bare, monkeypatch, lambda: _move_main(env, bare, {"NOTES.md": "one\n"}), merge=2)
     code, out = env.office("land")
     assert code == 0 and "T1 #1 merged" in out and "T2 #2 merged" in out, out
+    assert '"restacked"' in _sql(env, "SELECT pr_json FROM tasks WHERE id='T2'")[0][0]
     approval = _approvals(env, 1)[-1]
     assert approval.splitlines()[0] == f"REVIEW: APPROVED head {calls[1]}", approval
     assert "carries the earlier approval over an identical patch" in approval, approval
+
+
+def test_a_head_on_the_reviewed_base_needs_no_lane_approval(env, monkeypatch):
+    bare, _, _ = _run(env, monkeypatch, _plan("merge"))
+    _move_main(env, bare, executable="calc.py")
+    env.script(convergence_reviewer=[APPROVE])
+    _rebase(env)
+    gate = _sql(env, "SELECT id FROM gates WHERE scope='S-rebase' AND kind='convergence_review'")[0][0]
+    landing = _landing(env)
+    for scope, st in landing["convergence"].items():
+        if scope != "S-rebase":
+            st["approved"] = {}  # no lane approval could carry anything
+    _sql(env, "UPDATE runs SET landing_json=?", json.dumps(landing))
+    calls = _behind_once(env, bare, monkeypatch, lambda: None)
+    code, out = env.office("land")
+    assert code == 0 and "T2 #2 merged" in out, out
+    approval = _approvals(env)[-1]
+    assert approval.splitlines()[0] == f"REVIEW: APPROVED head {calls[1]}" and f"gate {gate}" in approval, approval
 
 
 def test_an_unpinned_run_updates_a_behind_branch_as_before(env, monkeypatch):
