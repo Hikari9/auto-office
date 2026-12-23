@@ -110,6 +110,20 @@ def test_a_move_cut_off_at_any_step_leaves_one_working_database_with_every_row(p
         writable(path, "moved")
 
 
+def test_a_record_a_reader_holds_open_is_removed_on_a_retry(path, monkeypatch):
+    real, held = Path.unlink, []
+
+    def unlink(self, missing_ok=False):  # as Windows answers while another process has the file open
+        if self.name == "storage-move.json" and not held:
+            held.append(self)
+            raise PermissionError("held")
+        real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert helpers.move_to(path, "postgres")["finished"]
+    assert held and leftovers(path) == []
+
+
 def test_a_cut_off_second_move_puts_the_fence_back(path, cluster):
     helpers.move_to(path, "postgres")
     helpers.move_to(path, "sqlite")
