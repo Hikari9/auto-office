@@ -2,6 +2,11 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.54.1
+
+- `office db move` no longer stops for a job that a dead worker left claimed in a closed or abandoned run (#1739). Nothing could settle such a job, so the move could never start. A worker that is not proven gone still stops the move, and so does any claimed job of an open run.
+- `uv.lock` lists psycopg, and the backup test that needs two Postgres majors also looks in `OFFICE_PG_BIN` and on `PATH`.
+
 ## 3.54.0
 
 - Postgres is an optional second database backend, and SQLite stays the default. `office db setup`, `move`, `status`, `verify`, `backup` and `query` manage it, and only `office db move` changes the engine. Postgres writes take named run and cross-run locks with no SERIALIZABLE retries, and a backup counts only once `office db backup --verify` has restored and compared it (`docs/storage.md`, `docs/adr/0002-two-storage-backends-one-authority.md`).

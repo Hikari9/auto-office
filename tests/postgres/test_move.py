@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from office import db
+from office import db, jobs
 from office.state import Refused
 from office.storage import StorageError, backup, move, transfer
 from tests.storage import helpers
@@ -427,6 +428,44 @@ def test_move_refuses_and_names_an_unfit_release_a_claimed_job_and_an_active_lea
         assert ("run oldlive0 is on Auto Office 2.9" in out) == (to == "postgres")  # every release reads SQLite
     assert snapshot(path) == before and leftovers(path) == []
     assert sorted((path.parent / "backups").glob("*")) == backups
+
+
+@pytest.mark.parametrize("to", ["postgres", "sqlite"])
+def test_a_claimed_job_of_a_finished_run_stops_a_move_until_its_worker_is_proven_dead(path, to):
+    """#1739: no command settles a claim that a dead worker left in a run closed under a removed gear."""
+    if to == "sqlite":
+        helpers.move_to(path, "postgres")
+    con = db.connect(path)
+    with db.transaction(con):
+        add_run(con, "run-abandoned", phase="abandoned")
+        gone = subprocess.Popen([sys.executable, "-c", ""])
+        gone.wait()
+        # J-alive and J-pruned have no lock file, so only the recorded process can tell
+        for job, run, token, pid in (("J-alive", "run-closed", "A1", os.getpid()), ("J-dead", "run-closed", "A2", None),
+                                     ("J-nobody", "run-abandoned", None, None), ("J-open", "run-live", "A3", gone.pid),
+                                     ("J-pruned", "run-closed", "A4", gone.pid)):
+            con.execute("INSERT INTO outbox(id, run_id, kind, dedup_key, payload_json, office_version, status, "
+                        "claim_token, claimed_pid, claimed_by, created_at) "
+                        "VALUES(?, ?, 'integrate', ?, '{}', '1', 'claimed', ?, ?, 'h', 'now')", (job, run, job, token, pid))
+    os.close(jobs.try_lock("run-closed", "J-dead"))  # its lock file exists and nobody holds it
+
+    assert move.blockers(con, to) == ["job J-alive (integrate) of run run-clos is claimed",
+                                      "job J-open (integrate) of run run-live is claimed"]
+    held = jobs.try_lock("run-closed", "J-dead")
+    try:
+        assert "job J-dead (integrate) of run run-clos is claimed" in move.blockers(con, to)
+    finally:
+        os.close(held)
+    with db.transaction(con):
+        con.execute("DELETE FROM outbox WHERE id IN ('J-alive', 'J-open')")
+    con.close()
+
+    helpers.move_to(path, to)
+    assert helpers.backend(path) == to
+    con = db.connect(path)
+    kept = con.execute("SELECT id, status FROM outbox ORDER BY id").fetchall()
+    con.close()
+    assert [tuple(r) for r in kept] == [("J-dead", "claimed"), ("J-nobody", "claimed"), ("J-pruned", "claimed")]
 
 
 def test_a_blocker_that_appears_after_the_plan_still_stops_the_move(path, monkeypatch):

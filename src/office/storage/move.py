@@ -170,6 +170,17 @@ def can_read(line: str, backend: str) -> bool:
         version.release_line(version.current()))
 
 
+def _owner_is_dead(job) -> bool:
+    """Whether the worker of a claimed job is proven gone. In a finished run such a claim holds nothing (#836), and
+    no command settles it once the run's gear is gone (#1739). The recorded process decides when the job's lock file
+    was removed with its run directory."""
+    from office import jobs, util
+    owner = jobs.claim_state(job)[0]
+    if owner == jobs.UNKNOWN:
+        owner = util.claim_liveness(job["claimed_pid"], job["claimed_by"])[0]
+    return owner == jobs.DEAD
+
+
 def blockers(con, target: str) -> list[str]:
     """Everything that stops a move to `target` now, each named."""
     out = []
@@ -179,7 +190,10 @@ def blockers(con, target: str) -> list[str]:
         if not can_read(line, target):
             out.append(f"run {run['id'][:8]} is on Auto Office {line}, which cannot read {target} "
                        f"(office upgrade {run['id'][:8]} --apply)")
-    for job in con.execute("SELECT id, kind, run_id FROM outbox WHERE status='claimed' ORDER BY id"):
+    for job in con.execute("SELECT o.*, r.phase FROM outbox o LEFT JOIN runs r ON r.id=o.run_id "
+                           "WHERE o.status='claimed' ORDER BY o.id"):
+        if job["phase"] in ("closed", "abandoned") and _owner_is_dead(job):
+            continue
         out.append(f"job {job['id']} ({job['kind']}) of run {job['run_id'][:8]} is claimed")
     now = datetime.now(timezone.utc).isoformat()
     for lease in con.execute("SELECT id, run_id, role, task_id FROM leases WHERE released_at IS NULL "
