@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import sqlite3
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -24,19 +26,39 @@ CAUSES = ("other run", "machine-wide", "unattributed", "of a machine-wide transa
 def test_no_wait_for_another_run_or_a_machine_wide_transaction_passes_a_second(cluster, monkeypatch, round_):
     # The default mode: under SERIALIZABLE, runs that write at once are cancelled for sharing a page (the case below).
     monkeypatch.delenv("OFFICE_PG_SERIALIZABLE", raising=False)
-    # A round proves nothing about a kind of wait it never produced, and on a busy host the short machine-wide hold
-    # can miss every run. Such a round is measured again. The limits apply to every round measured.
-    for _ in range(3):
-        result = storage_bench.bench("postgres", RUNS, 5.0, machine=True, cluster=cluster)
-        assert (result["failed_commands"], result["gave_up"]) == (0, 0), result["failures"]
-        assert result["dispatched"] == RUNS * storage_bench.TASKS
-        assert result["machine_wide_done"] > 0
-        slow = {cause: result["waits"][cause]["max"] for cause in CAUSES if result["waits"][cause]["max"] > LIMIT}
-        assert not slow, result
-        assert result["slowest_statement"] <= LIMIT, result
-        if result["waits"]["other run"]["count"] and result["waits"]["machine-wide"]["count"]:
-            return
-    pytest.fail(f"three rounds, none with both a wait on another run and one on a machine-wide transaction: {result}")
+    result = storage_bench.bench("postgres", RUNS, 5.0, machine=True, cluster=cluster)
+    assert (result["failed_commands"], result["gave_up"]) == (0, 0), result["failures"]
+    assert result["dispatched"] == RUNS * storage_bench.TASKS
+    assert result["machine_wide_done"] > 0
+    slow = {cause: result["waits"][cause]["max"] for cause in CAUSES if result["waits"][cause]["max"] > LIMIT}
+    assert not slow, result
+    assert result["slowest_statement"] <= LIMIT, result
+    # The limits say nothing about a kind of wait the round never produced. Twelve runs wait on one another by
+    # themselves, and the bench holds the machine-wide lock until one of them is queued behind it.
+    assert result["waits"]["other run"]["count"] and result["waits"]["machine-wide"]["count"], result
+
+
+def test_the_bench_holds_the_machine_lock_until_a_run_queues_and_no_longer_than_its_cap(
+        pg_path, connections, monkeypatch):
+    run, machine, observer = (connections(pg_path) for _ in range(3))
+    with db.transaction(machine):
+        started = time.monotonic()
+        assert not storage_bench.hold_until_queued(observer)
+        assert time.monotonic() - started >= storage_bench.MACHINE_HOLD_CAP
+    monkeypatch.setattr(storage_bench, "MACHINE_HOLD_CAP", 30.0)  # room for the thread on a busy host
+    written = []
+
+    def write():
+        with db.transaction(run, "run-a"):
+            written.append(True)
+
+    waiter = threading.Thread(target=write, daemon=True)
+    with db.transaction(machine):
+        waiter.start()
+        assert storage_bench.hold_until_queued(observer)
+        assert not written  # it is still queued: the hold ended because of it
+    waiter.join(30)
+    assert written
 
 
 def test_serializable_mode_cancels_a_run_for_sharing_an_index_page_with_another(pg_path, connections, monkeypatch):

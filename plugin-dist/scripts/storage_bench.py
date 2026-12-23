@@ -10,8 +10,8 @@ harness or model is called. It needs a source checkout; `--backend postgres` sta
 
 Each run is one process in its own repository. Once all have started, each submits and approves a plan, dispatches its
 tasks one by one between status, context and queue commands, and repeats those commands until the time is up.
-`--machine-wide` adds a process that keeps taking the machine-wide lock. The waits of the job processes Office starts
-are measured too.
+`--machine-wide` adds a process that keeps taking the machine-wide lock. On Postgres it first holds it until a session
+is queued behind it, so that the round has such a wait. The waits of the job processes Office starts are measured too.
 """
 from __future__ import annotations
 
@@ -35,6 +35,10 @@ if (ROOT / "src" / "office").is_dir():
 WAITED = 0.001  # a shorter acquisition did not wait for anyone
 SLOW_STATEMENT = 0.2  # a row lock is waited for inside a statement
 MACHINE_HOLD, MACHINE_PAUSE = 0.02, 0.2
+MACHINE_HOLD_CAP = 0.3  # the longest a hold waits for a session to queue behind it
+QUEUE_POLL = 0.005  # also held past the sighting, so that the wait is over WAITED
+QUEUED = ("SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+          "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())")
 TASKS = 3
 HARNESSES = ("codex", "claude", "agy")
 FAKE_AGENT = ROOT / "tests" / "v31" / "fake_agent.py"
@@ -186,11 +190,26 @@ def setup() -> None:
                                          "storage bench: fake route")
 
 
+def hold_until_queued(observer) -> bool:
+    """Wait, at most MACHINE_HOLD_CAP, until a session of `observer`'s Postgres database is queued for an advisory
+    lock."""
+    deadline = time.monotonic() + MACHINE_HOLD_CAP
+    while time.monotonic() < deadline:
+        queued = observer._raw(QUEUED).fetchone()
+        time.sleep(QUEUE_POLL)
+        if queued:
+            return True
+    return False
+
+
 def machine_wide(root: Path, seconds: float) -> None:
     """Take the machine-wide lock over and over, as a move, a verify or an unscoped writer would."""
     from office import db
+    from office.storage import postgres
     with open(root / "waits-machine.jsonl", "w", encoding="utf-8") as log:
         con = db.connect()
+        # Postgres says who is queued for a lock, so the first overlap with a run is made there, not left to chance.
+        observer = db.connect() if isinstance(con, postgres.Connection) else None
         print("ready", flush=True)
         sys.stdin.readline()
         _watch(log)
@@ -199,7 +218,10 @@ def machine_wide(root: Path, seconds: float) -> None:
             with db.transaction(con):
                 con.execute("INSERT INTO schema_meta(key, value) VALUES('storage_bench', ?) "
                             "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(done),))
-                time.sleep(MACHINE_HOLD)
+                if observer is None:
+                    time.sleep(MACHINE_HOLD)
+                elif hold_until_queued(observer):
+                    observer = None  # one overlap is made; the rest are the short holds being measured
             done += 1
             time.sleep(MACHINE_PAUSE)
         _record(log, machine_wide=done)
