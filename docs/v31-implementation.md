@@ -47,8 +47,8 @@ Where the earlier [CLI architecture](office-cli-architecture.md) disagrees, the 
 ## 2. One state authority
 
 The database is the only lifecycle authority, and one engine serves it at a time: `runs.db` (SQLite, WAL) by default, or Postgres after `office db move` ([ADR 0002](adr/0002-two-storage-backends-one-authority.md)). Every semantic transition runs inside
-`db.transaction`, so preconditions read inside the block cannot change before
-commit. On SQLite every other Office process on the host waits while one is open. On Postgres only transactions that share one of its locks wait, and machine-wide work holds back all writers ([storage-locking.md](storage-locking.md)). Nothing slow runs inside:
+`db.transaction`. On SQLite, preconditions read inside the block cannot change before
+commit; on Postgres they are protected only for the rules the transaction names. On SQLite every other Office process on the host waits while one is open. On Postgres only transactions that share one of its locks wait, and machine-wide work holds back all writers ([storage-locking.md](storage-locking.md)). Nothing slow runs inside:
 compute git, pane and network facts first, then open the transaction, check that what they were derived
 from has not changed, and write. `tests/txn_guard.py` fails a test that starts a process or opens a
 connection inside one, and lists the older paths that still do (#1698). The v3 recorder tables (`runs`, `dispatches`, `findings`, `validations`, `leases`, …) keep
