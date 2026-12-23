@@ -52,7 +52,8 @@ def _socket_of(admin, port: int) -> str | None:
 
 def _require_listener(admin, socket: str, host: str, port: int) -> None:
     """A socket and a loopback port of one number can belong to two servers. Where `host` answers over TCP, the server
-    on the socket has to be one that listens there, or setup would make the role and database on the wrong one."""
+    on the socket has to be one that listens there, or setup would make the role and database on the wrong one.
+    `listen_addresses` is what the server was told, not proof of what it bound."""
     address = "127.0.0.1" if host == "localhost" else host  # as pgtools.connect dials it
     # A ping that PGSSLMODE makes fail on the client's side would read as no server.
     if not _answers(host=address, hostaddr=address, port=port, sslmode="disable", gssencmode="disable"):
