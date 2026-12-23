@@ -57,16 +57,20 @@ def read_record(db_path: Path) -> dict | None:
         raise StorageError(f"{record_path(db_path)} cannot be read ({exc})") from exc
 
 
-def _replace(source: Path, dest: Path, attempts: int = 20) -> None:
-    """os.replace, retried briefly: Windows refuses it while another process has the destination open."""
+def _retried(change, attempts: int = 20) -> None:
+    """Retried briefly: Windows refuses to replace or remove a file while another process has it open."""
     for left in range(attempts - 1, -1, -1):
         try:
-            os.replace(source, dest)
+            change()
             return
         except PermissionError:
             if not left:
                 raise
             time.sleep(0.1)
+
+
+def _drop_record(db_path: Path) -> None:
+    _retried(lambda: record_path(db_path).unlink(missing_ok=True))
 
 
 def _write_atomic(path: Path, data: bytes, attempts: int = 20) -> None:
@@ -76,7 +80,7 @@ def _write_atomic(path: Path, data: bytes, attempts: int = 20) -> None:
         fh.flush()
         os.fsync(fh.fileno())
     try:
-        _replace(tmp, path, attempts)
+        _retried(lambda: os.replace(tmp, path), attempts)
     finally:
         tmp.unlink(missing_ok=True)
     if os.name != "nt":  # the rename itself must survive a power cut
@@ -460,7 +464,7 @@ def _undo(db_path: Path, record: dict) -> None:
         finally:
             con.close()
         _discard(_incoming(db_path))
-    record_path(db_path).unlink(missing_ok=True)
+    _drop_record(db_path)
 
 
 def _drop_copy(db_path: Path, record: dict) -> None:
@@ -493,7 +497,7 @@ def _finish(db_path: Path, record: dict, *, wait: float) -> bool:
     else:
         _place_sqlite(db_path)
     reached("placed")
-    record_path(db_path).unlink(missing_ok=True)
+    _drop_record(db_path)
     return True
 
 
@@ -534,7 +538,7 @@ def _place_sqlite(db_path: Path) -> None:
     if incoming.exists():
         for suffix in ("-wal", "-shm"):  # a connection to the old file may have left these at the path
             db_path.with_name(db_path.name + suffix).unlink(missing_ok=True)
-        _replace(incoming, db_path)
+        _retried(lambda: os.replace(incoming, db_path))
     elif not _is_sqlite(db_path):
         raise StorageError(f"the SQLite copy {incoming} is gone and {db_path} is not a database",
                            next_step="restore the newest file in the backups directory")

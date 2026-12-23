@@ -110,6 +110,17 @@ def test_a_move_cut_off_at_any_step_leaves_one_working_database_with_every_row(p
         writable(path, "moved")
 
 
+def test_a_cut_off_second_move_puts_the_fence_back(path, cluster):
+    helpers.move_to(path, "postgres")
+    helpers.move_to(path, "sqlite")
+    before = snapshot(path)
+    helpers.cut_move(path, "postgres", "copied", "kill")
+    assert snapshot(path) == before and leftovers(path) == []
+    with cluster.admin(helpers_config(path)["database"]) as admin:
+        names = [r[0] for r in admin.execute("SELECT tablename FROM pg_tables WHERE schemaname='office'")]
+    assert names == ["office_fence"]  # or a process still on Postgres could make tables there and fill them
+
+
 def test_the_target_is_never_left_holding_a_half_copy(path, cluster):
     helpers.cut_move(path, "postgres", "copied", "kill")
     snapshot(path)

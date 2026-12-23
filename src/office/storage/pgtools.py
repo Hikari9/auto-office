@@ -21,8 +21,11 @@ _SEARCH = ("/opt/homebrew/opt/postgresql*/bin", "/usr/local/opt/postgresql*/bin"
 _REDIRECTS = ("PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUSER", "PGSERVICE", "PGOPTIONS")
 
 
-def environment() -> dict[str, str]:
-    return {key: value for key, value in os.environ.items() if key not in _REDIRECTS}
+def environment(host: str) -> dict[str, str]:
+    env = {key: value for key, value in os.environ.items() if key not in _REDIRECTS}
+    if host == "localhost":  # as `connect` dials it: libpq would try ::1 first, which can be another server
+        env["PGHOSTADDR"] = "127.0.0.1"
+    return env
 
 
 def _major(exe: Path) -> int:
@@ -75,7 +78,7 @@ def _argv(name: str, server_major: int, config: dict, args: list[str], user: str
 def run(name: str, server_major: int, config: dict, args: list[str], *, user: str | None = None,
         exact: bool = False) -> None:
     done = subprocess.run(_argv(name, server_major, config, args, user, exact), capture_output=True, text=True,
-                          errors="replace", env=environment())
+                          errors="replace", env=environment(config["host"]))
     if done.returncode:
         raise StorageError(f"{name} failed: {done.stderr.strip()[:2000]}")
 
@@ -84,7 +87,7 @@ def lines(name: str, server_major: int, config: dict, args: list[str]):
     """The program's output a line at a time, without the newline: a dump does not fit in memory."""
     with tempfile.TemporaryFile("w+", errors="replace") as errors, subprocess.Popen(
             _argv(name, server_major, config, args, None), stdout=subprocess.PIPE, stderr=errors,
-            encoding="utf-8", errors="replace", env=environment()) as proc:  # COPY text escapes CR and LF
+            encoding="utf-8", errors="replace", env=environment(config["host"])) as proc:  # COPY text escapes CR and LF
         for line in proc.stdout:
             yield line.removesuffix("\n")
         if proc.wait():
