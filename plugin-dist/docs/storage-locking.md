@@ -81,7 +81,7 @@ Two differences do not raise. Ordering by the alias or position of a selected `j
 
 ## Lock waits under load
 
-`scripts/storage_bench.py` runs N runs at once in a throwaway home: each submits and approves a plan, dispatches three tasks, and repeats `status`, `context` and `queue` commands for 30 s. With `--machine-wide`, one more process keeps taking the machine-wide lock from the start until the last run has ended. A wait is put down to the transaction that held a conflicting lock. No command failed and no transaction gave up in any row below. Measured 2026-12-23 on an Apple M5 Pro (18 cores) with other agents working, load average 11 to 28 for SQLite and 28 to 41 for the Postgres table (the ten rounds below list their own), so the figures are an upper view of an idle machine's.
+`scripts/storage_bench.py` runs N runs at once in a throwaway home: each submits and approves a plan, dispatches three tasks, and repeats `status`, `context` and `queue` commands for 30 s. With `--machine-wide`, one more process keeps taking the machine-wide lock from the start until the last run has ended. A wait is put down to the transaction that held a conflicting lock. No command failed and no transaction gave up in any row below. Measured 2026-12-23 on an Apple M5 Pro (18 cores) with other agents working, load average 11 to 28 for SQLite and 28 to 41 for the Postgres table (the ten rounds below list their own), so the figures are an upper view of an idle machine's. The SQLite table was measured on the tree committed as `97ba97f6`, the Postgres table on the tree committed as `bac8d1ae`.
 
 SQLite (one writer for the file, so every other run is in the way):
 
@@ -103,11 +103,11 @@ Postgres, with machine-wide transactions until the last run ends:
 | 12 | 2237 | 1781 | 193 ms | 379 ms | 171 ms |
 | 16 | 2446 | 1992 | 322 ms | 405 ms | 151 ms |
 
-The queue limit of a machine-wide request was 200 ms at first. At 12 runs, three 30 s rounds each gave a worst machine-wide wait of 541 to 637 ms at 200 ms and 302 to 385 ms at 500 ms, with no worse wait for the runs. One earlier 200 ms round reached 1008 ms. In these rounds the machine-wide process stopped after the 30 s.
+The queue limit of a machine-wide request was 200 ms at first. At 12 runs, on the tree committed as `97ba97f6`, three 30 s rounds each gave a worst machine-wide wait of 541 to 637 ms at 200 ms and 302 to 385 ms at 500 ms, with no worse wait for the runs. One earlier 200 ms round reached 1008 ms. In these rounds the machine-wide process stopped after the 30 s.
 
 ### What held the dispatch locks
 
-At 12 runs the long waits are queues: runs waiting one after another for the cross-run rule locks that the dispatch transaction takes. With other work already on the host (load average 22 to 31 on 18 cores), `tests/postgres/test_load.py` recorded waits of 1.023 s and 1.448 s, over its 1 s limit. A trace of each holder found no git, no child process and a commit under 1 ms. Most of the time was round trips to Postgres, and each one also waits for a CPU on a loaded host:
+At 12 runs the long waits are queues: runs waiting one after another for the cross-run rule locks that the dispatch transaction takes. With other work already on the host (load average 22 to 31 on 18 cores), `tests/postgres/test_load.py` recorded waits of 1.023 s at `aa74b46e` and 1.448 s at `af0d61d1`, over its 1 s limit. A trace of each holder found no git, no child process and a commit under 1 ms. Most of the time was round trips to Postgres, and each one also waits for a CPU on a loaded host:
 
 - `CREATE TABLE IF NOT EXISTS` and "does this table exist" each read the whole catalog, at 3 ms a read. `dispatch.dispatch` did that 5 times and `plans.show_diagram` 15 times.
 - Each table written was described by two queries, 14 in `dispatch.dispatch`.
@@ -123,9 +123,9 @@ Those three are fixed in `storage.postgres`. Which locks a transaction holds, th
 | `jobs.kick` | 6 | 10 | 10 | 12 ms | 67 ms |
 | `lifecycle.start` | 7 | 15 | 8 | 57 ms | 161 ms |
 
-The hold times are from one 5 s round at load average 32, in which the machine-wide process stopped after the 5 s. The trace before the change ran at a lower load, so only the statement counts compare.
+The hold times are from one 5 s round at load average 32, in which the machine-wide process stopped after the 5 s. The statements before were traced at `967df407`, the statements after and the hold times at `6b46279b`. The trace before the change ran at a lower load, so only the statement counts compare.
 
-Ten rounds of 12 runs as `tests/postgres/test_load.py` runs them (5 s, machine-wide transactions until the last run ends), with busy processes adding load. No command failed and no transaction gave up. An earlier before and after comparison of this change stopped the machine-wide process after 5 s, so its figures are not repeated.
+Ten rounds of 12 runs, on the tree committed as `bac8d1ae`, as `tests/postgres/test_load.py` runs them (5 s, machine-wide transactions until the last run ends), with busy processes adding load. No command failed and no transaction gave up. An earlier before and after comparison of this change stopped the machine-wide process after 5 s, so its figures are not repeated.
 
 | Round | Load before | Waits on a machine-wide transaction | Worst of them | Worst wait on another run | Worst wait of any kind |
 |---|---|---|---|---|---|
