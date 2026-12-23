@@ -1149,6 +1149,7 @@ def _verify_main(con, run: dict, integrated: str, res: Result) -> str:
     res.add(f"{s['base_branch']} moved beyond the reviewed integration; "
             + ("re-running the run checks on it" if checks else "no run checks to re-run"))
     if checks:
+        cfgv = state.pinned_config(run).get("verification") or {}
         checkout = gates.detached_checkout(run, main, "land-verify", purpose="check")
         try:
             for cmd in checks:
@@ -1157,8 +1158,23 @@ def _verify_main(con, run: dict, integrated: str, res: Result) -> str:
                     raise Refused("unsafe-check-command", "unowned manual Git push in main verification",
                                   preserved="no verification command was executed",
                                   next_step="amend the plan and run integration checks again")
-                proc = subprocess.run(**portable.shell_run_args(cmd), cwd=checkout, capture_output=True, text=True, timeout=1800)
-                if proc.returncode != 0:
+                timeout, setting = gates.check_timeout(cfgv, cmd)
+                code, out = gates._run_check(cmd, checkout, timeout, gates._check_env(run))
+                killed = isinstance(out, gates._TimedOut)
+                loaded = gates.host_overloaded() if code == 124 or (code != 0 and gates.runner_timeout(out)) else None
+                if killed or loaded:
+                    if killed:
+                        why = f"timed out after {timeout}s; raise verification.{setting} to allow a longer run"
+                    elif code == 124:
+                        why = "exited 124"
+                    else:
+                        why = "hit a test-runner timeout"
+                    detail = (f"main verification UNAVAILABLE: `{cmd}` {why} on merged {s['base_branch']} {main[:12]}"
+                              + (f"; {loaded}" if loaded else ""))
+                    raise Refused("main-checks-unavailable", detail,
+                                  preserved="the merges; nothing was deployed",
+                                  next_step="office land again to re-run main verification")
+                if code != 0:
                     raise Refused("main-checks-failed", f"`{cmd}` fails on merged {s['base_branch']} {main[:12]}",
                                   preserved="the merges; nothing was deployed",
                                   next_step="fix forward on a new task, or revert the merges")

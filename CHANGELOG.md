@@ -66,6 +66,7 @@ One line or short list per version, newest first. The version itself lives only 
 ## 3.49.2
 
 - `office land` posts `REVIEW: APPROVED head <sha>` when a lane's visual review was waived but its convergence review approved the head, naming the waiver and who granted it. A lane that converged on a waiver with no approving code review now refuses the land before any merge (`no-approving-review`). (#1615)
+- Land: main verification uses the run's pinned check timeout and reports a timeout as a resumable UNAVAILABLE refusal instead of an uncaught `TimeoutExpired` after the merge. (#1659)
 
 ## 3.49.1
 
