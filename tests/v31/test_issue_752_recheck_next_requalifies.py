@@ -36,7 +36,7 @@ def test_a_denied_recorded_route_names_only_a_fresh_rerun(monkeypatch):
     """Review finding F4: on a user deny the rerun re-picks another route from the plan, and a resume cannot switch
     routes, so the repair next names `--fresh` and never `--resume`."""
     route = {"candidate": {"id": "c"}}
-    monkeypatch.setattr(state, "get_task", lambda con, rid, tid: {"id": tid})
+    monkeypatch.setattr(state, "get_task", lambda con, rid, tid: {"id": tid, "depends": []})
     monkeypatch.setattr(state, "recorded_route", lambda task: route)
     monkeypatch.setattr(rerun, "_last_ended_executor", lambda *a: {"route": route})
     monkeypatch.setattr(rerun, "_route_refusal", lambda *a: ("route-denied", "denied for executor by user policy"))
