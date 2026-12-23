@@ -19,14 +19,18 @@ _LOOPBACK = ("127.0.0.1", "::1", "localhost")
 _RIGHTS = ("superuser", "createdb", "createrole", "replication", "bypassrls")
 
 
+def _answers(**where) -> bool:
+    """Whether a server answers at `where`, without logging in: one that would refuse the login still answers."""
+    psycopg = postgres._driver()
+    conninfo = psycopg.conninfo.make_conninfo(connect_timeout=5, **where)
+    return psycopg.pq.PGconn.ping(conninfo.encode()) != psycopg.pq.Ping.NO_RESPONSE
+
+
 def _has_socket(directory: str, port: int) -> bool:
-    """Whether a server answers on the socket in `directory`: a stopped one can leave the file behind. One that
-    would refuse the login still answers."""
+    """Whether a server answers on the socket in `directory`: a stopped one can leave the file behind."""
     if not (directory and os.path.isabs(directory) and os.path.exists(os.path.join(directory, f".s.PGSQL.{port}"))):
         return False
-    psycopg = postgres._driver()
-    where = psycopg.conninfo.make_conninfo(host=directory, hostaddr="", port=port, connect_timeout=5)
-    return psycopg.pq.PGconn.ping(where.encode()) != psycopg.pq.Ping.NO_RESPONSE
+    return _answers(host=directory, hostaddr="", port=port)
 
 
 def find_host(port: int) -> str:
@@ -46,6 +50,20 @@ def _socket_of(admin, port: int) -> str | None:
     return next((d for d in (part.strip() for part in listed.split(",")) if _has_socket(d, port)), None)
 
 
+def _require_listener(admin, socket: str, host: str, port: int) -> None:
+    """A socket and a loopback port of one number can belong to two servers. Where `host` answers over TCP, the server
+    on the socket has to be one that listens there, or setup would make the role and database on the wrong one."""
+    address = "127.0.0.1" if host == "localhost" else host  # as pgtools.connect dials it
+    if not _answers(host=address, hostaddr=address, port=port):
+        return
+    listed = admin.execute("SHOW listen_addresses").fetchone()[0]
+    covering = ("*", "localhost", "::" if ":" in address else "0.0.0.0", address)
+    if not any(part.strip() in covering for part in listed.split(",")):
+        raise StorageError(f"the server on the socket in {socket} does not listen on {host}, and another server "
+                           f"answers on {host}:{port}; nothing was created",
+                           next_step=f"pass --host {socket} if the server on that socket is meant")
+
+
 def _ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
@@ -55,6 +73,7 @@ def setup(db_path: Path, *, host: str | None = None, port: int = postgres.DEFAUL
     """Make the database and role, check the role can use them, and record the target beside runs.db."""
     import getpass
     path = config_path(db_path).with_name("storage-postgres.json")
+    loopback = host if host in _LOOPBACK else None
     if not host or host in _LOOPBACK:  # before the first connection: TCP may be off, or ask for another login
         found = find_host(port)
         host = found if os.path.isabs(found) else host or found
@@ -65,6 +84,8 @@ def setup(db_path: Path, *, host: str | None = None, port: int = postgres.DEFAUL
     with closing(pgtools.connect(config, user=admin_user, database=admin_database)) as admin:
         if not os.path.isabs(config["host"]) and (socket := _socket_of(admin, port)):
             config["host"] = socket
+        elif loopback and os.path.isabs(config["host"]):
+            _require_listener(admin, config["host"], loopback, port)
         _make_role(admin, role, created)
         _make_database(admin, database, role, created)
     try:
