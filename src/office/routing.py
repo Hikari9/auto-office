@@ -357,6 +357,47 @@ def _connect(db_path):
     return con
 
 
+# A live dispatch on a route: launching or running, in a run that has not ended.
+_LIVE = ("FROM dispatches d JOIN runs r ON r.id=d.run_id WHERE d.ended_at IS NULL AND d.status IN ('launching','running') "
+         "AND COALESCE(r.phase,'') NOT IN ('closed','abandoned','landed') "
+         "AND COALESCE(r.status,'') NOT IN ('closed','abandoned','landed')")
+
+
+def launch_counts(con: sqlite3.Connection) -> dict:
+    """Live and today's dispatches per route. Take it before selecting a route and give it to `filled_since`."""
+    live = {(r["harness"], r["model"]): r["n"] for r in con.execute(
+        f"SELECT d.harness AS harness, d.model AS model, COUNT(*) AS n {_LIVE} GROUP BY d.harness, d.model")}
+    today = {(r["harness"], r["model"], r["effort"]): r["n"] for r in con.execute(
+        "SELECT harness, model, effort, COUNT(*) AS n FROM dispatches WHERE started_at>=? "
+        "GROUP BY harness, model, effort", (local_midnight_utc(),))}
+    return {"live": live, "today": today}
+
+
+def filled_since(con: sqlite3.Connection, cand: dict | None, before: dict) -> str | None:
+    """Why the selected route has no room left, when other dispatches filled it after `before` was counted.
+
+    Selection counts outside any lock, so a launch asks again in its own transaction, under the route-concurrency
+    rule. A route already full at `before` was chosen knowing that (a pin, a replayed decision) and is not refused."""
+    cand = cand or {}
+    cap, budget = cand.get("max_concurrent"), (cand.get("quota") or {}).get("daily_budget")
+    if cap is None and not budget:
+        return None
+    now = launch_counts(con)
+    key = (str(cand.get("harness") or ""), str(cand.get("invocation_model_id") or cand.get("model_id") or ""))
+    if cap is not None and before["live"].get(key, 0) < int(cap) <= now["live"].get(key, 0):
+        return f"route {candidate_id(cand)} reached its limit of {cap} live dispatches while this one was being prepared"
+    if budget:
+        any_effort = "@" not in budget["key"]
+
+        def used(counts: dict) -> int:
+            return sum(n for (h, m, e), n in counts["today"].items()
+                       if (h, m) == key and (any_effort or e == cand.get("effort")))
+        if used(before) < int(budget["budget"]) <= used(now):
+            return (f"route {candidate_id(cand)} used its daily dispatch budget of {budget['budget']} while this "
+                    "dispatch was being prepared")
+    return None
+
+
 def _concurrency_snapshot(request: dict, con: sqlite3.Connection | None) -> None:
     """Overlay live counts for capped routes once, or honor a recorded snapshot on replay."""
     candidates = request.get("candidates", [])
@@ -372,13 +413,7 @@ def _concurrency_snapshot(request: dict, con: sqlite3.Connection | None) -> None
                        str(c.get("invocation_model_id") or c.get("model_id") or ""))
                 if not all(key) or key in counts:
                     continue
-                counts[key] = con.execute(
-                    "SELECT COUNT(*) FROM dispatches d JOIN runs r ON r.id=d.run_id "
-                    "WHERE d.harness=? AND d.model=? AND d.ended_at IS NULL "
-                    "AND d.status IN ('launching','running') "
-                    "AND COALESCE(r.phase,'') NOT IN ('closed','abandoned','landed') "
-                    "AND COALESCE(r.status,'') NOT IN ('closed','abandoned','landed')", key,
-                ).fetchone()[0]
+                counts[key] = con.execute(f"SELECT COUNT(*) {_LIVE} AND d.harness=? AND d.model=?", key).fetchone()[0]
         for c in candidates:
             if c.get("max_concurrent") is not None:
                 snapshot[candidate_id(c)] = counts.get(

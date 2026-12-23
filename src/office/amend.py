@@ -13,7 +13,9 @@ import re
 import uuid
 from pathlib import Path
 
-from office import db, jobs, paths, planfile, planpath, planner_eligibility, plans, portable, routing, state
+from office import (
+    db, jobs, paths, planfile, planner_eligibility, planpath, plans, portable, routing, state, storage_rules,
+)
 from office.result import Result
 from office.state import Refused, Usage
 from office.util import dumps, loads, now_iso, sha256_bytes
@@ -164,7 +166,7 @@ def amend(con, run: dict, scope: str, delta: str, *, contract: bool = False, req
     handed_over = None
     if contract:
         # #1438: intake's planner eligibility holds for every revision, not only the first plan.
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             run = state.get_run(con, run["id"])
             if orchestrator and run.get("planner_mode") == "dedicated":
                 try:
@@ -318,7 +320,7 @@ def _requirements_change(con, run: dict, delta: str, quote: str | None, drop: li
             raise Refused("unsafe-deploy-command", problem, scope="requirements",
                           preserved="the stored requirements are unchanged",
                           next_step="state a read-only or Office-owned deploy command, then amend again")
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         version, targets = record_requirements(con, state.get_run(con, run["id"]), delta, quote, drop=drop, add=add,
                                                to=to, with_targets=True,
                                                drop_non_goals=drop_non_goals, add_non_goals=add_non_goals,
@@ -427,7 +429,7 @@ def _ordinary(con, run: dict, scope: str, scope_ids: list[str], delta: str, plan
                       f"authority ({', '.join(contract_hits)})", scope=scope, preserved="plan unchanged",
                       next_step=f'office amend {scope} --contract -- "<request>"')
     res = Result()
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         run = state.get_run(con, run["id"])
         version = run["plan_version"] + 1
         amendment_id = _record(con, run, "ordinary", scope_ids, delta, run["plan_version"], version)
@@ -517,7 +519,7 @@ def _contract(con, run: dict, scope: str, scope_ids: list[str], delta: str, plan
                                     redirect=redirect, plan_path=plan_path)
     from office import dispatch
     from office import redirect as redirect_mod
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         run = state.get_run(con, run["id"])
         amendment_id = _record(con, run, "contract", scope_ids, delta, run["plan_version"], None)
         request = f"{amendment_id}: {delta.strip()}"
@@ -573,7 +575,7 @@ def _apply_contract_text(con, run, scope_ids, delta, text, author, redirect: dic
                       preserved="the authorized deploy command and plan are unchanged",
                       next_step='office amend requirements --quote "<user words>" -- "<deploy change>"')
     _require_contract_edit(con, run, scope_ids, delta, text, parsed)
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         run = state.get_run(con, run["id"])
         redirect_lines = []
         if redirect:
@@ -1042,7 +1044,7 @@ def confirm_launch_deliveries(con, run: dict) -> int:
         except (OSError, ValueError):
             continue
         if isinstance(spec, dict) and spec.get("prompt_landed"):
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 n += con.execute("UPDATE deliveries SET status='delivered', delivered_at=COALESCE(delivered_at, ?) "
                                  "WHERE id=? AND status='queued'", (now_iso(), r["id"])).rowcount
     return n
@@ -1058,7 +1060,7 @@ def pending_block(con, run: dict, dispatch_id: str) -> list[str]:
     if not rows:
         return []
     r = rows[0]
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         con.execute("UPDATE deliveries SET status='delivered', delivered_at=COALESCE(delivered_at, ?), "
                     "delivered_count=delivered_count+1 WHERE id=?", (now_iso(), r["id"]))
     return [f"AMENDMENT {r['amendment_id']} delivered | task {r['task_id']} | plan -> p{r['target_version']}",
@@ -1079,7 +1081,7 @@ def pending_messages(con, run: dict, dispatch_id: str) -> list[str]:
     args = (run["id"], MESSAGE_KIND, dispatch_id, run["id"], consumer)
     if not con.execute(sql, args).fetchone():
         return []  # the common case: nothing queued, no write lock taken
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         # Read and advance together, so a hook and a command cannot both deliver the same message.
         events = con.execute(sql, args).fetchall()
         if not events:
@@ -1096,7 +1098,7 @@ def ack(con, run: dict, amendment_id: str) -> Result:
                       next_step="the worker runs office ack <id> after applying it")
     d = state.get_dispatch(con, dispatch_id)
     amendment_id = amendment_id.upper()
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         row = con.execute("SELECT * FROM deliveries WHERE run_id=? AND task_id=? AND amendment_id=? ORDER BY created_at DESC LIMIT 1",
                           (run["id"], d["task_id"], amendment_id)).fetchone()
         if row is None:

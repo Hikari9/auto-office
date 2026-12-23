@@ -411,7 +411,7 @@ def _mark_task_merged(con, run: dict, task_id: str, number: int, base: str, meth
     pr = (state.get_task(con, run["id"], task_id) or {}).get("pr") or {}
     if pr.get("merged"):
         return
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.update_task(con, run["id"], task_id, pr={**pr, "merged": True, "base": base, "method": method})
         state.emit(con, run, "pr.merged", f"{task_id} #{number} merged into {base} ({method})", task_id=task_id)
 

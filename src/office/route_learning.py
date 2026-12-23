@@ -30,7 +30,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 
-from office import db, scoring, task_descriptors
+from office import db, scoring, storage_rules, task_descriptors
 
 LEARNER_VERSION = "route-learner-2-task"
 
@@ -810,7 +810,7 @@ def compact_route_audit_all(con: sqlite3.Connection, *, days: float | None = Non
     from office import db
     total = {"scanned": 0, "compacted": 0, "batches": 0, "done": True, "enabled": True}
     while max_batches is None or total["batches"] < max_batches:
-        with db.transaction(con):
+        with db.transaction(con, rules=(storage_rules.ROUTE_LEARNING,)):
             step = compact_route_audit(con, days=days, batch=batch, now=now)
         total["batches"] += 1
         total["scanned"] += step["scanned"]

@@ -186,7 +186,10 @@ def _update(prompt_id: str, *, from_states: tuple[str, ...], **fields) -> bool:
     """Move a prompt only from the states the caller saw, so a concurrent answer is never clobbered."""
     con = db.connect()
     try:
-        with db.transaction(con):
+        owner = con.execute("SELECT run_id FROM startup_prompts WHERE id=?", (prompt_id,)).fetchone()
+        if owner is None:
+            return False
+        with db.transaction(con, owner["run_id"]):
             cols = ", ".join(f"{k}=?" for k in fields)
             marks = ",".join("?" * len(from_states))
             return con.execute(f"UPDATE startup_prompts SET {cols}, updated_at=? WHERE id=? AND state IN ({marks})",
@@ -198,7 +201,7 @@ def _update(prompt_id: str, *, from_states: tuple[str, ...], **fields) -> bool:
 def _close(run: dict, dispatch: dict, prompt_id: str, final: str, why: str) -> None:
     con = db.connect()
     try:
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             con.execute("UPDATE startup_prompts SET state=?, resolution=?, updated_at=? WHERE id=? "
                         "AND state IN ('waiting','answering','answered')", (final, why, now_iso(), prompt_id))
             state.emit(con, run, f"startup.{final}", f"{dispatch.get('task_id') or dispatch['id']}: startup prompt "
@@ -247,7 +250,7 @@ def hold(run: dict, dispatch: dict, spec: dict, pane: str, name: str, harness: s
     spec["startup_prompt"] = record
     con = db.connect()
     try:
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             con.execute("INSERT INTO startup_prompts(id, run_id, dispatch_id, pane_id, agent, harness, screen, fingerprint, "
                         "options_json, snapshot_path, state, round, launcher_pid, launcher_identity, created_at, updated_at, "
                         "expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?)",
@@ -352,7 +355,7 @@ def _rerecord(run: dict, dispatch: dict, row: dict, text: str, ddir: Path, *, wh
 def _notify(run: dict, dispatch: dict, prompt_id: str, text: str, audience: str = "runtime") -> None:
     con = db.connect()
     try:
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.emit(con, run, "startup.blocked", f"{dispatch.get('task_id') or dispatch['id']}: startup prompt "
                        f"{prompt_id}: {text}", audience=audience, task_id=dispatch.get("task_id"),
                        dispatch_id=dispatch["id"])
@@ -367,7 +370,7 @@ def _abandon_dead(con, run: dict) -> None:
     for r in con.execute("SELECT * FROM startup_prompts WHERE run_id=? AND state IN ('waiting','answering','answered')",
                          (run["id"],)).fetchall():
         if claim_liveness(r["launcher_pid"], r["launcher_identity"])[0] == DEAD:
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 con.execute("UPDATE startup_prompts SET state='abandoned', resolution=?, updated_at=? WHERE id=? "
                             "AND state IN ('waiting','answering','answered')",
                             (f"the launch process {r['launcher_pid']} ended; pane {r['pane_id']} is left for inspection",
@@ -389,7 +392,7 @@ def report(con, run: dict) -> tuple[list[str], list[str]]:
                                          "ORDER BY created_at", (run["id"],)).fetchall()]
     fresh = [r for r in rows if not r["reported"]]
     if fresh:
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             con.executemany("UPDATE startup_prompts SET reported=1 WHERE id=?", [(r["id"],) for r in fresh])
     return [line(r) for r in fresh], [line(r) for r in rows]
 
@@ -445,7 +448,7 @@ def answer(con, run: dict, d: dict, *, keys: str | None, choice: int | None, exp
         raise Refused("startup-prompt-changed", f"pane {row['pane_id']} no longer shows the recorded startup prompt "
                       f"{row['fingerprint']}; Office records the new screen", scope=who,
                       next_step=f"herdr pane read {row['pane_id']}; office status")
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         took = con.execute("UPDATE startup_prompts SET state='answering', answer=?, updated_at=? WHERE id=? "
                            "AND state='waiting' AND fingerprint=?",
                            (" ".join(seq), now_iso(), row["id"], row["fingerprint"])).rowcount
@@ -462,7 +465,7 @@ def answer(con, run: dict, d: dict, *, keys: str | None, choice: int | None, exp
             sent = False
         if not sent:
             break
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         moved = con.execute("UPDATE startup_prompts SET state=?, updated_at=? WHERE id=? AND state='answering'",
                             ("answered" if sent else "waiting", now_iso(), row["id"])).rowcount
         if not moved:

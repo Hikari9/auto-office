@@ -14,7 +14,7 @@ import uuid
 import zlib
 from pathlib import Path
 
-from office import adapters, db, paths, routing, state, version
+from office import adapters, db, paths, routing, state, storage_rules, version
 from office.util import now_iso, sha256_bytes, sha256_file
 
 # 5x7 bitmap digits.
@@ -94,7 +94,7 @@ def probe_vision(con, run: dict, cand: dict, adapter: dict) -> dict:
         "If you cannot see an image, reply exactly: PROBE NO_IMAGE\n")
     (ddir / "brief.md").write_text(brief, encoding="utf-8")
     dispatch_id = "D" + uuid.uuid4().hex[:8]
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.ROUTE_CONCURRENCY,)):
         con.execute("INSERT INTO dispatches(id, run_id, role, holder_id, triple, invocation_model_id, started_at, kind, "
                     "office_version, status, harness, model, effort, adapter_id, route_json, size_class) "
                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -122,7 +122,7 @@ def probe_vision(con, run: dict, cand: dict, adapter: dict) -> dict:
     result = "pass" if ok else "fail"
     detail = (f"expected {digits} {color}; got {' '.join(seen) if seen else 'no answer'}; "
               f"exit {d.get('exit_code')}; structured={'ok' if structured.valid else ','.join(structured.errors[:2])}")
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.CAPABILITY_TRUST,)):
         con.execute("INSERT INTO capability_proofs(key, harness, harness_version, model, effort, adapter_hash, capability, "
                     "result, evidence_hash, details, proved_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) "
                     "ON CONFLICT(key) DO UPDATE SET harness=excluded.harness, harness_version=excluded.harness_version, "

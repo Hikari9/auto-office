@@ -20,7 +20,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from office import db, paths, portable, state
+from office import db, paths, portable, state, storage_rules
 from office.result import Result
 from office.state import Refused, Usage
 from office.util import now_iso, pid_alive, sha256_bytes, short
@@ -197,7 +197,7 @@ def _prune_one(con, run_id: str) -> str | None:
         more = f" (+{len(held) - 3} more)" if len(held) > 3 else ""
         return "worktrees kept, nothing pruned: " + shown + more
     try:
-        with db.transaction(con):
+        with db.transaction(con, run_id, rules=(storage_rules.REPOSITORY,)):
             run = state.get_run(con, run_id)
             reason = _eligibility(con, run)
             if reason is not None:
@@ -259,7 +259,7 @@ def _prune_one(con, run_id: str) -> str | None:
         portable.rmtree(sdir, ignore_errors=True)
         if sdir.exists():
             problems.append("run directory not fully removed")
-    with db.transaction(con):
+    with db.transaction(con, run_id, rules=(storage_rules.SESSION_BINDING, storage_rules.REPOSITORY)):
         final_plan = state.current_plan(con, run_id)
         req = con.execute("SELECT frozen_json FROM requirements WHERE run_id=? ORDER BY version DESC LIMIT 1",
                           (run_id,)).fetchone()

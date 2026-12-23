@@ -178,7 +178,7 @@ def test_expiring_claims_takes_the_lock_only_when_one_expired(root, monkeypatch)
     block(con, run, "needs a decision")
     root_wake.reconcile(con, run)
     opened, real = [], db.transaction
-    monkeypatch.setattr(db, "transaction", lambda c: opened.append(1) or real(c))
+    monkeypatch.setattr(db, "transaction", lambda c, *a, **k: opened.append(1) or real(c, *a, **k))
     root_wake._expire_claims(con, run["id"])
     assert opened == []
     con.execute("UPDATE root_wake_intents SET state='claimed', token='t', lease_until='2000-01-01T00:00:00+00:00'")
@@ -195,7 +195,7 @@ def test_a_quiet_watchdog_tick_takes_no_lock(root, monkeypatch):
     monkeypatch.setattr(guide, "stalls", lambda *a, **kw: stalls)
     assert root_wake.watchdog_tick(con, run) == "alerted"
     opened, real = [], db.transaction
-    monkeypatch.setattr(db, "transaction", lambda c: opened.append(1) or real(c))
+    monkeypatch.setattr(db, "transaction", lambda c, *a, **k: opened.append(1) or real(c, *a, **k))
     assert root_wake.watchdog_tick(con, run) == "unchanged" and opened == []
     stalls.clear()
     assert root_wake.watchdog_tick(con, run) == "cleared" and len(opened) == 1

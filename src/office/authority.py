@@ -16,7 +16,7 @@ import sqlite3
 import uuid
 from pathlib import Path
 
-from office import db, jobs, routing, scoring, state
+from office import db, jobs, routing, scoring, state, storage_rules
 from office.result import Result
 from office.state import Refused, Usage
 from office.util import dumps, now_iso, short
@@ -65,7 +65,7 @@ def approve(con, run: dict, target: str, quote: str | None, extra: list[str] | N
 
 
 def _record(con, run, kind, target, quote, line, nxt) -> Result:
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         con.execute("INSERT INTO authorizations(id, run_id, kind, target, requirements_version, envelope_json, authorized_by, "
                     "quote, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
                     ("Z" + uuid.uuid4().hex[:8], run["id"], kind, target, run["requirements_version"],
@@ -76,7 +76,7 @@ def _record(con, run, kind, target, quote, line, nxt) -> Result:
 
 def _authorize(con, run, quote) -> Result:
     import json
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         run = state.get_run(con, run["id"])
         if not run["plan_version"]:
             raise Refused("no-plan", "there is no plan to authorize yet", next_step="wait for or submit the plan")
@@ -94,7 +94,7 @@ def _authorize(con, run, quote) -> Result:
 
 
 def _envelope_entry(con, run, entry_id, quote) -> Result:
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         run = state.get_run(con, run["id"])
         envelope = list(run.get("envelope") or [])
         hit = [e for e in envelope if e.get("id") == entry_id]
@@ -122,7 +122,7 @@ def _trust(con, run, triple: str, quote: str) -> Result:
 
 def _waive(con, run, spec: str, quote: str, root_cause: str | None = None) -> Result:
     from office import gates, plans, redirect
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         run = state.get_run(con, run["id"])
         con.execute("INSERT INTO authorizations(id, run_id, kind, target, requirements_version, authorized_by, quote, created_at) "
                     "VALUES(?,?,?,?,?,?,?,?)", ("Z" + uuid.uuid4().hex[:8], run["id"], "waiver", spec,
@@ -203,7 +203,7 @@ def _visual_verdict(con, run, tid: str, by: str, report: Path, quote: str) -> Re
     if parsed.verdict not in ("PASS", "CHANGES_REQUIRED"):
         raise Refused("report-not-a-verdict", f"the report's verdict is {parsed.verdict}; only PASS or "
                       "CHANGES_REQUIRED can stand in for the gate", next_step=f"office approve waive {tid}:visual")
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         run = state.get_run(con, run["id"])
         task = state.get_task(con, run["id"], tid)
         if task is None or not task.get("current_revision_id"):

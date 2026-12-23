@@ -34,9 +34,9 @@ class Spy:
         self._muted = False
         real = _TRANSACTION
 
-        def transaction(con):
+        def transaction(con, *a, **k):
             if self._muted:  # the other process's own writes are not this command's
-                return real(con)
+                return real(con, *a, **k)
             self.opened += 1
             hook, self._hook = self._hook, None
             if hook:
@@ -45,7 +45,7 @@ class Spy:
                     hook()
                 finally:
                     self._muted = False
-            return real(con)
+            return real(con, *a, **k)
         monkeypatch.setattr(db, "transaction", transaction)
 
     def before_lock(self, fn):
@@ -460,7 +460,7 @@ def test_the_supervisors_own_watchdog_still_stores_the_sample_and_waits_for_the_
     d = dict(con.execute("SELECT * FROM dispatches WHERE role='executor'").fetchone())
     holder = db.connect()
     holder.execute("BEGIN IMMEDIATE")
-    assert watchdog._store(con, "UPDATE dispatches SET idle_since='x' WHERE id=?", (d["id"],), 0.05) is False
+    assert watchdog._store(con, d["run_id"], "UPDATE dispatches SET idle_since='x' WHERE id=?", (d["id"],), 0.05) is False
     holder.execute("ROLLBACK")
     holder.close()
     watchdog.check(con, run, d, role="executor", activity={"alive": True, "busy": True, "hash": "z", "text": "t"})

@@ -330,7 +330,7 @@ def ingest(con, run: dict, *, file: str | None = None, harness: str | None = Non
         if not path.is_file():
             raise Usage("missing-file", f"no usage file at {file}")
         events = PARSERS[harness](path, session) if harness in PARSERS else parse_normalized(path)
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             counts["events"] += record(con, events, run_id=run["id"], role=role, attribution="office")
         lines.append(f"ingested {len(events)} usage event(s) from {path}")
         return Result(lines=lines, next="office inspect economics", data={"enabled": True, **counts})
@@ -367,7 +367,7 @@ def ingest(con, run: dict, *, file: str | None = None, harness: str | None = Non
                 # Root turns inside an orchestrator-led task's window belong to that task; subagent files are
                 # reported as their own role so the subagent spend stays visible.
                 row_assoc = {**assoc, "led": led, **({"role": SUBAGENT_ROLE} if path.parent.name == "subagents" else {})}
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 counts["events"] += record(con, events, **row_assoc)
     lines.append(f"ingested {counts['events']} usage event(s) from {counts['sessions']} session transcript(s)"
                  + (f"; {counts['missing_transcripts']} session(s) had no readable transcript"

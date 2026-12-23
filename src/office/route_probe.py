@@ -53,7 +53,7 @@ from pathlib import Path
 
 import yaml
 
-from office import adapters, db, hermes_access, paths, portable, route_policy
+from office import adapters, db, hermes_access, paths, portable, route_policy, storage_rules
 from office import config as office_config
 from office.util import (ALIVE, DEAD, UNKNOWN, atomic_write_json, now_iso, parse_iso, process_is, process_start,
                          sha256_file)
@@ -898,7 +898,7 @@ def _reserve(con, run: dict | None, cand: dict, *, attempt_id: str, context: dic
     now = _utcnow()
     held = False
     try:
-        with db.transaction(con):
+        with db.transaction(con, run_id, rules=(storage_rules.ROUTE_PROBES, storage_rules.TRIAL_LIMITS)):
             alloc = allocation(con, run_id, settings)
             cached = status(con, cand, adapter=ad, ttl_days=settings["probe_ttl_days"],
                             timeout_s=settings["probe_timeout_s"], now=now)
@@ -971,7 +971,10 @@ def _reserved_event(con, attempt_id: str) -> dict | None:
 def _close(con, attempt_id: str, status_: str, detail: str, *, kind: str, outcome: str) -> bool:
     """Close a still-reserved attempt (`expired` or `abandoned`) and append its event.
     False when the attempt was not open, so nothing changed."""
-    with db.transaction(con):
+    owner = con.execute("SELECT run_id FROM route_probe_reservations WHERE id=?", (attempt_id,)).fetchone()
+    if owner is None:
+        return False
+    with db.transaction(con, _first(owner), rules=(storage_rules.ROUTE_PROBES, storage_rules.TRIAL_LIMITS)):
         cur = con.execute("UPDATE route_probe_reservations SET status=?, finished_at=? WHERE id=? AND status='reserved'",
                           (status_, now_iso(), attempt_id))
         if cur.rowcount != 1:
@@ -1542,7 +1545,7 @@ def _record(con, run: dict | None, cand: dict, reservation: dict, ctx: dict, res
     attempt_id, probe_key, fp = reservation["attempt_id"], reservation["probe_key"], reservation["fingerprint"]
     run_id = run["id"] if run else None
     detail = detail[:DETAIL_LIMIT]
-    with db.transaction(con):
+    with db.transaction(con, run_id, rules=(storage_rules.ROUTE_PROBES, storage_rules.TRIAL_LIMITS)):
         cur = con.execute("UPDATE route_probe_reservations SET status=?, finished_at=? WHERE id=? AND status='reserved'",
                           ("completed" if result == "pass" else "failed", now_iso(), attempt_id))
         live = cur.rowcount == 1

@@ -26,7 +26,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from office import db
+from office import db, storage_rules
 
 EFFORT_RANK = {"none": 0, "low": 1, "medium": 2, "high": 3, "xhigh": 4, "max": 5}
 
@@ -269,7 +269,7 @@ def record_trust_acts(
     accepted as a caller-supplied argument, so an act cannot be backdated to win the
     `ORDER BY recorded_at DESC` tiebreak in `evaluate_trust_state` against a later,
     more authoritative act. A caller that already holds a transaction on the
-    connection owns its commit.
+    connection owns its commit, and holds the capability-trust rule.
     """
     if target_state not in ("valid-unverified", "proven"):
         raise ValueError(f"illegal trust act target_state: {target_state!r}")
@@ -302,10 +302,7 @@ def record_trust_acts(
     acts = []
     try:
         ensure_trust_schema(con)
-        own_txn = not con.in_transaction
-        if own_txn:
-            con.execute("BEGIN IMMEDIATE")
-        try:
+        with db.transaction(con, rules=(storage_rules.CAPABILITY_TRUST,)):  # no run owns a trust act
             for triple in triples:
                 act = {
                     "trust_act_id": str(uuid.uuid4()),
@@ -322,12 +319,6 @@ def record_trust_acts(
                      evidence_reference, act["recorded_at"]),
                 )
                 acts.append(act)
-        except BaseException:
-            if own_txn:
-                con.execute("ROLLBACK")
-            raise
-        if own_txn:
-            con.execute("COMMIT")
     finally:
         if close:
             con.close()

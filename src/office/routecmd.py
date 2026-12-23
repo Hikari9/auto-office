@@ -10,7 +10,9 @@ import json
 import sqlite3
 from pathlib import Path
 
-from office import adapters, candidates, config as cfg, configcmd, db, executor_slates, harness_preference, hydrogen_trials, route_policy, route_probe, scoring
+from office import (
+    adapters, candidates, config as cfg, configcmd, db, executor_slates, harness_preference, hydrogen_trials, route_policy, route_probe, scoring, storage_rules,
+)
 from office.result import Result
 
 
@@ -441,7 +443,7 @@ def cooldown(action: str | None, target: str | None, *, all_: bool = False, quot
             raise configcmd._usage("route cooldown clear takes one route or --all")
         if not (quote or "").strip():
             raise configcmd._usage('route cooldown clear needs --quote "<the user\'s words asking for it>"')
-        with db.transaction(con):
+        with db.transaction(con, rules=(storage_rules.ROUTE_COOLDOWNS, storage_rules.ROUTE_LEARNING)):
             rows = cooldowns.clear(con, target, all_=all_, quote=quote.strip())
     finally:
         con.close()

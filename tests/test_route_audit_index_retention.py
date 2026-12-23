@@ -225,13 +225,13 @@ def test_batches_are_small_transactions_and_resume_from_the_watermark(tmp_path):
     seen = []
     real = db.transaction
 
-    def watching(c):
+    def watching(c, *a, **k):
         seen.append(c.execute("SELECT COUNT(*) FROM route_audit WHERE LENGTH(disclosure_json) > 4096").fetchone()[0])
         # between batches the write lock is free: another writer gets in at once
         other.execute("PRAGMA busy_timeout=0")
         other.execute("BEGIN IMMEDIATE")
         other.execute("ROLLBACK")
-        return real(c)
+        return real(c, *a, **k)
 
     db_transaction = db.transaction
     db.transaction = watching

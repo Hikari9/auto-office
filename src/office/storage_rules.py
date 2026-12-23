@@ -23,6 +23,15 @@ ORDER = (ROUTE_COOLDOWNS, ROUTE_CONCURRENCY, ROUTE_PROBES, TRIAL_LIMITS, SESSION
          ROUTE_LEARNING, QUEUE, REPOSITORY, CAPABILITY_TRUST, WEB_COMMANDS, SCHEMA_AND_MOVE)
 
 
+# The sets a transaction names when it does more than one of these at once.
+# It may pick a route and record a dispatch, or record the harness session of one.
+DISPATCHING = (ROUTE_COOLDOWNS, ROUTE_CONCURRENCY, TRIAL_LIMITS, SESSION_BINDING, OVERRIDE_RECEIPTS, ROUTE_LEARNING)
+# It moves a launch trial on and appends its trial event.
+TRIAL_EVENTS = (TRIAL_LIMITS, ROUTE_LEARNING)
+# It ends a run: trial outcomes and learned routing, session bindings, and the repository the run used.
+RUN_END = (TRIAL_LIMITS, SESSION_BINDING, ROUTE_LEARNING, REPOSITORY)
+
+
 def ordered(rules) -> tuple[str, ...]:
     """`rules` without repeats, in lock order. An unknown name raises ValueError."""
     named = set(rules)

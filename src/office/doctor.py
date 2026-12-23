@@ -497,7 +497,7 @@ def _probe_all(con) -> list[str]:
     sdir = paths.run_dir(run_id)
     sdir.mkdir(parents=True, exist_ok=True)
     now = util.now_iso()
-    with db.transaction(con):
+    with db.transaction(con, run_id):
         con.execute("INSERT INTO runs(id, family_id, created_at, status, office_version, goal, phase, state_dir, policy_json, "
                     "gates_json, requirements_version, plan_version, routing_version, terminal_at, terminal_reason, updated_at) "
                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",

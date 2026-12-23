@@ -152,7 +152,7 @@ def record_fallback(d: dict, source: str) -> None:
             if con.execute("SELECT 1 FROM events WHERE dispatch_id=? AND kind=?", (d["id"], FALLBACK_EVENT)).fetchone():
                 return
             run = state.get_run(con, d["run_id"])
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 state.emit(con, run, FALLBACK_EVENT, f"{d.get('role')} {d['id']} returned its review by {source}, "
                            "not office review submit", task_id=d.get("task_id"), dispatch_id=d["id"],
                            audience="runtime", payload={"source": source, "harness": d.get("harness")})
@@ -241,7 +241,7 @@ def submit(con, text: str) -> Result:
     spec = gates._launch_spec(ddir)
     output = Path(spec.get("output") or ddir / "reply.txt")
     verdict = parsed.verdict or parsed.evidence_status
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         # Fenced with the gate check: a gate that took its result meanwhile keeps the reply it took.
         live = con.execute("SELECT status FROM gates WHERE id=?", (gate["id"],)).fetchone()
         if not live or live[0] not in ("queued", "running"):

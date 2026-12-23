@@ -158,7 +158,7 @@ def record(run: dict, kind: str, result: dict, *, task_id: str | None = None, di
         summary = (f"{kind} worktree setup ok in {result['seconds']}s" if ok
                    else f"{kind} {failure_text(result)}")
         payload = {k: result[k] for k in ("command", "exit", "seconds", "log")}
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.emit(con, run, "setup.done" if ok else "setup.failed", summary,
                        audience="runtime" if ok else "orchestrator", task_id=task_id, dispatch_id=dispatch_id,
                        payload={**payload, "kind": kind})
