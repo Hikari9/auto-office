@@ -577,8 +577,12 @@ def carried_for(con, run: dict, task_id: str) -> dict | None:
     if not record or record["new_base"] != integration.compose_base(run) or record["commit"] != st["approved"]["commit"]:
         return None
     entry = next((a for a in record["approved"] if task_id in a["tasks"]), None)
+    screens = st.get("screens")
+    if screens:  # a gate that was blocked, then waived, judged none of the differing screens
+        judge = convergence._latest(con, run, SCOPE, record["commit"]).get("visual")
+        screens = {**screens, "judged_by": judge["id"] if visual_carry.passed(judge) else None}
     return entry and {"commit": entry["commit"], "gate": entry["gate"], "new_base": record["new_base"],
-                      "identity": record["identity"], "screens": st.get("screens"),
+                      "identity": record["identity"], "screens": screens,
                       "waivers": _visual_waivers(con, run, record["commit"])}
 
 

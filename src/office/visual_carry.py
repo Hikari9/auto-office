@@ -25,7 +25,7 @@ def recaptures(run: dict, scope: dict) -> bool:
     return scope["id"] == "S-rebase" and contract.has_rebase_carry(run) and convergence._rebased(run)
 
 
-def _passed(gate: dict | None) -> bool:
+def passed(gate: dict | None) -> bool:
     return bool(gate and gate["status"] == "done" and gate["verdict"] == "APPROVED"
                 and gate.get("review_status") == contract.COMPLETED)
 
@@ -38,7 +38,7 @@ def lane_targets(con, run: dict, lane_ids) -> list[tuple[dict, dict]]:
         if lane["id"] not in lane_ids:
             continue
         commit = (convergence.scope_state(run, lane["id"]).get("approved") or {}).get("commit")
-        if commit and _passed(convergence._latest(con, run, lane["id"], commit).get("visual")):
+        if commit and passed(convergence._latest(con, run, lane["id"], commit).get("visual")):
             out += convergence.visual_tasks(con, run, lane)
     return out
 
@@ -82,10 +82,13 @@ def _approved_frames(con, run: dict, task_id: str, exclude: str | None) -> tuple
     for gate in map(dict, rows):
         if gate["id"] == exclude or task_id not in (convergence.gate_members(gate) or []):
             continue
-        # By composition, not by gate: an orchestrator fallback approves the capture of the gate it stands in for.
+        # The approved gate's own capture. An orchestrator fallback gate has none: it approves the capture of the earlier
+        # gate it stands in for, which got no verdict. No other capture of the composition was ever approved.
         row = con.execute("SELECT e.path FROM evidence e JOIN gates g ON g.id=e.gate_id WHERE g.run_id=? "
-                          "AND g.input_key=? AND g.kind='visual' AND e.kind='capture_receipt' AND e.task_id IS NULL "
-                          "ORDER BY e.created_at DESC LIMIT 1", (run["id"], gate["input_key"])).fetchone()
+                          "AND g.kind='visual' AND e.kind='capture_receipt' AND e.task_id IS NULL AND (g.id=? OR "
+                          "(g.input_key=? AND g.verdict IS NULL AND g.created_at<=?)) "
+                          "ORDER BY CASE WHEN g.id=? THEN 0 ELSE 1 END, e.created_at DESC LIMIT 1",
+                          (run["id"], gate["id"], gate["input_key"], gate["created_at"], gate["id"])).fetchone()
         path = Path(row["path"]) if row and row["path"] else None
         frames = json.loads(path.read_text()).get("frames") or [] if path and path.is_file() else []
         return gate["id"], {(f["viewport"], f["state"]): f for f in frames if f.get("task") == task_id}

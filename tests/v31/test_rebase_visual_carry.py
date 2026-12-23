@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import json
 import struct
+import subprocess
 import zlib
 from pathlib import Path
 
 import pytest
 
-from office import paths, visual
+from office import paths, state, visual
 from test_land import SCRIPT, SQUASH_ONLY, _plan
 from test_rebase_carry import (APPROVE, _approvals, _behind_once, _events, _landing, _move_main, _rebase, _s_rebase,
                                _sql, rebase_carry)
@@ -34,11 +35,12 @@ def _ok(*names: str, verdict: str = "VERDICT: APPROVED\nNEXT proceed") -> dict:
     return {"reply": "EVIDENCE_STATUS: COMPARABLE\n" + "".join(f"OBSERVATION {n} | renders\n" for n in names) + verdict}
 
 
-def _visual_plan(plan: str) -> str:
+def _visual_plan(plan: str, tasks: tuple = ("T1", "T2")) -> str:
     head, one, two = plan.partition("### T2:")
     block = "visual:\n  url: http://localhost:3999/\n  viewports: "
-    return (head.replace("visual: none", block + VIEWPORTS["T1"]) + one
-            + two.replace("visual: none", block + VIEWPORTS["T2"]))
+    parts = [part.replace("visual: none", block + VIEWPORTS[tid]) if tid in tasks else part
+             for tid, part in (("T1", head), ("T2", two))]
+    return parts[0] + one + parts[1]
 
 
 def _png(colour: tuple, size: tuple = (8, 6), *, filtered: bool = False) -> bytes:
@@ -56,6 +58,14 @@ def _png(colour: tuple, size: tuple = (8, 6), *, filtered: bool = False) -> byte
             + chunk(b"IDAT", zlib.compress(line * height)) + chunk(b"IEND", b""))
 
 
+def _palette_png(colour: bytes) -> bytes:
+    def chunk(tag: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 3, 0, 0, 0))
+            + chunk(b"PLTE", colour) + chunk(b"IDAT", zlib.compress(b"\0" * 20)) + chunk(b"IEND", b""))
+
+
 class Captures:
     """The fake page capture: one PNG per viewport and state. `after` changes what later captures show."""
 
@@ -66,12 +76,17 @@ class Captures:
         self.blocked: dict | None = None
         self.drop: set = set()
         self.fail: set = set()
+        self.measured: set = set()
+        self.trees: list[tuple] = []  # per capture: (the revision's commit, the checkout's head, the move is in it)
         self.during = None
         monkeypatch.setattr(visual, "capture_all", self)
         monkeypatch.setattr(visual, "preflight", lambda tasks: ([], []))
 
     def __call__(self, con, run, task, rev, gate, worktree):
         self.calls.append(task["id"])
+        head = subprocess.run(["git", "-C", str(worktree), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        self.trees.append((rev["commit_sha"], head, (Path(worktree) / "NOTES.md").exists()))
         if self.during:
             self.during(con, run)
         if self.blocked:
@@ -90,6 +105,8 @@ class Captures:
                 frame = {"viewport": f"{name} {w}x{h}", "state": st["name"], "screenshot": str(shot), "failures": []}
                 if key in self.fail:
                     frame["failed_step"] = True
+                if key in self.measured:
+                    frame["failures"] = [{"summary": "clipped"}]
                 frames.append(frame)
         receipt = folder / "receipt.json"
         receipt.write_text(json.dumps({"reference": None, "frames": frames}))
@@ -97,18 +114,19 @@ class Captures:
                 "receipt_digest": "x"}
 
 
-def _run(env, monkeypatch, plan: str = PLAN_STACKED, visual_reply=None, **gh_state):
+def _run(env, monkeypatch, plan: str = PLAN_STACKED, visual_tasks: tuple = ("T1", "T2")):
     captures = Captures(monkeypatch)
-    bare = github(env, monkeypatch, **gh_state)
+    bare = github(env, monkeypatch)
     env.trust()
-    env.script(**SCRIPT, visual_reviewer=[visual_reply or {"reply": OK}], probe=[{"reply": "auto"}])
-    start_inline(env, plan=_visual_plan(plan), extra=("--issue", "7"))
+    env.script(**SCRIPT, visual_reviewer=[{"reply": OK}], probe=[{"reply": "auto"}])
+    start_inline(env, plan=_visual_plan(plan, visual_tasks), extra=("--issue", "7"))
     env.office("approve", "plan", "--quote", "go end to end", check=0)
     env.office("dispatch", "T1", "T2", "--as", "claude/claude-opus-5-5@medium", check=0)
     code, data = env.ojson("status")
     assert data["data"]["tasks"] == {"T1": "accepted", "T2": "accepted"}, data
     env.script(convergence_reviewer=[APPROVE])
     captures.calls.clear()
+    captures.trees.clear()
     return bare, captures
 
 
@@ -145,6 +163,8 @@ def test_matching_screens_carry_without_a_visual_reviewer_and_the_record_names_t
     captures.during = during
     _rebase(env)
     assert captures.calls == ["T1", "T2"] and seen["status"] == "converging", seen
+    composed = _s_rebase(env)["commit"]
+    assert captures.trees == [(composed, composed, True)] * 2, captures.trees  # the new combined tree
     assert _visual_reviewers(env) == reviewers
     (verdict, status, evidence, route, summary, reviewer, gate, members), = _visual_gates(env)
     assert (verdict, status, evidence, route, reviewer) == ("APPROVED", "COMPLETED", "COMPARABLE", "screen-carry", None)
@@ -158,7 +178,7 @@ def test_matching_screens_carry_without_a_visual_reviewer_and_the_record_names_t
 
     captures.calls.clear()
     code, out = env.office("land", "--merge", "--quote", "merge them")
-    assert code == 0 and captures.calls == [], out  # the reviewed tree lands: nothing to capture again
+    assert code == 0 and captures.calls == [], out  # no head was updated: land captures nothing
     approval = _approvals(env)[-1]
     assert f"3 of 3 screen(s) identical to approved visual gate {lane_gate}" in approval, approval
     assert "No new code review ran" in approval and "judged" not in approval, approval
@@ -175,6 +195,15 @@ def test_a_run_with_no_visual_review_captures_nothing(env, monkeypatch):
     _move_main(env, bare, {"NOTES.md": "unrelated\n"})
     _rebase(env)
     assert captures.calls == [] and not _visual_gates(env) and _s_rebase(env)["basis"] == "carried"
+
+
+def test_a_task_with_no_visual_review_is_left_out_of_the_recapture(env, monkeypatch):
+    bare, captures = _run(env, monkeypatch, visual_tasks=("T1",))
+    _move_main(env, bare, {"NOTES.md": "unrelated\n"})
+    _rebase(env)
+    (verdict, _status, _evidence, route, _summary, _reviewer, _gate, members), = _visual_gates(env)
+    assert captures.calls == ["T1"] and (verdict, route, json.loads(members)) == ("APPROVED", "screen-carry", ["T1"])
+    assert _landing(env)["integration"]["status"] == "accepted"
 
 
 # ------------------------------------------------------------------ some differ
@@ -198,7 +227,7 @@ def test_only_the_differing_screens_are_reviewed_beside_their_approved_ones(env,
     captures.calls.clear()
     code, out = env.office("land", "--merge", "--quote", "merge them")
     assert code == 0, out
-    assert f"visual gate {gate} judged the other 1" in _approvals(env)[-1], _approvals(env)[-1]
+    assert f"visual gate {gate} approved the other 1" in _approvals(env)[-1], _approvals(env)[-1]
 
 
 def test_a_rejected_screen_uses_the_visual_round_and_reopens_its_task(env, monkeypatch):
@@ -246,6 +275,8 @@ def test_a_second_move_compares_with_the_screens_the_first_one_approved(env, mon
     ("missing state", "no new capture of this state"),
     ("new state", "no approved screenshot of this state"),
     ("failed state", "the new capture of this state failed"),
+    ("measured failure", "the new capture of this state failed"),
+    ("failed approval", "the approved capture of this state failed"),
 ])
 def test_a_screen_without_a_sound_counterpart_counts_as_differing(env, monkeypatch, change, why):
     bare, captures = _run(env, monkeypatch)
@@ -264,8 +295,14 @@ def test_a_screen_without_a_sound_counterpart_counts_as_differing(env, monkeypat
         receipt["frames"] = [f for f in receipt["frames"] if f not in mine]
         lane_receipt.write_text(json.dumps(receipt))
         shots = shots[:1]
-    else:
+    elif change == "failed state":
         captures.fail.add(key)
+    elif change == "measured failure":
+        captures.measured.add(key)
+    else:
+        for frame in mine:
+            frame["failed_step"] = True
+        lane_receipt.write_text(json.dumps(receipt))
     _move_main(env, bare, {"NOTES.md": "unrelated\n"})
     env.script(visual_reviewer=[_ok(*shots)])
     _rebase(env)
@@ -290,18 +327,19 @@ def test_a_blocked_or_walled_capture_never_carries(env, monkeypatch, blocked, st
     assert _visual_reviewers(env) == reviewers
     assert _visual_gates(env)[0][1:3] == ("EVIDENCE_BLOCKED", blocked["evidence_status"])
     assert _landing(env)["integration"]["status"] != "accepted"
+    assert "screens" not in _s_rebase(env) or _s_rebase(env)["screens"] is None
     code, out = env.office("land", "--merge", "--quote", "merge them")
-    assert code != 0 and all(p["state"] == "open" for p in gh(env)["prs"]), out
-
-    code, out = env.office("approve", "waive", "S-rebase:visual", "--as", "orchestrator", "--reason",
-                           "the preview is down")
-    assert code != 0 or _s_rebase(env)["status"] == "waived", out
+    assert code != 0 and "S-rebase" in out and all(p["state"] == "open" for p in gh(env)["prs"]), out
 
 
-def test_a_waived_visual_gate_on_the_moved_base_is_named_on_the_land_comment(env, monkeypatch):
+@pytest.mark.parametrize("move,says", [
+    ({"files": {"NOTES.md": "unrelated\n"}}, "carries the earlier approval"),
+    ({"executable": "calc.py"}, "of only the difference"),
+])
+def test_a_waived_visual_gate_on_the_moved_base_is_named_on_the_land_comment(env, monkeypatch, move, says):
     bare, captures = _run(env, monkeypatch, _plan("merge"))
     captures.blocked = {"evidence_status": "CAPTURE_BLOCKED", "cause": "the preview did not start"}
-    _move_main(env, bare, {"NOTES.md": "unrelated\n"})
+    _move_main(env, bare, **move)
     _rebase(env)
     env.office("approve", "waive", "S-rebase:visual", "--as", "orchestrator", "--reason", "preview is down", check=0)
     assert _s_rebase(env)["status"] == "waived"
@@ -309,8 +347,56 @@ def test_a_waived_visual_gate_on_the_moved_base_is_named_on_the_land_comment(env
     code, out = env.office("land")
     assert code == 0, out
     approval = _approvals(env)[-1]
-    assert "carries the earlier approval" in approval, approval
+    assert says in approval, approval
     assert "Waived on this composition: S-rebase:visual" in approval, approval
+
+
+def test_a_waived_gate_is_never_said_to_have_judged_the_differing_screens(env, monkeypatch):
+    bare, captures = _run(env, monkeypatch, _plan("merge"))
+    captures.colours[("T2", "desktop", "default")] = (200, 0, 0)
+    _move_main(env, bare, {"NOTES.md": "unrelated\n"})
+    env.script(visual_reviewer=[{"reply": "EVIDENCE_STATUS: INVALID_COMPARISON\nNEXT recapture"}])
+    _rebase(env)
+    assert _s_rebase(env)["status"] == "evidence_blocked", _s_rebase(env)
+    env.office("approve", "waive", "S-rebase:visual", "--as", "orchestrator", "--reason", "not comparable", check=0)
+    code, out = env.office("land")
+    assert code == 0, out
+    approval = _approvals(env)[-1]
+    assert "no reviewer approved the other 1" in approval, approval
+    assert "Waived on this composition: S-rebase:visual" in approval, approval
+
+
+def test_the_approved_screens_are_the_approved_gates_own_capture(env, monkeypatch, tmp_path):
+    """A later capture of the same composition that no one approved never stands in for the approved one. An
+    orchestrator fallback approval, which captured nothing, stands on the capture of the gate it replaces."""
+    _run(env, monkeypatch)
+    con = env.con()
+    run = state.get_run(con, _sql(env, "SELECT id FROM runs")[0][0])
+    lane = dict(con.execute("SELECT * FROM gates WHERE kind='visual'").fetchone())
+    path = con.execute("SELECT path FROM evidence WHERE gate_id=? AND kind='capture_receipt' AND task_id IS NULL",
+                       (lane["id"],)).fetchone()[0]
+    frames = json.loads(Path(path).read_text())["frames"]
+    other = tmp_path / "other.png"
+    other.write_bytes(_png((200, 0, 0)))
+    later = [{**f, "screenshot": str(other)} for f in frames]
+    receipt = tmp_path / "later.json"
+    receipt.write_text(json.dumps({"frames": later}))
+
+    def gate(gate_id: str, **changes) -> None:
+        row = {**lane, "id": gate_id, **changes}
+        con.execute(f"INSERT INTO gates({', '.join(row)}) VALUES({', '.join('?' * len(row))})", list(row.values()))
+
+    gate("Gnext", status="running", verdict=None, created_at="9999")
+    state.record_evidence(con, run["id"], "capture_receipt", receipt, gate_id="Gnext")
+    found = visual_carry.compare(con, run, ["T1", "T2"], later, exclude="Gnext")
+    assert (found.matched, found.approved) == (0, (lane["id"],)), found
+
+    con.execute("UPDATE gates SET verdict=NULL, review_status='UNAVAILABLE' WHERE id=?", (lane["id"],))
+    gate("Gfallback", created_at=lane["created_at"] + "1")
+    found = visual_carry.compare(con, run, ["T1", "T2"], frames, exclude="Gnext")
+    assert (found.differing, found.approved) == ((), ("Gfallback",)), found
+    con.commit()
+    con.close()
 
 
 def test_a_lane_whose_visual_review_was_waived_is_not_captured_again(env, monkeypatch):
@@ -344,12 +430,29 @@ def test_an_updated_head_merges_only_when_its_screens_still_match(env, monkeypat
     captures.colours[("T2", "desktop", "default")] = colour
     code, out = env.office("land")
     assert len(calls) == 2 and captures.calls[:2] == ["T1", "T2"], (calls, captures.calls)
+    assert all(rev == head and moved for rev, head, moved in captures.trees), captures.trees
     if merges:
         assert code == 0 and "T1 #1 merged" in out, out
         assert any("3 of 3 screen(s)" in s for s in _events(env, "convergence.screens_matched"))
     else:
         assert code == 4 and "approval-not-carried" in out and "1 of 3 screen(s) differ" in out, out
         assert "office land --rebase" in out and [p["state"] for p in gh(env)["prs"]] == ["open", "open"], out
+
+
+def test_an_updated_head_whose_capture_is_not_comparable_merges_nothing(env, monkeypatch):
+    bare, captures = _run(env, monkeypatch, _plan("merge"))
+    approved = next(env.state.rglob(f"evidence/lanes/{_lane_gate(env)}.json"))
+
+    def move():
+        # Identical screens behind a wall: only the evidence status says they cannot be trusted.
+        captures.blocked = {"evidence_status": "INVALID_COMPARISON", "cause": "sign-in wall", "reason": "auth_wall",
+                            "receipt_path": str(approved)}
+        _move_main(env, bare, {"NOTES.md": "unrelated\n"})
+
+    _behind_once(env, bare, monkeypatch, move)
+    code, out = env.office("land")
+    assert code == 4 and "approval-not-carried" in out and "screens could not be captured" in out, out
+    assert [p["state"] for p in gh(env)["prs"]] == ["open", "open"], out
 
 
 # ------------------------------------------------------------------ decoded pixels
@@ -366,3 +469,6 @@ def test_screens_compare_by_size_and_decoded_pixels(tmp_path):
     assert not visual.png_same_pixels(plain, put("size.png", _png((1, 2, 3), (6, 8))))
     assert not visual.png_same_pixels(plain, tmp_path / "absent.png")
     assert not visual.png_same_pixels(put("bad.png", b"not a png"), put("other.png", b"nor this"))
+    red, blue = (put(f"{name}.png", _palette_png(colour)) for name, colour in (("red", b"\xff\0\0"),
+                                                                              ("blue", b"\0\0\xff")))
+    assert not visual.png_same_pixels(red, blue)  # the same indices into different palettes

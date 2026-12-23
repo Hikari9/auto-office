@@ -810,8 +810,9 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
         ran = "No new review ran;"
         if screens:
             from office import visual_carry
-            judged = (f", and visual gate {screens['gate']} judged the other {len(screens['differing'])}"
-                      if screens["differing"] else "")
+            left, judge = len(screens["differing"]), screens["judged_by"]
+            judged = "" if not left else (f", and visual gate {judge} approved the other {left}" if judge
+                                          else f", and no reviewer approved the other {left}")
             ran = f"No new code review ran. Screens on the new tree: {visual_carry.counted(screens)}{judged};"
         body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} carries the earlier approval over an identical "
                 f"patch: approved commit {carried['commit']} (convergence review gate {carried['gate']}), new base "
