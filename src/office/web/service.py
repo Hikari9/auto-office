@@ -1108,7 +1108,7 @@ def _awaiting_plan_authorization(snap) -> set[str]:
     if not snap.has("runs", "plan_version") or not snap.has("authorizations"):
         return set()
     return {r["id"] for r in snap.rows(
-        "SELECT id FROM runs r WHERE plan_version IS NOT NULL "
+        "SELECT id FROM runs r WHERE CAST(plan_version AS TEXT) <> '' "
         "AND phase NOT IN ('closed', 'abandoned') AND NOT EXISTS (SELECT 1 FROM authorizations a "
         "WHERE a.run_id=r.id AND a.kind='plan' AND a.revoked_at IS NULL "
         "AND a.requirements_version=r.requirements_version)")}
