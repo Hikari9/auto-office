@@ -16,6 +16,7 @@ from pathlib import Path
 
 from office import paths, portable, version
 from office.state import OfficeError
+from office.storage import hooks as storage_hooks
 from office.util import atomic_write_json, now_iso
 
 HOP_ENV = "OFFICE_FRONT_DOOR_HOPS"
@@ -106,6 +107,8 @@ def ensure_runtime(run: dict) -> None:
                                  next_step="office doctor")
     line = version.release_line(pinned)
     cur = version.current()
+    if storage_hooks.serves_in_process(run, cur):
+        return
     best = newest_on_line(line)
     if version.serves(pinned, cur) and not version.same_line(cur, line):
         return  # a later compatible MINOR serves the run; auto_adopt restamps it at an idle boundary

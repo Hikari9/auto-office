@@ -455,6 +455,8 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("action", choices=["status", "link", "sync"])
     s.add_argument("target", nargs="?", metavar="CARD", help="link: the board card id (as rico-mode created it)")
     s.add_argument("--create", action="store_true", help="link: add the run's own card, or adopt the one it has")
+    s = sp.add_parser("db", parents=[common], help="the database behind Office (storage layer commands)")
+    s.add_argument("db_args", nargs=argparse.REMAINDER)
     s = sp.add_parser("context", parents=[common])
     s.add_argument("--since", type=int, metavar="SEQ", help="also list run events after this event cursor (bounded)")
     s = sp.add_parser("economics", parents=[common])
@@ -808,7 +810,7 @@ def main(argv: list[str] | None = None) -> int:
         # orchestrator would launch, wake and prompt as if it sat in a herdr pane that no longer exists.
         from office import hc
         hc.drop_stale_herdr_env()
-    from office.state import OfficeError
+    from office.state import OfficeError, Refused
     parser = _parser()
     args, unknown = parser.parse_known_args(argv)
     # Before Python 3.13, argparse leaves the words after `--` unparsed instead of giving them to the trailing
@@ -832,8 +834,12 @@ def main(argv: list[str] | None = None) -> int:
         from office import planfile
         print(PRIMARY.format(ver=version.current()).rstrip())
         return 0 if args.cmd is None and (args.help or not argv) else 2
+    from office.storage import StorageError
     try:
-        return _run(args, unknown)
+        try:
+            return _run(args, unknown)
+        except StorageError as exc:
+            raise Refused(exc.category, exc.message, preserved=exc.preserved, next_step=exc.next_step) from exc
     except OfficeError as err:
         if args.cmd == "close":  # every office close path ends with its report line
             from office import closeout
@@ -927,7 +933,7 @@ def _target(con, args, require_run=True):
 
 
 # Commands that never read runs.db, so they never sweep it either.
-_NO_SWEEP = ("route", "config", "setup", "onboard", "update", "install", "uninstall", "web")
+_NO_SWEEP = ("route", "config", "setup", "onboard", "update", "install", "uninstall", "web", "db")
 
 
 def _run(args, unknown) -> int:
@@ -955,6 +961,9 @@ def _run(args, unknown) -> int:
         from office import doctor
         res = doctor.lock(threshold=args.threshold)
         return emit(res, args, ok=res.exit_code == 0)
+    if cmd == "db":
+        from office.storage import hooks as storage_hooks
+        return storage_hooks.db_command(args.db_args, as_json=args.json)
     if cmd not in _NO_SWEEP:
         # Expire probe reservations whose owner died (the outbox dead-claim pattern). Never fails a command.
         from office import route_probe

@@ -532,3 +532,4 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_coverage_compare.py` | keep |
 | `tests/v31/test_issue_1644_visual_capture_recovery.py` | keep |
 | `tests/v31/test_takeover_advice_1643.py` | keep |
+| `tests/test_storage_seam.py` | keep |

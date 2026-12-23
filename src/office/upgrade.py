@@ -16,6 +16,7 @@ import sqlite3
 from office import db, frontdoor, state, version
 from office.result import Result
 from office.state import Refused
+from office.storage import hooks as storage_hooks
 from office.util import dumps, loads, now_iso, short
 
 # (from_line, to_line) -> fn(con, run). Runs inside the upgrade transaction,
@@ -97,6 +98,7 @@ def upgrade(con, run: dict, *, to: str | None = None, apply: bool = False) -> Re
     if version.release_key(dest) < version.release_key(src) and dest not in _prior_lines(con, run["id"]):
         raise Refused("downgrade-refused", f"run {rid} was never on {dest}; a downgrade only rolls back an upgrade",
                       next_step="office inspect events to see the run's upgrade history")
+    storage_hooks.check_upgrade(con, run, dest)
     if not version.same_line(dest, version.current()):
         # Only the destination runtime may commit the run to its line.
         frontdoor.ensure_runtime({**run, "office_version": dest})

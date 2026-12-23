@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from office import db
 from office.web.service import Command, CommandRefused, Service
 
 STATIC = Path(__file__).with_name("static")
@@ -109,7 +110,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, self.service.activity(parts[2], limit=limit, before_seq=before))
         except CommandRefused as exc:
             return self._send(exc.http, exc.body())
-        except (sqlite3.Error, OSError):
+        except (sqlite3.Error, OSError, db.StorageError):
             return self._refuse(503, "office-disconnected", "runs.db is not readable right now")
         self._refuse(404, "not-found", url.path)
 
@@ -187,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
             receipt = self.service.submit(cmd)
         except CommandRefused as exc:
             return self._send(exc.http, exc.body())
-        except (sqlite3.Error, OSError):
+        except (sqlite3.Error, OSError, db.StorageError):
             return self._refuse(503, "office-disconnected", "runs.db is not readable right now")
         self._send(200 if receipt.get("replayed") else 202, {"ok": True, "receipt": receipt})
 

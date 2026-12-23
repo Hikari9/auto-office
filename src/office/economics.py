@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from office import db
 from office.result import Result
 from office.state import Usage
 from office.util import now_iso, parse_iso
@@ -69,7 +70,7 @@ def ensure_schema(con) -> None:
 
 
 def has_table(con) -> bool:
-    return con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_events'").fetchone() is not None
+    return "usage_events" in db.table_names(con)
 
 
 # ------------------------------------------------------------------ parsers

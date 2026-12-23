@@ -35,13 +35,15 @@ def _run_repos() -> list[Path]:
     if not db_path.is_file():
         return []
     import sqlite3
+
+    from office import db
     try:
-        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
+        con = db.connect_readonly(db_path, timeout=2)
         try:
             rows = con.execute("SELECT DISTINCT repo_root FROM runs WHERE repo_root IS NOT NULL AND repo_root != ''").fetchall()
         finally:
             con.close()
-    except sqlite3.Error:
+    except (sqlite3.Error, db.StorageError):
         return []
     return [Path(row[0]) for row in rows]
 

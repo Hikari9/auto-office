@@ -1043,10 +1043,9 @@ def sweep() -> list[str]:
         db_path = paths.runs_db()
         if not db_path.exists():
             return []
-        ro = sqlite3.connect(str(db_path), timeout=5)
+        ro = db.connect_readonly(db_path, timeout=5)
         try:
-            ro.execute("PRAGMA query_only=ON")
-            if not ro.execute("SELECT 1 FROM sqlite_master WHERE name='route_probe_reservations'").fetchone():
+            if "route_probe_reservations" not in db.table_names(ro):
                 return []
             if not ro.execute("SELECT 1 FROM route_probe_reservations WHERE status='reserved' LIMIT 1").fetchone():
                 return []
