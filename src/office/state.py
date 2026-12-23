@@ -246,6 +246,7 @@ def last_ended_executor(con: sqlite3.Connection, run: dict, tid: str) -> dict | 
 SIGNAL_KIND = "worker.signal"
 SIGNAL_REPEAT_S = 600  # the same reason from the same dispatch is news again after this long
 SIGNAL_CONSUMER = "orchestrator-signal"  # its own cursor: a signal is a stall whatever else is unread
+SIGNAL_CLEARED_KIND = "worker.signal_cleared"  # a later preflight passed: earlier preflight stops are answered
 
 
 def signal_orchestrator(con: sqlite3.Connection, run: dict, *, source: str, task_id: str | None,
@@ -259,16 +260,47 @@ def signal_orchestrator(con: sqlite3.Connection, run: dict, *, source: str, task
     from office.util import parse_iso
     reason = " ".join("".join(c if c.isprintable() else " " for c in reason).split())[:300]
     summary = f"{task_id or 'run'} {dispatch_id or ''} {source}: {reason}".replace("  ", " ")
-    rows = con.execute("SELECT seq, summary, created_at FROM events WHERE run_id=? AND kind=? AND dispatch_id IS ? "
-                       "AND summary=?", (run["id"], SIGNAL_KIND, dispatch_id, summary)).fetchall()
+    rows = con.execute("SELECT seq, run_id, dispatch_id, payload_json, summary, created_at FROM events WHERE run_id=? AND kind=? AND dispatch_id IS ? "
+                       "AND summary=? AND seq>?", (run["id"], SIGNAL_KIND, dispatch_id, summary,
+                                                  _cleared_through(con, run["id"], dispatch_id))).fetchall()
     cur = con.execute("SELECT last_seq FROM cursors WHERE run_id=? AND consumer='orchestrator'", (run["id"],)).fetchone()
     read = cur[0] if cur else 0
     now = parse_iso(now_iso())
     for r in rows:
+        if preflight_stall_resolved(con, dict(r)):
+            continue  # answered since: the same stop again is news
         if r["seq"] > read or (now - parse_iso(r["created_at"])).total_seconds() < SIGNAL_REPEAT_S:
             return None
     return emit(con, run, SIGNAL_KIND, summary, task_id=task_id, dispatch_id=dispatch_id,
                 payload={"source": source, "reason": reason, "next": next_step})
+
+
+def _cleared_through(con: sqlite3.Connection, run_id: str, dispatch_id: str | None) -> int:
+    """The newest point at which this dispatch's preflight passed; 0 when it never did."""
+    row = con.execute("SELECT MAX(seq) FROM events WHERE run_id=? AND kind=? AND dispatch_id IS ?",
+                      (run_id, SIGNAL_CLEARED_KIND, dispatch_id)).fetchone()
+    return row[0] or 0
+
+
+def preflight_stall_resolved(con: sqlite3.Connection, signal: dict) -> bool:
+    """True for a preflight stop that a later passing preflight, or a later submission by the same dispatch,
+    has answered (#1344). Other worker signals are never resolved this way."""
+    source = json.loads(signal.get("payload_json") or "{}").get("source") or ""
+    if not source.startswith("preflight "):
+        return False
+    if _cleared_through(con, signal["run_id"], signal["dispatch_id"]) > signal["seq"]:
+        return True
+    return con.execute("SELECT 1 FROM revisions WHERE dispatch_id=? AND created_at>=?",
+                       (signal["dispatch_id"], signal["created_at"])).fetchone() is not None
+
+
+def clear_preflight_stalls(con: sqlite3.Connection, run: dict, *, task_id: str | None, dispatch_id: str) -> None:
+    """Record that this dispatch's preflight passed, when it has a stop still standing. Caller holds the tx."""
+    rows = con.execute("SELECT * FROM events WHERE run_id=? AND kind=? AND dispatch_id=? AND seq>?",
+                       (run["id"], SIGNAL_KIND, dispatch_id, _cleared_through(con, run["id"], dispatch_id))).fetchall()
+    if any(not preflight_stall_resolved(con, dict(r)) for r in rows):
+        emit(con, run, SIGNAL_CLEARED_KIND, f"{task_id} {dispatch_id} preflight passed", task_id=task_id,
+             dispatch_id=dispatch_id, audience="runtime")
 
 
 def unread_signals(con: sqlite3.Connection, run_id: str) -> list[dict]:
@@ -278,8 +310,9 @@ def unread_signals(con: sqlite3.Connection, run_id: str) -> list[dict]:
     row = con.execute("SELECT last_seq FROM cursors WHERE run_id=? AND consumer=?", (run_id, SIGNAL_CONSUMER)).fetchone()
     if row is None:
         row = con.execute("SELECT last_seq FROM cursors WHERE run_id=? AND consumer='orchestrator'", (run_id,)).fetchone()
-    return [dict(r) for r in con.execute("SELECT * FROM events WHERE run_id=? AND seq>? AND kind=? AND audience='orchestrator' "
+    rows = [dict(r) for r in con.execute("SELECT * FROM events WHERE run_id=? AND seq>? AND kind=? AND audience='orchestrator' "
                                          "ORDER BY seq", (run_id, row[0] if row else 0, SIGNAL_KIND)).fetchall()]
+    return [r for r in rows if not preflight_stall_resolved(con, r)]
 
 
 def consume_events(con: sqlite3.Connection, run_id: str, events: list[dict]) -> None:
@@ -307,8 +340,8 @@ def unread_events(con: sqlite3.Connection, run_id: str, consumer: str, audiences
     else:
         query = f"SELECT * FROM events WHERE run_id=? AND seq>? AND audience IN ({marks}) ORDER BY seq LIMIT ?"
         params = (run_id, last, *audiences, limit)
-    rows = con.execute(query, params).fetchall()
-    return [dict(r) for r in rows]
+    rows = [dict(r) for r in con.execute(query, params).fetchall()]
+    return [r for r in rows if not (r["kind"] == SIGNAL_KIND and preflight_stall_resolved(con, r))]
 
 
 def advance_cursor(con: sqlite3.Connection, run_id: str, consumer: str, seq: int) -> None:

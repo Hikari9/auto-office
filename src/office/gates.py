@@ -3640,6 +3640,7 @@ def reopen_stale_dependents(con, run: dict, task_id: str, rev) -> None:
                 downstream.add(t["id"])
                 grew = True
     reason = f"restack: {task_id} re-accepted on {rev['id']}"
+    reopened = []
     for t in tasks:
         if t["id"] == task_id or t["id"] not in downstream or t["status"] != "accepted" or not t.get("accepted_revision_id"):
             continue
@@ -3647,8 +3648,13 @@ def reopen_stale_dependents(con, run: dict, task_id: str, rev) -> None:
         if built is None or _is_ancestor(run, rev["commit_sha"], built["commit_sha"]):
             continue
         state.update_task(con, run["id"], t["id"], status="changes_required", pause_reason=reason)
+        reopened.append(t)
+    from office import rerun
+    # After every reopen, so a dependent sees that its own dependency is no longer accepted (#1718).
+    for t in reopened:
+        held = rerun.restack_hold(con, run, t["id"])
         state.emit(con, run, "task.restack_needed", f"{t['id']} {t['accepted_revision_id']} {reason}; reopened: "
-                   f"office rerun {t['id']} --resume merges it into the worktree first", task_id=t["id"])
+                   + (held or f"office rerun {t['id']} --resume merges it into the worktree first"), task_id=t["id"])
     if contract.is_convergence(run):
         from office import clean_restack
         # After reopening all descendants, only ready leaves of the dependency
@@ -3679,14 +3685,13 @@ def reevaluate_submitted(con, run: dict) -> list[str]:
     return [tid for tid in _settled_submissions(con, run) if evaluate_acceptance(con, run, tid)]
 
 
-def stale_dependency(con, run: dict, task: dict) -> str | None:
-    """Why the task's current revision cannot be accepted although its
-    dependencies are: it does not contain a dependency's accepted revision
-    (it was built on, or stacked onto, a revision that review superseded)."""
+def _superseded_dependencies(con, run: dict, task: dict):
+    """(dep, dep task, task revision, dep revision) for each accepted direct dependency whose accepted revision the
+    task's current revision does not contain. Reads only: it builds no recovery hint."""
     rev = con.execute("SELECT commit_sha, base_commit FROM revisions WHERE id=?",
                       (task.get("current_revision_id"),)).fetchone()
     if rev is None:
-        return None
+        return
     for dep in task["depends"]:
         dt = state.get_task(con, run["id"], dep)
         if not dt or dt["status"] != "accepted" or not dt.get("accepted_revision_id"):
@@ -3694,6 +3699,18 @@ def stale_dependency(con, run: dict, task: dict) -> str | None:
         dep_rev = con.execute("SELECT commit_sha FROM revisions WHERE id=?", (dt["accepted_revision_id"],)).fetchone()
         if dep_rev is None or _is_ancestor(run, dep_rev["commit_sha"], rev["commit_sha"]):
             continue
+        yield dep, dt, rev, dep_rev
+
+
+def has_superseded_dependency(con, run: dict, task: dict) -> bool:
+    return next(_superseded_dependencies(con, run, task), None) is not None
+
+
+def stale_dependency(con, run: dict, task: dict) -> str | None:
+    """Why the task's current revision cannot be accepted although its
+    dependencies are: it does not contain a dependency's accepted revision
+    (it was built on, or stacked onto, a revision that review superseded)."""
+    for dep, dt, rev, dep_rev in _superseded_dependencies(con, run, task):
         base = rev["base_commit"]
         if base and _is_ancestor(run, base, rev["commit_sha"]):
             built = con.execute("SELECT id FROM revisions WHERE run_id=? AND task_id=? AND commit_sha=?",

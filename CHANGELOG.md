@@ -6,6 +6,11 @@ One line or short list per version, newest first. The version itself lives only 
 
 - Postgres is an optional second database backend, and SQLite stays the default. `office db setup`, `move`, `status`, `verify`, `backup` and `query` manage it, and only `office db move` changes the engine. Postgres writes take named run and cross-run locks with no SERIALIZABLE retries, and a backup counts only once `office db backup --verify` has restored and compared it (`docs/storage.md`, `docs/adr/0002-two-storage-backends-one-authority.md`).
 
+## 3.53.3
+
+- The fastlane file check no longer counts Office's own self-review ledger, the artifacts directory or untracked environment directories as out-of-scope work (#1344). A preflight stop stops being reported once that dispatch's preflight passes or it submits.
+- `office rerun` holds a restack-only rerun while a direct dependency is not accepted yet, and `next:` names the wait instead of the rerun (#1718). Paused, blocked, cancelled and superseded dependencies hold nothing; `--ignore-deps` overrides.
+
 ## 3.53.2
 
 - An older release's supervisor no longer claims the jobs of a run that moved to a newer release line (#1712). `jobs.kick`, `jobs.run_pending` and the claim itself skip them and leave them queued for the newer runtime. Before, the old runtime claimed such a job, refused it and marked it failed, which blocked the lane. A supervisor started from 3.53.1 or earlier keeps the old behavior until it exits.

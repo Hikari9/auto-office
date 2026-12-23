@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from office import (
-    adapters, candidates, contract, db, dispatch, gates, jobs, paths, portable, routing, state, storage_rules,
+    adapters, candidates, contract, db, dispatch, gates, jobs, paths, plans, portable, routing, state, storage_rules,
 )
 from office.result import Result
 from office.state import Refused, Usage
@@ -96,12 +96,60 @@ def _recovery_route(con, run: dict, task: dict, route: dict) -> tuple[dict | Non
         return None, f"route evidence could not be read: {exc}"
 
 
+# A dependency in one of these can still be accepted. A paused, blocked, cancelled or superseded one may never be,
+# so it holds nothing.
+_AWAITED = ("planned", "queued", "launching", "running", "submitted", "changes_required")
+
+
+def _restack_only(con, run: dict, task: dict) -> bool:
+    """True when the only thing a rerun of `task` would do is restack it: it has no open findings, no
+    undelivered amendment and no contract or requirements change since its revision."""
+    reason = task.get("pause_reason") or ""
+    reopened = task["status"] == "changes_required" and reason.startswith("restack:")
+    # An unreopened stale revision only: a blocked or interrupted session has its own work to rerun.
+    stale = task["status"] in ("accepted", "submitted") and gates.has_superseded_dependency(con, run, task)
+    if not (reopened or stale):
+        return False
+    rev = con.execute("SELECT applied_version, requirements_version FROM revisions WHERE id=?",
+                      (task.get("current_revision_id"),)).fetchone()
+    if (rev is None or rev["applied_version"] != task["contract_version"]
+            or rev["requirements_version"] != run["requirements_version"]):
+        return False
+    if con.execute("SELECT 1 FROM findings WHERE run_id=? AND task_id=? AND " + contract.TASK_WORK_FINDINGS,
+                   (run["id"], task["id"])).fetchone():
+        return False
+    if con.execute("SELECT 1 FROM deliveries WHERE run_id=? AND task_id=? AND status IN ('queued','delivered')",
+                   (run["id"], task["id"])).fetchone():
+        return False
+    return not any(task["id"] in plans._task_ids_in(f.get("location") or "")
+                   for f in plans.blocking_findings(con, run))
+
+
+def restack_hold(con, run: dict, tid: str) -> str | None:
+    """Why a restack-only rerun of `tid` waits for a direct dependency (#1718), or None."""
+    task = state.get_task(con, run["id"], tid)
+    if not task:
+        return None
+    waiting = []
+    for dep in task["depends"]:
+        other = state.get_task(con, run["id"], dep)
+        # A dependency stacked behind this task cannot move until this task does.
+        if other and other["status"] in _AWAITED and other.get("stack_after") != tid:
+            waiting.append(f"{dep} is {other['status']}")
+    if not waiting or not _restack_only(con, run, task):
+        return None
+    return f"{tid} only needs a restack and is held until its dependencies are accepted: {', '.join(waiting)}"
+
+
 def recovery_hint(con, run: dict, tid: str, *, fresh: bool = False) -> str:
     """Name a usable recovery entry point; a rejected sticky route needs inspection.
 
     Reading this hint grants no reroute authority and launches no model. The
     command rechecks admission at dispatch time because quota can change again.
     """
+    held = restack_hold(con, run, tid)
+    if held:
+        return f"office wait ({held})"
     task = state.get_task(con, run["id"], tid)
     parent = _last_ended_executor(con, run, tid)
     if task and parent:
@@ -147,6 +195,9 @@ def refused_route_next(con, run: dict, tid: str) -> str | None:
     task = state.get_task(con, run["id"], tid)
     if not task:
         return None
+    held = restack_hold(con, run, tid)
+    if held:
+        return f"office wait ({held})"
     recorded = state.recorded_route(task)
     route = recorded if recorded.get("declared") and dispatch._route_quote(recorded) \
         else (_last_ended_executor(con, run, tid) or {}).get("route") or recorded
@@ -670,7 +721,7 @@ def _mode_required(tid: str) -> Usage:
 def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, reroute: bool = False,
           as_model: str | None = None, quote: str | None = None, cli: str | None = None, external: bool = False,
           review_as: str | None = None, review_cli: str | None = None, review_external: bool = False,
-          stash_wip: bool = False) -> Result:
+          stash_wip: bool = False, ignore_deps: bool = False) -> Result:
     if stash_wip and not fresh:
         raise Usage("stash-wip-needs-fresh", "--stash-wip requires --fresh",
                     next_step=f"{_fresh_cmd(tid)} --stash-wip")
@@ -722,6 +773,10 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
     if parent is None:
         raise Refused("no-ended-executor", f"{tid} has no ended executor session to rerun", scope=tid,
                       next_step=f"office dispatch {tid}")
+    held = None if ignore_deps else restack_hold(con, run, tid)
+    if held:
+        raise Refused("restack-held", held, scope=tid, preserved="the task worktree",
+                      next_step=f"office wait, or {_fresh_cmd(tid)} --ignore-deps to restack it now")
     rec = state.recorded_route(task)
     if (external and as_model is None and not reroute and not (parent.get("route") or {}).get("candidate")
             and not (rec.get("declared") and dispatch._route_quote(rec))):
@@ -875,12 +930,12 @@ def _rerun_task_guard(run: dict, tid: str, *, blocking: bool = True):
 def rerun(con, run: dict, tid: str, *, resume: bool, fresh: bool, reroute: bool = False,
           as_model: str | None = None, quote: str | None = None, cli: str | None = None, external: bool = False,
           review_as: str | None = None, review_cli: str | None = None, review_external: bool = False,
-          stash_wip: bool = False) -> Result:
+          stash_wip: bool = False, ignore_deps: bool = False) -> Result:
     with _rerun_task_guard(run, tid):
         return _rerun_locked(con, run, tid, resume=resume, fresh=fresh, reroute=reroute,
                              as_model=as_model, quote=quote, cli=cli, external=external,
                              review_as=review_as, review_cli=review_cli, review_external=review_external,
-                             stash_wip=stash_wip)
+                             stash_wip=stash_wip, ignore_deps=ignore_deps)
 
 
 def _reclaim():

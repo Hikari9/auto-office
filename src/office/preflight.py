@@ -731,6 +731,9 @@ def preflight(con, run: dict, cwd: Path) -> Result:
 
     res.data["head"] = head
     verdict = "stop" if stop else "fix" if fix else "wait" if wait else "ready"
+    if verdict == "ready":
+        with db.transaction(con, run["id"]):
+            state.clear_preflight_stalls(con, run, task_id=task["id"], dispatch_id=d["id"])
     res.lines = [f"PREFLIGHT {verdict}"] + [f"stop: {s}" for s in stop] + [f"fix: {f}" for f in fix] \
         + [f"wait: {w}" for w in wait] + res.lines
     res.data["verdict"] = verdict

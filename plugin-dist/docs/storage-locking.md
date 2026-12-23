@@ -380,6 +380,7 @@ The move and `verify` times grow with the database: they read every row. A move 
 | `plans` | `show_diagram` | `run['id']` | `run + route-learning` | 1 |
 | `plans` | `submit_plan` | `run['id']` | `run + DISPATCHING` | 1 |
 | `preflight` | `_signal` | `run['id']` | `run` | 1 |
+| `preflight` | `preflight` | `run['id']` | `run` | 1 |
 | `prompting` | `_queue` | `run['id']` | `run` | 1 |
 | `prompting` | `prompt` | `run['id']` | `run` | 1 |
 | `prs` | `_publish` | `run['id']` | `run` | 1 |
