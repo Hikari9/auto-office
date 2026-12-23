@@ -44,8 +44,6 @@ A move:
 3. copies every table to Postgres and compares counts and checksums with the source;
 4. fences the old database so nothing can write to it, and switches `storage.json`. On SQLite, each old table is renamed, and its name becomes a view over a table that does not exist. A process that still has the old file open gets an error on every read and write, not an empty result. On Postgres, the `office` schema is renamed.
 
-A move back to SQLite takes the machine-wide lock first, makes the Postgres dump, then takes the write lock for the copy and the fence.
-
 Afterwards `runs.db` is a small file that says the database moved, and the old SQLite file stays beside it as `runs.db.moved-<stamp>`. Run `office db status` to see the engine. Delete the old file yourself once you no longer need it.
 
 If a move stops before the switch, the next Office command that opens the database undoes it: the source is unfenced and any copy is dropped. If it stops after the switch, that command finishes it.
@@ -57,11 +55,17 @@ office db move --to sqlite          # plan
 office db move --to sqlite --yes    # do it
 ```
 
-The steps are the same. The backup this time is a Postgres dump.
+The backup this time is a Postgres dump. The move takes the machine-wide lock before it makes that dump, and holds it through the copy and the fence. Until the old copy is fenced, every Office client's writes to the Postgres database wait. Reads still work.
+
+The move stops, with the Postgres data and `storage.json` as they were, in three cases:
+
+- It cannot take the machine-wide lock within the 30 s wait limit, because Office transactions still hold it.
+- Another session holds an open transaction that has written to an Office table. A read-only transaction does not stop the move. The refusal says so. End that transaction, then run the move again.
+- The rows differ from the dump the move has just made, because a session outside Office wrote a row after the dump. Office's own writers wait for the lock, so they cannot. The dump stays in `backups/`. Run the move again to take a new one.
 
 ## How long a move takes
 
-A move holds the write lock for the whole copy, so every run waits until it ends. The copy reads every row, so the wait grows with the database. Plan the quiet window from the size of yours.
+A move holds the write lock for the whole copy, so every run waits until it ends. The copy reads every row, so the wait grows with the database. A move back to SQLite also holds the lock through the Postgres dump. Plan the quiet window from the size of yours.
 
 ## What blocks a move
 
@@ -93,11 +97,13 @@ A query is one read-only statement. The output is JSON with `ok`, `columns` and 
 office db query "SELECT COUNT(*) AS n FROM events WHERE CAST(json_extract(payload_json, '\$.n') AS INTEGER) > 5"
 ```
 
-Use the cast when you compare a number stored in JSON. It reads the value as a number on both engines. Without it, a text value such as `"x"` counts as greater than 5 on both engines, because SQLite orders text above numbers. In one test, a plain comparison `> 5` gave the same count on both engines. The cast is for the meaning you intend.
+Use the cast when you compare a number stored in JSON. It reads the value as a number on both engines. Without it, a text value such as `"x"` counts as greater than 5 on both engines, because SQLite orders text above numbers. The cast is for the meaning you intend.
 
-Use `AS INTEGER` only for whole numbers. It truncates a decimal on both engines, so 5.7 counts as 5. For decimals, use `AS REAL`. In the same test, `CAST(... AS REAL) > 5.5` gave the same count on both engines.
+Use `AS INTEGER` only for whole numbers. It truncates a decimal on both engines, so 5.7 counts as 5. For decimals, use `AS REAL`. `tests/postgres/test_parity.py` checks these casts on both engines.
 
-Where Office cannot translate a JSON comparison or sort, it raises an error instead of returning a different answer. The error usually names `json_needs_cast`. Some forms fail with Postgres's own type error instead, such as `ORDER BY coalesce(json_extract(payload_json, '$.n'), 0)` or arithmetic on a `json_extract` value. The remedy for all of them is the same cast. The forms are listed in [storage-locking.md](storage-locking.md#json-values). On Postgres, a JSON number equals a text literal, parameter or expression that is the control character chr(1) followed by that number in its shortest decimal form. For json_each's value this also holds for a TEXT column. Two JSON values are never confused this way.
+Where Office cannot translate a JSON comparison or sort, it raises an error instead of returning a different answer. The error usually names `json_needs_cast`. Some forms fail with Postgres's own type error instead, such as `ORDER BY coalesce(json_extract(payload_json, '$.n'), 0)` or arithmetic on a `json_extract` value. The remedy for all of them is the same cast. The forms are listed in [storage-locking.md](storage-locking.md#json-values).
+
+Sorting by the alias or position of a selected JSON value can order rows differently on Postgres, with no error. There the value sorts by its JSON order, which puts strings below numbers; SQLite puts strings above them. Write a plain `json_extract(...)` expression in the `ORDER BY` instead of its alias or position, and Office sorts it the SQLite way. [storage-locking.md](storage-locking.md#json-values) lists the other differences.
 
 ## Routing evidence report
 
