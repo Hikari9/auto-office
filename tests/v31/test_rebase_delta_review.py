@@ -319,9 +319,9 @@ def test_an_unpinned_run_still_refuses_a_conflicting_rebase(env, monkeypatch):
     assert "rebase" not in _landing(env) and _tasks(env) == {"T1": "accepted", "T2": "accepted"}
 
 
-def test_a_rejected_difference_is_repaired_and_reviewed_again(env, monkeypatch):
+def test_a_rejected_difference_is_repaired_and_the_next_move_builds_on_it(env, monkeypatch):
     bare = _run(env, monkeypatch)
-    _move_main(env, bare, {"calc.py": "# from main\n" + PADDING})
+    first = _move_main(env, bare, {"calc.py": "# from main\n" + PADDING})
     fixed = "# from main\n" + PADDING + GOOD_ADD + "# fixed\n"
     finding = "FINDING F-1 | medium | blocking | calc.py:1 | breaks on the new base | fix it | owner: T1"
     env.script(convergence_reviewer=[{"reply": f"VERDICT: RECHECK\n{finding}\nNEXT fix it"}, APPROVE])
@@ -339,17 +339,13 @@ def test_a_rejected_difference_is_repaired_and_reviewed_again(env, monkeypatch):
     assert "DIFFERENCE REVIEW" in brief and "+# fixed" in brief, brief
     assert _landing(env)["integration"]["status"] == "accepted", _landing(env)["integration"]
 
-
-def test_a_later_move_builds_on_the_approved_difference_review(env, monkeypatch):
-    bare = _run(env, monkeypatch)
-    first = _move_main(env, bare, {"calc.py": "# from main\n" + PADDING})
-    _rebase(env)
+    # The next move builds on that approval, not on the lane's.
     approved = _landing(env)["convergence"]["S-rebase"]["approved"]["commit"]
-    gate = _sql(env, "SELECT id FROM gates WHERE scope='S-rebase'")[0][0]
+    gate = _sql(env, "SELECT id FROM gates WHERE scope='S-rebase' ORDER BY created_at DESC")[0][0]
     _move_main(env, bare, {"calc.py": "# from main\n# again\n" + PADDING})
     _rebase(env)
     brief = _review_brief(env)
-    assert _gates(env)["S-rebase"] == 2 and "DIFFERENCE REVIEW" in brief, brief
+    assert _gates(env)["S-rebase"] == 3 and "DIFFERENCE REVIEW" in brief, brief
     assert f"approved commit {approved} (gate {gate})" in brief, brief
     assert f"DEFAULT BRANCH CHANGE (git diff {first[:12]} " in brief, brief
 
@@ -376,16 +372,6 @@ def test_a_waived_lane_with_two_conflicting_tasks_reopens_each(env, monkeypatch)
     assert _landing(env)["rebase"]["repair"]["task"] == "T2"
 
 
-def test_a_large_conflict_resolution_gets_the_full_review(env, monkeypatch):
-    bare = _run(env, monkeypatch)
-    _move_main(env, bare, {"calc.py": PADDING + CONFLICT})
-    _rebase(env)
-    _repair(env, "T1", PADDING + GOOD_ADD + CONFLICT + "".join(f"# resolved {i}\n" for i in range(200)), "calc.py")
-    assert _tasks(env) == {"T1": "accepted", "T2": "accepted"}, env.office("status")[1]
-    assert "DIFFERENCE REVIEW" not in _review_brief(env)
-    assert "changed lines, past the 150" in _stopped(env), _stopped(env)
-
-
 def test_a_difference_too_large_to_show_whole_gets_the_full_review(env, monkeypatch):
     from office import gates
     bare = _run(env, monkeypatch)
@@ -405,7 +391,7 @@ def test_a_binary_path_in_the_difference_gets_the_full_review(env, monkeypatch):
     assert "a file git cannot show as text" in _stopped(env), _stopped(env)
 
 
-def test_a_conflict_reaches_an_executor_that_is_still_running(env, monkeypatch):
+def test_a_running_executor_is_told_of_the_conflict_and_a_large_resolution_gets_the_full_review(env, monkeypatch):
     (env.repo / "calc.py").write_text(PADDING)
     _git(env.repo, "add", "calc.py")
     _git(env.repo, "commit", "-qm", "calc exists")
@@ -438,6 +424,8 @@ def test_a_conflict_reaches_an_executor_that_is_still_running(env, monkeypatch):
     assert data["next"].startswith('office prompt T1 -- "merge the new base, resolve the conflict'), data
 
     subprocess.run(["git", "-C", str(wt), "merge", "--no-edit", base], capture_output=True)
-    submit(PADDING + GOOD_ADD + CONFLICT)
+    submit(PADDING + GOOD_ADD + CONFLICT + "".join(f"# resolved {i}\n" for i in range(200)))
     assert _tasks(env) == {"T1": "accepted"}, env.office("status")[1]
     assert _gates(env) == {"L-T1": 1, "S-rebase": 1}
+    assert "DIFFERENCE REVIEW" not in _review_brief(env)
+    assert "changed lines, past the 150" in _stopped(env), _stopped(env)
