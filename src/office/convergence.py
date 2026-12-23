@@ -1765,23 +1765,25 @@ def job_lane_visual(con, run: dict, job: dict) -> dict:
         if not screens.differing:
             return visual_carry.match(con, run, gate, screens)
     conformance.ensure_vision_route(con, run, state.pinned_config(run))
-    images, lines = visual_carry.review_inputs(screens, lane_receipt.parent / f"{gate['id']}-screens") \
-        if screens else ([], [])
-    for f in frames if not screens else []:
-        if f.get("screenshot"):
-            images.append(Path(f["screenshot"]))
-            lines.append(f"{f['task']} candidate {f['viewport']} state {f['state']}"
-                         + (" (as the failed scripted step left it)" if f.get("failed_step") else "")
-                         + f": {Path(f['screenshot']).name}")
-        if f.get("reference_screenshot"):
-            images.append(Path(f["reference_screenshot"]))
-            lines.append(f"{f['task']} reference {f['viewport']} state {f['state']}: {Path(f['reference_screenshot']).name}")
-    # #1544: what the executor captured itself (other roles, widths, before/after) reaches the reviewer too.
-    for tid, files in (_executor_artifacts(con, run, [t for t, _ in targets]) if not screens else {}).items():
-        for p in files:
-            if p.suffix.lower() in briefs.ARTIFACT_IMAGE_SUFFIXES:
-                images.append(p)
-                lines.append(f"{tid} executor-captured (from {briefs.ARTIFACTS_DIR}/, producer evidence): {p.name}")
+    if screens:
+        images, lines = visual_carry.review_inputs(screens, lane_receipt.parent / f"{gate['id']}-screens")
+    else:
+        images, lines = [], []
+        for f in frames:
+            if f.get("screenshot"):
+                images.append(Path(f["screenshot"]))
+                lines.append(f"{f['task']} candidate {f['viewport']} state {f['state']}"
+                             + (" (as the failed scripted step left it)" if f.get("failed_step") else "")
+                             + f": {Path(f['screenshot']).name}")
+            if f.get("reference_screenshot"):
+                images.append(Path(f["reference_screenshot"]))
+                lines.append(f"{f['task']} reference {f['viewport']} state {f['state']}: {Path(f['reference_screenshot']).name}")
+        # #1544: what the executor captured itself (other roles, widths, before/after) reaches the reviewer too.
+        for tid, files in _executor_artifacts(con, run, [t for t, _ in targets]).items():
+            for p in files:
+                if p.suffix.lower() in briefs.ARTIFACT_IMAGE_SUFFIXES:
+                    images.append(p)
+                    lines.append(f"{tid} executor-captured (from {briefs.ARTIFACTS_DIR}/, producer evidence): {p.name}")
     shown = frames if not screens else [d["new"] for d in screens.differing if d["new"]]
     measurements = [m for f in shown for m in (f.get("measurements") or [])]
     requirements = state.current_requirements(con, run["id"])
