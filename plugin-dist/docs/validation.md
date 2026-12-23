@@ -38,13 +38,29 @@ Results on 2026-12-23 at commit `bac8d1ae`, on an 18-core Mac that was also runn
 | SQLite | 8399 | 0 | 177 | 3 | 6 min 24 s |
 | Postgres | 8266 | 0 | 177 | 136 | 12 min 3 s |
 
+At that commit the load test's three rounds ran inside both runs. They now run apart ([The load test](#the-load-test)), so both commands report them as skipped.
+
 These two commands leave out the `slow` and `e2e` tiers. Run both backends with `--slow` as well after a change to storage: that is where amending a run was found to fail on Postgres.
 
-`tests/postgres_excluded.txt` lists every test the Postgres run leaves out, with its reason. A listed test still runs, as a strict expected failure, so one that starts passing fails the run. A skip that is not listed fails the run too. A reason that starts with `host:` is a condition of the machine (Windows, the visual extra, a live harness): such a test is skipped on either backend and runs as usual where it can.
+`tests/postgres_excluded.txt` lists every test the Postgres run leaves out, with its reason. A listed test still runs, as a strict expected failure, so one that starts passing fails the run. A skip that is not listed fails the run too. A reason that starts with `host:` is a condition of the machine (Windows, the visual extra, a live harness): such a test is skipped on either backend and runs as usual where it can. A reason that starts with `opt-in:` is a test that a pytest option turns on, so it runs as usual when the option is given.
 
 `OFFICE_PG_SERIALIZABLE=1` with `--backend postgres` runs the Postgres suite in SERIALIZABLE transactions, to show that the advisory locks already serialize everything that has to be. A serialization failure there points at two transactions that did not share a lock, though Postgres can also report one between runs that write at the same moment: see [storage-locking.md](storage-locking.md#postgres).
 
-`tests/postgres/test_load.py` drives 12 runs through plan approval and dispatch with machine-wide transactions running until the last run has ended, three times, and fails when a wait caused by another run or by a machine-wide transaction passes 1 s. It uses the fake harnesses, so it calls no model. `scripts/storage_bench.py` is the same load as a measurement; the numbers are in [storage-locking.md](storage-locking.md#lock-waits-under-load).
+### The load test
+
+One test in `tests/postgres/test_load.py` drives 12 runs through plan approval and dispatch with machine-wide transactions running until the last run has ended, three times, and fails when a wait caused by another run or by a machine-wide transaction passes 1 s. It uses the fake harnesses, so it calls no model.
+
+It times lock waits, and tests running beside it add to them, so it runs only with `--load-test` and on its own. **`scripts/validate.sh` does not run it**, in any mode, and neither do the two commands above. They report it as skipped. Run it with:
+
+```bash
+OFFICE_REQUIRE_POSTGRES=1 uv run --no-project --with-editable '.[test]' python -m pytest -n 0 --all --load-test -q tests/postgres/test_load.py
+```
+
+The other tests in that file stay in the normal suite. On 2026-12-23 at commit `b1b2e07d` the command reported 5 passed in 59 s (load average 15 to 17).
+
+When a round breaks a limit, the failure shows the longest wait, each transaction that held a conflicting lock (when it asked, held and released, its rules, and whether it was machine-wide), any queued machine-wide request, the statements over 0.2 s near it and the host load.
+
+`scripts/storage_bench.py` is the same load as a measurement; the numbers are in [storage-locking.md](storage-locking.md#lock-waits-under-load).
 
 ## Excluded by default
 

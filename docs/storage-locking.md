@@ -146,15 +146,40 @@ Ten rounds of 12 runs, on the tree committed as `bac8d1ae`, as `tests/postgres/t
 | 9 | 39 | 85 | 283 ms | 188 ms | 283 ms |
 | 10 | 45 | 84 | 334 ms | 177 ms | 334 ms |
 
+### The 1.22 s wait
+
+On `45621065` the load test, run beside the rest of the suite, recorded one machine-wide wait of 1.22 s against its 1.0 s limit. The holders of that wait were not recorded, so its cause is not proven. The limit and the 12 runs are unchanged.
+
+Measured afterwards on the same commit, 2026-12-23:
+
+- 26 further rounds were all under 1 s. The worst wait was 0.774 s, at load average 20 to 46.
+- In the 25 longest waits nearly all of the time was a queue of 9 to 16 transactions holding all six `DISPATCHING` locks (mean hold 31 ms, p90 78 ms, max 251 ms), plus one machine-wide hold of about 0.16 s.
+- A queued machine-wide request added little, so the 500 ms queue limit of a machine-wide request is unchanged.
+- In one round, plain reads that need no lock took 0.39 s at the same moment a lock was free and not yet taken up. That points to the host stalling.
+
+Three changes followed:
+
+- `dispatch.dispatch` builds the launch instructions it prints after its transaction has committed.
+- It reads the run row once, and the task rows once through `state.TaskRows`. `state.update_task` is the only writer of a task's row, and after any call of it the next read goes to the database again. No row read before the locks is used by a check under them. The locks, their order and the checks are unchanged.
+- Routing records and the route plan are read from the stored diagram without also reading every task.
+
+| Statements `dispatch.dispatch` runs under its locks, a run's first and second dispatch | Before (`45621065`) | After (`b1b2e07d`) |
+|---|---|---|
+| Postgres | 33 | 27 |
+| SQLite | 36 | 30 |
+
+A third dispatch runs one more statement on either engine, before and after. A task row is still read again where the transaction has written a task since the last read.
+
+The load test now runs alone ([validation.md](validation.md#the-load-test)), so other tests no longer add to the waits it times. When it fails it prints the longest wait with each conflicting holder, any queued machine-wide request, the statements over 0.2 s near it and the host load. One run of it on `b1b2e07d`, three rounds at load average 15 to 17, passed. That load is lower than in the rounds above, so it says nothing about the size of the gain.
+
 Left as they are:
 
-- `dispatch.dispatch` builds the launch instructions it prints while it holds the locks, about 6 ms. Routing, the quota probes and the pull request settings already run before them.
 - `lifecycle.start` writes files while it holds its locks. It runs once for a run.
 - No site was given fewer rules.
 
-The latest full Postgres run, the load test's three rounds included, is in [validation.md](validation.md#both-storage-backends).
+The latest full Postgres run is in [validation.md](validation.md#both-storage-backends).
 
-If waits pass 1 s again, those are the next places, together with the rows a dispatch reads more than once.
+If waits pass 1 s again, start from what the failed test prints.
 
 ## Notes for a parallel backend
 

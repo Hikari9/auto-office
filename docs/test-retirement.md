@@ -671,7 +671,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_transaction_scopes.py` | keep | added for the Postgres backend: every write transaction names its run and cross-run rules, listed in docs/storage-locking.md |
 | `tests/v31/test_route_capacity_recount.py` | keep | added for X2: the launch transaction counts a route's live dispatches again |
 | `tests/postgres/test_json_compare.py` | keep | added for the Postgres backend: JSON comparisons give the same rows on SQLite and Postgres, or raise |
-| `tests/postgres/test_load.py` | keep | added for the Postgres backend: 12 runs with machine-wide transactions keep every cross-run wait under 1 s, and a blocked one stops at its limit |
+| `tests/postgres/test_load.py` | keep | added for the Postgres backend: 12 runs with machine-wide transactions keep every cross-run wait under 1 s (only with --load-test), and a blocked one stops at its limit |
 | `tests/postgres/test_locks.py` | keep | added for the Postgres backend: which advisory locks a Postgres transaction takes, in what order, and how it gives up |
 | `tests/postgres/test_move.py` | keep | added for the Postgres backend: office db move in both directions, cut off at each step |
 | `tests/postgres/test_parity.py` | keep | added for the Postgres backend: the Postgres backend answers as SQLite does |
