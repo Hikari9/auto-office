@@ -124,24 +124,68 @@ def _kind(words: list[str]) -> str:
     return "read"
 
 
+def _items_of(tokens: list[Token], depths: list[int], select: int) -> list[tuple[int, int]]:
+    """(start, end) token spans of the items of the SELECT list opening at token `select`."""
+    spans = []
+    depth, start = depths[select], select + 1
+    if _word(tokens, start) in ("DISTINCT", "ALL"):
+        start += 1
+    for j in range(start, len(tokens) + 1):
+        end = j == len(tokens) or depths[j] < depth or (depths[j] == depth and tokens[j].upper in (
+            "FROM", "WHERE", "UNION", "EXCEPT", "INTERSECT", "ORDER", "GROUP", "LIMIT")
+            and _word(tokens, j - 1) != "DISTINCT")  # `IS DISTINCT FROM` is an operator
+        if end or (depths[j] == depth and tokens[j].text == ","):
+            spans.append((start, j))
+            start = j + 1
+        if end:
+            break
+    return spans
+
+
 def _select_items(tokens: list[Token], depths: list[int]) -> list[tuple[int, int]]:
     """(start, end) token spans of every item of every SELECT list."""
-    spans = []
-    for i, t in enumerate(tokens):
-        if t.upper != "SELECT":
+    return [span for i, t in enumerate(tokens) if t.upper == "SELECT" for span in _items_of(tokens, depths, i)]
+
+
+_CONSTANTS = {"NULL", "TRUE", "FALSE", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP"}
+_NOT_AN_ALIAS = _CONSTANTS | {"END", "ISNULL", "NOTNULL"}  # the words an expression can end with
+_BEFORE_AN_OPERAND = {"AND", "BETWEEN", "CASE", "COLLATE", "ELSE", "ESCAPE", "GLOB", "IN", "IS", "LIKE", "NOT", "OR",
+                      "THEN", "WHEN"}
+
+
+def result_names(sql: str) -> list[str | None]:
+    """The names SQLite gives the columns of the statement's outermost SELECT, one per item: the alias as written,
+    or an unaliased expression's own text. "" for a column, which Postgres names the same, and None for a `*`.
+    Empty for a statement with no such list (VALUES, EXPLAIN)."""
+    found = [m for m in _TOKEN.finditer(sql) if m.lastgroup not in ("space", "comment")]
+    while found and found[-1].group() == ";":
+        found.pop()
+    tokens = [Token(m.lastgroup, m.group()) for m in found]
+    depths = _depths(tokens)
+    select = next((i for i, t in enumerate(tokens) if t.upper == "SELECT" and not depths[i]), None)
+    if select is None or tokens[0].upper == "EXPLAIN":
+        return []
+    names: list[str | None] = []
+    for start, end in _items_of(tokens, depths, select):
+        item = tokens[start:end]
+        if not item:
+            names.append("")
             continue
-        depth, start = depths[i], i + 1
-        if _word(tokens, start) in ("DISTINCT", "ALL"):
-            start += 1
-        for j in range(start, len(tokens) + 1):
-            end = j == len(tokens) or depths[j] < depth or (depths[j] == depth and tokens[j].upper in (
-                "FROM", "WHERE", "UNION", "EXCEPT", "INTERSECT", "ORDER", "GROUP", "LIMIT"))
-            if end or (depths[j] == depth and tokens[j].text == ","):
-                spans.append((start, j))
-                start = j + 1
-            if end:
-                break
-    return spans
+        last, before = item[-1], item[-2] if len(item) > 1 else None
+        if last.text == "*" and (before is None or before.text == "."):
+            names.append(None)
+        elif before and (before.upper == "AS" or (
+                last.kind in ("word", "quoted") and last.upper not in _NOT_AN_ALIAS
+                and (before.kind in ("number", "string", "quoted") or before.text == ")"
+                     or before.kind == "word" and before.upper not in _BEFORE_AN_OPERAND))):
+            quote = last.text[0]
+            names.append(last.text[1:-1].replace(quote * 2, quote) if quote in "\"'" else last.text)
+        elif (len(item) % 2 and last.upper not in _CONSTANTS
+              and all(t.text == "." if k % 2 else t.kind in ("word", "quoted") for k, t in enumerate(item))):
+            names.append("")
+        else:
+            names.append(sql[found[start].start():found[end - 1].end()])
+    return names
 
 
 def _numeric(value) -> bool:

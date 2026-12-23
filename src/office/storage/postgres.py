@@ -384,6 +384,29 @@ class Connection:
     def in_transaction(self) -> bool:
         return self._scope is not None
 
+    @contextmanager
+    def machine_lock(self) -> Iterator[None]:
+        """Hold the machine lock for the session, so that no Office transaction writes until the block ends,
+        between this connection's own transactions too. It queues in slices, as a machine-wide one does."""
+        psycopg = _driver()
+        raw = self._alive()
+        deadline = time.monotonic() + self.lock_wait
+        while True:
+            wait = max(1, int(min(QUEUE_SLICE, deadline - time.monotonic()) * 1000))
+            try:
+                raw.execute(f"SET lock_timeout = {wait}; SELECT pg_advisory_lock({MACHINE_LOCK})")
+                break
+            except psycopg.errors.LockNotAvailable as exc:
+                if time.monotonic() >= deadline:
+                    raise LockBusy("database is locked: gave up waiting for the machine-wide lock") from exc
+                time.sleep(random.uniform(0.02, 0.1))
+        try:
+            raw.execute("RESET lock_timeout")
+            yield
+        finally:
+            if not raw.closed:
+                raw.execute(f"SELECT pg_advisory_unlock({MACHINE_LOCK})")
+
     # -- running one statement
 
     def _run(self, sql: str, params: tuple = (), aliases: tuple = ()) -> tuple:
@@ -491,6 +514,7 @@ class Connection:
                 self._lock_schema()
             if statement.exists and self._exists(statement):
                 return  # another connection made it while this one waited for the lock
+            self.backend._refuse_fenced(self)
             self._tables.clear()
             if statement.exists == "table":  # a database this connection opened as it is may have no schema yet
                 self._run(f"CREATE SCHEMA IF NOT EXISTS {pg_dialect.SCHEMA}")
@@ -766,6 +790,15 @@ def _state_name(holders: list | None) -> str:
     return "missing" if holders is None else ("held" if holders else "free")
 
 
+def _holder(row) -> tuple[dict, float]:
+    parts = row["application_name"].split(":", 2)
+    ours = len(parts) == 3 and parts[0] == "office" and parts[1].isdigit()
+    since = row["since"] if row["since"] is not None else row["now"]
+    holder = {"pid": int(parts[1]) if ours else row["pid"], "argv": parts[2] if ours else "",
+              "started_at": datetime.fromtimestamp(since, timezone.utc).isoformat(timespec="seconds")}
+    return holder, max(0.0, row["now"] - since)
+
+
 class PostgresBackend(Backend):
     name = "postgres"
 
@@ -784,7 +817,8 @@ class PostgresBackend(Backend):
         return Connection(self, db_path, lock_wait=timeout, readonly=True)
 
     def backup(self, db_path: Path, dest: Path) -> None:
-        raise StorageError("this release cannot yet back up a database on Postgres", next_step="office doctor")
+        from office.storage import backup
+        backup.pg_dump(self.config, Path(dest))
 
     # -- transactions
 
@@ -830,6 +864,7 @@ class PostgresBackend(Backend):
             return
         if con.lock_deadline is not None:
             return  # a budgeted connection (a hook's) never takes the migration's lock
+        self._refuse_fenced(con)
         with db.transaction(con):  # machine-wide, so concurrent first opens take turns
             if schema.schema_version(con) >= schema.SCHEMA_VERSION and not self.drifted(con):
                 return
@@ -853,6 +888,11 @@ class PostgresBackend(Backend):
             con.execute("INSERT INTO schema_meta(key, value) VALUES('office_schema', ?) "
                         "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                         (str(max(schema.SCHEMA_VERSION, schema.schema_version(con))),))
+
+    def _refuse_fenced(self, con) -> None:
+        """A schema holding the fence mark was moved away: creating a table in it would take writes nobody reads."""
+        if "office_fence" in self.table_names(con):
+            raise StorageError("this database is being moved, or was moved, to SQLite", next_step="run the command again")
 
     def _catalog(self, con) -> dict[str, list[tuple[str, str]]]:
         found: dict[str, list[tuple[str, str]]] = {k: [] for k in ("table", "column", "index", "trigger", "function")}
@@ -922,14 +962,14 @@ class PostgresBackend(Backend):
 
     def inspect_lock(self, db_path: Path, now: float) -> dict:
         holders = self._holders(db_path)
-        holder = held_seconds = None
-        if holders:
-            row = holders[0]
-            parts = row["application_name"].split(":", 2)
-            ours = len(parts) == 3 and parts[0] == "office" and parts[1].isdigit()
-            since = row["since"] if row["since"] is not None else row["now"]
-            holder = {"pid": int(parts[1]) if ours else row["pid"], "argv": parts[2] if ours else "",
-                      "started_at": datetime.fromtimestamp(since, timezone.utc).isoformat(timespec="seconds")}
-            held_seconds = max(0.0, row["now"] - since)
+        holder, held_seconds = _holder(holders[0]) if holders else (None, None)
         return {"database": str(db_path), "lock": _state_name(holders), "holder": holder, "held_seconds": held_seconds,
                 "stale_record": None}
+
+    def lock_holders(self, db_path: Path) -> list[dict]:
+        """One report for every transaction holding a write lock: several runs write at once here."""
+        reports = []
+        for row in self._holders(db_path) or ():
+            holder, held_seconds = _holder(row)
+            reports.append({"lock": "held", "holder": holder, "held_seconds": held_seconds})
+        return reports

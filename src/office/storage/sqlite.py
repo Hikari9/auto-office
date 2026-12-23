@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Iterator
 
 from office import db_lock
-from office.storage import LockBusy, schema
+from office.storage import LockBusy, StorageError, schema
 from office.storage.base import Backend
 
 DEFAULT_BUSY_TIMEOUT = 30.0
@@ -171,6 +171,8 @@ class SqliteBackend(Backend):
             return
         if getattr(con, "lock_deadline", None) is not None:
             return  # a budgeted connection (a hook's) never takes the migration's write lock: the next unbudgeted open does
+        if "office_fence" in self.table_names(con):
+            raise StorageError("this database is being moved, or was moved, to Postgres", next_step="run the command again")
         with db.transaction(con):
             if schema.schema_version(con) >= schema.SCHEMA_VERSION and not self.drifted(con):
                 return
