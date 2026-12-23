@@ -39,9 +39,12 @@ office db move --to postgres --yes
 
 A move:
 
-1. writes a backup under `backups/` beside `runs.db` and checks it;
-2. takes the write lock, copies every table to the new engine, and compares counts and checksums with the source;
-3. fences the old database so nothing can write to it (on SQLite, its tables are renamed and replaced by empty views; on Postgres, its `office` schema is renamed), and switches `storage.json`.
+1. takes the write lock. Every run waits behind it until the old database is fenced.
+2. backs up the database under `backups/` beside `runs.db` and checks the backup;
+3. copies every table to Postgres and compares counts and checksums with the source;
+4. fences the old database so nothing can write to it, and switches `storage.json`. On SQLite, each old table is renamed, and its name becomes a view over a table that does not exist. A process that still has the old file open gets an error on every read and write, not an empty result. On Postgres, the `office` schema is renamed.
+
+A move back to SQLite takes the machine-wide lock first, makes the Postgres dump, then takes the write lock for the copy and the fence.
 
 Afterwards `runs.db` is a small file that says the database moved, and the old SQLite file stays beside it as `runs.db.moved-<stamp>`. Run `office db status` to see the engine. Delete the old file yourself once you no longer need it.
 
@@ -58,7 +61,7 @@ The steps are the same. The backup this time is a Postgres dump.
 
 ## How long a move takes
 
-A move holds the write lock for the whole copy, so every run waits until it ends. Plan a quiet window of about 5 minutes for a database that size, and expect more for a bigger one. Time grows with the database, because a move reads every row.
+A move holds the write lock for the whole copy, so every run waits until it ends. Plan a quiet window of about 5 minutes for a 1.1 GB database with 666,388 rows (the rehearsal below), and expect more for a bigger one. Time grows with the database, because a move reads every row.
 
 Rehearsed on a copy of a 1.1 GB database with 666,388 rows:
 
