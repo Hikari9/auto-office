@@ -30,6 +30,10 @@ Anything else refuses with the reason and pushes nothing.
 `office start`: when every accepted revision still merges cleanly onto the
 new head, integration re-composes there and re-runs the run checks plus an
 independent integration review. A conflict refuses with the by-hand steps.
+
+A run that pinned `rebase_carry` (#1719) carries its earlier approval onto the new base when the patch is identical
+there and the checks pass (office.rebase_carry), and the land comment says so. A PR head made by update-branch gets
+an approval only after the same proof.
 """
 from __future__ import annotations
 
@@ -42,7 +46,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from office import closeout, db, gates, integration, paths, portable, prs, state, storage_rules, verification_coverage
+from office import closeout, contract, db, gates, integration, paths, portable, prs, state, storage_rules, verification_coverage
 from office.result import Result
 from office.state import Refused, Usage
 from office.util import now_iso, short
@@ -123,7 +127,6 @@ def _snapshot(con, run: dict) -> dict:
     tasks = integration.accepted_set(con, run)
     gates_ = con.execute("SELECT id, kind, status, verdict FROM gates WHERE run_id=? AND subject='integration' "
                          "AND input_key=? ORDER BY id", (run["id"], f"integration:{commit}")).fetchall()
-    from office import contract
     if contract.is_convergence(run):
         # Lane and shared-scope reviews and waivers are part of what a land stands on.
         from office import convergence
@@ -448,10 +451,12 @@ def job_auto_rebase(con, run: dict, job: dict) -> dict:
     def block(detail: str, summary: str) -> None:
         # A manual `office land --rebase` that raced this job has already queued
         # the next compose: that integration owns the status, so leave it.
+        from office import rebase_carry
         with db.transaction(con, run["id"]):
             if con.execute("SELECT 1 FROM outbox WHERE run_id=? AND kind='integrate' AND status IN ('queued','claimed')",
                            (run["id"],)).fetchone():
                 return
+            rebase_carry.rebase_refused(con, run, detail)
             integration._set_integration(con, run, status="blocked", detail=detail)
             state.emit(con, run, "integration.failed", summary)
 
@@ -519,17 +524,18 @@ def _rebase_locked(con, run: dict, tasks: list[dict]) -> Result:
         run = state.get_run(con, run["id"])
         integration._set_integration(con, run, status="pending", detail=f"rebasing onto {new[:12]}")
         state.emit(con, run, "integration.rebase", f"rebased onto origin/{base} {new[:12]}; integration re-check queued")
-        from office import contract
         if contract.is_convergence(run):
             # The rebase is a shared composition boundary (S-rebase): reviewed once, then integration.
             from office import convergence
             convergence.requeue_all(con, run)
         else:
             integration.retrigger(con, run)
+    review = ("an identical patch carries the earlier approval once the checks pass, else one review of the rebase "
+              "scope (S-rebase)" if contract.has_rebase_carry(run)
+              else "one review of the rebase scope (S-rebase)" if contract.is_convergence(run)
+              else "an integration review")
     return Result(lines=[f"every accepted task merges cleanly onto origin/{base} {new[:12]}",
-                         "integration re-composes there and re-runs the run checks and "
-                         + ("one review of the rebase scope (S-rebase)" if contract.is_convergence(run)
-                            else "an integration review")],
+                         "integration re-composes there and re-runs the run checks and " + review],
                   next="office status (then office land once integration is accepted)")
 
 
@@ -737,7 +743,7 @@ def _pr_head(run: dict, number: int) -> str | None:
 
 
 def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base: str, res: Result,
-                   gh=None) -> None:
+                   gh=None, carried: dict | None = None) -> None:
     """Post "REVIEW: APPROVED head <sha>" on the PR that lands on the default branch, before it merges.
 
     Office's own review is the PR's one independent review, so the landing PR needs no separate /review.
@@ -759,10 +765,19 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
         return
     line = APPROVAL_PREFIX + head
     kind = _REVIEW_KINDS.get(gate["kind"], gate["kind"])
-    body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} {kind} {gate['verdict']} "
-            f"(gate {gate['id']}, round {gate['round']}) on revision {gate['revision_id'] or '-'}; "
-            f"landing on {base} through office land, merge pinned to this head. "
-            "This is the PR's independent review; no separate /review is needed.")
+    if carried is None and contract.has_rebase_carry(run):
+        from office import rebase_carry
+        carried = rebase_carry.carried_for(con, run, task["id"])
+    if carried:
+        body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} carries the earlier approval over an identical "
+                f"patch: approved commit {carried['commit']} (convergence review gate {carried['gate']}), new base "
+                f"{carried['new_base']}, patch identity {carried['identity']}. No new review ran; landing on {base} "
+                "through office land, merge pinned to this head.")
+    else:
+        body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} {kind} {gate['verdict']} "
+                f"(gate {gate['id']}, round {gate['round']}) on revision {gate['revision_id'] or '-'}; "
+                f"landing on {base} through office land, merge pinned to this head. "
+                "This is the PR's independent review; no separate /review is needed.")
     for w in dict(gate).get("waivers") or []:
         target = (w.get("target") or "").split("@", 1)[0]
         quote = " ".join((w.get("quote") or "").replace("`", "'").split())[:200]  # one inline line, no markup
@@ -785,13 +800,38 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
     res.add(f"{task['id']} #{pr['number']} {line[:30]}")
 
 
+def _office_heads(con, task: dict, pr: dict) -> set:
+    """The PR branch heads Office itself reviewed or pushed."""
+    return {_accepted_commit(con, task)} | {(pr.get(k) or {}).get("commit")
+                                            for k in ("restacked", "recovering", "recovered")}
+
+
+def _required_head(run: dict, task: dict, number: int) -> str:
+    head = _pr_head(run, number)
+    if not head:
+        raise Refused("pr-head-unknown", f"could not read the head of #{number} ({task['id']}); not merging unpinned",
+                      preserved="no merge by this step", next_step="office land again once gh pr view works")
+    return head
+
+
+def _head_has_base(con, run: dict, task: dict, head: str, base: str) -> bool:
+    branch = state.get_dispatch(con, task["current_dispatch_id"])["branch"]
+    _git(run["repo_root"], "fetch", "-q", "origin", base, branch)
+    return paths.is_ancestor(run["repo_root"], f"origin/{base}", head)
+
+
 def _merge_pinned(con, run: dict, task: dict, pr: dict, base: str, method: str, res: Result):
     """Post the approval for the PR's current head, then merge pinned to that head."""
-    head = _pr_head(run, pr["number"])
-    if not head:
-        raise Refused("pr-head-unknown", f"could not read the head of #{pr['number']} ({task['id']}); not merging unpinned",
-                      preserved="no merge by this step", next_step="office land again once gh pr view works")
-    _post_approval(con, run, task, pr, head, base, res)
+    head = _required_head(run, task, pr["number"])
+    carried = None
+    if pr.get("update_branch") and head not in _office_heads(con, task, pr):
+        from office import rebase_carry  # #1719: a head update-branch made is approved only by proof
+        if not _head_has_base(con, run, task, head, base):  # the default branch moved again: update once more
+            pr = _update_branch(con, run, task, pr)
+            _wait_checks(run, pr["number"])
+            head = _required_head(run, task, pr["number"])
+        carried = rebase_carry.prove_head(con, run, {**task, "pr": pr}, head, base)
+    _post_approval(con, run, task, pr, head, base, res, carried=carried)
     return _gh(run, "pr", "merge", str(pr["number"]), prs.MERGE_FLAGS[method], "--match-head-commit", head)
 
 
@@ -865,7 +905,10 @@ def _merge_all(con, run: dict, res: Result) -> str:
         _wait_checks(run, pr["number"])
         proc = _merge_pinned(con, run, t, pr, base, method, res)
         if proc.returncode != 0 and re.search(r"not up to date|behind|out of date", proc.stderr + proc.stdout, re.I):
-            _gh(run, "pr", "update-branch", str(pr["number"]))
+            if contract.has_rebase_carry(run):
+                pr = _update_branch(con, run, t, pr)
+            else:
+                _gh(run, "pr", "update-branch", str(pr["number"]))
             _wait_checks(run, pr["number"])
             proc = _merge_pinned(con, run, t, pr, base, method, res)
         if (proc.returncode != 0 and method != "rebase" and NOT_MERGEABLE.search(proc.stderr + proc.stdout)
@@ -891,6 +934,28 @@ def _merge_all(con, run: dict, res: Result) -> str:
         res.add(f"{t['id']} #{pr['number']} merged ({method})")
         merged.append(t["id"])
     return before
+
+
+def _update_branch(con, run: dict, task: dict, pr: dict, tries: int = 10) -> dict:
+    """update-branch for a run whose new head must be proven. The PR record is marked first, so a land stopped
+    here still proves that head on its next run."""
+    import time
+    number = pr["number"]
+    old = _required_head(run, task, number)
+    pr = {**pr, "update_branch": True}
+    with db.transaction(con, run["id"]):
+        state.update_task(con, run["id"], task["id"], pr=pr)
+    proc = _gh(run, "pr", "update-branch", str(number))
+    if proc.returncode != 0:
+        raise Refused("update-branch-failed", f"#{number} ({task['id']}) is behind and could not be updated: "
+                      f"{(proc.stderr or proc.stdout).strip()[:200]}", preserved="nothing merged by this step",
+                      next_step="office land --rebase")
+    for attempt in range(tries):  # GitHub applies the update after it answers
+        if _pr_head(run, number) != old:
+            break
+        if attempt + 1 < tries:
+            time.sleep(2.0)
+    return pr
 
 
 def _restack(con, run: dict, task: dict, up: dict, base: str) -> dict:
@@ -1027,8 +1092,7 @@ def _recover_conflicting(con, run: dict, task: dict, pr: dict, base: str, res: R
         # ancestors Git finds. Never substitute a clean merge-tree for that proof.
         res.add(f"{tid} #{number} is CONFLICTING on GitHub; {ancestry}; verifying the merge result against the reviewed integration")
     accepted = _accepted_commit(con, task)
-    ours = {accepted} | {(pr.get(k) or {}).get("commit") for k in ("restacked", "recovering", "recovered")}
-    if head not in ours:
+    if head not in _office_heads(con, task, pr):
         raise Refused("branch-moved", f"{branch} on origin is {head[:12]}, not a head Office reviewed or pushed "
                       f"({accepted[:12]})", preserved=untouched,
                       next_step=f"find out who pushed to {branch}; then office land again, or " + by_hand)

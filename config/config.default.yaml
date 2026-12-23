@@ -259,6 +259,11 @@ review:
   # the orchestrator must waive with a recorded reason or escalate to the user
   # (#423). Pinned per run at `office start` (or --review-rounds N).
   max_rounds: 3
+  # When the default branch moves after approval and the run's patch is identical
+  # on the new base, the earlier approval carries without a new review, once the
+  # production build and the run-level checks pass on the combined tree (#1719).
+  # Pinned per run at `office start`; a started run keeps the full S-rebase review.
+  rebase_carry: true
   # Gears whose tasks get Office's own per-task self-review audit, a separate
   # routed reviewer session before the convergence review (#1233). S, M and L
   # tasks rely on the executor's in-session subagent fan-out instead. Pinned
