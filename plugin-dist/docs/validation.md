@@ -44,7 +44,7 @@ These two commands leave out the `slow` and `e2e` tiers. Run both backends with 
 
 `OFFICE_PG_SERIALIZABLE=1` with `--backend postgres` runs the Postgres suite in SERIALIZABLE transactions, to show that the advisory locks already serialize everything that has to be. A serialization failure there points at two transactions that did not share a lock, though Postgres can also report one between runs that write at the same moment: see [storage-locking.md](storage-locking.md#postgres).
 
-`tests/postgres/test_load.py` drives 12 runs through plan approval and dispatch with machine-wide transactions throughout, three times, and fails when a wait caused by another run or by a machine-wide transaction passes 1 s. It uses the fake harnesses, so it calls no model. `scripts/storage_bench.py` is the same load as a measurement; the numbers are in [storage-locking.md](storage-locking.md#lock-waits-under-load).
+`tests/postgres/test_load.py` drives 12 runs through plan approval and dispatch with machine-wide transactions running until the last run has ended, three times, and fails when a wait caused by another run or by a machine-wide transaction passes 1 s. It uses the fake harnesses, so it calls no model. `scripts/storage_bench.py` is the same load as a measurement; the numbers are in [storage-locking.md](storage-locking.md#lock-waits-under-load).
 
 ## Excluded by default
 

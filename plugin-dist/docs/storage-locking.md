@@ -81,7 +81,7 @@ Two differences do not raise. Ordering by the alias or position of a selected `j
 
 ## Lock waits under load
 
-`scripts/storage_bench.py` runs N runs at once in a throwaway home: each submits and approves a plan, dispatches three tasks, and repeats `status`, `context` and `queue` commands for 30 s. A wait is put down to the transaction that held a conflicting lock. No command failed and no transaction gave up in any row below. Measured 2026-12-23 on an Apple M5 Pro (18 cores) with other agents working, load average 11 to 28, so the figures are an upper view of an idle machine's.
+`scripts/storage_bench.py` runs N runs at once in a throwaway home: each submits and approves a plan, dispatches three tasks, and repeats `status`, `context` and `queue` commands for 30 s. With `--machine-wide`, one more process keeps taking the machine-wide lock from the start until the last run has ended. A wait is put down to the transaction that held a conflicting lock. No command failed and no transaction gave up in any row below. Measured 2026-12-23 on an Apple M5 Pro (18 cores) with other agents working, load average 11 to 28 for SQLite and 28 to 41 for the Postgres table (the ten rounds below list their own), so the figures are an upper view of an idle machine's.
 
 SQLite (one writer for the file, so every other run is in the way):
 
@@ -94,16 +94,16 @@ SQLite (one writer for the file, so every other run is in the way):
 
 The load changed while these ran (the 16-run row did half the work of the 12-run row), so read the trend from the waits, not the throughput.
 
-Postgres, with machine-wide transactions throughout:
+Postgres, with machine-wide transactions until the last run ends:
 
 | Runs | Commands | Write transactions | Worst wait on another run | Worst wait on a machine-wide transaction | Worst wait of a machine-wide transaction |
 |---|---|---|---|---|---|
-| 4 | 1189 | 971 | 124 ms | 236 ms | 62 ms |
-| 8 | 1552 | 1270 | 245 ms | 414 ms | 284 ms |
-| 12 | 2293 | 1839 | 394 ms | 560 ms | 284 ms |
-| 16 | 1914 | 1584 | 759 ms | 799 ms | 498 ms |
+| 4 | 1084 | 907 | 110 ms | 252 ms | 161 ms |
+| 8 | 1916 | 1516 | 196 ms | 303 ms | 111 ms |
+| 12 | 2237 | 1781 | 193 ms | 379 ms | 171 ms |
+| 16 | 2446 | 1992 | 322 ms | 405 ms | 151 ms |
 
-The queue limit of a machine-wide request was 200 ms at first. At 12 runs, three 30 s rounds each gave a worst machine-wide wait of 541 to 637 ms at 200 ms and 302 to 385 ms at 500 ms, with no worse wait for the runs. One earlier 200 ms round reached 1008 ms.
+The queue limit of a machine-wide request was 200 ms at first. At 12 runs, three 30 s rounds each gave a worst machine-wide wait of 541 to 637 ms at 200 ms and 302 to 385 ms at 500 ms, with no worse wait for the runs. One earlier 200 ms round reached 1008 ms. In these rounds the machine-wide process stopped after the 30 s.
 
 ### What held the dispatch locks
 
@@ -123,22 +123,22 @@ Those three are fixed in `storage.postgres`. Which locks a transaction holds, th
 | `jobs.kick` | 6 | 10 | 10 | 12 ms | 67 ms |
 | `lifecycle.start` | 7 | 15 | 8 | 57 ms | 161 ms |
 
-The hold times are from one 5 s round at load average 32. The trace before the change ran at a lower load, so only the statement counts compare.
+The hold times are from one 5 s round at load average 32, in which the machine-wide process stopped after the 5 s. The trace before the change ran at a lower load, so only the statement counts compare.
 
-Ten rounds of 12 runs, before and after, with busy processes holding the load average at 30 or more (other work on the host took it higher in the second set). The figure is the worst wait of any kind in the round:
+Ten rounds of 12 runs as `tests/postgres/test_load.py` runs them (5 s, machine-wide transactions until the last run ends), with busy processes adding load. No command failed and no transaction gave up. An earlier before and after comparison of this change stopped the machine-wide process after 5 s, so its figures are not repeated.
 
-| Round | Load before | Worst before | Load after | Worst after |
-|---|---|---|---|---|
-| 1 | 28 | 0.37 s | 40 | 0.40 s |
-| 2 | 43 | 0.43 s | 46 | 0.38 s |
-| 3 | 42 | 0.57 s | 59 | 0.45 s |
-| 4 | 35 | 0.81 s | 56 | 0.36 s |
-| 5 | 30 | 0.52 s | 57 | 0.63 s |
-| 6 | 29 | 0.82 s | 66 | 0.62 s |
-| 7 | 38 | 0.42 s | 66 | 0.40 s |
-| 8 | 36 | 0.52 s | 60 | 0.44 s |
-| 9 | 33 | 0.40 s | 50 | 0.42 s |
-| 10 | 32 | 0.53 s | 43 | 0.30 s |
+| Round | Load before | Waits on a machine-wide transaction | Worst of them | Worst wait on another run | Worst wait of any kind |
+|---|---|---|---|---|---|
+| 1 | 21 | 71 | 306 ms | 262 ms | 306 ms |
+| 2 | 28 | 80 | 364 ms | 200 ms | 364 ms |
+| 3 | 38 | 105 | 394 ms | 239 ms | 394 ms |
+| 4 | 47 | 80 | 335 ms | 329 ms | 335 ms |
+| 5 | 46 | 91 | 297 ms | 271 ms | 297 ms |
+| 6 | 46 | 103 | 420 ms | 279 ms | 420 ms |
+| 7 | 45 | 90 | 308 ms | 171 ms | 308 ms |
+| 8 | 39 | 97 | 367 ms | 250 ms | 367 ms |
+| 9 | 39 | 85 | 283 ms | 188 ms | 283 ms |
+| 10 | 45 | 84 | 334 ms | 177 ms | 334 ms |
 
 Left as they are:
 
@@ -146,7 +146,7 @@ Left as they are:
 - `lifecycle.start` writes files while it holds its locks. It runs once for a run.
 - No site was given fewer rules.
 
-At commit `c675ae7e` the full Postgres run, the load test's three rounds included, passed at load average about 46.
+The latest full Postgres run, the load test's three rounds included, is in [validation.md](validation.md#both-storage-backends).
 
 If waits pass 1 s again, those are the next places, together with the rows a dispatch reads more than once.
 

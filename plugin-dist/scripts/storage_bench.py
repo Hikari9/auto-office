@@ -10,8 +10,8 @@ harness or model is called. It needs a source checkout; `--backend postgres` sta
 
 Each run is one process in its own repository. Once all have started, each submits and approves a plan, dispatches its
 tasks one by one between status, context and queue commands, and repeats those commands until the time is up.
-`--machine-wide` adds a process that keeps taking the machine-wide lock. On Postgres it first holds it until a run
-is queued behind it, so that the round has such a wait. The waits of the job processes Office starts are measured too.
+`--machine-wide` adds a process that keeps taking the machine-wide lock until the last run has ended. The waits of the
+job processes Office starts are measured too.
 """
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -35,12 +36,6 @@ if (ROOT / "src" / "office").is_dir():
 WAITED = 0.001  # a shorter acquisition did not wait for anyone
 SLOW_STATEMENT = 0.2  # a row lock is waited for inside a statement
 MACHINE_HOLD, MACHINE_PAUSE = 0.02, 0.2
-MACHINE_HOLD_CAP = 0.3  # the longest a hold waits for a session to queue behind it
-QUEUE_POLL = 0.005  # also held past the sighting, so that the wait is over WAITED
-# A run waiting for the shared machine lock (postgres.MACHINE_LOCK). A queued machine-wide request is not one.
-QUEUED = ("SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
-          "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
-          "AND classid = 1 AND objid = 0 AND mode = 'ShareLock'")
 TASKS = 3
 HARNESSES = ("codex", "claude", "agy")
 FAKE_AGENT = ROOT / "tests" / "v31" / "fake_agent.py"
@@ -192,39 +187,26 @@ def setup() -> None:
                                          "storage bench: fake route")
 
 
-def hold_until_queued(observer) -> bool:
-    """Wait, at most MACHINE_HOLD_CAP, until a run of `observer`'s Postgres database is queued for the machine lock."""
-    deadline = time.monotonic() + MACHINE_HOLD_CAP
-    while time.monotonic() < deadline:
-        queued = observer._raw(QUEUED).fetchone()
-        time.sleep(QUEUE_POLL)
-        if queued:
-            return True
-    return False
-
-
-def machine_wide(root: Path, seconds: float) -> None:
-    """Take the machine-wide lock over and over, as a move, a verify or an unscoped writer would."""
+def machine_wide(root: Path) -> None:
+    """Take the machine-wide lock over and over, as a move, a verify or an unscoped writer would, until stdin closes:
+    bench() closes it once every run process has ended, and it closes by itself if bench() dies."""
     from office import db
-    from office.storage import postgres
     with open(root / "waits-machine.jsonl", "w", encoding="utf-8") as log:
         con = db.connect()
-        # Postgres says who is queued for a lock, so the first overlap with a run is made there, not left to chance.
-        observer = db.connect() if isinstance(con, postgres.Connection) else None
         print("ready", flush=True)
         sys.stdin.readline()
         _watch(log)
-        stop, done = time.monotonic() + seconds, 0
-        while time.monotonic() < stop:
+        ended = threading.Event()
+        threading.Thread(target=lambda: (sys.stdin.read(), ended.set()), daemon=True).start()
+        done, last = 0, False
+        while not last:
+            last = ended.is_set()  # so that one transaction starts after the last run has ended
             with db.transaction(con):
                 con.execute("INSERT INTO schema_meta(key, value) VALUES('storage_bench', ?) "
                             "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(done),))
-                if observer is None:
-                    time.sleep(MACHINE_HOLD)
-                elif hold_until_queued(observer):
-                    observer = None  # one overlap is made; the rest are the short holds being measured
+                time.sleep(MACHINE_HOLD)
             done += 1
-            time.sleep(MACHINE_PAUSE)
+            ended.wait(MACHINE_PAUSE)
         _record(log, machine_wide=done)
 
 
@@ -354,6 +336,8 @@ def bench(backend: str, runs: int, seconds: float = 5.0, *, machine: bool = Fals
             proc.stdin.write("go\n")
             proc.stdin.flush()
         for number, proc in enumerate(processes):
+            if number == runs:  # the machine process, spawned last: every run has ended
+                proc.stdin.close()
             if proc.wait(seconds + 300):
                 raise RuntimeError((root / f"stderr-{number}").read_text()[-2000:])
         entries = [json.loads(line) for path in sorted(root.glob("waits-*.jsonl"))
@@ -402,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.worker is not None:
         worker(args.root, args.worker, args.seconds)
     elif args.machine_process:
-        machine_wide(args.root, args.seconds)
+        machine_wide(args.root)
     elif not FAKE_AGENT.is_file():
         parser.error("this needs an Auto Office source checkout: its fake harnesses are under tests/")
     else:
