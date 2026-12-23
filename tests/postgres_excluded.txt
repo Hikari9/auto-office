@@ -1,0 +1,346 @@
+# Tests --backend postgres leaves out: <node id> | <why>. A `host:` reason is a condition of the machine, not of Postgres, and `opt-in:` a pytest option the run did not give. See tests/pg_exclusions.py and docs/validation.md.
+
+# tests/test_doctor_lock.py
+tests/test_doctor_lock.py::test_office_doctor_lock_json_reports_a_held_lock_past_the_threshold | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_an_interrupt_inside_a_transaction_removes_the_record | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_transaction_records_its_holder_and_removes_the_record_on_commit | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_the_threshold_is_strictly_greater_than_and_uses_the_given_now | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_commit_the_database_refuses_leaves_the_holder_recorded_while_the_transaction_is_open | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_failed_transaction_removes_the_record_and_keeps_the_error | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_the_cli_threshold_defaults_to_sixty_seconds | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_nested_transaction_leaves_the_outer_record_in_place | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_the_record_is_removed_before_commit_and_rollback_while_the_lock_is_held | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_the_recorded_argv_is_cut_to_300_characters | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_missing_database_is_reported_missing_and_not_created | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_malformed_record_reads_as_absent_and_never_as_a_holder | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_lock_held_by_a_process_with_no_record_has_an_unknown_holder | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_recorded_live_holder_reports_its_pid_argv_and_hold_time | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_doctor_lock_exits_nonzero_past_the_threshold_and_zero_below_it | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_record_naming_a_dead_pid_is_stale_and_not_counted_as_held | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_record_naming_a_dead_pid_on_a_free_lock_is_reported_stale | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_live_record_on_a_free_lock_is_stale_not_held | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_liveness_is_probed_through_the_portable_layer | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_pid_we_may_not_signal_still_counts_as_alive | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_an_unreadable_record_is_treated_as_no_record | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_a_record_path_that_cannot_be_written_does_not_fail_the_transaction | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_an_unusable_state_home_does_not_fail_a_transaction | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+tests/test_doctor_lock.py::test_office_doctor_lock_json_on_a_missing_database_creates_nothing | SQLite writer-lock record files; on Postgres pg_locks names the holder and no record is written
+
+# tests/test_route_audit_index_retention.py
+tests/test_route_audit_index_retention.py::test_named_queries_use_an_index_not_a_table_scan | reads SQLite query plans, or opens the database file with sqlite3 directly
+tests/test_route_audit_index_retention.py::test_ensure_schema_inside_a_transaction_builds_no_index_on_an_existing_db | reads SQLite query plans, or opens the database file with sqlite3 directly
+tests/test_route_audit_index_retention.py::test_db_connect_builds_the_indexes_once_outside_any_transaction | reads SQLite query plans, or opens the database file with sqlite3 directly
+tests/test_route_audit_index_retention.py::test_a_budgeted_connection_never_builds_the_indexes | reads SQLite query plans, or opens the database file with sqlite3 directly
+tests/test_route_audit_index_retention.py::test_compaction_query_walks_the_created_at_index | reads SQLite query plans, or opens the database file with sqlite3 directly
+tests/test_route_audit_index_retention.py::test_a_locked_database_postpones_the_build_instead_of_raising | holds SQLite's write lock by opening the database file with sqlite3 directly
+
+# tests/test_hook_bounded_lock_wait.py
+tests/test_hook_bounded_lock_wait.py::test_connect_takes_a_busy_timeout_and_other_callers_keep_thirty_seconds | SQLite busy_timeout and lock-record behaviour; the Postgres wait budget is tested in tests/postgres
+tests/test_hook_bounded_lock_wait.py::test_transaction_on_a_budgeted_connection_gives_up_while_another_process_holds_the_write_lock | SQLite busy_timeout and lock-record behaviour; the Postgres wait budget is tested in tests/postgres
+tests/test_hook_bounded_lock_wait.py::test_a_marker_is_kept_when_its_write_times_out_and_applied_by_the_supervisor_tick | SQLite busy_timeout and lock-record behaviour; the Postgres wait budget is tested in tests/postgres
+tests/test_hook_bounded_lock_wait.py::test_hook_returns_within_budget_while_another_process_holds_the_runs_db_write_lock | SQLite busy_timeout and lock-record behaviour; the Postgres wait budget is tested in tests/postgres
+tests/test_hook_bounded_lock_wait.py::test_deferred_cursor_advance_is_applied_by_the_next_hook_and_not_shown_twice | SQLite busy_timeout and lock-record behaviour; the Postgres wait budget is tested in tests/postgres
+
+# tests/test_db_connect.py
+tests/test_db_connect.py::test_a_locked_wal_switch_is_retried_until_it_succeeds | the SQLite write-ahead-log switch; Postgres has none
+tests/test_db_connect.py::test_a_database_that_stays_locked_raises_after_a_bounded_number_of_tries | the SQLite write-ahead-log switch; Postgres has none
+tests/test_db_connect.py::test_a_database_that_will_not_switch_to_wal_raises_runtime_error | the SQLite write-ahead-log switch; Postgres has none
+tests/test_db_connect.py::test_an_unrelated_error_is_not_retried | the SQLite write-ahead-log switch; Postgres has none
+tests/test_db_connect.py::test_a_database_already_in_wal_mode_is_not_switched_again | the SQLite write-ahead-log switch; Postgres has none
+
+# tests/web/test_observer.py
+tests/web/test_observer.py::test_open_readonly_uses_ro_uri_and_query_only | the SQLite read-only URI and PRAGMA query_only; a Postgres read-only connection is tested in tests/postgres
+tests/web/test_observer.py::test_any_write_through_the_observer_connection_raises | the SQLite read-only URI and PRAGMA query_only; a Postgres read-only connection is tested in tests/postgres
+
+# tests/test_review_only_short_tx.py
+tests/test_review_only_short_tx.py::test_the_dispatch_history_scan_no_longer_probes_the_whole_events_table | reads a SQLite query plan (EXPLAIN QUERY PLAN)
+
+# tests/test_route_probe.py
+tests/test_route_probe.py::test_reserve_and_expire_stale_work_on_plain_sqlite_connection_without_row_factory | hands route_probe a plain sqlite3 connection to the database file
+tests/test_route_probe.py::test_reserve_and_expire_stale_read_reservations_with_dict_row_factory | hands route_probe a plain sqlite3 connection to the database file
+tests/test_route_probe.py::test_status_reads_probe_cache_on_plain_sqlite_connection_without_row_factory | hands route_probe a plain sqlite3 connection to the database file
+tests/test_route_probe.py::test_status_reads_same_record_with_dict_row_factory | hands route_probe a plain sqlite3 connection to the database file
+
+# tests/test_issue_1156_hydrogen_rerun.py
+tests/test_issue_1156_hydrogen_rerun.py::test_manual_conformance_plain_connection_without_and_with_seeded_pass | opens the database file with sqlite3 directly
+
+# tests/v31/test_state_core.py
+tests/v31/test_state_core.py::test_migration_keeps_legacy_recorder_writes_working | upgrades an existing SQLite file in place; a Postgres database is created by the move or by setup
+tests/v31/test_state_core.py::test_migration_adds_columns_to_a_db_already_at_the_current_version | upgrades an existing SQLite file in place; a Postgres database is created by the move or by setup
+
+# tests/v31/test_routing_evidence_report.py
+tests/v31/test_routing_evidence_report.py::test_a_failed_integrity_check_is_printed_and_exits_1 | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_dispatch_counts_are_exact_per_role_harness_model_effort_with_terminal_and_pending | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_the_output_names_no_id_path_title_summary_or_prompt[text-old-schema] | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_raw_strict_dispatch_successes_are_counted_apart_from_episodes | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_an_empty_migrated_database_reports_zeros_not_errors | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_the_output_names_no_id_path_title_summary_or_prompt[json-old-schema] | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_first_executor_vs_accepted_producer | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_the_chronological_section_is_labelled_and_matches_the_scenario | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_unexpected_category_values_are_clamped_not_echoed | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_same_route_retries_cross_route_handoffs_and_swap_away_and_back | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_chronological_paths_are_reported_where_recorded_links_are_unknown | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_source_block_prints_hash_size_integrity_schema_and_run_range | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_an_even_count_takes_the_mean_of_the_two_middle_latencies | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_executor_dispatch_links_separate_first_linked_and_unknown | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_chronological_first_final_mismatch_and_intermediate_handoff | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_the_database_is_opened_read_only_and_never_through_office_db | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_missing_cost_is_unknown_never_zero | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_revisions_to_accept_over_accepted_tasks_with_unresolved_shown_apart | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_producer_that_ran_first_leaves_the_later_dispatch_as_an_intermediate_handoff | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_an_order_that_start_times_do_not_settle_is_unknown_not_guessed | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_task_size_run_size_and_the_launch_snapshot_are_labelled_apart | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_task_id_shared_by_two_runs_is_not_merged | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_tag_coverage_counts_declared_apart_from_unknown | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_self_review_receipts_are_split_into_ledger_exemption_and_missing | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_chronological_route_with_an_unknown_part_is_unknown_not_a_mismatch | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_an_old_schema_reads_every_missing_evidence_column_as_unknown | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_lane_exposure_counts_distinct_lane_task_pairs_and_unknown_membership | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_chronological_orders_do_not_cross_runs_that_share_a_task_id | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_findings_count_once_per_gate_and_code_not_once_per_repair_owner | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_latency_is_reported_where_recorded_and_unknown_elsewhere | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_task_with_no_executor_dispatch_has_recorded_links_and_no_handoffs | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_the_script_runs_as_a_program | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_lane_membership_counts_only_arrays_of_text_ids_and_the_two_lane_metrics_agree | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_database_without_the_receipt_column_reports_unknown_not_missing | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_persisted_route_attributions_are_reported_per_exact_route_and_apart_from_strict_success | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_every_metric_runs_on_a_full_schema_and_each_section_uses_only_documented_metrics | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_route_with_an_unknown_effort_is_unknown_not_a_mismatch | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_route_attributions_merge_clamped_routes_and_never_echo_free_text | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_free_text_in_route_phase_and_status_columns_never_reaches_the_output | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_dispatch_is_never_its_own_predecessor | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_an_absent_route_attributions_table_makes_only_that_section_unavailable | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_malformed_row_degrades_one_section_and_never_the_exit_code | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_an_accepted_revision_that_belongs_to_another_task_is_not_credited | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_live_wal_is_read_and_reported | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_revision_and_its_dispatch_must_both_belong_to_the_accepted_task | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_wal_database_in_a_read_only_directory_gets_an_actionable_message | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_route_with_no_recorded_effort_is_one_unknown_route_everywhere | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_self_review_values_outside_the_known_sets_are_clamped | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_section_that_fails_is_unavailable_and_the_rest_of_the_report_stands | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_an_unexpected_attribution_basis_is_clamped | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_path_with_spaces_hashes_and_percent_signs_opens | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_latency_and_cost_keep_their_precision | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_free_text_routes_are_clamped_in_the_episodes_and_merge_with_clamped_phases | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_worker_dispatches_count_and_a_reviewer_that_shares_a_revision_does_not | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_an_explicit_unknown_is_a_declared_value_for_every_tag | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_created_at_that_is_not_a_date_gives_no_day | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_blob_in_a_text_column_is_other | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_revisions_to_accept_uses_the_even_median_and_sets_a_missing_revision_apart | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_missing_values_print_as_unknown_in_text_and_costs_are_never_zero | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_dispatch_rows_whose_labels_clamp_to_the_same_key_merge | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_every_section_fails_alone | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_the_package_import_falls_back_to_the_checkout_and_beats_a_stale_office | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_clamped_rows_merge_whether_or_not_each_recorded_a_statistic | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+tests/v31/test_routing_evidence_report.py::test_a_blob_created_at_gives_no_day_and_the_report_still_prints | scripts/routing_evidence_report.py is SQLite SQL (office.dialect.SQLITE_ONLY) and cannot report on a Postgres database
+
+# tests/test_routecmd_hydrogen.py
+tests/test_routecmd_hydrogen.py::test_policy_uses_exact_probe_and_enabled_config | asserts no database file was created; the Postgres harness makes one when a path is first asked for its backend
+
+# tests/web/test_api_commands.py
+tests/web/test_api_commands.py::test_a_run_with_an_empty_plan_version_is_not_awaiting_authorization | writes an empty string into plan_version, which only SQLite's untyped column holds; Postgres types it BIGINT
+
+# Tests that need something this host may not have. None depends on the backend.
+
+# tests/storage/test_backup.py
+tests/storage/test_backup.py::test_a_real_dump_verifies_with_another_major_searched_first | host: only one Postgres major is installed
+# tests/test_hermes_adapter.py
+tests/test_hermes_adapter.py::test_the_real_hermes_wrapper_shape_resolves_when_installed | host: no git-installed hermes wrapper on this host
+
+# tests/test_portable.py
+tests/test_portable.py::test_a_child_that_cannot_be_put_in_its_job_never_runs | host: Windows job objects
+tests/test_portable.py::test_a_child_that_cannot_be_resumed_is_ended_with_its_job | host: Windows job objects
+tests/test_portable.py::test_a_group_ends_with_the_process_that_owns_it | host: Windows job objects
+tests/test_portable.py::test_a_held_job_that_cannot_be_read_is_never_signalled_by_its_bare_pid | host: Windows job objects
+tests/test_portable.py::test_a_job_name_someone_else_already_holds_is_refused | host: Windows job objects
+tests/test_portable.py::test_another_process_reads_and_ends_a_group_by_its_leaders_identity | host: Windows job objects
+tests/test_portable.py::test_only_what_office_detaches_leaves_a_group_and_only_where_the_group_allows_it | host: Windows job objects
+tests/test_portable.py::test_resolve_argv_runs_a_cmd_shim_by_its_bare_name | host: Windows runs a .cmd shim only by its full path
+tests/test_portable.py::test_windows_process_table_links_a_tree_and_matches_recorded_starts | host: the Windows process snapshot
+
+# tests/v31/test_discovery_dispatch.py
+tests/v31/test_discovery_dispatch.py::test_a_process_inside_the_worktree_through_a_junction_is_a_holder | host: Windows junctions
+tests/v31/test_discovery_dispatch.py::test_the_proc_owner_is_the_real_uid_not_the_entry_owner | host: Linux /proc
+tests/v31/test_discovery_dispatch.py::test_the_windows_listing_names_holders_and_fails_closed | host: the Windows working-directory listing
+tests/v31/test_discovery_dispatch.py::test_windows_a_dead_leaders_job_still_names_its_members | host: Windows job objects; POSIX process groups are tested above
+tests/v31/test_discovery_dispatch.py::test_windows_a_killed_supervisor_takes_the_agents_whole_job_with_it | host: Windows job objects; POSIX process groups are tested above
+tests/v31/test_discovery_dispatch.py::test_windows_recovery_ends_a_helper_only_the_agents_job_names_before_the_fallback_starts | host: Windows job objects; POSIX process groups are tested above
+tests/v31/test_discovery_dispatch.py::test_windows_recovery_starts_no_second_writer_when_the_agents_job_cannot_be_read | host: Windows job objects; POSIX process groups are tested above
+tests/v31/test_discovery_dispatch.py::test_windows_the_scan_follows_the_descendants_of_the_agents_job | host: Windows job objects; POSIX process groups are tested above
+
+# tests/v31/test_headless_agent_env.py
+tests/v31/test_headless_agent_env.py::test_the_windows_agent_env_path_line_works_when_git_bash_sources_it | host: needs Git for Windows' bash
+
+# tests/v31/test_issue1239_add_dir_trust.py
+tests/v31/test_issue1239_add_dir_trust.py::test_the_prompt_names_a_windows_directory | host: a drive path is absolute only on Windows
+
+# tests/v31/test_issue_1186_reviewer_shell.py
+tests/v31/test_issue_1186_reviewer_shell.py::test_live_claude_reviewer_tool_list_has_bash | host: live Claude Code check: set OFFICE_LIVE_CLAUDE=1 with claude on PATH
+
+# tests/v31/test_issue_1516_claude_reviewer_dirs.py
+tests/v31/test_issue_1516_claude_reviewer_dirs.py::test_live_claude_reads_brief_and_writes_reply_in_the_dispatch_dir | host: live Claude Code check: set OFFICE_LIVE_CLAUDE=1 with claude on PATH
+
+# tests/v31/test_issue_664_native_select_steps.py
+tests/v31/test_issue_664_native_select_steps.py::test_real_chromium_select_changes_page_state_and_screenshots | host: could not import 'playwright.sync_api': No module named 'playwright'
+
+# tests/v31/test_issue_783_herdr_smoke.py
+tests/v31/test_issue_783_herdr_smoke.py::test_deploy_untracked_evidence_is_archived_and_provably_restorable | host: real-herdr smoke; opt in with OFFICE_HERDR_SMOKE=1
+tests/v31/test_issue_783_herdr_smoke.py::test_missing_worktree_directory_is_reported_then_converges_after_repair | host: real-herdr smoke; opt in with OFFICE_HERDR_SMOKE=1
+tests/v31/test_issue_783_herdr_smoke.py::test_partial_sweep_receipt_resumes_with_legacy_dispatch_location | host: real-herdr smoke; opt in with OFFICE_HERDR_SMOKE=1
+tests/v31/test_issue_783_herdr_smoke.py::test_real_pane_attached_between_preview_and_apply_blocks_deletion | host: real-herdr smoke; opt in with OFFICE_HERDR_SMOKE=1
+
+# tests/v31/test_job_ownership.py
+tests/v31/test_job_ownership.py::test_a_killed_workers_checks_end_with_it_before_a_retry_starts | host: Windows locks belong to the process that took them: the worker holds its own slot
+tests/v31/test_job_ownership.py::test_a_worker_slot_alone_keeps_the_claim_alive_and_the_lock_refused | host: Windows locks belong to the process that took them: the worker holds its own slot
+tests/v31/test_job_ownership.py::test_killing_only_the_supervisor_never_frees_the_job_for_a_second_attempt | host: Windows locks belong to the process that took them: the worker holds its own slot
+
+# tests/v31/test_self_review_ledger.py
+tests/v31/test_self_review_ledger.py::test_on_a_case_sensitive_checkout_another_casing_is_another_file | host: case-insensitive filesystem
+
+# tests/v31/test_visual_capture_options.py
+tests/v31/test_visual_capture_options.py::test_explicit_distinct_status_can_share_a_crop_with_default | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/v31/test_visual_capture_options.py::test_matching_404_is_comparable_but_mismatches_still_fail | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/v31/test_visual_capture_options.py::test_viewport_and_element_modes_bound_a_tall_page | host: could not import 'playwright.sync_api': No module named 'playwright'
+
+# tests/v31/test_visual_session.py
+tests/v31/test_visual_session.py::test_a_near_uniform_screenshot_is_blank | host: needs the visual extra
+tests/v31/test_visual_session.py::test_a_redirect_to_a_sign_in_route_is_an_auth_wall_not_comparable | host: needs the visual extra
+tests/v31/test_visual_session.py::test_a_screenshot_with_content_over_a_mostly_empty_dom_is_not_blank | host: needs the visual extra
+tests/v31/test_visual_session.py::test_a_type_step_into_a_password_field_is_refused_and_nothing_is_filled | host: needs the visual extra
+tests/v31/test_visual_session.py::test_a_visible_password_field_is_an_auth_wall_unless_the_plan_targets_a_sign_in_page | host: needs the visual extra
+tests/v31/test_visual_session.py::test_the_storage_state_goes_to_the_candidate_context_and_never_the_reference | host: needs the visual extra
+
+# tests/web/browser/test_agents.py
+tests/web/browser/test_agents.py::test_1100px_reduces_secondary_detail_and_stays_usable | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_agents.py::test_desktop_widths_show_every_column_without_errors | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_agents.py::test_failed_route_change_is_shown_and_the_route_is_unchanged | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_agents.py::test_filtering_out_the_selected_node_closes_the_inspector | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_agents.py::test_five_role_columns_current_topology_and_edges | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_agents.py::test_inspector_run_history_lists_earlier_attempts | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_agents.py::test_keyboard_moves_through_nodes_and_into_composer | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_agents.py::test_measured_metric_is_shown_as_value | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_agents.py::test_node_evidence_and_telemetry_are_labelled_never_zero | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_agents.py::test_repository_and_state_filters | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_agents.py::test_route_change_absent_without_capability_and_for_orchestrators | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_agents.py::test_route_change_keeps_harness_and_shows_new_route_only_once_recorded | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_agents.py::test_unknown_route_change_result_unlocks_the_control | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_agents.py::test_workers_have_no_text_entry_and_offer_herdr_handoff | host: could not import 'playwright.sync_api': No module named 'playwright'
+
+# tests/web/browser/test_allocation.py
+tests/web/browser/test_allocation.py::test_controls_column_is_not_clipped_at_1440 | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_allocation.py::test_controls_send_commands_and_show_only_server_state | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_allocation.py::test_keyboard_operable_and_usable_at_1100 | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_allocation.py::test_older_runtime_controls_are_disabled_with_the_reason | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_allocation.py::test_queue_order_groups_and_critical_path_follow_the_server | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_allocation.py::test_scheduler_rows_panels_and_no_fabricated_values | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_allocation.py::test_unknown_states_are_shown_not_guessed | host: could not import 'playwright.sync_api': No module named 'playwright'
+
+# tests/web/browser/test_chat.py
+tests/web/browser/test_chat.py::test_a_target_mismatch_at_send_time_sends_nothing | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_chat.py::test_composer_disabled_with_reason | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_chat.py::test_composer_only_on_orchestrators_and_shows_exact_target | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_chat.py::test_drafts_stay_with_their_exact_target | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_chat.py::test_keyboard_shortcut_sends_from_the_composer | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_chat.py::test_pending_then_failed_from_the_real_service | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_chat.py::test_send_goes_only_to_the_selected_drafts_target | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_chat.py::test_unknown_delivery_offers_only_confirmed_send_again_with_a_new_id | host: could not import 'playwright.sync_api': No module named 'playwright'
+
+# tests/web/browser/test_e2e.py
+tests/web/browser/test_e2e.py::test_a_command_built_on_a_stale_view_is_refused | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_e2e.py::test_a_duplicate_command_id_runs_once | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_e2e.py::test_adaptive_routing_shows_the_recorded_decision | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_e2e.py::test_chat_goes_to_the_exact_target_and_never_retargets | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_e2e.py::test_each_surface_renders_at_each_viewport | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_e2e.py::test_github_revoked_and_rate_limited_states | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_e2e.py::test_issue_drills_down_to_its_runs_and_prs | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_e2e.py::test_pause_and_resume_from_allocation | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_e2e.py::test_plan_authorization_is_a_copyable_command_not_a_control | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_e2e.py::test_reconnects_and_resyncs_after_a_service_restart | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_e2e.py::test_repo_switching_filters_rows_and_back | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_e2e.py::test_start_attach_resume_eligibility | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_e2e.py::test_unavailable_telemetry_is_shown_not_invented | host: could not import 'playwright.sync_api': No module named 'playwright'
+
+# tests/web/browser/test_issues.py
+tests/web/browser/test_issues.py::test_a_second_click_while_pending_sends_nothing | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_issues.py::test_commands_carry_fresh_ids_and_show_receipts | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_issues.py::test_failed_command_is_shown_failed | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_issues.py::test_filter_chips_split_open_incoming_attention_and_done | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_issues.py::test_inspector_lists_runs_and_stacked_prs_with_provenance | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_issues.py::test_no_run_issue_offers_copyable_start_and_authorization | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_issues.py::test_no_run_rows_have_inline_command_authorization_and_auto_queue | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_issues.py::test_not_ready_repository_disables_start_and_names_prerequisites | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_issues.py::test_plan_approval_hint_only_while_office_awaits_it | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_issues.py::test_revoked_repository_hides_github_issues_but_keeps_office_runs | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_issues.py::test_run_actions_attach_resume_and_capability_unavailable | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_issues.py::test_search_repository_filter_and_empty_states | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_issues.py::test_stale_office_disables_commands_with_reason | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_issues.py::test_table_columns_and_running_and_incoming_rows | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_issues.py::test_unknown_result_is_shown_and_never_retried | host: could not import 'playwright.sync_api': No module named 'playwright'
+
+# tests/web/browser/test_layout.py
+tests/web/browser/test_layout.py::test_agents_graph_shrinks_with_the_window_without_a_phantom_scroll | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_layout.py::test_agents_rightmost_column_is_visible_or_reachable | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_layout.py::test_agents_scroll_position_survives_a_rebuild | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_layout.py::test_agents_with_the_inspector_open_keeps_the_last_column_reachable | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_layout.py::test_allocation_active_table_columns_are_reachable_and_work_never_breaks_mid_word | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_layout.py::test_allocation_scroll_position_survives_a_state_change | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_layout.py::test_issue_headers_do_not_overlap_and_long_text_ends_in_an_ellipsis | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_layout.py::test_issues_columns_off_screen_have_a_visible_hint_and_are_reachable | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_layout.py::test_scroll_buttons_keep_focus_at_the_end_and_through_a_rebuild | host: could not import 'playwright.sync_api': No module named 'playwright'
+
+# tests/web/browser/test_model_registry_610.py
+tests/web/browser/test_model_registry_610.py | host: could not import 'playwright.sync_api': No module named 'playwright'
+
+# tests/web/browser/test_routing.py
+tests/web/browser/test_routing.py::test_compact_view_shows_recorded_decision_and_fallback_taken | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_routing.py::test_evidence_drawer_has_audits_provenance_override_and_history | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_routing.py::test_legacy_run_shows_no_routing_audit_recorded | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_routing.py::test_no_fallback_taken_says_none | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_routing.py::test_override_absent_says_none | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_routing.py::test_route_history_lists_earlier_dispatches_of_the_task | host: could not import 'playwright.sync_api': No module named 'playwright'
+
+# tests/web/browser/test_settings.py
+tests/web/browser/test_settings.py::test_a_failed_read_is_retried_without_a_scope_change | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_settings.py::test_edits_are_refused_while_office_data_is_not_live | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_settings.py::test_keyboard_operable_and_usable_at_1100 | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_settings.py::test_machine_edit_goes_through_settings_set_and_shows_only_the_reread_value | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_settings.py::test_machine_scope_rows_badges_and_intake_defaults | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_settings.py::test_repository_scope_offers_the_repository_tier | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_settings.py::test_run_pinned_values_are_read_only_with_the_reason | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_settings.py::test_scope_change_never_shows_the_previous_scopes_rows | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_settings.py::test_string_keys_send_text_and_other_keys_send_parsed_values | host: could not import 'playwright.sync_api': No module named 'playwright'
+
+# tests/web/browser/test_shell.py
+tests/web/browser/test_shell.py::test_backoff_resets_once_a_stream_reopens | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_shell.py::test_delta_keeps_focus_typed_text_selection_and_scroll | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_shell.py::test_focused_inspector_control_survives_a_delta | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_shell.py::test_focused_row_survives_a_delta_and_removed_selection_is_reported | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_shell.py::test_keyboard_reaches_rails_rows_and_actions_with_visible_focus | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_shell.py::test_layout_at_1100_scrolls_columns_and_falls_back_below_900 | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_shell.py::test_reconnects_after_restart_and_resyncs_to_the_new_epoch | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_shell.py::test_reduced_motion_disables_transitions | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_shell.py::test_shell_layout_rails_and_freshness_without_external_requests | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_shell.py::test_stale_office_and_github_banners_and_reset_time | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_shell.py::test_status_is_not_color_alone | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_shell.py::test_store_ignores_duplicates_and_resyncs_on_gap_and_epoch | host: could not import 'playwright.sync_api': No module named 'playwright'
+
+# tests/web/browser/test_smoke.py
+tests/web/browser/test_smoke.py::test_page_loads_without_console_errors | host: could not import 'playwright.sync_api': No module named 'playwright'
+
+# tests/web/browser/test_workbench.py
+tests/web/browser/test_workbench.py::test_activity_is_recorded_only_from_office | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_workbench.py::test_blocked_flat_task_marks_run_as_needing_input | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_workbench.py::test_classic_is_default_and_workbench_is_opt_in | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_workbench.py::test_deep_link_history_and_not_found | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_workbench.py::test_filter_and_copy_link | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_workbench.py::test_issue_inbox_and_supporting_views_remain_reachable | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_workbench.py::test_issue_with_several_runs_requires_an_explicit_choice | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_workbench.py::test_mobile_sidebar_and_legacy_controls | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_workbench.py::test_read_only_run_cannot_show_a_live_composer | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_workbench.py::test_run_sidebar_is_backed_by_office_snapshot | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_workbench.py::test_selected_run_repo_is_expanded_and_visible | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_workbench.py::test_settings_toggle_stores_the_default_interface | host: could not import 'playwright.sync_api': No module named 'playwright'
+tests/web/browser/test_workbench.py::test_task_inspector_reads_flat_office_task_collection | host: could not import 'playwright.sync_api': No module named 'playwright'
+
+# tests/postgres/test_load.py
+tests/postgres/test_load.py::test_no_wait_for_another_run_or_a_machine_wide_transaction_passes_a_second | opt-in: --load-test; it runs alone, because tests beside it add to the waits it times

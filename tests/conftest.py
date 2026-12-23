@@ -14,7 +14,7 @@ import pytest
 import yaml
 from hypothesis import HealthCheck, settings
 
-from tests import pg_cluster
+from tests import pg_cluster, pg_exclusions
 
 # Subprocesses spawned by tests resolve `python3` through PATH. Put the interpreter running pytest first
 # so they get its dependencies (jsonschema, ...) even when the invoking shell has not activated the venv.
@@ -154,12 +154,13 @@ def _clean_office_identity(request, monkeypatch, _empty_office_user_config):
 class _Provisioner:
     def __init__(self, cluster, base: Path):
         self.cluster, self.base = cluster, base.resolve()
+        self.enabled = True
         # The database made for a storage.json, or for a database file that is not the one it sits beside.
         self.owners: dict[Path, str] = {}
 
     def provision(self, key: Path, db_path: Path, template: str | None = None) -> None:
         """Make a database for `key`, a copy of `template` when one is given. A storage.json key is written."""
-        if not key.is_relative_to(self.base) or (template is None and db_path.exists()):
+        if not self.enabled or not key.is_relative_to(self.base) or (template is None and db_path.exists()):
             return
         name = self.cluster.create_database(template)
         db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -190,6 +191,12 @@ class _Provisioner:
                 con.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
 
 
+# These name their backend themselves (both engines side by side, or a move from one to the other): nothing is
+# provisioned for them under --backend postgres, and they run as they do on SQLite.
+_OWN_BACKEND_DIRS = ("postgres", "storage")
+_OWN_BACKEND_FILES = ("test_storage_dialect.py", "test_storage_seam.py")
+
+
 def _wants_postgres(config) -> bool:
     return getattr(getattr(config, "option", None), "backend", None) == "postgres"  # tests pass stand-in configs
 
@@ -207,21 +214,24 @@ def _postgres_provisioner(request, tmp_path_factory):
 
     copytree, copying = shutil.copytree, threading.local()
 
+    first_open = threading.RLock()
+
     def read_config(db_path=None):
-        config = original(db_path)
-        db = Path(db_path or storage.default_db_path()).resolve()
-        beside = storage.config_path(db)
-        if db.name == "runs.db":
-            if config is None:
-                provisioner.provision(beside, db)
-                return original(db_path)
-        elif config is None or beside in provisioner.owners:
-            # storage.json names one database for its directory; a test's second file needs its own.
-            if db not in provisioner.owners:
-                provisioner.provision(db, db)
-            if db in provisioner.owners:
-                return cluster.config(provisioner.owners[db])
-        return config
+        with first_open:  # threads racing to a new file must get one database, not one each
+            config = original(db_path)
+            db = Path(db_path or storage.default_db_path()).resolve()
+            beside = storage.config_path(db)
+            if db.name == "runs.db":
+                if config is None:
+                    provisioner.provision(beside, db)
+                    return original(db_path)
+            elif config is None or beside in provisioner.owners:
+                # storage.json names one database for its directory; a test's second file needs its own.
+                if db not in provisioner.owners:
+                    provisioner.provision(db, db)
+                if db in provisioner.owners:
+                    return cluster.config(provisioner.owners[db])
+            return config
 
     def copy_tree(src, dst, *args, **kwargs):
         outer = not getattr(copying, "active", False)  # copytree calls itself for every directory
@@ -242,6 +252,15 @@ def _postgres_provisioner(request, tmp_path_factory):
         cluster.destroy()
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _postgres_module_engine(request, _postgres_provisioner):
+    """Set for a module before its own module-scoped fixtures open a database, whatever test ran last."""
+    if _postgres_provisioner is not None:
+        module = Path(str(request.fspath))
+        _postgres_provisioner.enabled = (module.parent.name not in _OWN_BACKEND_DIRS
+                                         and module.name not in _OWN_BACKEND_FILES)
+
+
 @pytest.fixture(autouse=True)
 def _postgres_databases(request, _postgres_provisioner, _clean_office_identity, monkeypatch):
     """Drop the databases one test made, and keep the SERIALIZABLE test mode past the environment scrub."""
@@ -258,6 +277,7 @@ def _postgres_databases(request, _postgres_provisioner, _clean_office_identity, 
 # Tiers: the default run is unit-only. integration, legacy, slow and e2e are deselected unless --all is
 # given or the user passes their own -m expression. --all still leaves out slow and e2e (the long tail
 # measured in tests/slow_tests.txt); --slow adds them back. See docs/validation.md.
+LOAD_TEST_SKIP = "runs only with --load-test, alone: tests beside it would add to the waits it times"
 _NON_UNIT = ("integration", "legacy", "slow", "e2e")
 _OPT_IN = ("slow", "e2e")
 _SLOW_MANIFEST = Path(__file__).resolve().parent / "slow_tests.txt"
@@ -290,13 +310,18 @@ def pytest_addoption(parser):
                      help="run every integration, legacy and unit test; slow and e2e stay out unless --slow is also given")
     parser.addoption("--slow", action="store_true", default=False,
                      help="also run the tests marked slow or e2e, including those listed in tests/slow_tests.txt")
+    parser.addoption("--load-test", action="store_true", default=False,
+                     help="also run the tests that time lock waits under load; run them alone (docs/validation.md)")
 
 
 def pytest_configure(config):
     # Read here: every test drops OFFICE_* from its environment.
     config.office_pg_serializable = os.environ.get("OFFICE_PG_SERIALIZABLE") == "1"
+    config.addinivalue_line("markers", "load_test: times lock waits under load, so it runs only with --load-test")
     if _wants_postgres(config) and pg_cluster.required() and (reason := pg_cluster.unavailable_reason()):
         raise pytest.UsageError(f"--backend postgres with OFFICE_REQUIRE_POSTGRES=1: {reason}")
+    if _wants_postgres(config) and not pg_cluster.unavailable_reason():
+        config.pluginmanager.register(pg_exclusions.Exclusions(config, pg_exclusions.load()), "pg-exclusions")
     # Opt-in per-test coverage recording for scripts/coverage_compare.py. Nothing registers unless that tool set COVCMP_LEDGER.
     if os.environ.get("COVCMP_LEDGER"):
         import coverage_compare
@@ -319,6 +344,8 @@ def pytest_collection_modifyitems(config, items):
         listed = manifest.get(item.nodeid)
         if listed:
             item.add_marker(getattr(pytest.mark, listed))
+        if item.get_closest_marker("load_test") and not config.getoption("--load-test"):
+            item.add_marker(pytest.mark.skip(reason=LOAD_TEST_SKIP))
     if config.getoption("markexpr"):
         return
     # --all keeps integration and legacy, --slow keeps slow and e2e; a tier without its flag is dropped.

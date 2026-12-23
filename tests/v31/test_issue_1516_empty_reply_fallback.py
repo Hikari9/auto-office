@@ -11,6 +11,7 @@ import pytest
 from office import gates
 from test_convergence_contract import APPROVED, _start
 from test_review_reroute import EXECUTOR, _q
+from tests import portable_db  # noqa: E402
 
 EMPTY = {"reply": ""}
 
@@ -61,7 +62,7 @@ def settle(tmp_path, monkeypatch):
     """_settle_review for one ended pane reviewer with no reply, every outside effect recorded."""
     from office import contract, db, dispatch, state
     con = db.connect(tmp_path / "runs.db")
-    con.execute("PRAGMA foreign_keys=OFF")
+    portable_db.foreign_keys_off(con)
     ddir = tmp_path / "D1"
     ddir.mkdir()
     con.execute("INSERT INTO gates(id, run_id, subject, kind, input_key, status, created_at) VALUES('G1','R1','lane',"
@@ -139,7 +140,7 @@ def test_a_canary_failure_left_by_the_supervise_job_is_a_launch_failure(settle):
 def test_an_attempt_queued_before_a_re_pin_never_launches_or_reopens_the_superseded_gate(tmp_path, monkeypatch):
     from office import candidates, db, routing, state
     con = db.connect(tmp_path / "runs.db")
-    con.execute("PRAGMA foreign_keys=OFF")
+    portable_db.foreign_keys_off(con)
     con.execute("INSERT INTO gates(id, run_id, subject, kind, input_key, status, created_at) VALUES('G1','R1','plan',"
                 "'plan_review','plan:1','stale','2026-01-01')")
     run = {"id": "R1", "gates": {}, "office_version": "3.1", "repo_root": str(tmp_path)}

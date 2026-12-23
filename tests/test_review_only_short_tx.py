@@ -88,9 +88,8 @@ def con(path):
 
 def _probe_write_lock(path: Path) -> None:
     """Take and release the write lock on a second connection with no wait: raises OperationalError if held."""
-    other = sqlite3.connect(str(path), timeout=0, isolation_level=None)
+    other = db.connect_plain(path, timeout=0, isolation_level=None)
     try:
-        other.execute("PRAGMA busy_timeout=0")
         other.execute("BEGIN IMMEDIATE")
         other.execute("ROLLBACK")
     finally:
@@ -99,9 +98,8 @@ def _probe_write_lock(path: Path) -> None:
 
 def _other_writer(path: Path, sql: str, *args) -> None:
     """Another Office process's write. It gets no wait: a lock the review still holds fails the test at once."""
-    other = sqlite3.connect(str(path), timeout=0, isolation_level=None)
+    other = db.connect_plain(path, timeout=0, isolation_level=None)
     try:
-        other.execute("PRAGMA busy_timeout=0")
         other.execute("BEGIN IMMEDIATE")
         other.execute(sql, args)
         other.execute("COMMIT")

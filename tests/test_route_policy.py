@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from office import config, db, paths, route_learning, route_policy as policy, routing
+from tests import portable_db
 
 
 def eligible(**extra):
@@ -223,13 +224,17 @@ def test_discovery_events_are_append_only_and_survive_migration(tmp_path):
     assert before["origin"] == "manual" and before["run_id"] is None and before["plan_version"] is None
     assert json.loads(before["fingerprint_json"])["effort"] == "high"
     assert before["policy_version"] == policy.POLICY_VERSION
-    for statement in ("UPDATE route_discovery_events SET reason='edited'", "DELETE FROM route_discovery_events",
-                      "INSERT OR REPLACE INTO route_discovery_events SELECT * FROM route_discovery_events"):
+    columns = ", ".join(sorted(db.column_names(con, "route_discovery_events")))
+    replace = ("INSERT OR REPLACE INTO route_discovery_events SELECT * FROM route_discovery_events"
+               if portable_db.is_sqlite(con) else
+               f"INSERT INTO route_discovery_events({columns}) SELECT {columns} FROM route_discovery_events "
+               "WHERE true ON CONFLICT(seq) DO UPDATE SET reason='replaced'")
+    for statement in ("UPDATE route_discovery_events SET reason='edited'", "DELETE FROM route_discovery_events", replace):
         with pytest.raises(sqlite3.IntegrityError, match="append-only"):
             con.execute(statement)
     db.migrate(con)
     assert dict(con.execute("SELECT * FROM route_discovery_events WHERE id=?", (event_id,)).fetchone()) == before
-    con.execute("DROP TRIGGER route_discovery_no_delete")
+    portable_db.drop_trigger(con, "route_discovery_no_delete", "route_discovery_events")
     db.migrate(con)
     with pytest.raises(sqlite3.IntegrityError, match="append-only"):
         con.execute("DELETE FROM route_discovery_events")

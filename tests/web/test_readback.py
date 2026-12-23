@@ -16,6 +16,7 @@ import time
 
 import pytest
 
+from office import db
 from office.web import fixtures, server, synthetic
 from office.web.executor import Executor, _env, office_argv
 from tests.web.test_server import request, token_of
@@ -63,8 +64,7 @@ def post(port, token, body) -> dict:
 
 
 def rows(svc, sql, args=()):
-    con = sqlite3.connect(f"file:{svc.db_path}?mode=ro", uri=True)
-    con.row_factory = sqlite3.Row
+    con = db.connect_readonly(svc.db_path)
     try:
         return [dict(r) for r in con.execute(sql, args)]
     finally:

@@ -10,6 +10,7 @@ import sqlite3
 import pytest
 
 from office import db, route_learning, route_policy, scoring
+from tests import portable_db
 
 ROUTE = "codex/gpt-6.1-sol@high"          # the learner's evidence key
 TRIPLE = "codex@2/gpt-6.1-sol@high"       # the dispatched route identity
@@ -295,9 +296,9 @@ def test_attribution_reads_the_events_not_the_mutable_probe_cache(con, seed):
     before = outcome(con, "D1")
     # a later probe of the same key lands in the cache: first as a pass, then as a failure
     for result, reason in (("pass", None), ("fail", "conformance-failed")):
-        con.execute("INSERT OR REPLACE INTO route_probes(key, harness, harness_version, adapter_hash, profile, "
+        con.execute("INSERT INTO route_probes(key, harness, harness_version, adapter_hash, profile, "
                     "invocation_model_id, effort, result, reason_class, detail, probed_at, run_id, dispatch_id, attempt_id) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET harness=excluded.harness, harness_version=excluded.harness_version, adapter_hash=excluded.adapter_hash, profile=excluded.profile, invocation_model_id=excluded.invocation_model_id, effort=excluded.effort, result=excluded.result, reason_class=excluded.reason_class, detail=excluded.detail, probed_at=excluded.probed_at, run_id=excluded.run_id, dispatch_id=excluded.dispatch_id, attempt_id=excluded.attempt_id",
                     (probe_key(), "codex", "0.162.0", "sha256:adapter", "worker", "gpt-6.1-sol", "high", result, reason,
                      "later", at(9), "R9", None, "Alater"))
         after = outcome(con, "D1")
@@ -387,7 +388,7 @@ def test_the_terminal_event_and_the_trial_row_change_together_or_not_at_all(con,
     with pytest.raises(sqlite3.IntegrityError, match="row locked"):  # a failure that is not "already observed" surfaces
         observe(con)
     assert all_events(con) == snapshot and trial_row(con, "A1") == row  # no event without the status change
-    con.execute("DROP TRIGGER no_trial_update")
+    portable_db.drop_trigger(con, "no_trial_update", "route_trials")
     assert [w["kind"] for w in observe(con)] == ["trial-accepted"]  # and the next observation still lands
 
 
@@ -514,7 +515,7 @@ def test_a_malformed_recorded_event_skips_that_trial_and_records_the_rest(con, s
     seed.landed_trial(1)
     seed.landed_trial(2)
     for trigger in ("route_discovery_no_update",):
-        con.execute(f"DROP TRIGGER {trigger}")
+        portable_db.drop_trigger(con, trigger, "route_discovery_events")
     con.execute("UPDATE route_discovery_events SET fingerprint_json='{not json' WHERE attempt_id='A1' AND kind='trial-launched'")
     assert [w["attempt_id"] for w in observe(con)] == ["A2"]
 

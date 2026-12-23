@@ -102,6 +102,9 @@ TASK_JSON = ("scope_json", "depends_json", "interfaces_json", "accept_json", "ch
              "review_override_json", "pr_json", "descriptor_json")
 
 
+_task_writes = 0  # counts `update_task` calls, the only writer of a task's row, for TaskRows
+
+
 def _task(row) -> dict | None:
     if row is None:
         return None
@@ -138,7 +141,31 @@ def _note_execution_outcome(con: sqlite3.Connection, run_id: str, task_id: str, 
         fields["route_json"] = dumps(route)
 
 
+class TaskRows:
+    """A run's task rows, read once inside a write transaction and reused until `update_task` writes a task;
+    the next read then goes to the database. Never keep one past its transaction."""
+
+    def __init__(self, con: sqlite3.Connection, run_id: str):
+        self.con, self.run_id, self._writes = con, run_id, _task_writes
+        self.first = tasks(con, run_id, include_planner=True)  # as read on entry
+        self._rows = {t["id"]: t for t in self.first}
+
+    def get(self, task_id: str) -> dict | None:
+        if self._writes != _task_writes:
+            self._writes, self._rows = _task_writes, {}
+        if task_id not in self._rows:
+            self._rows[task_id] = get_task(self.con, self.run_id, task_id)
+        return self._rows[task_id]
+
+
+def read_task(con: sqlite3.Connection, run_id: str, task_id: str, rows: TaskRows | None) -> dict | None:
+    """`get_task`, through the caller's `rows` when it has them."""
+    return rows.get(task_id) if rows is not None else get_task(con, run_id, task_id)
+
+
 def update_task(con: sqlite3.Connection, run_id: str, task_id: str, **fields) -> None:
+    global _task_writes
+    _task_writes += 1
     fields["updated_at"] = now_iso()
     if fields.get("status") in EXECUTION_OUTCOMES and "route_json" not in fields:
         _note_execution_outcome(con, run_id, task_id, fields)

@@ -68,8 +68,8 @@ def put_probe(env, route, result, probed_at, reason=None, *, invocation=None, ha
             "harness_version": harness_version or adapters.route_version(m["harness"], adapter)}
     fp = route_probe.fingerprint(cand, adapter, profile or route_probe.PROFILE)
     with db.transaction(env.con):
-        env.con.execute("INSERT OR REPLACE INTO route_probes(key, harness, harness_version, adapter_hash, profile, "
-                        "invocation_model_id, effort, result, reason_class, probed_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        env.con.execute("INSERT INTO route_probes(key, harness, harness_version, adapter_hash, profile, "
+                        "invocation_model_id, effort, result, reason_class, probed_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET harness=excluded.harness, harness_version=excluded.harness_version, adapter_hash=excluded.adapter_hash, profile=excluded.profile, invocation_model_id=excluded.invocation_model_id, effort=excluded.effort, result=excluded.result, reason_class=excluded.reason_class, probed_at=excluded.probed_at",
                         (route_probe.key(cand, adapter, fp["profile"]), fp["harness"], fp["harness_version"],
                          fp["adapter_hash"], fp["profile"], fp["invocation_model_id"], effort, result, reason, probed_at))
 
@@ -299,8 +299,9 @@ def test_a_stale_line_is_not_shown_after_a_successful_dispatch_deleted_the_coold
     d = failed_route(plain)
     # The demotion lapsed, a dispatch of the route then succeeded and deleted its cooldown rows, and no sweep ran before.
     with db.transaction(plain.con):
-        plain.con.execute("UPDATE events SET payload_json=json_set(payload_json,'$.demoted_until',?) "
-                          "WHERE run_id='run-A' AND kind='route.failed'", (PAST,))
+        for row in plain.con.execute("SELECT seq, payload_json FROM events WHERE run_id='run-A' AND kind='route.failed'").fetchall():
+            plain.con.execute("UPDATE events SET payload_json=? WHERE seq=?",
+                              (json.dumps({**json.loads(row["payload_json"]), "demoted_until": PAST}), row["seq"]))
         plain.con.execute("DELETE FROM route_cooldowns WHERE route IN (?,?)",
                           (routing.demotion_key(d["harness"], d["invocation_model_id"], d["effort"]),
                            routing.harness_demotion_key(d["harness"])))

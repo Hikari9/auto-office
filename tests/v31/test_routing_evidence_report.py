@@ -22,6 +22,7 @@ import pytest
 
 import routing_evidence_report as rer
 from office import db, route_learning
+from tests import portable_db  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 DOC = ROOT / "docs" / "routing-evidence-report.md"
@@ -50,7 +51,7 @@ def did(name: str) -> str:
 
 
 def _insert(con, table: str, **row):
-    have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+    have = db.column_names(con, table)
     row = {k: v for k, v in row.items() if k in have}
     con.execute(f"INSERT INTO {table}({', '.join(row)}) VALUES({', '.join('?' * len(row))})", tuple(row.values()))
 
@@ -200,7 +201,7 @@ def _migrated(path: Path, *, v12: bool = True):
     con = db.connect(path)
     route_learning.ensure_schema(con)  # route_attributions: written by the learner at run close, not by db.connect
     for table, columns in V12_COLUMNS.items():
-        have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+        have = db.column_names(con, table)
         for column in columns:
             name = column.split()[0]
             if v12 and name not in have:
@@ -209,7 +210,7 @@ def _migrated(path: Path, *, v12: bool = True):
                 con.execute(f"ALTER TABLE {table} DROP COLUMN {name}")
     if not v12:
         con.execute("UPDATE schema_meta SET value=? WHERE key='office_schema'", (str(db.SCHEMA_VERSION - 1),))
-    con.execute("PRAGMA foreign_keys=OFF")
+    portable_db.foreign_keys_off(con)
     return con
 
 
@@ -228,7 +229,7 @@ def _make(path: Path, *, v12: bool = True, legacy_only: bool = False, wal: bool 
     else:
         populate(con)
     con.commit()
-    if not wal:
+    if not wal and isinstance(con, sqlite3.Connection):
         con.execute("PRAGMA journal_mode=DELETE")
     con.close()
     return path

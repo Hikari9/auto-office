@@ -103,7 +103,7 @@ def _sqlite_names(sql: str, names: list) -> list:
 def _postgres(con, sql: str) -> tuple[list, list]:
     import psycopg
     try:
-        statement = pg_dialect.translate(sql)
+        statement = pg_dialect.translate(sql, types=con.types_for(sql))
     except Exception as exc:  # noqa: BLE001 - text the translator cannot read is text the caller must change
         raise QueryError("query-failed", str(exc)) from exc
     raw = con._alive()

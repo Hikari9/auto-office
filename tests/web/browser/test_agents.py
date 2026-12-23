@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import threading
 
 import pytest
 
+from office import db
 from office.web import server
 
 COLUMNS = ["orchestrators", "plan_reviewers", "executors", "code_reviewers", "visual_verifiers"]
@@ -230,7 +230,7 @@ def test_route_change_keeps_harness_and_shows_new_route_only_once_recorded(page,
     assert "pending" in node(page, a["id"]).text_content()
     assert page.is_disabled("[data-testid=route-apply]")
     # Office records it: the snapshot reports the new effort, and only then does the UI show it.
-    con = sqlite3.connect(svc.db_path)
+    con = db.connect_plain(svc.db_path)
     con.execute("UPDATE dispatches SET effort=? WHERE id=?", (new_effort, a["id"].removeprefix("dispatch:")))
     con.commit()
     con.close()

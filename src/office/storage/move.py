@@ -26,7 +26,7 @@ from pathlib import Path
 
 from office import db, portable, storage, version
 from office.state import Refused
-from office.storage import StorageError, backup, pg_dialect, transfer
+from office.storage import LockBusy, StorageError, backup, pg_dialect, transfer
 
 RECORD = "storage-move.json"
 LOCK = "storage-move.lock"
@@ -373,7 +373,12 @@ def _copy_to_sqlite(db_path: Path, source, record: dict, step) -> None:
     step("backed-up")
     with db.transaction(source):
         side = transfer.PgSide(source)
-        side.lock_writes()
+        try:
+            side.lock_writes()
+        except LockBusy as exc:  # only a writer outside Office's own locks gets here
+            raise Refused("move-blocked", "another session has an open transaction on the Office tables, so the move "
+                          "could not lock them", preserved="nothing was changed",
+                          next_step="end that transaction, then run the move again") from exc
         step("locked")
         _refuse_blocked(source, "sqlite")
         expected = transfer.manifest(side)

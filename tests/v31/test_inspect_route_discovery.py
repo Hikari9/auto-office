@@ -10,7 +10,7 @@ import re
 import pytest
 
 from office.util import now_iso
-from office import candidates, guide, inspect_cmd, plan_view, route_learning, route_probe, route_policy, scoring, state
+from office import candidates, guide, inspect_cmd, paths, plan_view, route_learning, route_probe, route_policy, scoring, state
 from conftest import approved_run
 from test_route_discovery_consumer_contract import World, categories as decision_categories
 from test_route_learning_discovery import ALLOC, DIGEST, FALLBACK, Seed, at, probe_key
@@ -581,8 +581,7 @@ def test_the_learner_view_reads_trust_from_the_trust_state_not_a_default(world):
         seed.revision(rid, f"V{i}", did, "T1")
         seed.finding(rid, did, "T1", f"V{i}", {"plan": "brief", "reviewer": "plan", "route": "code_review"}[kind])
         seed.trial(f"A{i}", rid, "T1", did)
-    db_path = world.con.execute("PRAGMA database_list").fetchone()[2]
-    scoring.record_trust_act(db_path, TRIPLE, "proven", "rico", "verified by hand")
+    scoring.record_trust_act(paths.runs_db(), TRIPLE, "proven", "rico", "verified by hand")
     res = inspect_cmd._learner(world.con, world.run)
     row = next(line for line in res.lines if "trial dispatches landed" in line)
     assert row.endswith("| trust proven") and res.data["trial_evidence"]["codex/gpt-6.1-sol@high"]["trust"] == "proven"

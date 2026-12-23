@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from office import candidates, contract, cooldowns, db, discovery, dispatch, gates, state  # noqa: F401  (discovery binds state.get_run at import: import it before any patch)
+from tests import portable_db  # noqa: E402
 
 NOW = datetime(2026, 12, 13, 3, 0, tzinfo=timezone.utc)
 KEY = "codex/luna"
@@ -49,7 +50,7 @@ def _probe(monkeypatch, mode, reset=None):
 def settle(tmp_path, monkeypatch):
     """_settle_review for one ended reviewer with no reply, every outside effect recorded."""
     con = db.connect(tmp_path / "runs.db")
-    con.execute("PRAGMA foreign_keys=OFF")
+    portable_db.foreign_keys_off(con)
     ddir = tmp_path / "D1"
     ddir.mkdir()
     log = tmp_path / "D1.log"
@@ -236,7 +237,7 @@ def test_the_failure_is_the_same_under_the_pinned_v31_contract(settle, monkeypat
 
 def test_await_canary_keeps_the_bounded_tail_before_the_pane_is_reclaimed_and_the_event_points_at_it(tmp_path, monkeypatch):
     con = db.connect(tmp_path / "runs.db")
-    con.execute("PRAGMA foreign_keys=OFF")
+    portable_db.foreign_keys_off(con)
     ddir = tmp_path / "D1"
     ddir.mkdir()
     (ddir / gates.CANARY_RECORD).write_text(json.dumps({"nonce": "N0NCE", "launched_at": 0,

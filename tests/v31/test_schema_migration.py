@@ -36,7 +36,7 @@ def _build_old_db(path, version: int, drop: dict[str, set[str]]) -> None:
             name = col.split()[0]
             if name not in have and name not in drop.get(table, set()):
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
-    con.execute("INSERT OR REPLACE INTO schema_meta(key, value) VALUES('office_schema', ?)", (str(version),))
+    con.execute("INSERT INTO schema_meta(key, value) VALUES('office_schema', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(version),))
     con.close()
 
 

@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -204,7 +205,8 @@ def test_reads_after_startup_never_use_the_writer_path(svc, monkeypatch):
     run = pause_body(svc)["target"]["run_id"]
     svc.settings_view(run_id=run)
     svc.activity(run, limit=5, before_seq=None)
-    assert svc.observer.con.execute("PRAGMA query_only").fetchone()[0] == 1
+    with pytest.raises(sqlite3.OperationalError):
+        svc.observer.con.execute("UPDATE runs SET updated_at='x'")
 
 
 def test_fixture_mode_uses_a_temp_home(svc, tmp_path):

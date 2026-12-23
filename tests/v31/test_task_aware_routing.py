@@ -113,5 +113,5 @@ def test_long_context_spend_never_uses_short_history():
 def test_db_schema_adds_nullable_task_and_dispatch_snapshots(tmp_path):
     con = db.connect(tmp_path / "run.db")
     for table in ("tasks", "dispatches"):
-        assert "descriptor_json" in {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+        assert "descriptor_json" in db.column_names(con, table)
     con.close()

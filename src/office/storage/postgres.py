@@ -2,7 +2,8 @@
 
 - `transaction(con, run_id)` holds the machine lock shared and that run's lock exclusive, so other runs do not wait.
 - `rules=(...)` adds the named cross-run locks, after the run lock and in `storage_rules.ORDER`.
-- With no run it holds the machine lock exclusive, which means what BEGIN IMMEDIATE means on SQLite. So does a
+- Rules with no run hold the machine lock shared and those rules: they write rows no run owns.
+- With neither it holds the machine lock exclusive, which means what BEGIN IMMEDIATE means on SQLite. So does a
   write outside any transaction, so a call site with no scope is slow and never wrong.
 
 Office tables live in the `office` schema. Callers keep SQLite's SQL (`pg_dialect`), its row access and its
@@ -38,7 +39,7 @@ from office.storage.base import Backend
 CONFIG_KEYS = ("backend", "host", "port", "database", "role")
 DEFAULT_PORT = 5432
 DEFAULT_LOCK_WAIT = 30.0   # the total a transaction waits for its locks, machine-wide included
-QUEUE_SLICE = 0.2          # the longest a machine-wide request stays queued, holding back every new shared one
+QUEUE_SLICE = 0.5          # the longest a machine-wide request stays queued, holding back every new shared one
 CONNECT_TIMEOUT = 10
 MIN_CONNECT_BUDGET = 0.5
 
@@ -254,7 +255,8 @@ class Scope:
 
 def scope_for(run_id: str | None, rules: tuple) -> Scope:
     rules = storage_rules.ordered(rules)
-    exclusive = run_id is None or storage_rules.SCHEMA_AND_MOVE in rules
+    # No run and no rule is BEGIN IMMEDIATE's meaning. Rules alone are for rows no run owns: the rules guard them.
+    exclusive = (run_id is None and not rules) or storage_rules.SCHEMA_AND_MOVE in rules
     return Scope(exclusive=exclusive, run_id=run_id, rules=rules)
 
 
@@ -320,7 +322,11 @@ class Connection:
         self._scope: Scope | None = None
         self._mutex = threading.RLock()  # one statement at a time, as sqlite3 serialises a shared connection
         self._tables: dict[str, tuple[tuple[str, ...], bool, str | None]] = {}
+        self._types: tuple = ()  # (table, column, is numeric), read for statements that compare JSON
+        self._names: dict[str, list[tuple[str, str]]] = {}  # catalog names by kind, for the open transaction
+        self._shapes: dict = {}  # every table's shape, as read in the open transaction
         self._closed = False
+        self._trace = None
         self._pg = None
         self._connect()
 
@@ -371,9 +377,16 @@ class Connection:
         if self._pg.closed:
             if self._scope is not None:
                 raise sqlite3.OperationalError("the Postgres connection was lost; the transaction was rolled back")
-            self._tables.clear()
+            self._forget()
             self._connect()
         return self._pg
+
+    def _forget(self) -> None:
+        """Drop what was read about the schema: it may have changed, or a change to it may have been undone."""
+        self._tables.clear()
+        self._names.clear()
+        self._shapes = {}
+        self._types = ()
 
     def close(self) -> None:
         self._closed, self._scope = True, None
@@ -446,6 +459,14 @@ class Connection:
 
     # -- sqlite3.Connection
 
+    def set_trace_callback(self, callback) -> None:
+        """As sqlite3's: each statement as the caller wrote it, and the BEGIN, COMMIT or ROLLBACK around them."""
+        self._trace = callback
+
+    def _traced(self, sql: str) -> None:
+        if self._trace is not None:
+            self._trace(sql)
+
     def cursor(self) -> Cursor:
         return Cursor(self)
 
@@ -480,8 +501,12 @@ class Connection:
 
     def _execute_one(self, cursor: Cursor, sql: str, params, returning_rowid: bool) -> None:
         params = _bind(params if params is not None else ())
-        statement = pg_dialect.translate(sql, pg_dialect.number_positions(params), bool(params))
+        statement = pg_dialect.translate(sql, pg_dialect.number_positions(params), bool(params),
+                                         pg_dialect.text_positions(params), self.types_for(sql),
+                                         pg_dialect.null_positions(params), pg_dialect.empty_positions(params))
         cursor._fill(None, [], -1)
+        if statement.kind not in ("begin", "commit", "rollback"):
+            self._traced(sql)
         if statement.kind not in ("read", "write", "ddl"):
             self._control(statement)
             return
@@ -515,10 +540,10 @@ class Connection:
             if statement.exists and self._exists(statement):
                 return  # another connection made it while this one waited for the lock
             self.backend._refuse_fenced(self)
-            self._tables.clear()
             if statement.exists == "table":  # a database this connection opened as it is may have no schema yet
                 self._run(f"CREATE SCHEMA IF NOT EXISTS {pg_dialect.SCHEMA}")
             self._run(statement.sql, params)
+            self._forget()
             return
         sql, returns, advance = statement.sql, False, None
         if statement.name:
@@ -549,23 +574,45 @@ class Connection:
         psycopg = _driver()
         self._guarded_raw("SAVEPOINT office_ddl")
         try:
-            self._lock("pg_advisory_xact_lock", DDL_LOCK)
+            self._raw(self._lock("pg_advisory_xact_lock", DDL_LOCK))
         except psycopg.errors.LockNotAvailable as exc:
             self._guarded_raw("ROLLBACK TO SAVEPOINT office_ddl; RELEASE SAVEPOINT office_ddl")
             raise LockBusy("database is locked: another transaction held the schema lock past this one's wait") from exc
         except psycopg.Error as exc:
             raise _translate_error(exc, self._pg.closed) from exc
         self._guarded_raw("RELEASE SAVEPOINT office_ddl")
+        self._names.clear()  # another connection may have made something while this one waited
 
     def _table(self, name: str) -> tuple[tuple[str, ...], bool, str | None]:
         """(columns a positional INSERT fills, whether the table has a rowid column, its identity column)."""
-        name = name.lower()
+        name = name.lower().strip('"')
         if name not in self._tables:
-            columns = self.backend._columns(self, name)
-            identity = self._run(_IDENTITY, (f"{pg_dialect.SCHEMA}.{name}",))[1]
-            self._tables[name] = (tuple(c for c in columns if c != pg_dialect.ROWID), pg_dialect.ROWID in columns,
-                                  identity[0][0] if identity else None)
+            if name not in self._shapes:
+                self._shapes = self._read_shapes()
+            self._tables[name] = self._shapes.get(name, ((), False, None))
         return self._tables[name]
+
+    def _read_shapes(self) -> dict[str, tuple[tuple[str, ...], bool, str | None]]:
+        """Every table's shape in one query: a transaction that writes several then asks the server once, not twice
+        each. Another connection may change a table this one has not written, so the reading lasts one
+        transaction; what was written from it stays, as sqlite3 keeps a schema it has used."""
+        columns: dict[str, list[str]] = {}
+        identities: dict[str, str] = {}
+        for table, column, identity in self._run(_SHAPES)[1]:
+            columns.setdefault(table, []).append(column)
+            if identity:
+                identities[table] = column
+        return {table: (tuple(c for c in found if c != pg_dialect.ROWID), pg_dialect.ROWID in found,
+                        identities.get(table)) for table, found in columns.items()}
+
+    def types_for(self, sql: str) -> tuple:
+        """The column types a statement's translation needs: only one that reads JSON compares by them."""
+        return self._column_types() if "json_" in sql.lower() else ()
+
+    def _column_types(self) -> tuple:
+        if not self._types:
+            self._types = tuple(tuple(row) for row in self._run(_TYPES)[1])
+        return self._types
 
     def _exists(self, statement) -> bool:
         return statement.name.lower() in self.backend._catalog_names(self, statement.exists)
@@ -596,7 +643,7 @@ class Connection:
                 raise sqlite3.OperationalError(f"no such savepoint: {statement.name}")
             self._guarded_raw(statement.sql)
             if kind == "rollback_to":
-                self._tables.clear()  # a column added since the savepoint is gone again
+                self._forget()  # a column added since the savepoint is gone again
             last = len(scope.savepoints) - 1 - scope.savepoints[::-1].index(statement.name)
             del scope.savepoints[last + (kind == "rollback_to"):]
             if kind == "release" and scope.opened_by_savepoint and not scope.savepoints:
@@ -609,23 +656,27 @@ class Connection:
         except psycopg.Error as exc:
             raise _translate_error(exc, self._pg.closed) from exc
 
-    def _lock(self, function: str, key: str, cap: float | None = None, *, deadline: float | None = None) -> None:
+    def _lock(self, function: str, key: str, cap: float | None = None, *, deadline: float | None = None) -> str:
+        """The statements that take one advisory lock, waiting at most what is left of the wait."""
         wait = self._wait_ms() if deadline is None else max(1, int((deadline - time.monotonic()) * 1000))
         if cap is not None:
             wait = min(wait, int(cap * 1000))
-        local = "" if serializable() else "LOCAL "
-        self._raw(f"SET {local}lock_timeout = {wait}; SELECT {function}({key})")
+        return f"{_lock_timeout(wait, local=not serializable())}; SELECT {function}({key})"
 
-    def _take_locks(self, scope: Scope, deadline: float) -> None:
+    def _take_locks(self, scope: Scope, deadline: float) -> str:
+        """The statements that take `scope`'s locks in their fixed order. They go to the server as one message, so
+        a transaction that holds the first lock never waits for its own process to be scheduled to ask for the next.
+        """
         level = "" if serializable() else "_xact"
         exclusive, shared = f"pg_advisory{level}_lock", f"pg_advisory{level}_lock_shared"
         if scope.exclusive:
-            self._lock(exclusive, MACHINE_LOCK, QUEUE_SLICE, deadline=deadline)
-            return
-        self._lock(shared, MACHINE_LOCK, deadline=deadline)
-        self._lock(exclusive, str(run_key(scope.run_id)), deadline=deadline)
-        for rule in scope.rules:
-            self._lock(exclusive, f"{RULE_LOCKS}, {storage_rules.ORDER.index(rule)}", deadline=deadline)
+            return self._lock(exclusive, MACHINE_LOCK, QUEUE_SLICE, deadline=deadline)
+        locks = [self._lock(shared, MACHINE_LOCK, deadline=deadline)]
+        if scope.run_id is not None:
+            locks.append(self._lock(exclusive, str(run_key(scope.run_id)), deadline=deadline))
+        locks += [self._lock(exclusive, f"{RULE_LOCKS}, {storage_rules.ORDER.index(rule)}", deadline=deadline)
+                  for rule in scope.rules]
+        return "; ".join(locks)
 
     def _begin(self, scope: Scope) -> None:
         """Open a transaction holding `scope`'s locks, or raise LockBusy with nothing open."""
@@ -636,13 +687,11 @@ class Connection:
         while True:
             try:
                 if serializable():  # the locks come before the snapshot
-                    self._take_locks(scope, deadline)
-                    self._raw("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                    self._raw(self._take_locks(scope, deadline))
+                    self._raw(f"BEGIN ISOLATION LEVEL SERIALIZABLE; {_rest_of_wait(deadline)}")
                 else:
-                    self._raw("BEGIN ISOLATION LEVEL READ COMMITTED")
-                    self._take_locks(scope, deadline)
-                # What is left of the wait also bounds the row and table locks its statements take.
-                self._raw(f"SET LOCAL lock_timeout = {max(1, int((deadline - time.monotonic()) * 1000))}")
+                    locks = self._take_locks(scope, deadline)
+                    self._raw(f"BEGIN ISOLATION LEVEL READ COMMITTED; {locks}; {_rest_of_wait(deadline)}")
                 break
             except psycopg.errors.LockNotAvailable as exc:
                 self._abandon()
@@ -650,7 +699,8 @@ class Connection:
                     # Stepped out of the queue so the transactions it was holding back can run; try again.
                     time.sleep(min(random.uniform(0.02, 0.1), max(0.0, deadline - time.monotonic())))
                     continue
-                what = "the machine-wide lock" if scope.exclusive else f"the locks of run {scope.run_id}"
+                what = ("the machine-wide lock" if scope.exclusive else f"the locks of run {scope.run_id}"
+                        if scope.run_id is not None else f"the {', '.join(scope.rules)} lock")
                 raise LockBusy(f"database is locked: gave up after {time.monotonic() - started:.1f} s waiting for "
                                f"{what}; nothing was written") from exc
             except psycopg.Error as exc:
@@ -661,6 +711,7 @@ class Connection:
                 self._abandon()
                 raise
         self._scope = scope
+        self._traced("BEGIN IMMEDIATE")
 
     def _abandon(self) -> None:
         """Drop a transaction that did not get going, and any session lock it took."""
@@ -692,8 +743,10 @@ class Connection:
     def _end(self, how: str) -> None:
         psycopg = _driver()
         scope, self._scope = self._scope, None
+        self._names.clear()
+        self._shapes = {}
         if how != "COMMIT":
-            self._tables.clear()
+            self._forget()
         if self._pg.closed:
             if how == "COMMIT" and not scope.deferred:
                 raise sqlite3.OperationalError("the Postgres connection was lost before COMMIT; nothing was committed")
@@ -703,6 +756,7 @@ class Connection:
                 self._pg.execute("ROLLBACK")  # Postgres answers COMMIT here by rolling back, and reports success
                 raise sqlite3.OperationalError("the transaction had already failed; nothing was committed")
             self._pg.execute(how)
+            self._traced(how)
         except psycopg.Error as exc:
             if how == "COMMIT" and self._pg.closed and not scope.deferred:
                 raise sqlite3.OperationalError(
@@ -712,6 +766,18 @@ class Connection:
         finally:
             if serializable() and not self._pg.closed:
                 self._pg.execute("SELECT pg_advisory_unlock_all()")
+
+
+def _lock_timeout(wait: int, *, local: bool) -> str:
+    """Sets lock_timeout to what the earlier statements of the same message left of `wait` milliseconds, so that a
+    message taking several locks waits no longer in all than one taking one."""
+    left = f"{wait} - (extract(epoch FROM clock_timestamp() - statement_timestamp()) * 1000)::int"
+    return f"SELECT set_config('lock_timeout', greatest(1, {left})::text, {'true' if local else 'false'})"
+
+
+def _rest_of_wait(deadline: float) -> str:
+    """What is left of the wait also bounds the row and table locks a transaction's statements take."""
+    return _lock_timeout(max(1, int((deadline - time.monotonic()) * 1000)), local=True)
 
 
 def _within(connect, seconds: float):
@@ -745,29 +811,45 @@ def _within(connect, seconds: float):
 
 # ------------------------------------------------------------------ backend
 
-_CATALOG = f"""
+# The names in Office's schema, one SELECT for each kind: (kind, name, owning table).
+_NAMES = {
+    "table": f"""
 SELECT 'table' AS kind, c.relname AS name, c.relname AS owner FROM pg_class c
   JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '{pg_dialect.SCHEMA}' AND c.relkind = 'r'
-UNION ALL
+""",
+    "column": f"""
 SELECT 'column', a.attname, c.relname FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
   JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = '{pg_dialect.SCHEMA}' AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
-UNION ALL
+""",
+    "index": f"""
 SELECT 'index', i.relname, t.relname FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid
   JOIN pg_class t ON t.oid = x.indrelid JOIN pg_namespace n ON n.oid = t.relnamespace
   WHERE n.nspname = '{pg_dialect.SCHEMA}'
     AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = x.indexrelid)
-UNION ALL
+""",
+    "trigger": f"""
 SELECT 'trigger', g.tgname, c.relname FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid
   JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '{pg_dialect.SCHEMA}' AND NOT g.tgisinternal
-UNION ALL
+""",
+    "function": f"""
 SELECT 'function', p.proname, '' FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
   WHERE n.nspname = '{pg_dialect.SCHEMA}'
+""",
+}
+_CATALOG = "UNION ALL".join(_NAMES.values())
+
+_TYPES = f"""
+SELECT c.relname, a.attname, t.typcategory = 'N' FROM pg_attribute a
+JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_type t ON t.oid = a.atttypid
+WHERE n.nspname = '{pg_dialect.SCHEMA}' AND c.relkind IN ('r', 'v') AND a.attnum > 0 AND NOT a.attisdropped
 """
 
-_IDENTITY = """
-SELECT a.attname FROM pg_attribute a
-WHERE a.attrelid = to_regclass(%s) AND a.attidentity <> '' AND NOT a.attisdropped
+_SHAPES = f"""
+SELECT c.relname, a.attname, a.attidentity <> '' FROM pg_attribute a
+JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = '{pg_dialect.SCHEMA}' AND c.relkind IN ('r', 'v', 'p') AND a.attnum > 0 AND NOT a.attisdropped
+ORDER BY c.relname, a.attnum
 """
 
 _ADVANCE = """
@@ -900,8 +982,21 @@ class PostgresBackend(Backend):
             found[kind].append((name, owner))
         return found
 
+    def _named(self, con, kind: str) -> list[tuple[str, str]]:
+        """(name, owning table) of one kind. A transaction that shares the database with others reads a kind once:
+        the shared machine lock keeps a move or a migration out until it ends, and its own schema changes drop what it
+        read. A machine-wide one may be the move itself, which changes the schema past this connection's statements,
+        so it reads every time."""
+        keep = con._scope is not None and not con._scope.deferred and not con._scope.exclusive
+        if keep and kind in con._names:
+            return con._names[kind]
+        found = [(name, owner) for _, name, owner in con._run(_NAMES[kind])[1]]
+        if keep:
+            con._names[kind] = found
+        return found
+
     def _catalog_names(self, con, kind: str) -> set[str]:
-        return {name for name, _ in self._catalog(con)[kind]}
+        return {name for name, _ in self._named(con, kind)}
 
     def _columns(self, con, table: str) -> list[str]:
         """Every column in table order, the rowid column included."""
@@ -929,7 +1024,7 @@ class PostgresBackend(Backend):
         return set(self._columns(con, table.lower())) - {pg_dialect.ROWID}
 
     def index_names(self, con, table: str | None = None) -> set[str]:
-        return {name for name, owner in self._catalog(con)["index"] if table is None or owner == table.lower()}
+        return {name for name, owner in self._named(con, "index") if table is None or owner == table.lower()}
 
     # -- diagnostics
 

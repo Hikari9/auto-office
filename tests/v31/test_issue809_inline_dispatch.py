@@ -419,7 +419,7 @@ def test_a_recheck_after_acceptance_re_lets_the_live_inline_session_so_its_fix_s
 def test_a_recheck_that_cannot_re_let_the_lease_queues_findings_instead_of_prompting_a_fenced_session(env, monkeypatch):
     from office import dispatch
     # An overlapping live scope appears once T1 is accepted, before the RECHECK reopens it.
-    monkeypatch.setattr(dispatch, "scope_holder", lambda con, run, task: "T9" if task.get("accepted_revision_id") else None)
+    monkeypatch.setattr(dispatch, "scope_holder", lambda con, run, task, **_: "T9" if task.get("accepted_revision_id") else None)
     d = _inline_rechecked(env)
     assert _q(env, "SELECT released_at FROM leases WHERE id=(SELECT lease_id FROM dispatches WHERE id=?)",
               (d["id"],))[0]["released_at"], "no lease was re-let"

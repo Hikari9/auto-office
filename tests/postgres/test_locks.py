@@ -75,7 +75,11 @@ R, Q = storage_rules.ROUTE_PROBES, storage_rules.QUEUE
     (("a", (R,)), ("b", (R,)), False),             # a rule spans runs
     (("a", (R,)), ("b", (Q,)), True),
     (("a", (R,)), ("b", ()), True),
-    ((None, (R,)), ("b", ()), False),              # rules with no run are machine-wide
+    ((None, (R,)), ("b", ()), True),               # rules with no run hold only the rules
+    ((None, (R,)), (None, (R,)), False),
+    ((None, (R,)), ("b", (R,)), False),
+    ((None, (R,)), (None, (Q,)), True),
+    ((None, (R,)), (None, ()), False),
     (("a", (storage_rules.SCHEMA_AND_MOVE,)), ("b", ()), False),
 ])
 def test_who_waits_for_whom(pg_path, other, holder, asker, free):
@@ -102,6 +106,7 @@ def test_locks_are_taken_machine_then_run_then_rules_in_the_fixed_order(con, mon
         return lock(self, function, key, *args, **kwargs)
 
     monkeypatch.setattr(postgres.Connection, "_lock", spy)
+    monkeypatch.delenv("OFFICE_PG_SERIALIZABLE", raising=False)  # the test mode takes session locks: see below
     wanted = (storage_rules.WEB_COMMANDS, storage_rules.ROUTE_COOLDOWNS, storage_rules.QUEUE, storage_rules.QUEUE)
     with db.transaction(con, "a", wanted):
         granted = con.execute("SELECT COUNT(*) FROM pg_locks WHERE locktype='advisory' AND granted "
@@ -173,13 +178,14 @@ def test_a_waiting_machine_wide_transaction_does_not_hold_back_other_runs(pg_pat
 
 
 def test_a_machine_wide_transaction_gives_up_after_its_total_limit(pg_path, connections, con):
+    opened = time.monotonic()  # the limit counts from the connection's opening, not from the transaction
     budgeted = connections(pg_path, busy_timeout=1.0)
     with held(pg_path, "a"):
         started = time.monotonic()
         with pytest.raises(db.LockBusy, match="machine-wide lock"):
             with db.transaction(budgeted):
                 pytest.fail("got the lock")
-        assert 0.9 <= time.monotonic() - started < 2.5
+        assert 0.9 <= time.monotonic() - opened and time.monotonic() - started < 2.5
         started = time.monotonic()
         with pytest.raises(db.LockBusy):  # the budget is the connection's: it is spent
             budgeted.execute("INSERT INTO marks VALUES('x')")
@@ -290,3 +296,172 @@ def test_the_lock_holder_is_reported(pg_path, con):
         report = db_lock.inspect(pg_path)
         assert db_lock.probe(pg_path) == "held" == report["lock"]
         assert report["holder"]["pid"] > 0 and report["held_seconds"] >= 0
+
+
+def test_a_scope_s_locks_and_its_begin_go_to_the_server_as_one_message(con, monkeypatch):
+    """A transaction that holds its first lock then never waits for its own process to be scheduled to ask for the
+    next one, which on a loaded host was a good part of what other runs waited for."""
+    monkeypatch.delenv("OFFICE_PG_SERIALIZABLE", raising=False)  # that test mode takes its locks before BEGIN
+    sent = _messages_to_the_server(monkeypatch)
+    with db.transaction(con, "a", storage_rules.DISPATCHING):
+        opening, held_now = list(sent), con.execute(
+            "SELECT COUNT(*) FROM pg_locks WHERE locktype='advisory' AND granted AND pid=pg_backend_pid()"
+        ).fetchone()[0]
+    assert len(opening) == 1 and opening[0].startswith("BEGIN ")
+    assert held_now == 2 + len(storage_rules.DISPATCHING) == opening[0].count("pg_advisory")
+
+
+def _messages_to_the_server(monkeypatch) -> list[str]:
+    """What goes out as transaction control and locks, one entry a round trip."""
+    sent, raw = [], postgres.Connection._raw
+
+    def spy(self, sql):
+        sent.append(sql)
+        return raw(self, sql)
+
+    monkeypatch.setattr(postgres.Connection, "_raw", spy)
+    return sent
+
+
+def test_locks_asked_for_together_still_share_one_time_limit(pg_path, connections, con, monkeypatch):
+    """The wait for the second lock of a message gets what the first left, not the whole limit again."""
+    monkeypatch.delenv("OFFICE_PG_SERIALIZABLE", raising=False)
+    mine = connections(pg_path)
+    mine.lock_wait = 3.0
+    sent = _messages_to_the_server(monkeypatch)
+    with held(pg_path, "a") as run_lock, held(pg_path, None, (Q,)):
+        first_freed = threading.Timer(2.0, run_lock.set)
+        first_freed.start()
+        started = time.monotonic()
+        with pytest.raises(db.LockBusy):
+            with db.transaction(mine, "a", (Q,)):
+                pytest.fail("got the locks")
+        waited = time.monotonic() - started
+        assert run_lock.is_set()  # the run lock was had, so the limit ran out on the rule's
+        together = [sql for sql in sent if str(postgres.run_key("a")) in sql and f"2, {storage_rules.ORDER.index(Q)}" in sql]
+        assert together, sent  # both locks were asked for in one message, as the limit under test assumes
+        first_freed.join()
+    assert 2.7 <= waited < 4.5  # two limits in turn would be five seconds
+    assert not mine.in_transaction
+
+
+def _names_read(monkeypatch) -> list[str]:
+    read, run = [], postgres.Connection._run
+
+    def spy(self, sql, *args, **kwargs):
+        if "pg_class" in sql:
+            read.append(sql)
+        return run(self, sql, *args, **kwargs)
+
+    monkeypatch.setattr(postgres.Connection, "_run", spy)
+    return read
+
+
+def test_a_transaction_reads_the_schema_once_however_often_it_asks(con, monkeypatch):
+    """Office asks whether a table exists before most writes to it. Under a rule lock, each ask was a round trip."""
+    con.execute("CREATE TABLE IF NOT EXISTS more(name TEXT)")
+    read = _names_read(monkeypatch)
+    with db.transaction(con, "a"):
+        for _ in range(3):
+            con.execute("CREATE TABLE IF NOT EXISTS marks(name TEXT)")
+            assert {"marks", "more"} <= db.table_names(con)
+            con.execute("INSERT INTO marks VALUES('x')")
+            con.execute("INSERT INTO more VALUES('x')")
+    assert len(read) == 2  # the names of the tables, and their columns
+    with db.transaction(con, "a"):
+        db.table_names(con)
+    assert len(read) == 3  # the next transaction reads again
+
+
+def test_a_transaction_sees_its_own_schema_changes_and_their_undoing(con):
+    with db.transaction(con, "a"):
+        assert "later" not in db.table_names(con)
+        con.execute("SAVEPOINT s")
+        con.execute("CREATE TABLE later(name TEXT)")
+        con.execute("INSERT INTO later VALUES('x')")
+        assert "later" in db.table_names(con)
+        con.execute("ROLLBACK TO s")
+        assert "later" not in db.table_names(con)
+        con.execute("RELEASE s")
+        con.execute("CREATE TABLE IF NOT EXISTS later(name TEXT)")
+        con.execute("INSERT INTO later VALUES('y')")
+    assert [row[0] for row in con.execute("SELECT name FROM later")] == ["y"]
+
+
+def test_a_table_another_run_made_after_the_names_were_read_is_not_made_again(pg_path, connections, con):
+    other_run = connections(pg_path)
+    with db.transaction(con, "a"):
+        assert "theirs" not in db.table_names(con)
+        with db.transaction(other_run, "b"):
+            other_run.execute("CREATE TABLE theirs(name TEXT)")
+        con.execute("CREATE TABLE IF NOT EXISTS theirs(name TEXT)")
+        con.execute("INSERT INTO theirs VALUES('x')")
+    assert [row[0] for row in con.execute("SELECT name FROM theirs")] == ["x"]
+
+
+@pytest.mark.parametrize("serial", [False, True])
+def test_row_and_table_locks_get_what_the_advisory_locks_left_of_the_wait(pg_path, connections, con, monkeypatch,
+                                                                          serial):
+    if serial:
+        monkeypatch.setenv("OFFICE_PG_SERIALIZABLE", "1")
+    else:
+        monkeypatch.delenv("OFFICE_PG_SERIALIZABLE", raising=False)
+    mine = connections(pg_path)
+    mine.lock_wait = 6.0
+    sent = _messages_to_the_server(monkeypatch)
+    with held(pg_path, "a") as run_lock:
+        freed = threading.Timer(2.0, run_lock.set)
+        freed.start()
+        sent.clear()
+        with db.transaction(mine, "a"):
+            opening = [sql for sql in sent if "pg_advisory" in sql or sql.startswith("BEGIN")]
+            left = int(mine.execute("SELECT setting FROM pg_settings WHERE name='lock_timeout'").fetchone()[0])
+        freed.join()
+    assert 0 < left <= 4200  # six seconds, two of them spent waiting
+    assert len(opening) == (2 if serial else 1), opening  # the locks together; SERIALIZABLE begins after them
+
+
+def test_a_table_this_connection_has_not_written_is_read_as_it_is_now(pg_path, connections, con, monkeypatch):
+    con.execute("CREATE TABLE IF NOT EXISTS more(name TEXT)")
+    con.execute("CREATE TABLE IF NOT EXISTS other(name TEXT)")
+    other_connection = connections(pg_path)
+    read = _names_read(monkeypatch)
+    with db.transaction(con, "a"):
+        con.execute("INSERT INTO marks VALUES('x')")  # reads every table's shape, `more` among them
+        con.execute('INSERT INTO "other" VALUES(?)', ("x",))
+    assert len([sql for sql in read if "attidentity" in sql]) == 1  # one reading served both tables
+    other_connection.execute("ALTER TABLE more ADD COLUMN extra TEXT")
+    with db.transaction(con, "a"):
+        con.execute("INSERT INTO more VALUES('y', 'z')")
+    assert list(con.execute("SELECT name, extra FROM more").fetchone()) == ["y", "z"]
+
+
+def test_a_column_undone_to_a_savepoint_is_not_written(con):
+    with db.transaction(con, "a"):
+        con.execute("SAVEPOINT s")
+        con.execute("ALTER TABLE marks ADD COLUMN extra TEXT")
+        con.execute("INSERT INTO marks VALUES('x', 'y')")
+        con.execute("ROLLBACK TO s")
+        con.execute("RELEASE s")
+        con.execute("INSERT INTO marks VALUES('z')")
+    assert [row[0] for row in con.execute("SELECT name FROM marks")] == ["z"]
+
+
+@pytest.mark.parametrize("scope", ["machine-wide", "deferred"])
+def test_a_transaction_that_does_not_share_the_database_reads_the_names_each_time(con, monkeypatch, scope):
+    """A move changes the schema past this connection's statements, inside its own machine-wide transaction."""
+    read = _names_read(monkeypatch)
+    if scope == "machine-wide":
+        with db.transaction(con):
+            db.table_names(con), db.table_names(con)
+    else:
+        con.execute("BEGIN")
+        db.table_names(con), db.table_names(con)
+        con.commit()
+    assert len(read) == 2
+
+
+def test_a_quoted_table_name_still_reports_the_inserted_row(con):  # as one not quoted does
+    con.execute("CREATE TABLE IF NOT EXISTS ids(name TEXT)")
+    with db.transaction(con, "a"):
+        assert con.execute('INSERT INTO "ids" VALUES(?)', ("x",)).lastrowid == 1
