@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any
 
-from office import adaptive, executor_slates, harness_preference, hydrogen_trials, model_lineages, route_learning, route_policy, scoring
+from office import adaptive, db, executor_slates, harness_preference, hydrogen_trials, model_lineages, route_learning, route_policy, scoring
 from office import config as office_config
 from office.util import sha256_obj
 
@@ -259,11 +259,17 @@ def record_override(db_path, record: dict) -> dict:
     """Logs a RecordedOverride (§7.5.1) into runs.db. §7.5.2 rule 5 requires the record
     be logged before it can authorize a bypass; `validate_override_record` below checks
     for exactly this row rather than trusting the in-request copy of the record."""
-    con = sqlite3.connect(str(db_path))
+    con = db.connect_plain(db_path)
     try:
         ensure_override_schema(con)
         con.execute(
-            "INSERT OR REPLACE INTO recorded_overrides VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO recorded_overrides(override_id, run_id, family_id, task_id, role, candidate_id, "
+            "bypass_stage, rationale, authorized_by, authorized_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(override_id) DO UPDATE SET run_id=excluded.run_id, family_id=excluded.family_id, "
+            "task_id=excluded.task_id, role=excluded.role, candidate_id=excluded.candidate_id, "
+            "bypass_stage=excluded.bypass_stage, rationale=excluded.rationale, "
+            "authorized_by=excluded.authorized_by, authorized_at=excluded.authorized_at, "
+            "expires_at=excluded.expires_at",
             (
                 record["override_id"], record.get("run_id"), record.get("family_id"),
                 record.get("task_id"), record.get("role"), record.get("candidate_id"),
@@ -330,7 +336,7 @@ def validate_override_record(record: dict | None, request: dict, db_path=None) -
 
     if not db_path:
         return False
-    con = sqlite3.connect(str(db_path))
+    con = db.connect_plain(db_path)
     try:
         ensure_override_schema(con)
         row = con.execute(
@@ -345,10 +351,51 @@ def validate_override_record(record: dict | None, request: dict, db_path=None) -
 def _connect(db_path):
     if not db_path:
         return None
-    con = sqlite3.connect(str(db_path))
+    con = db.connect_plain(db_path)
     scoring.ensure_trust_schema(con)
     ensure_override_schema(con)
     return con
+
+
+# A live dispatch on a route: launching or running, in a run that has not ended.
+_LIVE = ("FROM dispatches d JOIN runs r ON r.id=d.run_id WHERE d.ended_at IS NULL AND d.status IN ('launching','running') "
+         "AND COALESCE(r.phase,'') NOT IN ('closed','abandoned','landed') "
+         "AND COALESCE(r.status,'') NOT IN ('closed','abandoned','landed')")
+
+
+def launch_counts(con: sqlite3.Connection) -> dict:
+    """Live and today's dispatches per route. Take it before selecting a route and give it to `filled_since`."""
+    live = {(r["harness"], r["model"]): r["n"] for r in con.execute(
+        f"SELECT d.harness AS harness, d.model AS model, COUNT(*) AS n {_LIVE} GROUP BY d.harness, d.model")}
+    today = {(r["harness"], r["model"], r["effort"]): r["n"] for r in con.execute(
+        "SELECT harness, model, effort, COUNT(*) AS n FROM dispatches WHERE started_at>=? "
+        "GROUP BY harness, model, effort", (local_midnight_utc(),))}
+    return {"live": live, "today": today}
+
+
+def filled_since(con: sqlite3.Connection, cand: dict | None, before: dict) -> str | None:
+    """Why the selected route has no room left, when other dispatches filled it after `before` was counted.
+
+    Selection counts outside any lock, so a launch asks again in its own transaction, under the route-concurrency
+    rule. A route already full at `before` was chosen knowing that (a pin, a replayed decision) and is not refused."""
+    cand = cand or {}
+    cap, budget = cand.get("max_concurrent"), (cand.get("quota") or {}).get("daily_budget")
+    if cap is None and not budget:
+        return None
+    now = launch_counts(con)
+    key = (str(cand.get("harness") or ""), str(cand.get("invocation_model_id") or cand.get("model_id") or ""))
+    if cap is not None and before["live"].get(key, 0) < int(cap) <= now["live"].get(key, 0):
+        return f"route {candidate_id(cand)} reached its limit of {cap} live dispatches while this one was being prepared"
+    if budget:
+        any_effort = "@" not in budget["key"]
+
+        def used(counts: dict) -> int:
+            return sum(n for (h, m, e), n in counts["today"].items()
+                       if (h, m) == key and (any_effort or e == cand.get("effort")))
+        if used(before) < int(budget["budget"]) <= used(now):
+            return (f"route {candidate_id(cand)} used its daily dispatch budget of {budget['budget']} while this "
+                    "dispatch was being prepared")
+    return None
 
 
 def _concurrency_snapshot(request: dict, con: sqlite3.Connection | None) -> None:
@@ -366,13 +413,7 @@ def _concurrency_snapshot(request: dict, con: sqlite3.Connection | None) -> None
                        str(c.get("invocation_model_id") or c.get("model_id") or ""))
                 if not all(key) or key in counts:
                     continue
-                counts[key] = con.execute(
-                    "SELECT COUNT(*) FROM dispatches d JOIN runs r ON r.id=d.run_id "
-                    "WHERE d.harness=? AND d.model=? AND d.ended_at IS NULL "
-                    "AND d.status IN ('launching','running') "
-                    "AND COALESCE(r.phase,'') NOT IN ('closed','abandoned','landed') "
-                    "AND COALESCE(r.status,'') NOT IN ('closed','abandoned','landed')", key,
-                ).fetchone()[0]
+                counts[key] = con.execute(f"SELECT COUNT(*) {_LIVE} AND d.harness=? AND d.model=?", key).fetchone()[0]
         for c in candidates:
             if c.get("max_concurrent") is not None:
                 snapshot[candidate_id(c)] = counts.get(
@@ -710,10 +751,7 @@ def route(request: dict, discovery_input: dict | None = None, *,
         demoted_keys = {id(c): _demotion_keys(c) for _, c in routes}
         rate_limited = {}
         if con and routes:
-            has_cooldowns = con.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='route_cooldowns'"
-            ).fetchone()
-            if has_cooldowns:
+            if "route_cooldowns" in db.table_names(con):
                 ids = list(dict.fromkeys([key for key, _ in routes] + [k for keys in demoted_keys.values() for k in keys]))
                 placeholders = ",".join("?" for _ in ids)
                 rate_limited = {row[0]: row[1] for row in con.execute(

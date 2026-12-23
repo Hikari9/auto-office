@@ -17,7 +17,9 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from office import briefs, contract, db, discovery, dispatch as dispatch_mod, gates, jobs, paths, planpath, plans, portable, state, version
+from office import (
+    briefs, contract, db, discovery, dispatch as dispatch_mod, gates, jobs, paths, planpath, plans, portable, state, storage_rules, version,
+)
 from office.result import Result
 from office.state import Refused, Usage
 from office.util import dumps, now_iso, sha256_bytes, sha256_file, sha256_obj, short
@@ -108,7 +110,7 @@ def submit(con, run: dict, *, cwd: Path, plan_path: str | None = None, redirect:
         if dispatch_id and exc.category != "outside-scope":
             d = state.get_dispatch(con, dispatch_id)
             if d is not None and d["run_id"] == run["id"]:
-                with db.transaction(con):
+                with db.transaction(con, run["id"]):
                     state.emit(con, run, "submit.rejected", f"{exc.category}: {exc.message}", audience="runtime",
                                task_id=d.get("task_id"), dispatch_id=dispatch_id, payload={"code": exc.category})
                     if exc.category not in ("self-review-ledger-signaled", "self-review-missing", "self-review-stale",
@@ -245,7 +247,7 @@ def request_scope_change(con, run: dict, *, cwd: Path, files: list[str], reason:
     amend_cmd = ("office amend " + shlex.quote(task["id"]) + " --contract -- "
                  + shlex.quote(f'add {", ".join(files)} to {task["id"]} scope: {reason.strip()[:80]}'))
     summary = f"{task['id']} requests scope {', '.join(files)}: {reason.strip()}"
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         _record_block(con, run, task, d, f"scope requested: {', '.join(files)}: {reason.strip()}",
                       "scope_request", {"files": files, "reason": reason.strip()})
         state.emit(con, run, "task.scope_requested", f"{summary}\n{hunk}\nnext: {amend_cmd}", task_id=task["id"],
@@ -550,7 +552,7 @@ def submit_revision(con, run: dict, d: dict, cwd: Path, *, exempt: str | None = 
     if existing:
         # A replay of a submission whose response was lost: same receipt,
         # regardless of what has happened to the lease or task since.
-        with db.transaction(con):
+        with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
             cur = state.get_task(con, run["id"], task["id"])
             # A worker that reverted the refused file resubmits the tree already captured:
             # that clears its own block (and lets a finished review accept the task).
@@ -622,7 +624,7 @@ def submit_revision(con, run: dict, d: dict, cwd: Path, *, exempt: str | None = 
         base = dep_bases[0]  # reviewers diff against the dependency revision it now contains
     outside = [f for f in touched if not planfile.path_in_scope(f, task["scope"])]
     if outside:
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             # A deterministic refusal: relaunching the same brief would repeat it.
             msg = f"{task['id']} changed files outside its scope: {', '.join(outside[:6])}"
             # Recorded now, not at worker exit or idle stall: a live worker sits in its pane after a refusal.
@@ -644,13 +646,13 @@ def submit_revision(con, run: dict, d: dict, cwd: Path, *, exempt: str | None = 
                           "('queued','delivered') ORDER BY target_version DESC LIMIT 1", (run["id"], task["id"])).fetchone()
     evidence = None if task["scope"] else _read_evidence(wt)
     if evidence and evidence[2] in _ingested_digests(con, run, task["id"]):
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.emit(con, run, "submit.refused", f"{task['id']} {briefs.EVIDENCE_FILE} repeats evidence already submitted",
                        audience="runtime", task_id=task["id"], dispatch_id=d["id"], payload={"code": "stale-evidence"})
         raise _stale_evidence(task)
     artifacts, skipped_artifacts = _read_artifacts(wt)
     res = Result()
-    with _evidence_commit(ledger) as staged, db.transaction(con):
+    with _evidence_commit(ledger) as staged, db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         again = con.execute("SELECT * FROM revisions WHERE operation_id=?", (op_id,)).fetchone()
         if again:
             return _duplicate(con, run, dict(again))
@@ -974,7 +976,7 @@ def revision_artifacts(con, run_id: str, revision_id: str | None) -> list[Path]:
     """The executor artifacts recorded on a revision that are still on disk, in recorded order."""
     if not revision_id:
         return []
-    rows = con.execute("SELECT path FROM evidence WHERE run_id=? AND revision_id=? AND kind=? ORDER BY created_at, path",
+    rows = con.execute("SELECT path FROM evidence WHERE run_id=? AND revision_id=? AND kind=? ORDER BY created_at, path NULLS FIRST",
                        (run_id, revision_id, ARTIFACT_KIND)).fetchall()
     return [Path(r[0]) for r in rows if r[0] and Path(r[0]).is_file() and not Path(r[0]).is_symlink()]
 

@@ -5,7 +5,7 @@ import os
 import uuid
 from pathlib import Path
 
-from office import contract, db, gates, integration, paths, plans, state
+from office import contract, db, gates, integration, paths, plans, state, storage_rules
 from office.util import dumps, now_iso, sha256_obj
 
 
@@ -106,7 +106,7 @@ def job_restack(con, run, job):
             composed = _compose(run, tid, old, parents)
         except (paths.GitError, integration.CombineConflict):
             composed = None
-        with db.transaction(con):
+        with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
             run = state.get_run(con, run["id"])
             check = _snapshot(con, run, tid)
             if not check or check[0] != key:

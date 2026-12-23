@@ -568,7 +568,7 @@ def apply_run_routing(con, run_arg: str | None, quote: str | None) -> Result:
     else:
         msg = f"run {short} re-recorded its drift baseline from the config files; nothing re-pinned"
         line = f"run {short} re-recorded its drift baseline from the config files; its routing already matches (\"{quote.strip()}\")"
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.update_run(con, run["id"], policy=policy)
         state.emit(con, run, "run.routing_applied", msg,
                    payload={"quote": quote.strip(), "changed": changed})
@@ -591,7 +591,7 @@ def apply_run_quota(con, run_arg: str | None, quote: str | None) -> Result:
     diff = _block_diff(policy.get("quota"), live.get("quota"), "quota")
     policy["quota"] = live.get("quota")
     policy[route_policy.DIGEST_KEY] = route_policy.policy_digest(policy)
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.update_run(con, run["id"], policy=policy)
         state.emit(con, run, "run.quota_applied", f"run {short} re-pinned quota from the config files",
                    payload={"quote": quote.strip(), "changed": ["quota"]})
@@ -623,7 +623,7 @@ def apply_run_verification(con, run_arg: str | None, quote: str | None) -> Resul
     pinned.update({k: v["to"] for k, v in changed.items()})
     policy["verification"] = pinned
     moved = ", ".join(f"verification.{k} {v['from']} -> {v['to']}" for k, v in changed.items())
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.update_run(con, run["id"], policy=policy)
         state.emit(con, run, "run.verification_applied", f"run {short} re-pinned {moved} from the config files",
                    payload={"quote": quote.strip(), "changed": changed})
@@ -728,7 +728,7 @@ def run_set(con, run_arg: str, key: str, raw: str, quote: str | None) -> Result:
                       data={"run": run["id"], "key": key, "value": value, "changed": False})
     block[leaf] = value
     policy[top] = block
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.update_run(con, run["id"], policy=policy)
         state.emit(con, run, "run.config_set", f"run {short} set {key} {_show(key, before)} -> {_show(key, value)}",
                    payload={"key": key, "from": before, "to": value, "quote": quote.strip()})

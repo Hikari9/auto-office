@@ -142,7 +142,7 @@ def audit_plan(con, run: dict, gate: dict, plan: dict, lead_brief: str, cwd: Pat
     specs = _specs(run, plan)
     summaries, dispatches, sessions = [], [], []
     for name, rubric, reason in specs:
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             audit_gate = _make_gate(con, run, gate, name, reason)
         try:
             outcome = reviewer(con, run, audit_gate, "plan_reviewer", _audit_brief(lead_brief, name, rubric),
@@ -177,7 +177,7 @@ def _record_goldfish(con, run: dict, audit_gate: dict, name: str, outcome: dict,
     dispatches.append(did)
     if session:
         sessions.append(session)
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         con.execute("UPDATE gates SET status='done', review_status=?, summary=?, route=?, finished_at=?, "
                     "reviewer_dispatch_id=? WHERE id=?",
                     (contract.COMPLETED if good else contract.EVIDENCE_BLOCKED,
@@ -231,7 +231,7 @@ def audit_plan_job(con, run: dict, gate: dict, plan: dict, lead_brief: str, cwd:
         if cur is None:
             if len(xl["reports"]) < len(specs):
                 name, _, reason = specs[len(xl["reports"])]
-                with db.transaction(con):
+                with db.transaction(con, run["id"]):
                     stage_gate = _make_gate(con, run, gate, name, reason)
                 cur = {"name": name, "gate": stage_gate["id"]}
             else:

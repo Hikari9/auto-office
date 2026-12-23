@@ -16,6 +16,7 @@ import sqlite3
 from office import db, frontdoor, state, version
 from office.result import Result
 from office.state import Refused
+from office.storage import hooks as storage_hooks
 from office.util import dumps, loads, now_iso, short
 
 # (from_line, to_line) -> fn(con, run). Runs inside the upgrade transaction,
@@ -62,7 +63,7 @@ def blockers(con, run_id: str) -> list[str]:
                          "t.accepted_producer_dispatch_id AS accepted_producer "
                          "FROM dispatches d LEFT JOIN tasks t ON t.run_id=d.run_id AND t.id=d.task_id "
                          "WHERE d.run_id=? AND d.ended_at IS NULL "
-                         "AND d.status IN ('launching','running') ORDER BY d.started_at", (run_id,)).fetchall():
+                         "AND d.status IN ('launching','running') ORDER BY d.started_at NULLS FIRST", (run_id,)).fetchall():
         # Accepted immutable revisions do not hold mutable scope. A supervisor
         # launch error can leave their dispatch row running forever (#541).
         # Do not ignore any unaccepted worker, reviewer, or active lease.
@@ -97,6 +98,7 @@ def upgrade(con, run: dict, *, to: str | None = None, apply: bool = False) -> Re
     if version.release_key(dest) < version.release_key(src) and dest not in _prior_lines(con, run["id"]):
         raise Refused("downgrade-refused", f"run {rid} was never on {dest}; a downgrade only rolls back an upgrade",
                       next_step="office inspect events to see the run's upgrade history")
+    storage_hooks.check_upgrade(con, run, dest)
     if not version.same_line(dest, version.current()):
         # Only the destination runtime may commit the run to its line.
         frontdoor.ensure_runtime({**run, "office_version": dest})
@@ -122,7 +124,7 @@ def upgrade(con, run: dict, *, to: str | None = None, apply: bool = False) -> Re
     if not apply:
         return Result(lines=["dry run; nothing changed", *plan], next=f"office upgrade {rid} --to {dest} --apply", data=data)
     ver = version.current()
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         if blockers(con, run["id"]):  # re-check under the write lock
             raise Refused("live-dispatches", f"run {rid} gained a live dispatch; nothing was changed",
                           next_step=f"office upgrade {rid} --apply once it finishes")

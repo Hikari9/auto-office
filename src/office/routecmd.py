@@ -10,7 +10,9 @@ import json
 import sqlite3
 from pathlib import Path
 
-from office import adapters, candidates, config as cfg, configcmd, executor_slates, harness_preference, hydrogen_trials, route_policy, route_probe, scoring
+from office import (
+    adapters, candidates, config as cfg, configcmd, db, executor_slates, harness_preference, hydrogen_trials, route_policy, route_probe, scoring, storage_rules,
+)
 from office.result import Result
 
 
@@ -234,12 +236,10 @@ def policy(*, role: str | None = None, effective: bool = False, size: str | None
             state = route_policy.effective_role_state(c, r, [seed, p], size)
             probe = stale = None
             if hydrogen_trials.gated_model(c) or _is_probed_gemini(c):
-                from office import paths
                 if not probe_db_checked:
                     probe_db_checked = True
                     try:
-                        con = sqlite3.connect(f"{paths.runs_db().resolve().as_uri()}?mode=ro", uri=True)
-                        con.row_factory = sqlite3.Row
+                        con = db.connect_readonly(timeout=5)
                     except sqlite3.OperationalError:
                         pass
                 if con is not None:
@@ -443,7 +443,7 @@ def cooldown(action: str | None, target: str | None, *, all_: bool = False, quot
             raise configcmd._usage("route cooldown clear takes one route or --all")
         if not (quote or "").strip():
             raise configcmd._usage('route cooldown clear needs --quote "<the user\'s words asking for it>"')
-        with db.transaction(con):
+        with db.transaction(con, rules=(storage_rules.ROUTE_COOLDOWNS, storage_rules.ROUTE_LEARNING)):
             rows = cooldowns.clear(con, target, all_=all_, quote=quote.strip())
     finally:
         con.close()

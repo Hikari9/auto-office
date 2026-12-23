@@ -31,7 +31,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.chdir(repo)
     con = db.connect()
     db.migrate(con)
-    con.execute("INSERT OR IGNORE INTO runs(id, status, repo_root) VALUES('run-aaaa1111','active',?)", (str(repo),))
+    con.execute("INSERT INTO runs(id, status, repo_root) VALUES('run-aaaa1111','active',?) ON CONFLICT DO NOTHING", (str(repo),))
     yield con
     con.close()
 
@@ -222,8 +222,8 @@ def _probe_pass(env, spec):
     fp = route_probe.fingerprint(probe, adapter)
     con = env.con()
     con.execute(
-        "INSERT OR REPLACE INTO route_probes(key, harness, harness_version, adapter_hash, profile, invocation_model_id, "
-        "effort, result, reason_class, detail, probed_at, run_id, dispatch_id, attempt_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO route_probes(key, harness, harness_version, adapter_hash, profile, invocation_model_id, "
+        "effort, result, reason_class, detail, probed_at, run_id, dispatch_id, attempt_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET harness=excluded.harness, harness_version=excluded.harness_version, adapter_hash=excluded.adapter_hash, profile=excluded.profile, invocation_model_id=excluded.invocation_model_id, effort=excluded.effort, result=excluded.result, reason_class=excluded.reason_class, detail=excluded.detail, probed_at=excluded.probed_at, run_id=excluded.run_id, dispatch_id=excluded.dispatch_id, attempt_id=excluded.attempt_id",
         (route_probe.key(probe, adapter), fp["harness"], fp["harness_version"], fp["adapter_hash"], fp["profile"],
          fp["invocation_model_id"], fp["effort"], "pass", None, "seeded pass", now_iso(), None, None, "att-1378"))
     con.commit()

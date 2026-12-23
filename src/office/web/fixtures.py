@@ -140,7 +140,7 @@ def _add_resumable_run(db_path: Path, data: dict) -> None:
     run_id = "0000fixture00001-resumable"
     con = db.connect(db_path)
     try:
-        with db.transaction(con):
+        with db.transaction(con, run_id):
             synthetic.insert_run(con, run_id, git_common_dir=repo["git_common_dir"], goal="Fixture resumable run",
                                  landing={"issue": f"https://github.com/{RESUMABLE_REPO}/issues/{number}"},
                                  at=9000, end_state="merge")

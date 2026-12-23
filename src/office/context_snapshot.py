@@ -103,7 +103,7 @@ def _read(con, run_id: str, since: int | None) -> dict:
         "AND status NOT IN ('done','stale') ORDER BY created_at DESC LIMIT ?", (rid, MAX_ITEMS + 1))]
     findings = [dict(r) for r in con.execute(
         "SELECT id, task_id, code, severity, summary FROM findings WHERE run_id=? AND state='open' "
-        "AND COALESCE(blocking, 1)=1 ORDER BY created_at DESC LIMIT ?", (rid, MAX_ITEMS + 1))]
+        "AND COALESCE(blocking, 1)=1 ORDER BY created_at DESC NULLS LAST LIMIT ?", (rid, MAX_ITEMS + 1))]
     amendments = [dict(r) for r in con.execute(
         "SELECT id, seq, class, status, from_plan_version, to_plan_version FROM amendments WHERE run_id=? "
         "ORDER BY seq DESC LIMIT 5", (rid,))]

@@ -351,7 +351,7 @@ def test_the_audit_event_names_step_label_pane_and_dispatch(monkeypatch):
         def close(self):
             pass
     monkeypatch.setattr(db, "connect", lambda: Con())
-    monkeypatch.setattr(db, "transaction", lambda con: contextlib.nullcontext())
+    monkeypatch.setattr(db, "transaction", lambda con, *a, **k: contextlib.nullcontext())
     monkeypatch.setattr(state, "emit", lambda con, run, kind, summary, **kw: emitted.append((kind, summary, kw)))
     dispatch._record_account_answer({"id": "r1"}, {"id": "D1", "task_id": "T1", "harness": "claude"},
                                     "w1:p2", "account", COPY)

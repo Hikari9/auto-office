@@ -30,7 +30,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 
-from office import scoring, task_descriptors
+from office import db, scoring, storage_rules, task_descriptors
 
 LEARNER_VERSION = "route-learner-2-task"
 
@@ -93,7 +93,7 @@ def _ts(value) -> datetime | None:
 
 
 def _cols(con, table: str) -> set[str]:
-    return {r[1] for r in con.execute(f"PRAGMA table_info({table})").fetchall()}
+    return db.column_names(con, table)
 
 
 def route_key(harness, model, effort) -> str:
@@ -120,7 +120,7 @@ def _split_triple(triple: str) -> tuple[str | None, str | None, str | None, str 
 # ------------------------------------------------------------------ discovery trials (#494)
 
 def _table(con, name: str) -> bool:
-    return con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+    return name in db.table_names(con)
 
 
 def _dicts(cursor) -> list[dict]:
@@ -304,7 +304,7 @@ def attempt_history(con: sqlite3.Connection, *, run_id: str | None = None, task_
     # This run's own attempts come before unbound ones, so a pile of manual probes cannot push them out.
     ids = [r[0] for r in sorted(con.execute(
         f"SELECT attempt_id, MIN(seq) FROM route_discovery_events{where} GROUP BY attempt_id "
-        "ORDER BY MAX(run_id IS NULL), MIN(seq) DESC LIMIT ?", (*args, limit)).fetchall(), key=lambda r: r[1])]
+        "ORDER BY MAX(CASE WHEN run_id IS NULL THEN 1 ELSE 0 END), MIN(seq) DESC LIMIT ?", (*args, limit)).fetchall(), key=lambda r: r[1])]
     attempts = []
     for attempt_id in ids:
         events = _dicts(con.execute("SELECT * FROM route_discovery_events WHERE attempt_id=? ORDER BY seq", (attempt_id,)))
@@ -353,7 +353,7 @@ def derive_outcomes(con: sqlite3.Connection) -> list[dict]:
         f"{opt('terminal_classification')}, {opt('exit_code')}, d.outcome, d.attribution, {opt('stall_kind')}, "
         f"d.money_actual, {opt('descriptor_json')}, {opt('size_class')} FROM dispatches d "
         "WHERE d.role IN ('executor','worker') AND d.ended_at IS NOT NULL "
-        "ORDER BY d.ended_at, d.id").fetchall()
+        "ORDER BY d.ended_at NULLS FIRST, d.id").fetchall()
     if not rows:
         return []
     have_runs = _cols(con, "runs")
@@ -678,14 +678,14 @@ def ensure_schema(con: sqlite3.Connection) -> None:
 
 
 def _has_table(con: sqlite3.Connection, name: str) -> bool:
-    return con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+    return name in db.table_names(con)
 
 
 def audit_indexes_missing(con: sqlite3.Connection) -> bool:
-    """True when route_audit exists but lacks one of AUDIT_INDEXES. A cheap sqlite_master read."""
+    """True when route_audit exists but lacks one of AUDIT_INDEXES. A cheap catalog read."""
     if not _has_table(con, "route_audit"):
         return False
-    have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='route_audit'")}
+    have = db.index_names(con, "route_audit")
     return any(m.group(1) not in have for m in (re.search(r"EXISTS (\w+) ON", ddl) for ddl in AUDIT_INDEXES))
 
 
@@ -810,7 +810,7 @@ def compact_route_audit_all(con: sqlite3.Connection, *, days: float | None = Non
     from office import db
     total = {"scanned": 0, "compacted": 0, "batches": 0, "done": True, "enabled": True}
     while max_batches is None or total["batches"] < max_batches:
-        with db.transaction(con):
+        with db.transaction(con, rules=(storage_rules.ROUTE_LEARNING,)):
             step = compact_route_audit(con, days=days, batch=batch, now=now)
         total["batches"] += 1
         total["scanned"] += step["scanned"]
@@ -944,7 +944,12 @@ def refresh(con: sqlite3.Connection, role_priors: dict[str, dict[str, dict]] | N
     record_trial_outcomes(con, outcomes)
     now = datetime.now(timezone.utc).isoformat()
     for o in outcomes:
-        con.execute("INSERT OR REPLACE INTO route_attributions VALUES(?,?,?,?,?,?,?,?,?,?)",
+        con.execute("INSERT INTO route_attributions(dispatch_id, run_id, route, success, attribution, confidence, "
+                    "provenance, learn_weight, learner_version, derived_at) VALUES(?,?,?,?,?,?,?,?,?,?) "
+                    "ON CONFLICT(dispatch_id) DO UPDATE SET run_id=excluded.run_id, route=excluded.route, "
+                    "success=excluded.success, attribution=excluded.attribution, confidence=excluded.confidence, "
+                    "provenance=excluded.provenance, learn_weight=excluded.learn_weight, "
+                    "learner_version=excluded.learner_version, derived_at=excluded.derived_at",
                     (o["dispatch_id"], o["run_id"], o["route"], int(o["success"]), o["attribution"],
                      o["attribution_confidence"], o["attribution_provenance"], o["learn_weight"], LEARNER_VERSION, now))
     written = []

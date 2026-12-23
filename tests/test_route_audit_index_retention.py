@@ -105,7 +105,7 @@ def _old_db_with_rows(path):
 
 
 def _audit_index_names(con):
-    return {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'route_audit_%'")}
+    return {name for name in db.index_names(con) if name.startswith("route_audit_")}
 
 
 def test_ensure_schema_inside_a_transaction_builds_no_index_on_an_existing_db(tmp_path):
@@ -225,13 +225,12 @@ def test_batches_are_small_transactions_and_resume_from_the_watermark(tmp_path):
     seen = []
     real = db.transaction
 
-    def watching(c):
+    def watching(c, *a, **k):
         seen.append(c.execute("SELECT COUNT(*) FROM route_audit WHERE LENGTH(disclosure_json) > 4096").fetchone()[0])
         # between batches the write lock is free: another writer gets in at once
-        other.execute("PRAGMA busy_timeout=0")
-        other.execute("BEGIN IMMEDIATE")
-        other.execute("ROLLBACK")
-        return real(c)
+        with real(other):
+            pass
+        return real(c, *a, **k)
 
     db_transaction = db.transaction
     db.transaction = watching
@@ -304,7 +303,7 @@ def test_query_results_are_the_same_with_and_without_indexes_and_compaction(tmp_
                 explored=int(i % 5 == 0))
     results = lambda: {name: con.execute(sql, args).fetchall() for name, (sql, args) in QUERIES.items()}  # noqa: E731
     indexed = results()
-    for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'route_audit_%'").fetchall():
+    for name in _audit_index_names(con):
         con.execute(f"DROP INDEX {name}")
     assert results() == indexed
     route_learning.ensure_schema(con)

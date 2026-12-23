@@ -26,6 +26,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from office import db, storage_rules
+
 EFFORT_RANK = {"none": 0, "low": 1, "medium": 2, "high": 3, "xhigh": 4, "max": 5}
 
 _EVIDENCE_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -119,7 +121,7 @@ def evaluate_trust_state(con: sqlite3.Connection, target_triple: str) -> tuple[i
     # A reviewer that exited cleanly but whose reply Office could not read was
     # labelled adapter/environment_failure by older runtimes; that was Office's
     # capture bug, not the adapter's, so such rows never count against a route.
-    cols = {r[1] for r in cur.execute("PRAGMA table_info(dispatches)").fetchall()}
+    cols = db.column_names(con, "dispatches")
     extra = ("kind, outcome, terminal_classification" if {"kind", "outcome", "terminal_classification"} <= cols
              else "NULL, NULL, NULL")
     attribution_by_dispatch = {
@@ -267,7 +269,7 @@ def record_trust_acts(
     accepted as a caller-supplied argument, so an act cannot be backdated to win the
     `ORDER BY recorded_at DESC` tiebreak in `evaluate_trust_state` against a later,
     more authoritative act. A caller that already holds a transaction on the
-    connection owns its commit.
+    connection owns its commit, and holds the capability-trust rule.
     """
     if target_state not in ("valid-unverified", "proven"):
         raise ValueError(f"illegal trust act target_state: {target_state!r}")
@@ -295,15 +297,12 @@ def record_trust_acts(
     if isinstance(db_path, sqlite3.Connection):
         con = db_path
     else:
-        con = sqlite3.connect(str(db_path))
+        con = db.connect_plain(db_path)
         close = True
     acts = []
     try:
         ensure_trust_schema(con)
-        own_txn = not con.in_transaction
-        if own_txn:
-            con.execute("BEGIN IMMEDIATE")
-        try:
+        with db.transaction(con, rules=(storage_rules.CAPABILITY_TRUST,)):  # no run owns a trust act
             for triple in triples:
                 act = {
                     "trust_act_id": str(uuid.uuid4()),
@@ -320,12 +319,6 @@ def record_trust_acts(
                      evidence_reference, act["recorded_at"]),
                 )
                 acts.append(act)
-        except BaseException:
-            if own_txn:
-                con.execute("ROLLBACK")
-            raise
-        if own_txn:
-            con.execute("COMMIT")
     finally:
         if close:
             con.close()
@@ -337,7 +330,7 @@ def get_current_trust_state(db_path, triple: str) -> str:
     from runs.db evidence if it qualifies, otherwise returns the most recently recorded
     trust act's target_state for `triple`, otherwise `valid-unverified`. Never derives
     `proven` from evidence alone."""
-    con = sqlite3.connect(str(db_path))
+    con = db.connect_plain(db_path)
     try:
         ensure_trust_schema(con)
         return evaluate_trust_state(con, triple)[1]
@@ -546,8 +539,8 @@ def label_run_outcomes(con: sqlite3.Connection, run_id: str, terminal: str) -> l
             "labeled_at": datetime.now(timezone.utc).isoformat(), "evidence_hash": evidence_hash,
         }
         con.execute(
-            "INSERT OR IGNORE INTO outcome_labels(id, dispatch_id, label, primary_attribution, "
-            "contributing_attributions, labeled_at, evidence_hash) VALUES(?,?,?,?,?,?,?)",
+            "INSERT INTO outcome_labels(id, dispatch_id, label, primary_attribution, "
+            "contributing_attributions, labeled_at, evidence_hash) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
             tuple(row.values()),
         )
         written.append(row)

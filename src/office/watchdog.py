@@ -150,10 +150,10 @@ def _is_shell(command: str) -> bool:
     return first.rsplit("/", 1)[-1].lstrip("-") in _SHELLS
 
 
-def _store(con, sql: str, args: tuple, wait: float | None) -> bool:
+def _store(con, run_id: str, sql: str, args: tuple, wait: float | None) -> bool:
     """Write one sample. With `wait` the write is optional: False when the lock stayed busy that long."""
     try:
-        with db.transaction(con) if wait is None else db.try_transaction(con, wait):
+        with db.transaction(con, run_id) if wait is None else db.try_transaction(con, wait, run_id):
             con.execute(sql, args)
     except db.LockBusy:
         if wait is None:
@@ -190,7 +190,7 @@ def check(con, run: dict, d: dict, *, role: str, activity: dict | None = None, b
     old = d.get("watchdog_progress_hash")
     since = d.get("watchdog_progress_since")
     if sample != old or not since:
-        _store(con, "UPDATE dispatches SET watchdog_progress_hash=?, watchdog_progress_since=? "
+        _store(con, run["id"], "UPDATE dispatches SET watchdog_progress_hash=?, watchdog_progress_since=? "
                     "WHERE id=? AND status='running' AND ended_at IS NULL", (sample, now, d["id"]), lock_wait)
         since = now
     seconds = (_at(now) - _at(since)).total_seconds()
@@ -198,7 +198,7 @@ def check(con, run: dict, d: dict, *, role: str, activity: dict | None = None, b
         return None
     if role == "executor" and child_state(d) is not False:
         # A live child (a background monitor, `office wait`) is work in flight: restart the clock.
-        _store(con, "UPDATE dispatches SET watchdog_progress_since=? WHERE id=? AND status='running' "
+        _store(con, run["id"], "UPDATE dispatches SET watchdog_progress_since=? WHERE id=? AND status='running' "
                     "AND ended_at IS NULL", (now, d["id"]), lock_wait)
         return None
     if role == "executor":
@@ -292,7 +292,7 @@ def unread_verdicts(con, run: dict) -> list[dict]:
     marks =",".join("?" for _ in REVIEW_GATE_KINDS)
     out = []
     for g in con.execute(f"SELECT * FROM gates WHERE run_id=? AND kind IN ({marks}) AND status='done' "
-                         "AND finished_at IS NOT NULL ORDER BY finished_at", (run["id"], *REVIEW_GATE_KINDS)).fetchall():
+                         "AND finished_at IS NOT NULL ORDER BY finished_at NULLS FIRST", (run["id"], *REVIEW_GATE_KINDS)).fetchall():
         cursor = con.execute("SELECT last_seq FROM cursors WHERE run_id=? AND consumer=?",
                              (run["id"], f"{REVIEW_READ}:{g['id']}")).fetchone()
         # Bounded by the next review of the same task (or plan) closing: its verdict is not this gate's.

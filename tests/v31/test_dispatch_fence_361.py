@@ -300,7 +300,7 @@ def test_manual_prompt_delivers_to_a_pane_that_is_this_dispatchs_in_real_herdr_j
 
     class Con:  # prompt() only records an event after the send
         pass
-    monkeypatch.setattr(prompting.db, "transaction", lambda con: contextlib.nullcontext())
+    monkeypatch.setattr(prompting.db, "transaction", lambda con, *a, **k: contextlib.nullcontext())
     monkeypatch.setattr(prompting.state, "emit", lambda *a, **kw: None)
     res = prompting.prompt(Con(), run, "T1", "fix this")
     assert sent == [("w1:p1", "fix this", "w1:p1")]

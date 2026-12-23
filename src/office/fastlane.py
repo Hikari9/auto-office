@@ -240,7 +240,7 @@ def watch_files(con, run: dict, *, now: float | None = None) -> str | None:
             return None
         reason, detail = found
         from office import db, state
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             overflow = _record(con, run, task["id"], reason, detail)
             if overflow is None:
                 return None

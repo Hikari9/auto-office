@@ -13,7 +13,7 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
-from office import adapters, candidates, db, dispatch, jobs, route_policy, routing, scoring, state
+from office import adapters, candidates, db, dispatch, jobs, route_policy, routing, scoring, state, storage_rules
 from office.result import Result
 from office.state import Refused, Usage
 from office.util import dumps, loads, now_iso, parse_iso
@@ -75,7 +75,7 @@ def change_route(con, run: dict, target: str | None, as_route: str | None, quote
               "ceiling": ceiling}
     extra = {"quote": quote, "restart": restart}
     lines = [f"{tid} {d['id']} route {before} -> {after} (recorded; lease and session kept)"]
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         cur = state.get_dispatch(con, d["id"])
         if cur.get("ended_at") or cur["status"] not in LIVE or _submitted(con, cur):
             raise Refused("state-changed", f"{d['id']} changed while the route was being recorded; re-run", scope=tid,
@@ -159,7 +159,7 @@ def _declare(con, run: dict, task: dict, as_route: str, quote: str, restart: boo
     after = routing.candidate_id(cand)
     if before and scoring.normalize_triple(after) == scoring.normalize_triple(before):
         raise Refused("route-unchanged", f"{tid} already runs {before}", scope=tid)
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         cur = state.get_task(con, run["id"], tid)
         if cur["status"] != task["status"] or cur.get("current_dispatch_id") != task.get("current_dispatch_id"):
             raise Refused("state-changed", f"{tid} changed while the route was being recorded; re-run", scope=tid,
@@ -207,7 +207,7 @@ def _clear_declared(con, run: dict, target: str | None, as_route: str | None, qu
     before = routing.candidate_id((rec if declared else stale)["candidate"])
     plan = dispatch._planned_slate(con, run, tid) or {}
     after = plan.get("primary")
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         cur = state.get_task(con, run["id"], tid)
         if cur["status"] != task["status"] or cur.get("current_dispatch_id") != task.get("current_dispatch_id") \
                 or cur.get("route_json") != task.get("route_json"):
@@ -376,7 +376,7 @@ def _invocation_model(con, run_id: str, route: str, harness: str, model_id: str,
     aliased routes (sonnet runs as claude-sonnet-5). A dispatch of the route records it. A route never dispatched (a
     skipped primary) has no dispatch row, so the shipped catalog resolves the alias instead."""
     row = con.execute("SELECT invocation_model_id FROM dispatches WHERE run_id=? AND triple=? "
-                      "AND invocation_model_id IS NOT NULL ORDER BY started_at DESC LIMIT 1", (run_id, route)).fetchone()
+                      "AND invocation_model_id IS NOT NULL ORDER BY started_at DESC NULLS LAST LIMIT 1", (run_id, route)).fetchone()
     if row:
         return row[0]
     from office import route_probe  # imported here: route_probe imports candidates, which imports this package's routing
@@ -499,7 +499,8 @@ def _available_text(route: str, basis: str) -> str:
 
 
 def _recorded(con, run_id: str, episode: int) -> bool:
-    return con.execute("SELECT 1 FROM events WHERE run_id=? AND kind=? AND json_extract(payload_json,'$.episode')=?",
+    return con.execute("SELECT 1 FROM events WHERE run_id=? AND kind=? "
+                       "AND CAST(json_extract(payload_json,'$.episode') AS INTEGER)=?",
                        (run_id, RECOVERED_KIND, episode)).fetchone() is not None
 
 
@@ -535,7 +536,7 @@ def sweep_recovered(con, run: dict, *, now: datetime | None = None) -> list[int]
     if not _recoverable(con, run, now):  # read-only: a sweep with nothing to record takes no writer lock
         return []
     seqs = []
-    with db.transaction(con):  # judged again under the writer lock, so a concurrent sweep cannot record the same episode
+    with db.transaction(con, run["id"]):  # judged again under the writer lock, so a concurrent sweep cannot record the same episode
         current = state.get_run(con, run["id"])  # closed, or gone, since the caller read it
         if current is None or state.is_terminal(current):
             return []

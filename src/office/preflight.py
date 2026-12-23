@@ -578,7 +578,7 @@ def _signal_next(task_id: str, dispatch_id: str, reason: str) -> str:
 def _signal(con, run: dict, task_id: str | None, d: dict, verdict: str, reasons: list[str]) -> None:
     """Preflight's one side effect: an orchestrator event per distinct reason it stopped for. The
     worktree is never touched."""
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         for reason in reasons:
             state.signal_orchestrator(con, run, source=f"preflight {verdict}", task_id=task_id, dispatch_id=d["id"],
                                       reason=reason, next_step=_signal_next(task_id or "<task>", d["id"], reason))
@@ -663,7 +663,7 @@ def preflight(con, run: dict, cwd: Path) -> Result:
     fix += _restack_unmerged(run, wt, packet.get("restack") or {}, res)
     if packet.get("fix_of"):
         rows = con.execute("SELECT code, severity, location, summary FROM findings WHERE run_id=? AND task_id=? "
-                           "AND " + contract.TASK_WORK_FINDINGS + " ORDER BY created_at", (run["id"], task["id"])).fetchall()
+                           "AND " + contract.TASK_WORK_FINDINGS + " ORDER BY created_at NULLS FIRST", (run["id"], task["id"])).fetchall()
         res.lines += [f"finding: {r['code']} [{r['severity']}] {r['location'] or ''} {r['summary']}" for r in rows]
         restack = packet.get("restack") or {}
         if restack.get("merged") or restack.get("conflict"):
@@ -732,7 +732,7 @@ def preflight(con, run: dict, cwd: Path) -> Result:
     res.data["head"] = head
     verdict = "stop" if stop else "fix" if fix else "wait" if wait else "ready"
     if verdict == "ready":
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.clear_preflight_stalls(con, run, task_id=task["id"], dispatch_id=d["id"])
     res.lines = [f"PREFLIGHT {verdict}"] + [f"stop: {s}" for s in stop] + [f"fix: {f}" for f in fix] \
         + [f"wait: {w}" for w in wait] + res.lines

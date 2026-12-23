@@ -16,6 +16,8 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta, timezone
 
+from office import db
+
 DEFAULT_MINUTES = 10.0
 OUT_STATUSES = frozenset({"out", "exhausted"})
 
@@ -66,13 +68,13 @@ def bench(con, key: str, expires: datetime, now: datetime, *, until_reset: bool 
                 (key, expires.astimezone(timezone.utc).isoformat(), now.isoformat()))
     if until_reset:
         con.execute("CREATE TABLE IF NOT EXISTS route_cooldown_resets(route TEXT PRIMARY KEY)")
-        con.execute("INSERT OR IGNORE INTO route_cooldown_resets(route) VALUES(?)", (key,))
+        con.execute("INSERT INTO route_cooldown_resets(route) VALUES(?) ON CONFLICT DO NOTHING", (key,))
     elif _has_marks(con):
         con.execute("DELETE FROM route_cooldown_resets WHERE route=?", (key,))
 
 
 def _has_marks(con) -> bool:
-    return bool(con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='route_cooldown_resets'").fetchone())
+    return "route_cooldown_resets" in db.table_names(con)
 
 
 def until_reset_routes(con, now: datetime | None = None) -> list[str]:

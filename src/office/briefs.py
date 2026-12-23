@@ -295,7 +295,7 @@ def planner_brief(con, run: dict, packet: dict) -> str:
 def _open_plan_findings(con, run: dict) -> list[dict]:
     return [dict(r) for r in con.execute(
         "SELECT code, severity, summary FROM findings WHERE run_id=? AND gate_kind='plan_review' AND state='open' "
-        "ORDER BY created_at LIMIT 20", (run["id"],)).fetchall()]
+        "ORDER BY created_at NULLS FIRST LIMIT 20", (run["id"],)).fetchall()]
 
 
 def planner_resume_summary(packet: dict) -> str:
@@ -475,7 +475,7 @@ def executor_brief(con, run: dict, packet: dict, setup: dict | None = None, carr
     fix = packet.get("fix_of")
     if fix:
         findings = con.execute("SELECT code, severity, location, summary, action FROM findings WHERE run_id=? AND task_id=? "
-                               "AND " + contract.TASK_WORK_FINDINGS + " ORDER BY created_at", (run["id"], packet["task_id"])).fetchall()
+                               "AND " + contract.TASK_WORK_FINDINGS + " ORDER BY created_at NULLS FIRST", (run["id"], packet["task_id"])).fetchall()
         out += ["", f"FIX ROUND for revision {fix}. Fix these findings, then resubmit:"
                 if findings else f"FIX ROUND for revision {fix}. There are no review findings: the amendment below is the work."]
         for f in findings:

@@ -21,6 +21,7 @@ from test_review_reroute import EXECUTOR
 
 from office import contract, dispatch, gates, jobs, paths, review_parse, review_submit, self_review_subagents as srs, state
 from office.state import Refused, Usage
+from tests import portable_db  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -669,7 +670,7 @@ def scratch(tmp_path, monkeypatch):
     """A scratch runs.db (foreign keys off, so a test inserts only the rows it reads) and a run directory under tmp_path."""
     from office import db
     con = db.connect(tmp_path / "runs.db")
-    con.execute("PRAGMA foreign_keys=OFF")
+    portable_db.foreign_keys_off(con)
     monkeypatch.setattr(paths, "run_dir", lambda run_id: tmp_path / "runs" / run_id)
     run = {"id": "R1", "repo_root": str(tmp_path), "office_version": "3.1"}
     yield con, run, tmp_path
@@ -968,7 +969,7 @@ def test_only_a_redispatch_starts_a_new_chain():
             raise AssertionError("not reached")
     import contextlib
     from unittest import mock
-    with mock.patch.object(gates.db, "transaction", lambda con: contextlib.nullcontext()), \
+    with mock.patch.object(gates.db, "transaction", lambda con, *a, **k: contextlib.nullcontext()), \
          mock.patch.object(gates.state, "enqueue", lambda con, run_, kind, payload, **k: (queued.append(payload["fallback"]), "J")[1]), \
          mock.patch.object(gates.state, "emit", lambda *a, **k: None):
         gates.queue_review_fallback(Con(), {**run, "id": "R1"}, gate, job, "no verdict", redispatch=True)

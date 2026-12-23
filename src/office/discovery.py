@@ -13,7 +13,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from office import paths, portable
+from office import paths, portable, storage_rules
 from office.state import NoRun, Refused, Usage, find_run, get_dispatch, get_run, get_task, TERMINAL_PHASES
 from office.util import now_iso, short
 
@@ -139,7 +139,7 @@ def recovery_command(run: dict, d: dict) -> str:
 
 def open_executor_dispatches(con, run: dict) -> list[dict]:
     rows = con.execute("SELECT id FROM dispatches WHERE run_id=? AND role='executor' AND status IN ('launching','running') "
-                       "ORDER BY started_at, id", (run["id"],)).fetchall()
+                       "ORDER BY started_at NULLS FIRST, id", (run["id"],)).fetchall()
     return [get_dispatch(con, r[0]) for r in rows]
 
 
@@ -190,7 +190,7 @@ def _end_stale_bindings(con, keys: list[tuple[str, str]], run: dict, d: dict) ->
         "SELECT 1 FROM session_bindings WHERE harness=? AND session_id=? AND run_id=? AND ended_at IS NULL",
         (h, s, run["id"])).fetchone()]
     if live:
-        with db.transaction(con):
+        with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
             for h, s in live:
                 con.execute("UPDATE session_bindings SET ended_at=? WHERE harness=? AND session_id=? AND run_id=?",
                             (now_iso(), h, s, run["id"]))
@@ -242,7 +242,7 @@ def bind(con, run: dict, keys: list[tuple[str, str]], bound_by: str) -> list[tup
 def active_in_repo(con, common_dir: Path) -> list[dict]:
     rows = con.execute(
         "SELECT id FROM runs WHERE git_common_dir=? AND office_version IS NOT NULL AND phase NOT IN ('closed','abandoned') "
-        "ORDER BY created_at", (str(common_dir),)).fetchall()
+        "ORDER BY created_at NULLS FIRST", (str(common_dir),)).fetchall()
     return [get_run(con, r[0]) for r in rows]
 
 

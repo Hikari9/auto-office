@@ -12,7 +12,7 @@ import pytest
 from hypothesis import example, given, strategies as st
 
 from conftest import GOOD_ADD, Env, _activate, approved_run, start_inline
-from office import bughint, cli, guide, state
+from office import bughint, cli, db, guide, state
 
 pytestmark = pytest.mark.approved
 
@@ -40,7 +40,7 @@ def _run_id(env) -> str:
 def _counts(env) -> dict:
     con = env.con()
     try:
-        names = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+        names = [name for name in sorted(db.table_names(con)) if not name.startswith("sqlite_")]
         return {t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in names}
     finally:
         con.close()

@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import threading
 import time
 from pathlib import Path
 
 import pytest
 
+from office import db
 from office.web import server
 
 RUN = "cd195abde9b4965c-synthetic0000"
@@ -229,7 +229,7 @@ def test_repository_scope_offers_the_repository_tier(page, served):
 
 def test_run_pinned_values_are_read_only_with_the_reason(page, served):
     url, svc, _ = served
-    con = sqlite3.connect(svc.db_path, timeout=30)
+    con = db.connect_plain(svc.db_path, timeout=30)
     con.execute("UPDATE runs SET policy_json=? WHERE id=?", (json.dumps({"quota": {"reserve_percent": 12}}), RUN))
     con.commit()
     con.close()
@@ -282,7 +282,7 @@ def test_edits_are_refused_while_office_data_is_not_live(page, served):
     page.on("request", lambda r: sent.append(r.url) if r.url.endswith("/api/commands") else None)
     errors = open_settings(page, url)
     svc.stale_after = -1  # every read is now older than the limit: Office data is stale
-    con = sqlite3.connect(svc.db_path, timeout=30)  # a change makes the service publish the new freshness
+    con = db.connect_plain(svc.db_path, timeout=30)  # a change makes the service publish the new freshness
     con.execute("INSERT INTO sched_state(scope, auto_mode, reason, updated_at) VALUES('global', 'on', 't', 'x')")
     con.commit()
     con.close()

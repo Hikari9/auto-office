@@ -22,7 +22,7 @@ import re
 import shlex
 from pathlib import Path
 
-from office import db, dispatch, gates, prompting, state, submit
+from office import db, dispatch, gates, prompting, state, storage_rules, submit
 from office.result import Result
 from office.state import Refused, Usage
 from office.util import loads
@@ -76,7 +76,7 @@ def history(con, run_id: str, *, dispatch_id: str | None = None, task_id: str | 
         if val:
             sql, args = sql + f" AND {col}=?", [*args, val]
     out: dict[int, dict] = {}
-    for e in con.execute(sql + " ORDER BY seq", args).fetchall():
+    for e in con.execute(sql + " ORDER BY seq NULLS FIRST", args).fetchall():
         p = loads(e["payload_json"], {})
         if e["kind"] == RAISED:
             out[e["seq"]] = {"seq": e["seq"], "task_id": e["task_id"], "dispatch_id": e["dispatch_id"], "state": "open",
@@ -133,7 +133,7 @@ def resolve_defect(con, run: dict, seq: int, text: str) -> Result:
         raise Usage("defect-disposition", "record fixed: <evidence>, follow-up: <issue>, or dismissed: <reason>",
                     next_step=defect_next({"seq": seq}))
     from office import convergence, jobs
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
         run = state.get_run(con, run["id"])
         report = next((r for r in open_defects(con, run) if r["seq"] == seq), None)
         if report is None:
@@ -158,7 +158,7 @@ def close_stale(con, run: dict) -> int:
     resolved by an amendment or a resubmit), once each. Caller holds no transaction."""
     stale = [(r, why) for r in history(con, run["id"]) if r["state"] == "open" and (why := status(con, r))]
     if stale:
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             for r, why in stale:
                 state.emit(con, run, CLOSED, f"{r['task_id']} raise closed: {why}", audience="runtime",
                            task_id=r["task_id"], dispatch_id=r["dispatch_id"], payload={"raise": r["seq"], "reason": why})
@@ -206,7 +206,7 @@ def report(con, run: dict) -> tuple[list[str], list[str]]:
     seen = row[0] if row else 0
     fresh = [r for r in every if r["seq"] > seen]
     if fresh:
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.advance_cursor(con, run["id"], REPORTED, max(r["seq"] for r in fresh))
     return ([line(r, covered=scope_covers(con, r)) for r in fresh],
             [line(r, covered=scope_covers(con, r)) for r in every])
@@ -251,7 +251,7 @@ def raise_issue(con, run: dict, *, cwd: Path, kind: str, text: str, files: list[
 
 def _report_defect(con, run: dict, d: dict, files: list[str], text: str) -> Result:
     from office import planfile
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         run = state.get_run(con, run["id"])
         task = state.get_task(con, run["id"], d["task_id"])
         submit.check_holder(con, run, task, d, "defect report")
@@ -283,7 +283,7 @@ def record(con, run: dict, task: dict, d: dict, *, kind: str, text: str, files: 
     key = dedup_key(kind, text)
     reason = (f"scope requested: {', '.join(files)}: {_shown(text)}" if kind == "scope-request"
               else f"raised {kind}: {_shown(text)}")
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         prior = next((r for r in history(con, run["id"], dispatch_id=d["id"]) if r["dedup"] == key and r["kind"] == kind),
                      None) if dedup else None
         if prior is not None:
@@ -361,7 +361,7 @@ def answer(con, run: dict, d: dict, text: str) -> Result | None:
         except Refused as exc:
             if exc.category not in ("dispatch-ended", "no-pane"):
                 raise
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         task = state.get_task(con, run["id"], tid)
         still = [r for r in open_raises(con, run, dispatch_id=d["id"]) if r["kind"] != DEFECT]
         if not still:  # answered or closed by someone else while the answer was being delivered

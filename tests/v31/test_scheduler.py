@@ -452,3 +452,19 @@ def test_a_run_item_name_with_a_task_flag_is_refused(two_task_run):
     env, con, run_id = two_task_run
     with pytest.raises(Usage):
         queuecmd.pause(con, item=f"run:{run_id[:8]}", task="T1")
+
+
+def test_an_ambiguous_run_prefix_is_still_reported_as_an_ambiguous_queue_item(env):
+    """The run of a named item is read before the lock; a prefix naming two runs' items must not fail there."""
+    from office.state import Usage
+    from office.web.synthetic import insert_run
+    con = db.connect()
+    try:
+        for run_id in ("aa1-first", "aa2-second"):
+            insert_run(con, run_id, git_common_dir="/elsewhere/.git")
+            queuecmd.pause(con, item=None, run_arg=run_id)
+        with pytest.raises(Usage) as caught:
+            queuecmd.pause(con, item="run:aa")
+    finally:
+        con.close()
+    assert caught.value.category == "ambiguous-item", caught.value

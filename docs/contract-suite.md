@@ -123,6 +123,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_v3_instruction_contract.py` | keep |
 | `tests/test_version_serves.py` | keep |
 | `tests/test_txn_subprocess_guard.py` | keep |
+| `tests/test_transaction_scopes.py` | keep |
 | `tests/test_version_single_source.py` | keep |
 | `tests/test_worktree.py` | retire |
 | `tests/v31/test_adaptive_dispatch.py` | keep |
@@ -169,6 +170,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_discovery_dispatch.py` | keep |
 | `tests/v31/test_discovery_pinning.py` | keep |
 | `tests/v31/test_dispatch_fence_361.py` | keep |
+| `tests/v31/test_dispatch_locked_reads.py` | keep |
 | `tests/v31/test_dispatch_override.py` | keep |
 | `tests/v31/test_doctor_repairs.py` | keep |
 | `tests/v31/test_dormant_lease.py` | keep |
@@ -368,6 +370,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_quota_routing.py` | keep |
 | `tests/v31/test_raise.py` | keep |
 | `tests/v31/test_read_first_lock.py` | keep |
+| `tests/v31/test_route_capacity_recount.py` | keep |
 | `tests/v31/test_refused_submit_scope.py` | keep |
 | `tests/v31/test_request_scope_paths.py` | keep |
 | `tests/v31/test_rerun.py` | keep |
@@ -532,3 +535,23 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_coverage_compare.py` | keep |
 | `tests/v31/test_issue_1644_visual_capture_recovery.py` | keep |
 | `tests/v31/test_takeover_advice_1643.py` | keep |
+| `tests/test_storage_seam.py` | keep |
+| `tests/test_storage_dialect.py` | keep |
+| `tests/postgres/test_json_compare.py` | keep |
+| `tests/postgres/test_load.py` | keep |
+| `tests/postgres/test_locks.py` | keep |
+| `tests/postgres/test_move.py` | keep |
+| `tests/postgres/test_parity.py` | keep |
+| `tests/postgres/test_resilience.py` | keep |
+| `tests/postgres/test_review_fixes.py` | keep |
+| `tests/postgres/test_rule_races.py` | keep |
+| `tests/postgres/test_schema.py` | keep |
+| `tests/postgres/test_setup_and_doctor.py` | keep |
+| `tests/storage/test_backup.py` | keep |
+| `tests/storage/test_query.py` | keep |
+| `tests/storage/test_review_findings.py` | keep |
+| `tests/test__office_python.py` | keep |
+| `tests/test_concurrency.py` | keep |
+| `tests/test_json_statements.py` | keep |
+| `tests/test_pg_exclusions.py` | keep |
+| `tests/test_storage_bench.py` | keep |

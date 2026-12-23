@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 from conftest import PLAN_ONE
+from tests import portable_db  # noqa: E402
 
 pytestmark = pytest.mark.approved
 
@@ -94,7 +95,7 @@ def test_pinned_runtime_mismatch_is_visible(env):
 def _dump(env) -> str:
     con = env.con()
     try:
-        return "\n".join(con.iterdump())
+        return portable_db.dump(con)
     finally:
         con.close()
 

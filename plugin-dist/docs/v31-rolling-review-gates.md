@@ -4,7 +4,7 @@
 
 Status: **decided design, implemented in Auto Office 3.1.0** (`src/office/gates.py`, `src/office/amend.py`, `src/office/integration.py`; see [`v31-implementation.md`](v31-implementation.md)). Resolves [Decide rolling plan review and parallel checkpoint gate semantics](https://github.com/Hikari9/auto-office/issues/160) on the [v3.1 map](https://github.com/Hikari9/auto-office/issues/152). Product policy comes from the [ratified charter](https://github.com/Hikari9/auto-office/issues/153#issuecomment-5832359821); mechanism evidence from [the gates research](https://github.com/Hikari9/auto-office/issues/155#issuecomment-5832808796). Code pointers are against `main` at `3bce9b1`.
 
-Terms are defined in [`CONTEXT.md`](../CONTEXT.md). The storage choice is recorded in [ADR 0001](adr/0001-sqlite-single-state-authority.md).
+Terms are defined in [`CONTEXT.md`](../CONTEXT.md). The storage choice is recorded in [ADR 0002](adr/0002-two-storage-backends-one-authority.md).
 
 ## 1. Decisions
 
@@ -22,7 +22,7 @@ Codes match the grilling session (maintainer answered "all recommended" to every
 | Q8 | Budgets count fix rounds per (checkpoint, gate kind); plan review keeps its own budget. Invalid-capture and environment/adapter failures do not spend implementation rounds; they have a separate small retry bound and route to the environment owner. A repeated finding without progress ends the loop early. One **escalation** per checkpoint and one for the plan; then pause with work preserved and the smallest blocker surfaced to the user. |
 | Q9 | Only explicit commands (submit, amend, ack, review-result ingest) trigger gates and transitions. Hooks notify or nudge only. `office status`/resume reconstructs pending jobs and deliveries from durable state. A hook failure may delay; it never mints a pass. |
 | Q10 | **Authorization** binds to requirements version + **authority envelope**. Ordinary and contract amendments preserve it; an amendment that adds or changes an envelope entry needs fresh authorization for that entry only; a requirements change invalidates it. **Plan-review status** is a separate record. |
-| Q11 | SQLite `runs.db` becomes the single authoritative store; one semantic transition = one transaction; JSON files become generated read-only views. See ADR 0001. |
+| Q11 | SQLite `runs.db` becomes the single authoritative store; one semantic transition = one transaction; JSON files become generated read-only views. See ADR 0002. |
 | Q12 | Runtime queues a scoped delta per affected executor, attaches it to that executor's next `office` command response, and redelivers after resume (**delivered**). Executor confirms with `office ack` at its next safe boundary (**applied**). A submission under an older applied version gets "amendment pending": not a failure, no budget round. |
 | Q13 | Each executor receives one combined delta from its applied version to current. Newer amendments **supersede** unapplied older ones. An ack for a superseded version is rejected and the current delta returned. |
 | Q14 | A **stale result** is audit-only and never passes a gate. Its open findings carry forward to the current revision; the next review confirms or **retracts** them. Plan defects on older plan revisions stay blocking until cleared. Plan review ends at the first PASS on any plan revision or at budget exhaustion; after that only contract amendments get a delta plan review. |

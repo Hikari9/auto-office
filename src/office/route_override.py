@@ -32,7 +32,7 @@ import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 
-from office import db, paths, portable, route_policy
+from office import db, paths, portable, route_policy, storage_rules
 from office.state import Refused, Usage
 from office.util import now_iso
 
@@ -71,7 +71,7 @@ _PLACEHOLDER = re.compile(r"<[^>]*>|\[[^\]]*\]|\b(?:placeholder|quote here|words
 def ensure_schema(con: sqlite3.Connection) -> None:
     for ddl in _DDL:
         con.execute(ddl)
-    have = {row[1] for row in con.execute("PRAGMA table_info(route_override_receipts)")}
+    have = db.column_names(con, "route_override_receipts")
     for column in _LATER_COLUMNS:
         if column not in have:
             try:
@@ -193,7 +193,7 @@ def issue(con: sqlite3.Connection, *, run_id: str, role: str, route: str, reason
     if not quoted and not confirm(summary):
         raise Refused("override-declined", "the override was not confirmed")
     receipt["mac"] = _mac(receipt)
-    with db.transaction(con):
+    with db.transaction(con, run_id, rules=(storage_rules.OVERRIDE_RECEIPTS,)):
         ensure_schema(con)
         con.execute("INSERT INTO route_override_receipts(id, nonce, run_id, role, route, reason, issued_at, expires_at, mac, "
                     "quote, quoted_at, issuer, pane, effort_source) "
@@ -261,8 +261,11 @@ def effort_note(receipt: dict, role: str) -> str:
 
 
 def revoke(con: sqlite3.Connection, receipt_id: str) -> bool:
-    with db.transaction(con):
-        ensure_schema(con)
+    ensure_schema(con)
+    owner = con.execute("SELECT run_id FROM route_override_receipts WHERE id=?", (receipt_id,)).fetchone()
+    if owner is None:
+        return False
+    with db.transaction(con, owner["run_id"], rules=(storage_rules.OVERRIDE_RECEIPTS,)):
         cur = con.execute("UPDATE route_override_receipts SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
                           (now_iso(), receipt_id))
     return cur.rowcount > 0
@@ -361,8 +364,9 @@ def record_use(receipt: dict, context: str, *, scope: str | None = None, con: sq
         ensure_schema(con)
         # The claim re-checks revocation and expiry in the same statement, so a revoke that lands
         # between lookup and claim wins.
-        con.execute("INSERT OR IGNORE INTO route_override_claims(receipt_id, scope, claimed_at) "
-                    "SELECT id, ?, ? FROM route_override_receipts WHERE id=? AND revoked_at IS NULL AND expires_at>?",
+        con.execute("INSERT INTO route_override_claims(receipt_id, scope, claimed_at) "
+                    "SELECT id, ?, ? FROM route_override_receipts WHERE id=? AND revoked_at IS NULL AND expires_at>? "
+                    "ON CONFLICT DO NOTHING",
                     (scope or "", now_iso(), receipt["id"], datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")))
         winner = con.execute("SELECT scope FROM route_override_claims WHERE receipt_id=?", (receipt["id"],)).fetchone()
         if winner is None or winner[0] != (scope or ""):

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import sqlite3
 from pathlib import Path
 
 import pytest
@@ -10,13 +9,14 @@ import pytest
 from office import db
 from office.web import synthetic
 from office.web.observer import Observer
+from tests import portable_db
 
 
 def dump_hash(path: Path, replace: tuple[str, str] | None = None) -> str:
     """Hash of the logical database content (schema and rows)."""
-    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    con = db.connect_readonly(path)
     try:
-        text = "\n".join(con.iterdump())
+        text = portable_db.dump(con)
         if replace:
             text = text.replace(*replace)
         return hashlib.sha256(text.encode()).hexdigest()

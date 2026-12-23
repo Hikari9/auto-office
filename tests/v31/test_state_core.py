@@ -152,6 +152,6 @@ def test_migration_adds_columns_to_a_db_already_at_the_current_version(env):
     raw.commit()
     raw.close()
     con = db.connect()
-    assert "pane_closed_at" in {r[1] for r in con.execute("PRAGMA table_info(dispatches)")}
-    assert con.execute("SELECT 1 FROM sqlite_master WHERE name='deviations'").fetchone()
+    assert "pane_closed_at" in db.column_names(con, "dispatches")
+    assert "deviations" in db.table_names(con)
     assert not db._drifted(con)

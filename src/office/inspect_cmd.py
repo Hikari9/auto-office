@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from office import adaptive, candidates, contract, harness_preference, paths, plans, planner_eligibility, route_learning, route_policy, routing, state
+from office import adaptive, candidates, contract, db, harness_preference, paths, plans, planner_eligibility, route_learning, route_policy, routing, state
 from office import risk as risk_mod
 from office.result import Result
 from office.state import Usage
@@ -13,7 +13,7 @@ from office.util import loads, short
 
 def _optional_cols(con) -> str:
     """Optional dispatch columns, or NULL stand-ins on earlier schemas."""
-    have = {r[1] for r in con.execute("PRAGMA table_info(dispatches)")}
+    have = db.column_names(con, "dispatches")
     return ", ".join(c if c in have else f"NULL AS {c}" for c in ("session_id", "resumed_from", "harness", "pane_id"))
 
 
@@ -60,7 +60,7 @@ def inspect(con, run: dict, what: str | None, ident: str | None) -> Result:
             if ident:
                 query += " AND LOWER(scope)=LOWER(?)"
                 params.append(ident)
-            query += " ORDER BY created_at"
+            query += " ORDER BY created_at NULLS FIRST"
             data = {**data, "findings": [dict(f) for f in con.execute(query, params)]}
         return Result(lines=lines, data=data)
     raise Usage("unknown-view", f"cannot inspect {what!r}",
@@ -131,7 +131,7 @@ def _task(con, run, tid) -> Result:
                                            "AND kind IN ('planner.resumed','planner.fresh')", (run["id"], tid))}
     for d in con.execute("SELECT id, role, triple, status, terminal_classification, exit_code, applied_plan_version, worktree, "
                          "launcher, override_json, " + _optional_cols(con) + " FROM dispatches WHERE run_id=? AND task_id=? "
-                         "ORDER BY started_at",
+                         "ORDER BY started_at NULLS FIRST",
                          (run["id"], tid)).fetchall():
         ov = json.loads(d["override_json"] or "{}")
         from office import dispatch as dispatch_mod
@@ -145,7 +145,7 @@ def _task(con, run, tid) -> Result:
                      + (f" | pane {d['pane_id']}" if d['pane_id'] else "")
                      + (f" | session {d['session_id']}" if d["session_id"]
                         else f" | session unavailable: {harness or 'harness'} exposes none"))
-    for d in con.execute("SELECT id FROM dispatches WHERE run_id=? AND task_id=? ORDER BY started_at",
+    for d in con.execute("SELECT id FROM dispatches WHERE run_id=? AND task_id=? ORDER BY started_at NULLS FIRST",
                          (run["id"], tid)).fetchall():
         launch_file = paths.run_dir(run["id"]) / "dispatches" / d["id"] / "launch.json"
         try:
@@ -177,7 +177,7 @@ def _task(con, run, tid) -> Result:
             lines.append(f"  gate {g['id']} {g['kind']} {g['status']} {shown} {g['evidence_status'] or ''} "
                          f"round {g['round']}{' escalated' if g['escalated'] else ''} {g['route'] or ''} {(g['summary'] or '')[:100]}")
     for f in con.execute("SELECT code, gate_kind, severity, state, location, summary, action FROM findings WHERE run_id=? AND task_id=? "
-                         "ORDER BY created_at", (run["id"], tid)).fetchall():
+                         "ORDER BY created_at NULLS FIRST", (run["id"], tid)).fetchall():
         lines.append(f"finding {f['code']} {f['gate_kind']} {f['severity']} {f['state']} {f['location'] or ''} {f['summary']}" + (f" | required fix: {f['action']}" if f["action"] else ""))
     for dl in con.execute("SELECT amendment_id, status, target_version, delivered_count FROM deliveries WHERE run_id=? AND task_id=?",
                           (run["id"], tid)).fetchall():
@@ -204,7 +204,7 @@ def _gate(con, run, gid) -> Result:
 def _evidence(con, run, ident) -> Result:
     q = "SELECT * FROM evidence WHERE run_id=?" + (" AND (task_id=? OR gate_id=? OR revision_id=?)" if ident else "")
     args = (run["id"], ident, ident, ident) if ident else (run["id"],)
-    rows = con.execute(q + " ORDER BY created_at DESC LIMIT 40", args).fetchall()
+    rows = con.execute(q + " ORDER BY created_at DESC NULLS LAST LIMIT 40", args).fetchall()
     lines = [f"{e['id']} {e['kind']} {e['task_id'] or ''} {e['revision_id'] or ''} {(e['sha256'] or '')[:19]} {e['path'] or ''}"
              for e in rows]
     return Result(lines=lines or ["no evidence"], data={"evidence": [dict(e) for e in rows]})
@@ -345,7 +345,7 @@ def _route_task(con, run, tid) -> Result:
     attempts = route_learning.attempt_history(con, run_id=run["id"], task_id=tid)
     lines += _trial_lines(trials) + _attempt_lines(attempts)
     legacy = []
-    for d in con.execute("SELECT id, triple, route_json FROM dispatches WHERE run_id=? AND task_id=? ORDER BY started_at",
+    for d in con.execute("SELECT id, triple, route_json FROM dispatches WHERE run_id=? AND task_id=? ORDER BY started_at NULLS FIRST",
                          (run["id"], tid)).fetchall():
         route = loads(d["route_json"], {}) or {}
         if not route.get("audit_id") and not route.get("route_source"):

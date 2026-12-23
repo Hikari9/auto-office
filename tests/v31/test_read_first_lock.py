@@ -19,6 +19,8 @@ from test_issue_1554_lane_stall import _approved_lane, _lane_jobs, _stuck
 from test_issue_704_repository_root import _linked, _start
 from test_job_ownership import _submitted
 
+from tests import portable_db
+
 _TRANSACTION = db.transaction  # the real one, before any test counts it
 
 EXTERNAL = {"OFFICE_WORKER_LAUNCHER": "external"}
@@ -34,9 +36,9 @@ class Spy:
         self._muted = False
         real = _TRANSACTION
 
-        def transaction(con):
+        def transaction(con, *a, **k):
             if self._muted:  # the other process's own writes are not this command's
-                return real(con)
+                return real(con, *a, **k)
             self.opened += 1
             hook, self._hook = self._hook, None
             if hook:
@@ -45,7 +47,7 @@ class Spy:
                     hook()
                 finally:
                     self._muted = False
-            return real(con)
+            return real(con, *a, **k)
         monkeypatch.setattr(db, "transaction", transaction)
 
     def before_lock(self, fn):
@@ -413,7 +415,8 @@ def test_an_optional_write_gives_up_quickly_when_another_connection_holds_the_lo
     holder.execute("ROLLBACK")
     with db.try_transaction(con, 0.05):  # the budget is gone with the attempt: the next write waits as usual
         con.execute("CREATE TABLE IF NOT EXISTS probe(x)")
-    assert con.execute("PRAGMA busy_timeout").fetchone()[0] == int(db.DEFAULT_BUSY_TIMEOUT * 1000)
+    if portable_db.is_sqlite(con):
+        assert con.execute("PRAGMA busy_timeout").fetchone()[0] == int(db.DEFAULT_BUSY_TIMEOUT * 1000)
     con.close()
     holder.close()
 
@@ -460,7 +463,7 @@ def test_the_supervisors_own_watchdog_still_stores_the_sample_and_waits_for_the_
     d = dict(con.execute("SELECT * FROM dispatches WHERE role='executor'").fetchone())
     holder = db.connect()
     holder.execute("BEGIN IMMEDIATE")
-    assert watchdog._store(con, "UPDATE dispatches SET idle_since='x' WHERE id=?", (d["id"],), 0.05) is False
+    assert watchdog._store(con, d["run_id"], "UPDATE dispatches SET idle_since='x' WHERE id=?", (d["id"],), 0.05) is False
     holder.execute("ROLLBACK")
     holder.close()
     watchdog.check(con, run, d, role="executor", activity={"alive": True, "busy": True, "hash": "z", "text": "t"})

@@ -43,11 +43,11 @@ def _add_nonblocking_finding(con, run_id, task_id="T1", scope="L-T1", code="F1")
     gate_id = "G-" + uuid.uuid4().hex[:8]
     con.execute(
         "INSERT INTO gates(id, run_id, subject, task_id, scope, kind, input_key, status, verdict, round, created_at) "
-        "VALUES(?, ?, 'lane', ?, ?, 'convergence_review', ?, 'closed', 'APPROVED', 1, datetime('now'))",
+        "VALUES(?, ?, 'lane', ?, ?, 'convergence_review', ?, 'closed', 'APPROVED', 1, CURRENT_TIMESTAMP)",
         (gate_id, run_id, task_id, scope, f"k-{uuid.uuid4().hex[:6]}"))
     con.execute(
         "INSERT INTO findings(id, run_id, task_id, gate_id, scope, code, state, level, severity, location, summary, "
-        "created_at, contract, gate_kind) VALUES(?,?,?,?,?,?,?,?,?,?,?,datetime('now'),'convergence-v1','convergence_review')",
+        "created_at, contract, gate_kind) VALUES(?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,'convergence-v1','convergence_review')",
         ("find-" + uuid.uuid4().hex[:8], run_id, task_id, gate_id, scope, code, "nonblocking", "medium", "medium",
          "calc.py:10", "cleanup comment"))
     con.commit()
@@ -95,7 +95,7 @@ def test_disposition_fix_with_live_process_worker_names_prompt(env):
         disp_id = "D" + uuid.uuid4().hex[:8]
         con.execute(
             "INSERT INTO dispatches(id, run_id, task_id, role, launcher, pid, status, started_at) "
-            "VALUES(?,?,?,?,?,?,?,datetime('now'))",
+            "VALUES(?,?,?,?,?,?,?,CURRENT_TIMESTAMP)",
             (disp_id, run_id, "T1", "executor", "process", os.getpid(), "running"))
         con.execute("UPDATE tasks SET current_dispatch_id=?, status='accepted' WHERE id='T1'", (disp_id,))
         _add_nonblocking_finding(con, run_id, "T1", "L-T1", "F1")
@@ -156,7 +156,7 @@ def test_convergence_recheck_status_with_live_worker_names_prompt(env, monkeypat
         con.execute("UPDATE tasks SET status='changes_required', pause_reason='L-T1 RECHECK: repair' WHERE id='T1'")
         con.execute(
             "INSERT INTO gates(id, run_id, subject, task_id, revision_id, kind, input_key, round, status, created_at) "
-            "VALUES('gate-1', ?, 'task', 'T1', 'rev-1', 'convergence_review', 'k1', 1, 'changes_required', datetime('now'))",
+            "VALUES('gate-1', ?, 'task', 'T1', 'rev-1', 'convergence_review', 'k1', 1, 'changes_required', CURRENT_TIMESTAMP)",
             (run["id"],))
         con.execute(
             "UPDATE runs SET landing_json=? WHERE id=?",
@@ -194,7 +194,7 @@ def test_ended_worker_still_names_rerun(env):
         disp_id = "D" + uuid.uuid4().hex[:8]
         con.execute(
             "INSERT INTO dispatches(id, run_id, task_id, role, launcher, status, started_at, ended_at) "
-            "VALUES(?,?,?,?,?,'exited',datetime('now'),datetime('now'))",
+            "VALUES(?,?,?,?,?,'exited',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
             (disp_id, run_id, "T1", "executor", "process"))
         con.execute("UPDATE tasks SET current_dispatch_id=?, status='accepted' WHERE id='T1'", (disp_id,))
         _add_nonblocking_finding(con, run_id, "T1", "L-T1", "F1")

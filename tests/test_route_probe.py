@@ -1148,7 +1148,7 @@ def test_process_states_that_cannot_be_read_never_confirm_cleanup(world, monkeyp
 def test_a_lock_that_outlasts_the_wait_is_a_refusal_not_a_crash_or_a_launch(world, monkeypatch):
     con = world.con()
 
-    def locked(_con):
+    def locked(_con, *a, **k):
         raise sqlite3.OperationalError("runs.db stayed locked")
     monkeypatch.setattr(route_probe.db, "transaction", locked)
     refused = ensure(world, con, world.run())

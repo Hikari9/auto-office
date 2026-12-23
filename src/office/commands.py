@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from office import db
+from office import db, storage_rules
 from office.state import Refused
 from office.util import dumps, now_iso, sha256_obj
 
@@ -30,7 +30,7 @@ def record(con: sqlite3.Connection, *, command_id: str, kind: str, target: str |
     The caller executes only when the returned receipt's `replayed` is False.
     """
     digest = sha256_obj({"kind": kind, "target": target, "payload": payload})
-    with db.transaction(con):
+    with db.transaction(con, rules=(storage_rules.WEB_COMMANDS,)):
         existing = get(con, command_id)
         if existing is not None:
             if existing["payload_hash"] != digest:
@@ -46,7 +46,7 @@ def record(con: sqlite3.Connection, *, command_id: str, kind: str, target: str |
 
 def transition(con: sqlite3.Connection, command_id: str, status: str, *, pid: int | None = None,
                result: dict | None = None, error: str | None = None) -> dict:
-    with db.transaction(con):
+    with db.transaction(con, rules=(storage_rules.WEB_COMMANDS,)):
         row = get(con, command_id)
         if row is None:
             raise Refused("unknown-command", f"no command receipt {command_id}")
@@ -64,7 +64,7 @@ def transition(con: sqlite3.Connection, command_id: str, status: str, *, pid: in
 def recover_interrupted(con: sqlite3.Connection, alive_pids) -> list[str]:
     """Mark `running` receipts whose executor is gone as `unknown`; return their ids."""
     alive = set(alive_pids)
-    with db.transaction(con):
+    with db.transaction(con, rules=(storage_rules.WEB_COMMANDS,)):
         lost = [r["id"] for r in con.execute("SELECT id, pid FROM commands WHERE status='running'")
                 if r["pid"] not in alive]
         at = now_iso()

@@ -5,7 +5,7 @@
 >
 > - **Distribution**: the package is `auto-office` (import `office`, command `office`), installed with
 >   `uv tool install git+https://github.com/Hikari9/auto-office`, not `office-skills`.
-> - **State authority**: `runs.db` is the only authority for 3.1 runs. Session bindings, events, cursors,
+> - **State authority**: the database (`runs.db`, or Postgres after `office db move`) is the only authority for 3.1 runs. Session bindings, events, cursors,
 >   amendments and deliveries are tables in it; `.office/sessions/*.json`, `state.json` and `events.jsonl` are not
 >   written for 3.1 runs.
 > - **Command surface (§2.6)**: the canonical CLI is `start`, `resume`, `status`, `dispatch <task>... [--parallel]`,

@@ -133,7 +133,7 @@ def card_title(run: dict) -> str:
 
 def _save_card(con, run_id: str, **fields) -> dict:
     """Merge `fields` into landing.card inside one transaction; the rest of landing is kept."""
-    with db.transaction(con):
+    with db.transaction(con, run_id):
         run = state.get_run(con, run_id)
         landing = dict(run.get("landing") or {})
         card = dict(landing.get("card") or {})
@@ -160,7 +160,7 @@ def link(con, run_id: str, card_id: str, *, created_by: str, cli: str | None = N
     card_id = card_id.strip()
     if not card_id:
         raise Usage("missing-card", "name the board card", next_step="office card link <card id>")
-    with db.transaction(con):
+    with db.transaction(con, run_id):
         run = state.get_run(con, run_id)
         have = card_of(run)
         if have and have["id"] != card_id:
@@ -231,7 +231,7 @@ def attach_at_start(con, run_id: str, *, card: str | None = None, no_card: bool 
         publish(con, run_id)
         return f"board card {got['id']} ({how})"
     except (CardError, OSError) as exc:
-        with db.transaction(con):
+        with db.transaction(con, run_id):
             run = state.get_run(con, run_id)
             state.emit(con, run, "card.publish_failed", f"board card not set up: {exc}"[:300], audience="runtime")
         return f"board card not set up: {str(exc)[:160]}"
@@ -263,7 +263,7 @@ def _gate_label(g: dict) -> str:
 
 
 def _findings(con, gate_id: str) -> list[dict]:
-    rows = con.execute("SELECT * FROM findings WHERE gate_id=? ORDER BY created_at, id", (gate_id,)).fetchall()
+    rows = con.execute("SELECT * FROM findings WHERE gate_id=? ORDER BY created_at NULLS FIRST, id", (gate_id,)).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -353,7 +353,7 @@ def card_state(con, run: dict) -> dict:
 
 def _route_lines(con, run_id: str) -> list[str]:
     rows = con.execute("SELECT role, task_id, holder_id, gate_id, triple, status, outcome FROM dispatches "
-                       "WHERE run_id=? ORDER BY COALESCE(launched_at, started_at), id", (run_id,)).fetchall()
+                       "WHERE run_id=? ORDER BY COALESCE(launched_at, started_at) NULLS FIRST, id", (run_id,)).fetchall()
     seen: dict[tuple, list] = {}
     for r in rows:
         who = r["task_id"] or r["holder_id"] or r["gate_id"] or "run"
@@ -556,7 +556,7 @@ def publish(con, run_id: str) -> dict:
         return {"published": True, "sent": sent, "state": view["state"]}
     except (CardError, OSError) as exc:
         err = str(exc)[:300]
-        with db.transaction(con):
+        with db.transaction(con, run_id):
             current = state.get_run(con, run_id)
             if (card_of(current) or {}).get("error") != err:
                 state.emit(con, current, "card.publish_failed", f"board card {card['id']} not updated: {err}",
@@ -584,7 +584,7 @@ def sweep(con, run: dict | None) -> None:
         relevant = any(not r["kind"].startswith("card.") for r in rows)
         terminal = state.is_terminal(run)
         queued = False
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.advance_cursor(con, run["id"], CONSUMER, rows[-1]["seq"])
             if relevant and not terminal:
                 waiting = con.execute("SELECT 1 FROM outbox WHERE run_id=? AND kind=? AND status='queued'",

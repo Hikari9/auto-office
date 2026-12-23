@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.54.0
+
+- Postgres is an optional second database backend, and SQLite stays the default. `office db setup`, `move`, `status`, `verify`, `backup` and `query` manage it, and only `office db move` changes the engine. Postgres writes take named run and cross-run locks with no SERIALIZABLE retries, and a backup counts only once `office db backup --verify` has restored and compared it (`docs/storage.md`, `docs/adr/0002-two-storage-backends-one-authority.md`).
+
 ## 3.53.3
 
 - The fastlane file check no longer counts Office's own self-review ledger, the artifacts directory or untracked environment directories as out-of-scope work (#1344). A preflight stop stops being reported once that dispatch's preflight passes or it submits.

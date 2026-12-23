@@ -80,8 +80,8 @@ def test_window_is_configurable_and_zero_disables_holding(env, monkeypatch):
 
 def gate(con, run, gid, status, verdict=None):
     with db.transaction(con):
-        con.execute("INSERT OR REPLACE INTO gates(id, run_id, subject, task_id, kind, input_key, status, verdict, "
-                    "created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+        con.execute("INSERT INTO gates(id, run_id, subject, task_id, kind, input_key, status, verdict, "
+                    "created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET run_id=excluded.run_id, subject=excluded.subject, task_id=excluded.task_id, kind=excluded.kind, input_key=excluded.input_key, status=excluded.status, verdict=excluded.verdict, created_at=excluded.created_at",
                     (gid, run["id"], "task", "T1", "review", "k", status, verdict, now_iso()))
 
 

@@ -42,7 +42,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from office import closeout, db, gates, integration, paths, portable, prs, state, verification_coverage
+from office import closeout, db, gates, integration, paths, portable, prs, state, storage_rules, verification_coverage
 from office.result import Result
 from office.state import Refused, Usage
 from office.util import now_iso, short
@@ -402,7 +402,7 @@ def _deployed(con, run: dict, target: str, tree: str) -> bool:
 
 
 def _record_deployed(con, run: dict, target: str, commit: str, tree: str, by: str | None = None) -> None:
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.REPOSITORY,)):
         landing = dict(state.get_run(con, run["id"]).get("landing") or {})
         rec = {"commit": commit, "tree": tree, "at": now_iso(), **({"by": by} if by else {})}
         landing["deployed"] = {**(landing.get("deployed") or {}), target: rec}
@@ -448,7 +448,7 @@ def job_auto_rebase(con, run: dict, job: dict) -> dict:
     def block(detail: str, summary: str) -> None:
         # A manual `office land --rebase` that raced this job has already queued
         # the next compose: that integration owns the status, so leave it.
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             if con.execute("SELECT 1 FROM outbox WHERE run_id=? AND kind='integrate' AND status IN ('queued','claimed')",
                            (run["id"],)).fetchone():
                 return
@@ -514,7 +514,7 @@ def _rebase_locked(con, run: dict, tasks: list[dict]) -> Result:
                               next_step=COMPOSE_BY_HAND.format(base=base))
     finally:
         gates.remove_checkout(run, checkout)
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.REPOSITORY,)):
         _record(con, run, rebase={"from": old, "onto": new, "at": now_iso()})
         run = state.get_run(con, run["id"])
         integration._set_integration(con, run, status="pending", detail=f"rebasing onto {new[:12]}")
@@ -577,7 +577,7 @@ def _authorize(con, run: dict, mode: str, quote: str) -> None:
     import uuid
     from office.util import dumps
     kinds = {"preview": ["deploy"], "merge": ["merge"], "e2e": ["merge", "deploy"]}[mode]
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         for kind in kinds:
             con.execute("INSERT INTO authorizations(id, run_id, kind, target, requirements_version, envelope_json, "
                         "authorized_by, quote, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -752,7 +752,7 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
     if gate is None and (scope_id := _waived_without_review(con, run, task["id"])):
         raise _no_review_refusal(task["id"], scope_id, pr["number"])
     if gate is None:
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.emit(con, run, "pr.no_approval_comment",
                        f"{task['id']} #{pr['number']}: no approving Office review gate; "
                        "no REVIEW: APPROVED comment posted", task_id=task["id"])
@@ -843,7 +843,7 @@ def _merge_all(con, run: dict, res: Result) -> str:
                               next_step="verify where this PR was merged, then bring its reviewed tree to "
                                         f"{base} through an authorized reviewed PR")
             if remote_state == "MERGED":
-                with db.transaction(con):
+                with db.transaction(con, run["id"]):
                     state.update_task(con, run["id"], t["id"],
                                       pr={**pr, "merged": True, "base": base, "merged_externally": True})
                     state.emit(con, run, "pr.merged",
@@ -860,7 +860,7 @@ def _merge_all(con, run: dict, res: Result) -> str:
                 raise Refused("retarget-failed", f"could not retarget #{pr['number']} to {base}")
             # Recorded at once: a retry after a failed merge must not restack the restacked branch again.
             pr = {**pr, "base": base}
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 state.update_task(con, run["id"], t["id"], pr=pr)
         _wait_checks(run, pr["number"])
         proc = _merge_pinned(con, run, t, pr, base, method, res)
@@ -884,7 +884,7 @@ def _merge_all(con, run: dict, res: Result) -> str:
                           f"{(proc.stderr or proc.stdout).strip()[:200]}", preserved=f"merged so far: "
                           f"{', '.join(merged) or 'none'}; {base} was {before[:12]}",
                           next_step="resolve it on GitHub, then office land again (merged PRs are skipped)")
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.update_task(con, run["id"], t["id"], pr={**pr, "merged": True, "base": base, "method": method})
             state.emit(con, run, "pr.merged", f"{t['id']} #{pr['number']} merged into {base} ({method})",
                        task_id=t["id"])
@@ -909,7 +909,7 @@ def _restack(con, run: dict, task: dict, up: dict, base: str) -> dict:
         # #676: the user followed the restack-conflict next: line. Replaying the
         # recorded revision again would conflict again, so adopt the pushed head.
         pr = {**(task.get("pr") or {}), "restacked": {"commit": remote, "base": base, "adopted": True}}
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.update_task(con, run["id"], task["id"], pr=pr)
             state.emit(con, run, "pr.restack_adopted",
                        f"{task['id']} adopted hand-restacked head {remote[:12]} on {base}", task_id=task["id"])
@@ -927,7 +927,7 @@ def _restack(con, run: dict, task: dict, up: dict, base: str) -> dict:
     if not ok:
         raise Refused("restack-push-failed", f"force-push of {d['branch']} leased to {lease[:12]} failed: {err[:160]}")
     pr = {**(task.get("pr") or {}), "restacked": {"commit": paths.git(wt, "rev-parse", "HEAD"), "base": base}}
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.update_task(con, run["id"], task["id"], pr=pr)
     return pr
 
@@ -1078,7 +1078,7 @@ def _recover_conflicting(con, run: dict, task: dict, pr: dict, base: str, res: R
                       if ancestry else by_hand)
     new = commit_tree(trees[0], (head, default), f"Merge {base} into {branch}\n\nOffice land recovery: GitHub reported "
                       f"#{number} not mergeable.\n\n{paths.office_trailer(run['id'])}")
-    with db.transaction(con):  # before the push: a land killed after it still knows the head is Office's
+    with db.transaction(con, run["id"]):  # before the push: a land killed after it still knows the head is Office's
         state.update_task(con, run["id"], tid, pr={**pr, "recovering": {"from": head, "commit": new}})
     wt = Path((state.get_dispatch(con, task["current_dispatch_id"]) or {}).get("worktree") or repo)
     ok, err = prs.push(run, {"worktree": str(wt if wt.is_dir() else repo), "branch": branch}, commit=new, force=True,
@@ -1095,7 +1095,7 @@ def _recover_conflicting(con, run: dict, task: dict, pr: dict, base: str, res: R
                       next_step="office land again, or " + by_hand)
     pr = {**{k: v for k, v in pr.items() if k != "recovering"},
           "recovered": {"from": head, "commit": new, "tree": trees[0], "at": now_iso()}}
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.update_task(con, run["id"], tid, pr=pr)
         state.emit(con, run, "pr.recovered", f"{tid} #{number} recovered: {base} {default[:12]} merged into {branch} "
                    f"({head[:12]} -> {new[:12]})", task_id=tid, payload={**pr["recovered"], "base": default})
@@ -1188,7 +1188,7 @@ def _deploy(con, run: dict, target: str, deploy: dict, cwd: Path, res: Result, r
         if not cmd:
             continue
         if step == "deploy":
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 state.emit(con, run, "land.deploy.start", f"{target} deploy of {commit[:12]} started in {cwd}",
                            payload=ident, audience="runtime")
         from office import shell_safety
@@ -1199,7 +1199,7 @@ def _deploy(con, run: dict, target: str, deploy: dict, cwd: Path, res: Result, r
         proc = subprocess.run(**portable.shell_run_args(cmd), cwd=cwd, capture_output=True, text=True, timeout=3600)
         header = f"# office land {target} {step}\n# cwd: {cwd}\n# commit: {commit}\n# command: {cmd}\n\n"
         (log_dir / f"{target}-{step}.log").write_text(header + proc.stdout + proc.stderr, encoding="utf-8")
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.emit(con, run, f"land.{step}", f"{target} {step} `{cmd}` exit {proc.returncode}",
                        payload={**ident, "exit": proc.returncode})
         if proc.returncode != 0:
@@ -1314,7 +1314,7 @@ def _close_issue(con, run: dict, main: str, res: Result) -> None:
 
 
 def _record(con, run: dict, **fields) -> None:
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.REPOSITORY,)):
         landing = dict(state.get_run(con, run["id"]).get("landing") or {})
         landing.update(fields)
         state.update_run(con, run["id"], landing=landing)

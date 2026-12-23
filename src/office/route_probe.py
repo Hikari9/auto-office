@@ -53,7 +53,7 @@ from pathlib import Path
 
 import yaml
 
-from office import adapters, db, hermes_access, paths, portable, route_policy
+from office import adapters, db, hermes_access, paths, portable, route_policy, storage_rules
 from office import config as office_config
 from office.util import (ALIVE, DEAD, UNKNOWN, atomic_write_json, now_iso, parse_iso, process_is, process_start,
                          sha256_file)
@@ -163,6 +163,15 @@ def _rows_dicts(cur) -> list[dict]:
     return [dict(row) if isinstance(row, (dict, sqlite3.Row)) else dict(zip(cols, row)) for row in cur.fetchall()]
 
 
+_CACHE_PROBE = ("INSERT INTO route_probes(key, harness, harness_version, adapter_hash, profile, invocation_model_id, "
+                "effort, result, reason_class, detail, probed_at, run_id, dispatch_id, attempt_id) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET harness=excluded.harness, "
+                "harness_version=excluded.harness_version, adapter_hash=excluded.adapter_hash, profile=excluded.profile, "
+                "invocation_model_id=excluded.invocation_model_id, effort=excluded.effort, result=excluded.result, "
+                "reason_class=excluded.reason_class, detail=excluded.detail, probed_at=excluded.probed_at, "
+                "run_id=excluded.run_id, dispatch_id=excluded.dispatch_id, attempt_id=excluded.attempt_id")
+
+
 def _cache_row(con, probe_key: str) -> dict | None:
     cur = con.execute("SELECT * FROM route_probes WHERE key=?", (probe_key,))
     return _row_dict(cur, cur.fetchone())
@@ -223,7 +232,7 @@ def stale_pass(con, cand: dict, adapter: dict | None = None) -> dict | None:
     model = cand.get("invocation_model_id") or cand.get("model_id")
     try:
         cur = con.execute("SELECT harness_version FROM route_probes WHERE harness=? AND invocation_model_id=? "
-                          "AND effort=? AND result='pass' ORDER BY probed_at DESC LIMIT 1",
+                          "AND effort=? AND result='pass' ORDER BY probed_at DESC NULLS LAST LIMIT 1",
                           (cand.get("harness"), model, cand.get("effort") or "none"))
         row = _row_dict(cur, cur.fetchone())
     except sqlite3.DatabaseError:
@@ -889,7 +898,7 @@ def _reserve(con, run: dict | None, cand: dict, *, attempt_id: str, context: dic
     now = _utcnow()
     held = False
     try:
-        with db.transaction(con):
+        with db.transaction(con, run_id, rules=(storage_rules.ROUTE_PROBES, storage_rules.TRIAL_LIMITS)):
             alloc = allocation(con, run_id, settings)
             cached = status(con, cand, adapter=ad, ttl_days=settings["probe_ttl_days"],
                             timeout_s=settings["probe_timeout_s"], now=now)
@@ -933,9 +942,7 @@ def _reserve(con, run: dict | None, cand: dict, *, attempt_id: str, context: dic
             con.execute("INSERT INTO route_probe_reservations(id, run_id, probe_key, dispatch_id, task_id, status, "
                         "claim_token, reserved_at) VALUES(?,?,?,?,?,?,?,?)",
                         (attempt_id, run_id, probe_key, dispatch_id, ctx.get("task_id"), "reserved", token, stamp))
-            con.execute("INSERT OR REPLACE INTO route_probes(key, harness, harness_version, adapter_hash, profile, "
-                        "invocation_model_id, effort, result, reason_class, detail, probed_at, run_id, dispatch_id, "
-                        "attempt_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            con.execute(_CACHE_PROBE,
                         (probe_key, fp["harness"], fp["harness_version"], fp["adapter_hash"], fp["profile"],
                          fp["invocation_model_id"], fp["effort"], "pending", None, "probe reserved", stamp, run_id,
                          dispatch_id, attempt_id))
@@ -964,7 +971,10 @@ def _reserved_event(con, attempt_id: str) -> dict | None:
 def _close(con, attempt_id: str, status_: str, detail: str, *, kind: str, outcome: str) -> bool:
     """Close a still-reserved attempt (`expired` or `abandoned`) and append its event.
     False when the attempt was not open, so nothing changed."""
-    with db.transaction(con):
+    owner = con.execute("SELECT run_id FROM route_probe_reservations WHERE id=?", (attempt_id,)).fetchone()
+    if owner is None:
+        return False
+    with db.transaction(con, _first(owner), rules=(storage_rules.ROUTE_PROBES, storage_rules.TRIAL_LIMITS)):
         cur = con.execute("UPDATE route_probe_reservations SET status=?, finished_at=? WHERE id=? AND status='reserved'",
                           (status_, now_iso(), attempt_id))
         if cur.rowcount != 1:
@@ -1043,10 +1053,9 @@ def sweep() -> list[str]:
         db_path = paths.runs_db()
         if not db_path.exists():
             return []
-        ro = sqlite3.connect(str(db_path), timeout=5)
+        ro = db.connect_readonly(db_path, timeout=5)
         try:
-            ro.execute("PRAGMA query_only=ON")
-            if not ro.execute("SELECT 1 FROM sqlite_master WHERE name='route_probe_reservations'").fetchone():
+            if "route_probe_reservations" not in db.table_names(ro):
                 return []
             if not ro.execute("SELECT 1 FROM route_probe_reservations WHERE status='reserved' LIMIT 1").fetchone():
                 return []
@@ -1536,15 +1545,13 @@ def _record(con, run: dict | None, cand: dict, reservation: dict, ctx: dict, res
     attempt_id, probe_key, fp = reservation["attempt_id"], reservation["probe_key"], reservation["fingerprint"]
     run_id = run["id"] if run else None
     detail = detail[:DETAIL_LIMIT]
-    with db.transaction(con):
+    with db.transaction(con, run_id, rules=(storage_rules.ROUTE_PROBES, storage_rules.TRIAL_LIMITS)):
         cur = con.execute("UPDATE route_probe_reservations SET status=?, finished_at=? WHERE id=? AND status='reserved'",
                           ("completed" if result == "pass" else "failed", now_iso(), attempt_id))
         live = cur.rowcount == 1
         stamp = now_iso()
         if live:
-            con.execute("INSERT OR REPLACE INTO route_probes(key, harness, harness_version, adapter_hash, profile, "
-                        "invocation_model_id, effort, result, reason_class, detail, probed_at, run_id, dispatch_id, "
-                        "attempt_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            con.execute(_CACHE_PROBE,
                         (probe_key, fp["harness"], fp["harness_version"], fp["adapter_hash"], fp["profile"],
                          fp["invocation_model_id"], fp["effort"], result, reason_class, detail, stamp, run_id,
                          ctx.get("dispatch_id"), attempt_id))

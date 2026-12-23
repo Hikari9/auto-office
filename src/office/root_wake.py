@@ -18,7 +18,7 @@ import threading
 from datetime import timedelta
 from pathlib import Path
 
-from office import db, discovery, hooks, paths, portable, state, version
+from office import db, discovery, hooks, paths, portable, state, storage_rules, version
 from office.util import now_iso, parse_iso, pid_alive, sha256_obj
 
 # Event families with an actual lifecycle outcome or a possible next step.
@@ -207,7 +207,7 @@ def _recover_reinstall(con, run: dict) -> bool:
         if not mark.exists():
             return False
         token = mark.read_text().strip()
-        with db.transaction(con):  # the run check and the emit share one write transaction
+        with db.transaction(con, run["id"]):  # the run check and the emit share one write transaction
             current = state.get_run(con, run["id"])
             if current and not state.is_terminal(current) and not _recorded(con, run["id"], token):
                 state.emit(con, current, "office.reinstalled",
@@ -376,7 +376,7 @@ def _attach_native(con, run: dict) -> str:
     with _native_proc_lock(key), _delivery_lock(run["id"]):
         seen = _newest_event(con, run["id"])
         baseline = _authoritative_action_signature(con, run)
-        with db.transaction(con):
+        with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
             if not con.execute("SELECT 1 FROM session_bindings WHERE run_id=? AND harness='proc' "
                                "AND session_id=? AND ended_at IS NULL", (run["id"], key)).fetchone():
                 raise Refused("wake-unbound", "this Claude process is not bound to the run as its orchestrator")
@@ -426,7 +426,7 @@ def attach(con, run: dict, *, off: bool = False) -> str:
         return _attach_native(con, run)
     if off:
         _off_marker(run["id"]).touch()
-        with _delivery_lock(run["id"]), db.transaction(con):
+        with _delivery_lock(run["id"]), db.transaction(con, run["id"]):
             con.execute("UPDATE root_wake_bindings SET enabled=0, generation=generation+1 WHERE run_id=?", (run["id"],))
         return "root auto-wake disabled (pending receipts preserved)"
     # Pane lock, then run lock, then reads: nothing that moves this pane or
@@ -445,7 +445,7 @@ def attach(con, run: dict, *, off: bool = False) -> str:
         # the same human decision or unchanged next action is not a wake trigger.
         seen = _newest_event(con, run["id"])
         initial_action = _authoritative_action_signature(con, run)
-        with db.transaction(con):
+        with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
             # The pane may have moved to another run since the check above.
             if not con.execute("SELECT 1 FROM session_bindings WHERE run_id=? AND harness='herdr' AND session_id=? "
                                "AND ended_at IS NULL", (run["id"], pane)).fetchone():
@@ -478,7 +478,7 @@ def reconcile(con, run: dict) -> int:
     if not binding:
         return 0
     if state.is_terminal(state.get_run(con, run["id"])):
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             con.execute("UPDATE root_wake_intents SET state='retired' WHERE run_id=? "
                         "AND state IN ('pending','retry','claimed')", (run["id"],))
         return 0
@@ -488,7 +488,7 @@ def reconcile(con, run: dict) -> int:
                        (run["id"], binding["last_event_seq"])).fetchall()
     if not rows:
         return 0
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         # Re-read the generation while holding the writer lock: an old supervisor
         # cannot resurrect receipts for a binding that has since changed.
         live = _binding(con, run["id"])
@@ -496,8 +496,8 @@ def reconcile(con, run: dict) -> int:
             return 0
         for row in rows:
             if row["kind"] in ACTIONABLE or row["kind"].endswith(".failed"):
-                con.execute("INSERT OR IGNORE INTO root_wake_intents(run_id, event_seq, kind, state, "
-                            "created_at) VALUES(?,?,?,'pending',?)",
+                con.execute("INSERT INTO root_wake_intents(run_id, event_seq, kind, state, "
+                            "created_at) VALUES(?,?,?,'pending',?) ON CONFLICT DO NOTHING",
                             (run["id"], row["seq"], row["kind"], now_iso()))
         con.execute("UPDATE root_wake_bindings SET last_event_seq=? WHERE run_id=? AND generation=?",
                     (rows[-1]["seq"], run["id"], binding["generation"]))
@@ -629,7 +629,7 @@ def _hold_busy(con, run_id: str, seqs: list[int], token: str) -> str:
         return "busy"
     newest = max(seqs)
     older = [s for s in seqs if s != newest]
-    with db.transaction(con):
+    with db.transaction(con, run_id):
         con.executemany("UPDATE root_wake_intents SET state='settled', token=NULL, lease_until=NULL, last_error=? "
                         "WHERE run_id=? AND event_seq=? AND token=?",
                         [(f"coalesced into newest intent {newest} after the busy hold", run_id, s, token) for s in older])
@@ -694,7 +694,7 @@ def _claim(con, run: dict) -> tuple[dict, list[int], str, str, str, bool] | None
     urgent = found is not None and found[3]
     if not settle and _held_back(con, rid, now, urgent):
         return None
-    with db.transaction(con):
+    with db.transaction(con, rid):
         live, now = _binding(con, rid), now_iso()
         if (not live or live["generation"] != binding["generation"]
                 or live["last_action_signature"] != binding["last_action_signature"]
@@ -726,7 +726,7 @@ def _claim(con, run: dict) -> tuple[dict, list[int], str, str, str, bool] | None
 
 def _finish(con, run_id: str, seqs: list[int], token: str, state_name: str, error: str = "",
             *, signature: str | None = None, generation: int | None = None) -> None:
-    with db.transaction(con):
+    with db.transaction(con, run_id):
         if state_name == "delivered":
             # The root may already have read `office context` while Herdr was
             # still confirming the landing; keep that stronger `observed` receipt.
@@ -891,7 +891,7 @@ def observe(con, run: dict) -> None:
     binding = _binding(con, run["id"])
     if not binding or (binding["harness"], binding["session_id"]) not in discovery.session_keys():
         return
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         # `claimed` too: Herdr's landing confirmation takes seconds, and a root
         # that is already reading context must not lose its observation receipt.
         con.execute("UPDATE root_wake_intents SET state='observed', observed_at=? WHERE run_id=? "
@@ -911,7 +911,7 @@ def record_root_activity(con, run: dict, *, before: int, command: str) -> None:
     latest = con.execute("SELECT COALESCE(MAX(seq),0) FROM events WHERE run_id=?", (run["id"],)).fetchone()[0]
     if latest <= before:
         return
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         con.execute("UPDATE root_wake_intents SET state='root_activity_observed', "
                     "root_activity_at=?, root_activity_command=?, root_activity_event_seq=? "
                     "WHERE run_id=? AND state='observed'",
@@ -927,7 +927,7 @@ def metrics(con, run: dict) -> dict:
                       "i.observed_at, i.acted_at, i.root_activity_at, i.root_activity_command, "
                       "i.root_activity_event_seq, i.last_error "
                       "FROM root_wake_intents i JOIN events e ON e.run_id=i.run_id AND e.seq=i.event_seq "
-                      "WHERE i.run_id=? AND i.delivered_at IS NOT NULL ORDER BY i.delivered_at DESC LIMIT 1",
+                      "WHERE i.run_id=? AND i.delivered_at IS NOT NULL ORDER BY i.delivered_at DESC NULLS LAST LIMIT 1",
                       (run["id"],)).fetchone()
     last = dict(row) if row else None
     delay = int((parse_iso(last["delivered_at"]) - parse_iso(last["event_at"])).total_seconds() * 1000) if last else None
@@ -1002,7 +1002,7 @@ def watchdog_tick(con, run: dict) -> str:
     from office import guide, questions, watchdog
     episodes = watchdog.review_episodes(con, run, probe=True)
     if any(not watchdog._recorded(con, run, ep) for ep in episodes):
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             watchdog.record_review_episodes(con, run, episodes)
     _, _, acts = questions.scan(con, run)
     stalls = guide.stalls(con, run, acts=acts, episodes=episodes)
@@ -1014,7 +1014,7 @@ def watchdog_tick(con, run: dict) -> str:
         return signature == (row[0] if row else None)
     if unchanged():  # most ticks: no write lock (#1699)
         return "unchanged"
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         if unchanged():
             return "unchanged"
         con.execute("INSERT INTO root_wake_stall_state(run_id, fingerprint, last_alert_at) VALUES(?,?,?) "
@@ -1080,7 +1080,7 @@ def ensure(run: dict) -> None:
         # A run armed before #1460 has no record: the caller's Herdr server, as the per-run process inherited it.
         pid = supervisor.ensure_running(supervisor.record_socket(run["id"], replace=False))
         if pid and pid != binding["supervisor_pid"]:
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 con.execute("UPDATE root_wake_bindings SET supervisor_pid=? WHERE run_id=? AND generation=?",
                             (pid, run["id"], binding["generation"]))
     finally:
@@ -1116,7 +1116,7 @@ def _expire_claims(con, run_id: str) -> None:
     args = (run_id, now_iso())
     if con.execute(f"SELECT 1 FROM root_wake_intents WHERE {expired} LIMIT 1", args).fetchone() is None:
         return  # every tick asks; only a lost claim needs the write lock (#1699)
-    with db.transaction(con):
+    with db.transaction(con, run_id):
         con.execute("UPDATE root_wake_intents SET state='awaiting_attachment', token=NULL, lease_until=NULL, "
                     f"last_error='claim lease expired; inspect pane before re-attach' WHERE {expired}", args)
 
@@ -1264,7 +1264,7 @@ def apply_pending(con, run_id: str, *, deadline: float | None = None) -> int:
         if invalidations:
             stack.enter_context(_native_proc_lock(invalidations[-1]["key"], deadline))
             stack.enter_context(_delivery_lock(run_id, deadline))
-        stack.enter_context(db.transaction(con))
+        stack.enter_context(db.transaction(con, run_id))
         for m in invalidations:
             _invalidate_native(con, run_id, m["key"], m["session_id"])
         for m in cursors:
@@ -1318,7 +1318,7 @@ def native_prompt_started(payload: dict, *, deadline: float | None = None, prima
         run_id = row[0]
         try:
             apply_pending(con, run_id, deadline=deadline)
-            with _native_proc_lock(key, deadline), _delivery_lock(run_id, deadline), db.transaction(con):
+            with _native_proc_lock(key, deadline), _delivery_lock(run_id, deadline), db.transaction(con, run_id):
                 _invalidate_native(con, run_id, key, payload["session_id"])
         except (LockTimeout, sqlite3.OperationalError):
             if deadline is None:
@@ -1375,7 +1375,7 @@ def native_stop_hook(payload: dict, *, timeout: float = NATIVE_WATCH_SECONDS,
             else:
                 return 0
             try:
-                with _native_proc_lock(key), _delivery_lock(run["id"]), db.transaction(con):
+                with _native_proc_lock(key), _delivery_lock(run["id"]), db.transaction(con, run["id"]):
                     live = _binding(con, run["id"])
                     if not live or live["harness"] != "proc" or live["session_id"] != key or \
                             (live["agent_name"] and live["agent_name"] != session):
@@ -1400,7 +1400,7 @@ def native_stop_hook(payload: dict, *, timeout: float = NATIVE_WATCH_SECONDS,
                     time.sleep(poll_seconds)
                 return 0
             finally:
-                with db.transaction(con):
+                with db.transaction(con, run["id"]):
                     con.execute("UPDATE root_wake_bindings SET supervisor_pid=NULL WHERE run_id=? "
                                 "AND harness='proc' AND session_id=? AND agent_name=? AND generation=? "
                                 "AND supervisor_pid=?",

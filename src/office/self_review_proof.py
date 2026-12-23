@@ -286,7 +286,7 @@ def gate(con, run: dict, task: dict, wt: Path, base: str, head: str, changed: li
     result = prove(wt, base, head, changed, runner, tests, run)
     if result["ok"]:
         passed = result["status"] == "passed"
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             con.execute("INSERT INTO gates(id, run_id, subject, task_id, kind, input_key, status, verdict, summary,"
                         " created_at, finished_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                         ("G" + uuid.uuid4().hex[:10], run["id"], task["id"], task["id"], "self_review_proof",

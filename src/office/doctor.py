@@ -15,6 +15,7 @@ import yaml
 
 from office import adapters, claude_generations, closeout, config_repairs, db, db_lock, frontdoor, install, paths, read_scope, runtime_default, state, version
 from office.result import Result
+from office.storage import hooks as storage_hooks
 
 
 def _visual_capture_status() -> tuple[str, bool]:
@@ -133,11 +134,17 @@ def doctor(fix: bool = False, probe_vision: bool = False, probe_route: str | Non
     if not reg:
         problems += 1
         res.add("runtime: this version is not registered for pinned runs (office install)")
+    storage_problems, usable = storage_hooks.doctor(res)
+    problems += storage_problems
+    if not usable:
+        res.add("database checks skipped: nothing below was verified")
+        res.data = {"problems": problems}
+        res.exit_code = 1
+        return res
     con = db.connect()
     try:
-        mode = con.execute("PRAGMA journal_mode").fetchone()[0]
         schema = con.execute("SELECT value FROM schema_meta WHERE key='office_schema'").fetchone()
-        res.add(f"runs.db: {paths.runs_db()} ({mode}, schema {schema[0] if schema else '?'})")
+        res.add(f"runs.db: {paths.runs_db()} ({db.describe(con)}, schema {schema[0] if schema else '?'})")
         missing = db.missing_columns(con)
         if missing:
             problems += 1
@@ -490,7 +497,7 @@ def _probe_all(con) -> list[str]:
     sdir = paths.run_dir(run_id)
     sdir.mkdir(parents=True, exist_ok=True)
     now = util.now_iso()
-    with db.transaction(con):
+    with db.transaction(con, run_id):
         con.execute("INSERT INTO runs(id, family_id, created_at, status, office_version, goal, phase, state_dir, policy_json, "
                     "gates_json, requirements_version, plan_version, routing_version, terminal_at, terminal_reason, updated_at) "
                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",

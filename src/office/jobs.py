@@ -53,7 +53,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from office import db, frontdoor, paths, portable, state, version
+from office import db, frontdoor, paths, portable, state, storage_rules, version
 from office import config as cfg
 from office.util import ALIVE, DEAD, UNKNOWN, claim_identity, claim_liveness, dumps, now_iso, process_start
 
@@ -450,7 +450,7 @@ def stop_cancelled_jobs(con, rows: list[dict]) -> list[str]:
         if signaled:
             stopped.append(row["id"])
         if not util.claim_signalable(row["claimed_pid"], row.get("claimed_by")):
-            with db.transaction(con):
+            with db.transaction(con, row["run_id"]):
                 con.execute("UPDATE outbox SET claimed_pid=NULL, claimed_by=NULL, claim_token=NULL "
                             "WHERE id=? AND status='cancelled' AND claim_token=?",
                             (row["id"], row.get("claim_token")))
@@ -476,7 +476,7 @@ def cancel_run_jobs(con, run_id: str, reason: str = "its run is closed") -> dict
     Normal terminal transitions cancel jobs in their own transaction. This
     remains for replaying closeout on runs closed by older Office versions.
     Late results are rejected by the attempt's fencing; no row is requeued."""
-    with db.transaction(con):
+    with db.transaction(con, run_id):
         rows = _cancel_pending(con, run_id, reason)
         pending_ids = {row["id"] for row in rows}
         rows.extend(dict(r) for r in con.execute(
@@ -513,6 +513,8 @@ def kick(con, run_id: str | None = None) -> int:
         return 0
     if mode() == "inline":
         return run_pending(con, run_id)
+    if run_id is None:  # one run at a time: a recovery and its kick marks never lock a second run
+        return sum(kick(con, rid) for rid in _runs_with_jobs(con))
     now = datetime.now(timezone.utc)
     cutoff = (now - timedelta(seconds=KICK_THROTTLE_SECONDS)).isoformat()
     q = ("SELECT id, run_id FROM outbox WHERE status='queued' AND (not_before IS NULL OR not_before<=?) "
@@ -529,7 +531,7 @@ def kick(con, run_id: str | None = None) -> int:
         if con.execute(q + " LIMIT 1", args).fetchone() is None and not reclaim_due(con, run_id):
             return 0
     version.current()  # a recovery writes events, which name it; a source checkout asks git the first time
-    with db.transaction(con):
+    with db.transaction(con, run_id, rules=storage_rules.DISPATCHING):
         reclaim(con, run_id)
         rows = con.execute(q, args).fetchall()
         for row in rows:
@@ -568,20 +570,26 @@ def spawn(job_id: str, run_id: str) -> None:
         log.close()
 
 
+def _runs_with_jobs(con) -> list[str]:
+    return [r["run_id"] for r in con.execute("SELECT DISTINCT run_id FROM outbox WHERE status IN ('queued','claimed') "
+                                      "ORDER BY run_id").fetchall()]
+
+
 def run_pending(con, run_id: str | None = None, limit: int = 200) -> int:
     """Synchronously drain runnable jobs (inline mode and tests)."""
     done = 0
     for _ in range(limit):
-        if reclaim_due(con, run_id):
-            with db.transaction(con):
-                reclaim(con, run_id)
+        for rid in [run_id] if run_id else _runs_with_jobs(con):
+            if reclaim_due(con, rid):
+                with db.transaction(con, rid, rules=storage_rules.DISPATCHING):
+                    reclaim(con, rid)
         q = "SELECT id FROM outbox WHERE status='queued' AND (not_before IS NULL OR not_before<=?)"
         args = [now_iso()]
         if run_id:
             q += " AND run_id=?"
             args.append(run_id)
         clause, skip = _unserved(con, run_id)
-        row = con.execute(q + clause + " ORDER BY created_at LIMIT 1", args + skip).fetchone()
+        row = con.execute(q + clause + " ORDER BY created_at NULLS FIRST LIMIT 1", args + skip).fetchone()
         if row is None:
             break
         execute(con, row["id"])
@@ -612,7 +620,7 @@ def execute(con, job_id: str, *, token: str | None = None, lock_fd: int | None =
     token = token or new_token()
     try:
         claimant = claim_identity(os.getpid())  # the start time tells this process from a later one with its pid
-        with db.transaction(con):
+        with db.transaction(con, row["run_id"]):
             pinned = con.execute("SELECT office_version FROM runs WHERE id=?", (row["run_id"],)).fetchone()
             if pinned and not _serves(pinned["office_version"]):  # the run moved on after this process was started
                 _note(row["run_id"], job_id, f"left queued: runtime {version.current()} may not operate a run pinned to "
@@ -652,7 +660,7 @@ def _run_attempt(con, job_id: str, token: str) -> int:
                                 "which Office no longer has; end it with office close --abandon")
         handler = _handlers()[job["kind"]]
         result = handler(con, run, job) or {}
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             # The terminal row keeps its claim token as provenance; only the live pid is released.
             cur = con.execute("UPDATE outbox SET status='done', result_json=?, finished_at=?, claimed_pid=NULL "
                               "WHERE id=? AND status='claimed' AND claim_token=?",
@@ -666,7 +674,7 @@ def _run_attempt(con, job_id: str, token: str) -> int:
         err = f"{type(exc).__name__}: {exc}"
         tb = traceback.format_exc(limit=8)
         try:
-            with db.transaction(con):
+            with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
                 row = con.execute("SELECT attempts, max_attempts FROM outbox WHERE id=? AND status='claimed' "
                                   "AND claim_token=?", (job_id, token)).fetchone()
                 current_run = state.get_run(con, run["id"])
@@ -713,7 +721,7 @@ def _retire(con, run: dict, job: dict, token: str) -> None:
     run is never written; if the close already cancelled the row, this raises
     StaleAttempt and the discard is audit-free either way."""
     try:
-        with db.transaction(con):
+        with db.transaction(con, run["id"], rules=storage_rules.TRIAL_EVENTS):
             _cancel_claim(con, run, job["id"], job["kind"], token, "the attempt saw the closed run")
             _block_terminal_trial(con, run, job)
     except db.StaleAttempt:
@@ -723,7 +731,7 @@ def _retire(con, run: dict, job: dict, token: str) -> None:
 def _stale(con, run: dict, job: dict, token: str, why: str) -> None:
     """An attempt that lost its claim: its result is audit evidence only."""
     with db.unfenced():
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.emit(con, run, "job.stale_attempt", f"{job['kind']} job {job['id']} attempt {token} lost its claim; "
                        f"its result was discarded: {why[:200]}", audience="runtime",
                        payload={"job": job["id"], "claim": token, "why": why})
@@ -830,7 +838,7 @@ def _supervise_locked(con, run_id: str, job_id: str, lock_fd: int) -> int:
     if row is None or row["status"] != "claimed" or row["claim_token"] != token:
         return code
     stopped = _stop_children(run_id, job_id, token)
-    with db.transaction(con):
+    with db.transaction(con, run_id, rules=storage_rules.DISPATCHING):
         row = con.execute("SELECT * FROM outbox WHERE id=?", (job_id,)).fetchone()
         if row is not None and row["status"] == "claimed" and row["claim_token"] == token:
             diag = {"claim": token, "pid": proc.pid, "claimed_by": row["claimed_by"], "started_at": started,

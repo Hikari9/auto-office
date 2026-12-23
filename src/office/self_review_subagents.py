@@ -151,7 +151,7 @@ def _valid(outcome: dict, commit: str, run: dict) -> tuple[bool, str]:
 
 def _reusable(con, run: dict, key: str):
     return con.execute("SELECT * FROM gates WHERE run_id=? AND kind='self_review_subagent' AND input_key=? "
-                       "AND review_status=? ORDER BY finished_at DESC LIMIT 1",
+                       "AND review_status=? ORDER BY finished_at DESC NULLS LAST LIMIT 1",
                        (run["id"], key, contract.COMPLETED)).fetchone()
 
 
@@ -261,7 +261,7 @@ def _prepare(con, run: dict, item: dict, checkout: Path, commit: str) -> None:
                              (run["id"], key, contract.UNAVAILABLE)).fetchone()
     audit_gate = {"id": unlaunched["id"] if unlaunched else "G" + uuid.uuid4().hex[:8], "task_id": task["id"],
                   "revision_id": rid, "plan_version": run.get("plan_version")}
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         if unlaunched:
             con.execute("UPDATE gates SET status='queued', review_status=NULL, verdict=NULL, summary=NULL, "
                         "finished_at=NULL WHERE id=?", (audit_gate["id"],))
@@ -329,7 +329,7 @@ def _record(con, run: dict, item: dict, outcome: dict, commit: str, *, retry: bo
     retried = bool(retry and not good and (status == contract.UNAVAILABLE or
                                            (not outcome.get("dispatch_id") and status not in (
                                                contract.COMPLETED, contract.REVOKED, contract.INVALID_RESULT))))
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         con.execute("UPDATE gates SET status='done', review_status=?, verdict=?, summary=?, route=?, "
                     "reviewer_dispatch_id=?, finished_at=? WHERE id=?",
                     (contract.COMPLETED if good else contract.UNAVAILABLE if retried else contract.EVIDENCE_BLOCKED,
@@ -467,7 +467,7 @@ def _queue_compose(con, run: dict, sa: dict) -> None:
     payload = {**sa["parent"]["payload"]}
     epoch = (payload.get("review_fallback") or {}).get("epoch", 0)
     payload[COLLECT_KEY] = {"gates": sa["gates"], "epoch": epoch}
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.enqueue(con, run, "convergence_review", payload, max_attempts=2,
                       dedup_key=f"self_review_compose:{payload['gate_id']}:{sa['commit']}:{epoch}")
 def job_subagent_review(con, run: dict, job: dict) -> dict:
@@ -483,7 +483,7 @@ def job_subagent_review(con, run: dict, job: dict) -> dict:
         return {"skipped": gate["status"]}
     if lane is None or lane["status"] not in ("queued", "running"):  # nothing will compose it: free what it held
         gates.remove_checkout(run, checkout)
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             con.execute("UPDATE gates SET status='done', review_status=?, summary=?, finished_at=? WHERE id=?",
                         (contract.EVIDENCE_BLOCKED, "its lane review closed before it settled", now_iso(), gate["id"]))
         return {"skipped": lane["status"] if lane else "missing"}

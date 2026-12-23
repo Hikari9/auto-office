@@ -192,9 +192,8 @@ class _Writer:
     """The writer connection, used for command receipts only."""
 
     def __init__(self, path: Path):
-        self.con = sqlite3.connect(str(path), timeout=30, isolation_level=None, check_same_thread=False)
+        self.con = db.connect_plain(path, timeout=30, isolation_level=None, check_same_thread=False)
         self.con.row_factory = sqlite3.Row
-        self.con.execute("PRAGMA busy_timeout=30000")
         self.lock = threading.Lock()
 
     def __call__(self, fn: Callable, *args, **kwargs):
@@ -355,7 +354,7 @@ class Service:
             self._db_inode = (st.st_dev, st.st_ino)
 
         def read(snap):
-            dv = snap.con.execute("PRAGMA data_version").fetchone()[0]
+            dv = db.data_version(snap.con)
             seq = snap.con.execute("SELECT MAX(seq) FROM events").fetchone()[0] if snap.has("events") else None
             return dv, seq
         return self.observer.read(read)
@@ -367,7 +366,7 @@ class Service:
             try:
                 marker = self._marker()
                 self.last_ok, self.last_error = self.clock(), None
-            except (sqlite3.Error, OSError) as exc:
+            except (sqlite3.Error, OSError, db.StorageError) as exc:
                 self.last_error = (self.clock(), f"runs.db unreadable: {type(exc).__name__}")
                 self.observer.close()
                 marker = None
@@ -1109,7 +1108,7 @@ def _awaiting_plan_authorization(snap) -> set[str]:
     if not snap.has("runs", "plan_version") or not snap.has("authorizations"):
         return set()
     return {r["id"] for r in snap.rows(
-        "SELECT id FROM runs r WHERE plan_version IS NOT NULL AND plan_version != '' "
+        "SELECT id FROM runs r WHERE plan_version IS NOT NULL AND CAST(plan_version AS TEXT) <> '' "
         "AND phase NOT IN ('closed', 'abandoned') AND NOT EXISTS (SELECT 1 FROM authorizations a "
         "WHERE a.run_id=r.id AND a.kind='plan' AND a.revoked_at IS NULL "
         "AND a.requirements_version=r.requirements_version)")}

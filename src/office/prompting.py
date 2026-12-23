@@ -36,7 +36,7 @@ def _queue(con, run: dict, d: dict, who: str, text: str) -> Result:
     if not gates.worker_live(con, d["id"]):
         raise Refused("dispatch-ended", f"{d['id']} ({who}) is not running; nothing would read a queued message",
                       scope=who, next_step="office status")
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.emit(con, run, amend.MESSAGE_KIND, f"{who} {d['id']}: orchestrator message queued", audience="runtime",
                    task_id=d.get("task_id"), dispatch_id=d["id"], payload={"text": text})
     return Result(lines=[f"queued: {d['id']} runs headless; it sees this on its next office command"],
@@ -85,7 +85,7 @@ def prompt(con, run: dict, target: str | None, text: str) -> Result:
              f"agent {dispatch._identity_line(seen['agent'] or 'none')}; "
              f"recorded worktree {d.get('worktree') or 'none'}")
     outcome = {"landed": "landed", "held": "typed but unsubmitted"}.get(got, "sent, not confirmed")
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.emit(con, run, "prompt", f"{who} {d['id']}: orchestrator prompt {outcome}", audience="runtime",
                    task_id=d.get("task_id"), dispatch_id=d["id"], payload={"text": text[:500], "outcome": got})
     if got == "held":

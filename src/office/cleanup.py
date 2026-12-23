@@ -682,7 +682,7 @@ def _safe_candidate(con, run: dict, wt: Path, registered: dict[Path, dict],
 
 
 def _record(con, run: dict, status: str, report: dict) -> None:
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         con.execute("INSERT INTO cleanup_runs(run_id, status, receipt_json, updated_at) VALUES(?,?,?,?) "
                     "ON CONFLICT(run_id) DO UPDATE SET status=excluded.status, "
                     "receipt_json=excluded.receipt_json, updated_at=excluded.updated_at",
@@ -899,7 +899,7 @@ def older(con, *, skip_run: str | None = None, repo_common: str | None = None,
     out = []
     for row in con.execute("SELECT id FROM runs WHERE office_version IS NOT NULL AND "
                            "phase IN ('closed','abandoned') AND (pruned_at IS NULL OR prune_status!='complete') "
-                           "ORDER BY terminal_at DESC"):
+                           "ORDER BY terminal_at DESC NULLS LAST"):
         if row["id"] == skip_run:
             continue
         run = state.get_run(con, row["id"])
@@ -949,8 +949,8 @@ def gc(con, *, dry_run: bool = False, older_than: float | None = None, skip_run:
         "AND (c.status IS NULL OR c.status<>'declined') ORDER BY " +
         # The budgeted pass starts with the runs swept longest ago, so runs
         # that keep unmerged work do not starve the rest.
-        ("(c.updated_at IS NOT NULL), c.updated_at, r.terminal_at DESC" if budget is not None
-         else "r.terminal_at DESC")))
+        ("(c.updated_at IS NOT NULL), c.updated_at, r.terminal_at DESC NULLS LAST" if budget is not None
+         else "r.terminal_at DESC NULLS LAST")))
     receipts = {r["run_id"]: r["status"] for r in con.execute("SELECT run_id, status FROM cleanup_runs")}
     fetched: set[str] = set()
     for row in rows:
@@ -996,7 +996,7 @@ def _cap(con, out: dict, *, max_bytes: int, dry_run: bool, skip_run: str | None,
             "SELECT r.id FROM runs r LEFT JOIN cleanup_runs c ON c.run_id=r.id "
             "WHERE r.office_version IS NOT NULL AND r.phase IN ('closed','abandoned') "
             "AND (r.pruned_at IS NULL OR r.prune_status!='complete') "
-            "AND (c.status IS NULL OR c.status<>'declined') ORDER BY r.terminal_at ASC, r.id ASC").fetchall():
+            "AND (c.status IS NULL OR c.status<>'declined') ORDER BY r.terminal_at ASC NULLS FIRST, r.id ASC").fetchall():
         if total <= max_bytes:
             break
         if row["id"] == skip_run or row["id"] in done:

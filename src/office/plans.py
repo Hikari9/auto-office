@@ -41,7 +41,9 @@ import re
 import uuid
 from pathlib import Path
 
-from office import briefs, candidates, contract, db, jobs, planfile, planpath, review_parse, risk, routing, state
+from office import (
+    briefs, candidates, contract, db, jobs, planfile, planpath, review_parse, risk, routing, state, storage_rules,
+)
 from office.result import Result
 from office.state import Refused, Usage
 from office.util import dumps, loads, now_iso, sha256_bytes, short
@@ -93,7 +95,7 @@ def submit_plan(con, run: dict, plan_path: Path, *, submitter: str, dispatch_id:
                       data={"errors": visual_errors})
     parsed.warnings[:0] = visual_warnings
     res = Result()
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         run = state.get_run(con, run["id"])
         # #420/#424, recomputed under the tx so an authorization landing meanwhile is seen: the risk this plan
         # classifies (after authorization only a raise applies) and a lightweight declaration checked against it.
@@ -208,7 +210,7 @@ def show_diagram(con, run: dict, version: int, tasks: list[dict], plan_path: Pat
     quota), store it, and show the diagram, or only its delta on a revision."""
     from office import plan_view
     pv = plan_view.preview(con, run, tasks)
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.ROUTE_LEARNING,)):
         plan_view.store(con, run, version, pv)
     for tid, entry in pv["tasks"].items():
         problem = (entry.get("route_plan") or {}).get("planner_error")
@@ -603,14 +605,15 @@ def require_dispatchable(con, run: dict) -> None:
                           next_step="the planner must fix it; an independent reviewer clears it (office status)")
 
 
-def require_scope_clear(con, run: dict, task_id: str) -> None:
+def require_scope_clear(con, run: dict, task_id: str, *, rows: state.TaskRows | None = None) -> None:
+    """A caller that passes `rows` read them, and `run`, inside the open transaction."""
     if contract.is_convergence(run):
-        for f in blocking_findings(con, run):
+        for f in blocking_findings(con, run, current=run if rows is not None else None):
             ids = _task_ids_in(f.get("location") or "")
             if not ids or task_id in _with_dependants(con, run, ids):
                 raise Refused("plan-recheck", f"{task_id} waits on plan finding {f['code']}: {f['summary'][:100]}",
                               scope=task_id, next_step="dispatch unaffected tasks; the plan revision is reviewed again")
-        task = state.get_task(con, run["id"], task_id)
+        task = state.read_task(con, run["id"], task_id, rows)
         if task["status"] == "paused" and (task.get("pause_reason") or "").startswith("plan "):
             raise Refused("plan-recheck", f"{task_id} is paused: {task['pause_reason']}", scope=task_id)
         return
@@ -619,7 +622,7 @@ def require_scope_clear(con, run: dict, task_id: str) -> None:
         if not ids or task_id in ids:
             raise Refused("plan-defect", f"{task_id} is blocked by open plan defect {d['code']}: {d['summary'][:100]}",
                           scope=task_id, next_step="dispatch unaffected tasks; the defect clears only by independent review")
-    task = state.get_task(con, run["id"], task_id)
+    task = state.read_task(con, run["id"], task_id, rows)
     if task["status"] == "paused" and task.get("pause_reason", "").startswith("plan defect"):
         raise Refused("plan-defect", f"{task_id} is paused: {task['pause_reason']}", scope=task_id)
 
@@ -674,7 +677,7 @@ def job_plan_review(con, run: dict, job: dict) -> dict:
         return {"supervise": outcome["supervise_queued"], "dispatch_id": outcome["dispatch_id"]}
     if outcome.get("fallback_queued"):
         return {"fallback": outcome["fallback_queued"]}  # the gate stays open for the queued re-run
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         ingest_plan_review(con, state.get_run(con, run["id"]), gate["id"], outcome)
     return {"verdict": outcome.get("verdict")}
 
@@ -972,13 +975,13 @@ def substantive_rounds(con, run: dict) -> int:
     return len([g for g in _cycle_gates(con, run) if g["status"] == "done" and g.get("review_status") == contract.COMPLETED])
 
 
-def blocking_findings(con, run: dict) -> list[dict]:
+def blocking_findings(con, run: dict, *, current: dict | None = None) -> list[dict]:
     """What holds dispatch: open blocking plan findings, and an open intake gap
-    (as a pseudo-finding naming what it affects)."""
+    (as a pseudo-finding naming what it affects). `current` is the run row, when the open transaction read it."""
     rows = [dict(r) for r in con.execute(
         "SELECT * FROM findings WHERE run_id=? AND gate_kind='plan_review' AND state='open' AND contract=? "
-        "ORDER BY created_at", (run["id"], contract.CONVERGENCE)).fetchall()]
-    gap = _pr(state.get_run(con, run["id"])).get("intake_gap")
+        "ORDER BY created_at NULLS FIRST", (run["id"], contract.CONVERGENCE)).fetchall()]
+    gap = _pr(current or state.get_run(con, run["id"])).get("intake_gap")
     if gap:
         rows.append({"code": "INTAKE_GAP", "location": gap.get("affects") or "", "summary": gap.get("decision") or "",
                      "blocking": 1})
@@ -1032,7 +1035,7 @@ def _review_state_convergence(con, run: dict) -> dict:
         "blocking": blocking_findings(con, run),
         "nonblocking": [dict(r) for r in con.execute(
             "SELECT * FROM findings WHERE run_id=? AND gate_kind='plan_review' AND state='nonblocking' AND "
-            "disposition IS NULL ORDER BY created_at", (run["id"],)).fetchall()],
+            "disposition IS NULL ORDER BY created_at NULLS FIRST", (run["id"],)).fetchall()],
         "intake_gap": pr.get("intake_gap"),
         "outstanding": pr.get("outstanding"),
     }
@@ -1083,7 +1086,7 @@ def request_review(con, run: dict, quote: str | None, rounds: int | None = None,
         raise Usage("user-quote-required", "another plan review is the user's request; record their words",
                     next_step='office review plan --quote "<user\'s words>" [--rounds N]')
     rounds = check_round_cap(contract.MAX_ROUNDS if rounds is None else rounds)
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
         run = state.get_run(con, run["id"])
         if not run["plan_version"]:
             raise Refused("no-plan", "there is no plan to review", next_step="office submit the plan first")
@@ -1119,7 +1122,7 @@ def reviewer_ended_without_verdict(con, gate: dict) -> str | None:
     if gate.get("verdict") or gate.get("review_status") == contract.COMPLETED:
         return None
     rows = con.execute("SELECT * FROM dispatches WHERE gate_id=? AND "
-                       "kind='reviewer' ORDER BY started_at, rowid", (gate["id"],)).fetchall()
+                       "kind='reviewer' ORDER BY started_at NULLS FIRST, rowid", (gate["id"],)).fetchall()
     if not rows or any(not r["ended_at"] and r["status"] not in ("exited", "failed", "cancelled") for r in rows):
         return None
     run = state.get_run(con, rows[-1]["run_id"]) or {}
@@ -1163,7 +1166,7 @@ def _repin_open_review(con, run: dict, pin: dict) -> Result:
     fresh plan-review attempt. Only a completed review spends a round, so an attempt that returned no verdict
     (unavailable, unreadable reply) costs none. A running attempt is left to finish; an open attempt whose reviewer
     already ended with no verdict is closed as superseded, with no round spent (#1516)."""
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
         run = state.get_run(con, run["id"])
         pr = _pr(run)
         gates = plan_gates(con, run["id"])

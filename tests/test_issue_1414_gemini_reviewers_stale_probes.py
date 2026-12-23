@@ -55,16 +55,16 @@ def _seed_pass(con, spec: str, version: str, *, vision: bool = False) -> None:
     adapter = route_probe._adapter(cand)
     if vision:
         from office import conformance
-        con.execute("INSERT OR REPLACE INTO capability_proofs(key, harness, harness_version, model, effort, adapter_hash, "
-                    "capability, result, evidence_hash, details, proved_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        con.execute("INSERT INTO capability_proofs(key, harness, harness_version, model, effort, adapter_hash, "
+                    "capability, result, evidence_hash, details, proved_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET harness=excluded.harness, harness_version=excluded.harness_version, model=excluded.model, effort=excluded.effort, adapter_hash=excluded.adapter_hash, capability=excluded.capability, result=excluded.result, evidence_hash=excluded.evidence_hash, details=excluded.details, proved_at=excluded.proved_at",
                     (conformance.key(cand, adapter, "vision"), "agy", version, cand["invocation_model_id"], cand["effort"],
                      adapters.adapter_hash(adapter), "vision", "pass", "x", "seeded", now_iso()))
         return
     fp = route_probe.fingerprint(cand, adapter)
     con.execute(
-        "INSERT OR REPLACE INTO route_probes(key, harness, harness_version, adapter_hash, profile, "
+        "INSERT INTO route_probes(key, harness, harness_version, adapter_hash, profile, "
         "invocation_model_id, effort, result, reason_class, detail, probed_at, run_id, dispatch_id, attempt_id) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET harness=excluded.harness, harness_version=excluded.harness_version, adapter_hash=excluded.adapter_hash, profile=excluded.profile, invocation_model_id=excluded.invocation_model_id, effort=excluded.effort, result=excluded.result, reason_class=excluded.reason_class, detail=excluded.detail, probed_at=excluded.probed_at, run_id=excluded.run_id, dispatch_id=excluded.dispatch_id, attempt_id=excluded.attempt_id",
         (route_probe.key(cand, adapter), fp["harness"], fp["harness_version"], fp["adapter_hash"], fp["profile"],
          fp["invocation_model_id"], fp["effort"], "pass", None, "seeded pass", now_iso(), "run-1414", None, "att-1414"))
 

@@ -24,7 +24,7 @@ runs.db (lifecycle authority)             GitHub (issue and PR authority)
 
 ## Data and source of truth
 
-- runs.db is the lifecycle authority: runs, tasks, dispatches, gates, scheduler items and command receipts. The service
+- The database is the lifecycle authority (`runs.db`, or Postgres after `office db move`): runs, tasks, dispatches, gates, scheduler items and command receipts. The service
   reads it through a read-only connection and writes only command receipts (`commands`). Every other mutation runs the
   `office` CLI, which records its own rows and events.
 - GitHub is the issue and PR authority. Issues and PR states come from the GitHub API, each source with its own

@@ -38,9 +38,9 @@ def _probe_pass(spec):
     fp = route_probe.fingerprint(cand, adapter)
     with db.connect() as con:
         con.execute(
-            "INSERT OR REPLACE INTO route_probes(key, harness, harness_version, adapter_hash, profile, "
+            "INSERT INTO route_probes(key, harness, harness_version, adapter_hash, profile, "
             "invocation_model_id, effort, result, reason_class, detail, probed_at, run_id, dispatch_id, attempt_id) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET harness=excluded.harness, harness_version=excluded.harness_version, adapter_hash=excluded.adapter_hash, profile=excluded.profile, invocation_model_id=excluded.invocation_model_id, effort=excluded.effort, result=excluded.result, reason_class=excluded.reason_class, detail=excluded.detail, probed_at=excluded.probed_at, run_id=excluded.run_id, dispatch_id=excluded.dispatch_id, attempt_id=excluded.attempt_id",
             (route_probe.key(cand, adapter), fp["harness"], fp["harness_version"], fp["adapter_hash"], fp["profile"],
              fp["invocation_model_id"], fp["effort"], "pass", None, "seeded pass", now_iso(), "run-1282", None, "att-1282"))
 

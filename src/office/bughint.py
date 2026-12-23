@@ -153,7 +153,7 @@ def collect(con, run_id: str) -> list[Signal]:
     for d in con.execute(
             "SELECT role, task_id, terminal_classification AS how, ended_at FROM dispatches WHERE run_id=? "
             f"AND ended_at IS NOT NULL AND COALESCE(status,'')<>'cancelled' "
-            f"AND terminal_classification IN ({','.join('?' * len(LOST_DISPATCH))}) ORDER BY ended_at",
+            f"AND terminal_classification IN ({','.join('?' * len(LOST_DISPATCH))}) ORDER BY ended_at NULLS FIRST",
             (run_id, *LOST_DISPATCH)):
         found.append(Signal("dispatch", f"{d['task_id'] or d['role']} {d['role']} dispatch ended {d['how']}",
                             d["ended_at"], d["task_id"]))

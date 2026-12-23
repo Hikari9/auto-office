@@ -29,7 +29,7 @@ import urllib.parse
 import uuid
 from pathlib import Path
 
-from office import briefs, db, gates, paths, portable, review_parse, state
+from office import briefs, db, gates, paths, portable, review_parse, state, storage_rules
 from office.util import dumps, now_iso, sha256_bytes, sha256_file, sha256_obj
 
 VIEWPORTS = {"desktop": (1440, 900), "mobile": (390, 844), "mobile-portrait": (390, 844), "tablet": (768, 1024),
@@ -575,7 +575,7 @@ def job_capture(con, run: dict, job: dict) -> dict:
     if gate["status"] not in ("queued", "running"):
         return {"skipped": gate["status"]}
     task = state.get_task(con, run["id"], gate["task_id"])
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         con.execute("UPDATE gates SET status='running', started_at=COALESCE(started_at, ?) WHERE id=?", (now_iso(), gate["id"]))
     spec = task.get("visual")
     if not spec or spec.get("none"):
@@ -584,7 +584,7 @@ def job_capture(con, run: dict, job: dict) -> dict:
                    "summary": "acceptance involves user-visible behaviour but the task declares no visual capture target; "
                               "add a visual: block with url (an ordinary amendment)"}
         record_reviewer_launch(con, run, gate, "no_capture_target", outcome["summary"])
-        with db.transaction(con):
+        with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
             gates.ingest_task_gate(con, state.get_run(con, run["id"]), gate["id"], outcome)
         return outcome
     rev = dict(con.execute("SELECT * FROM revisions WHERE id=?", (gate["revision_id"],)).fetchone())
@@ -595,7 +595,7 @@ def job_capture(con, run: dict, job: dict) -> dict:
         # A sign-in wall or blank page was already retried with backoff inside the capture: do not queue another round.
         same = capture.get("reason") in WALL_REASONS or gate["recaptures"] >= int((run.get("gates") or {}).get("recapture_max", 1))
         if not same:
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 con.execute("UPDATE gates SET recaptures=recaptures+1, status='queued' WHERE id=?", (gate["id"],))
                 state.emit(con, run, "visual.recapture", f"{task['id']} visual evidence invalid ({capture['cause']}); "
                            "automatic recapture 1/1", audience="runtime", task_id=task["id"])
@@ -607,13 +607,13 @@ def job_capture(con, run: dict, job: dict) -> dict:
         outcome = {"verdict": "UNAVAILABLE", "evidence_status": "INVALID_COMPARISON",
                    "summary": f"capture stayed invalid {tried}: {capture['cause']}; blind recapture stopped"}
         record_reviewer_launch(con, run, gate, capture_code(capture), outcome["summary"])
-        with db.transaction(con):
+        with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
             gates.ingest_task_gate(con, state.get_run(con, run["id"]), gate["id"], outcome)
         return outcome
     if status == "CAPTURE_BLOCKED":
         outcome = {"verdict": "UNAVAILABLE", "evidence_status": "CAPTURE_BLOCKED", "summary": capture["cause"]}
         record_reviewer_launch(con, run, gate, capture_code(capture), capture["cause"])
-        with db.transaction(con):
+        with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
             gates.ingest_task_gate(con, state.get_run(con, run["id"]), gate["id"], outcome)
         return outcome
     if capture["product_failures"]:
@@ -623,10 +623,10 @@ def job_capture(con, run: dict, job: dict) -> dict:
                    "route": "deterministic-capture",
                    "summary": f"{len(findings)} deterministic UI failure(s); visual judgment not spent"}
         record_reviewer_launch(con, run, gate, "deterministic_failures", outcome["summary"])
-        with db.transaction(con):
+        with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
             gates.ingest_task_gate(con, state.get_run(con, run["id"]), gate["id"], outcome)
         return {"evidence_status": status, "deterministic_failures": len(findings)}
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         con.execute("UPDATE gates SET evidence_status='COMPARABLE' WHERE id=?", (gate["id"],))
         state.enqueue(con, run, "visual_review", {"gate_id": gate["id"], "task_id": task["id"], "capture": capture["receipt_path"]},
                       dedup_key=f"visual_review:{gate['id']}:{capture['receipt_digest']}", max_attempts=1)
@@ -822,7 +822,7 @@ def _office_leftover(con, run: dict, pid: int) -> dict | None:
     if started is None or pgid <= 1 or pgid in (portable.getpgrp(), os.getpid()):
         return None
     for d in con.execute("SELECT id, worktree, started_at, ended_at, launcher, pane_closed_at FROM dispatches "
-                         "WHERE run_id=? AND role='executor' AND ended_at IS NOT NULL ORDER BY started_at DESC",
+                         "WHERE run_id=? AND role='executor' AND ended_at IS NOT NULL ORDER BY started_at DESC NULLS LAST",
                          (run["id"],)).fetchall():
         ddir = paths.run_dir(run["id"]) / "dispatches" / d["id"]
         try:
@@ -882,7 +882,7 @@ def _reclaim_leftover(owner: dict, host: str, port: int, wait: float = 5.0) -> b
 
 def _record_reclaim(con, run: dict, owner: dict, pid: int, command: str, port: int, freed: bool) -> None:
     from office import db, state
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         state.emit(con, run, "visual.reclaimed", f"stopped leftover {command} (PID {pid}, process group {owner['pgid']}) "
                    f"holding port {port}: started by ended executor dispatch {owner['dispatch_id']}"
                    + ("" if freed else "; the port is still bound"), audience="runtime",
@@ -975,7 +975,7 @@ def capture_all(con, run: dict, task: dict, rev: dict, gate: dict, worktree: Pat
                     render_ref = evdir / f"{task['id']}-reference{ref.suffix}"
                     render_ref.write_bytes(ref.read_bytes())
                     os.chmod(render_ref, 0o600)
-                with db.transaction(con):
+                with db.transaction(con, run["id"]):
                     ref_row = register_reference(con, run, task, render_ref, durable=image) if render_ref else None
                 try:
                     result, attempts = capture_with_retry(lambda: _playwright_capture(url, spec, evdir, render_ref),
@@ -1018,7 +1018,7 @@ def capture_all(con, run: dict, task: dict, rev: dict, gate: dict, worktree: Pat
         if server_log_path is not None:
             # Raw subprocess output remains private on disk; inspect lists the
             # path, never its contents or the start command.
-            with db.transaction(con):
+            with db.transaction(con, run["id"]):
                 state.record_evidence(con, run["id"], "visual_start_log", server_log_path, task_id=task["id"],
                                       revision_id=rev["id"], gate_id=gate["id"],
                                       meta={"ready_timeout": ready_timeout})
@@ -1054,7 +1054,7 @@ def capture_all(con, run: dict, task: dict, rev: dict, gate: dict, worktree: Pat
     receipt_path.write_text(json.dumps(receipt, indent=2, sort_keys=True))
     os.chmod(receipt_path, 0o600)
     digest = sha256_file(receipt_path)
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         for frame in result["frames"]:
             for key in ("screenshot", "reference_screenshot"):
                 if frame.get(key):
@@ -1420,7 +1420,7 @@ def record_reviewer_launch(con, run: dict, gate: dict, code: str | None = None, 
             else {"code": code or "unknown", "reason": (reason or "")[:300]})
     record = {**meta, "launched": bool(attempts)}
     if reviewer_launch(con, gate["id"]) != record:
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             state.record_evidence(con, run["id"], LAUNCHED if attempts else NOT_LAUNCHED, None, task_id=gate.get("task_id"),
                                   revision_id=gate.get("revision_id"), gate_id=gate["id"], meta=meta)
     return record
@@ -1457,7 +1457,7 @@ def job_visual_review(con, run: dict, job: dict) -> dict:
         record_reviewer_launch(con, run, gate, "no_capture_receipt", outcome["summary"])
         if settling:  # nothing will settle the launched reviewer: free what it held
             gates.release_launched_review(con, run, gate["id"], settling["dispatch_id"])
-        with db.transaction(con):
+        with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
             gates.ingest_task_gate(con, state.get_run(con, run["id"]), gate["id"], outcome)
         return outcome
     receipt = json.loads(Path(capture_path).read_text())
@@ -1467,7 +1467,7 @@ def job_visual_review(con, run: dict, job: dict) -> dict:
         record_reviewer_launch(con, run, gate, "stale_capture", outcome["summary"])
         if settling:
             gates.release_launched_review(con, run, gate["id"], settling["dispatch_id"])
-        with db.transaction(con):
+        with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
             gates.ingest_task_gate(con, state.get_run(con, run["id"]), gate["id"], outcome)
         return outcome
     task = state.get_task(con, run["id"], gate["task_id"])
@@ -1525,7 +1525,7 @@ def _ingest_visual_outcome(con, run: dict, gate: dict, task: dict, receipt: dict
             outcome = {"verdict": "UNAVAILABLE", "evidence_status": "INVALID_COMPARISON",
                        "summary": "reviewer judged the capture not comparable", "route": outcome.get("route")}
             if gate["recaptures"] < int((run.get("gates") or {}).get("recapture_max", 1)):
-                with db.transaction(con):
+                with db.transaction(con, run["id"]):
                     con.execute("UPDATE gates SET recaptures=recaptures+1, status='queued' WHERE id=?", (gate["id"],))
                     state.enqueue(con, run, "visual_capture", {"gate_id": gate["id"], "task_id": task["id"]},
                                   dedup_key=f"capture:{gate['id']}:rv{gate['recaptures'] + 1}", max_attempts=1)
@@ -1534,6 +1534,6 @@ def _ingest_visual_outcome(con, run: dict, gate: dict, task: dict, receipt: dict
             outcome["summary"] = (outcome.get("summary") or "") + "; fidelity unmeasured (no reference)"
     else:
         outcome.setdefault("evidence_status", "COMPARABLE")
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         gates.ingest_task_gate(con, state.get_run(con, run["id"]), gate["id"], outcome)
     return {"verdict": outcome["verdict"]}

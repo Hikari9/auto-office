@@ -107,7 +107,7 @@ def amend(con, run: dict, *, enable_prs: bool | None, quote: str | None,
         kept = {k: before[k] for k in ("repo", "base_branch", "merge_method") if k in before}
         detected = {**kept, "enabled": False, "reason": "disabled by confirmed run option amendment"}
     queued = 0
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         latest = state.get_run(con, run["id"])
         if state.is_terminal(latest):
             raise Refused("run-terminal", f"run is {latest['phase']}; closed run options cannot change")

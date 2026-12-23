@@ -50,7 +50,7 @@ import time
 import uuid
 from pathlib import Path
 
-from office import briefs, candidates, contract, db, gates, jobs, paths, planfile, review_parse, state
+from office import briefs, candidates, contract, db, gates, jobs, paths, planfile, review_parse, state, storage_rules
 from office import risk as risk_mod
 from office.result import Result
 from office.state import Refused, Usage
@@ -995,7 +995,7 @@ def job_converge(con, run: dict, job: dict) -> dict:
     composed = _compose(con, run, scope)
     if composed["status"] == "composed":
         composed = _check_production_build(con, run, scope, composed, job["id"])
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
         run = state.get_run(con, run["id"])
         scope = find_scope(con, run, job["payload"]["scope"])
         if scope is None or _key(con, run, scope) != job["payload"]["key"]:
@@ -1186,7 +1186,7 @@ def scope_gates(con, run: dict, scope_id: str, *, commit: str | None = None) -> 
     if commit:
         q += " AND input_key=?"
         args += (f"{scope_id}:{commit}",)
-    return [dict(r) for r in con.execute(q + " ORDER BY created_at", args).fetchall()]
+    return [dict(r) for r in con.execute(q + " ORDER BY created_at NULLS FIRST", args).fetchall()]
 
 
 def _latest(con, run: dict, scope_id: str, commit: str) -> dict[str, dict]:
@@ -1224,7 +1224,7 @@ def _same_reviewer(con, run: dict, scope_id: str, kind: str, cycle: int) -> str 
     scope and kind in this cycle (#337 reviewer continuity)."""
     row = con.execute("SELECT reviewer_dispatch_id FROM gates WHERE run_id=? AND subject='lane' AND scope=? AND kind=? "
                       "AND cycle=? AND review_status=? AND reviewer_dispatch_id IS NOT NULL AND independence=? "
-                      "ORDER BY finished_at DESC LIMIT 1",
+                      "ORDER BY finished_at DESC NULLS LAST LIMIT 1",
                       (run["id"], scope_id, kind, cycle, contract.COMPLETED, contract.INDEPENDENT)).fetchone()
     return row["reviewer_dispatch_id"] if row else None
 
@@ -1246,14 +1246,18 @@ def _lane_review_options(con, run: dict, job: dict, gate: dict, scope: dict, st:
 
 def _finish_lane_review(con, run: dict, gate: dict, outcome: dict) -> dict:
     """Ingest a lane's final reviewer outcome with the same result shape."""
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
         ingest(con, state.get_run(con, run["id"]), gate["id"], outcome)
     return {"status": outcome.get("status"), "verdict": outcome.get("verdict")}
 
 
 def _carried(con, run: dict, scope_id: str, kind: str) -> list[dict]:
-    rows = con.execute("SELECT code, level, severity, blocking, location, summary FROM findings WHERE run_id=? AND scope=? "
-                       "AND gate_kind=? AND state='open' GROUP BY code ORDER BY MIN(created_at)",
+    # One row per code: the oldest one.
+    rows = con.execute("SELECT code, level, severity, blocking, location, summary FROM ("
+                       "SELECT code, level, severity, blocking, location, summary, created_at, ROW_NUMBER() OVER "
+                       "(PARTITION BY code ORDER BY created_at NULLS LAST, task_id NULLS FIRST, rowid) AS nth FROM findings "
+                       "WHERE run_id=? AND scope=? AND gate_kind=? AND state='open') AS ranked "
+                       "WHERE nth=1 ORDER BY created_at NULLS FIRST, code NULLS FIRST",
                        (run["id"], scope_id, kind)).fetchall()
     return [dict(r) for r in rows]
 
@@ -1268,12 +1272,34 @@ _DISMISSAL_QUOTE = ("(SELECT a.quote FROM authorizations a WHERE " + _BOUND_DISM
                     + " ORDER BY a.rowid DESC LIMIT 1)")
 
 
+def _each_once(con, cols: str, rows_sql: str, args: tuple) -> list[dict]:
+    """Each combination of `cols` once, in the order SQLite's `SELECT DISTINCT ... ORDER BY` over findings listed them:
+    a combination's first row in findings_task order (task, state, insertion) gives the time that places it.
+    `rows_sql` selects `cols`, `listed_at`, `task_id`, `state` and `seq`."""
+    scan = "task_id NULLS FIRST, state NULLS FIRST, seq"
+    return [dict(r) for r in con.execute(
+        f"SELECT {cols} FROM (SELECT found.*, ROW_NUMBER() OVER (PARTITION BY {cols} ORDER BY {scan}) AS nth "
+        f"FROM ({rows_sql}) AS found) AS ranked WHERE nth=1 ORDER BY listed_at NULLS FIRST, {scan}", args)]
+
+
 def _dismissed(con, run: dict, scope_id: str) -> list[dict]:
-    rows = con.execute(f"SELECT DISTINCT f.code, f.location, f.summary, f.gate_kind, f.disposition_by, "
-                       f"f.disposition_note, {_DISMISSAL_QUOTE} AS authority_quote FROM findings f "
-                       "WHERE f.run_id=? AND f.scope=? AND f.disposition='dismissed' ORDER BY f.disposition_at",
-                       (run["id"], scope_id)).fetchall()
-    return [dict(r) for r in rows]
+    return _each_once(
+        con, "code, location, summary, gate_kind, disposition_by, disposition_note, authority_quote",
+        f"SELECT f.code, f.location, f.summary, f.gate_kind, f.disposition_by, f.disposition_note, "
+        f"{_DISMISSAL_QUOTE} AS authority_quote, f.disposition_at AS listed_at, f.task_id, f.state, f.rowid AS seq "
+        "FROM findings f WHERE f.run_id=? AND f.scope=? AND f.disposition='dismissed'", (run["id"], scope_id))
+
+
+def _dispositions(con, run: dict) -> list[dict]:
+    rows = _each_once(
+        con, "scope, code, gate_kind, level, disposition, disposition_note, disposition_by, blocking, authority_quote",
+        f"SELECT f.scope, f.code, f.gate_kind, f.level, f.disposition, f.disposition_note, f.disposition_by, "
+        f"f.blocking, {_DISMISSAL_QUOTE} AS authority_quote, f.created_at AS listed_at, f.task_id, f.state, "
+        "f.rowid AS seq FROM findings f WHERE f.run_id=? AND f.contract=? AND f.disposition IS NOT NULL",
+        (run["id"], contract.CONVERGENCE))
+    for d in rows:
+        d["blocking"] = bool(d["blocking"])
+    return rows
 
 
 def _earlier_requirements_quotes(con, run: dict, version: int) -> list[dict]:
@@ -1393,7 +1419,7 @@ def job_convergence_review(con, run: dict, job: dict) -> dict:
     if (scope is None or gate["input_key"] != f"{gate['scope']}:{st.get('commit')}"
             or _key(con, run, scope) != st.get("key")
             or (gate_members(gate) is not None and gate_members(gate) != scope["tasks"])):
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             con.execute("UPDATE gates SET status='stale', stale_reason='scope recomposed', finished_at=? WHERE id=?",
                         (now_iso(), gate["id"]))
         if composing:
@@ -1576,11 +1602,11 @@ def job_lane_visual(con, run: dict, job: dict) -> dict:
             # moved would record a verdict nothing can settle beside the stale code review.
             or _key(con, run, scope) != st.get("key")
             or (gate_members(gate) is not None and gate_members(gate) != scope["tasks"])):
-        with db.transaction(con):
+        with db.transaction(con, run["id"]):
             con.execute("UPDATE gates SET status='stale', stale_reason='scope recomposed', finished_at=? WHERE id=?",
                         (now_iso(), gate["id"]))
         return {"skipped": "stale"}
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         con.execute("UPDATE gates SET status='running', started_at=COALESCE(started_at, ?) WHERE id=?", (now_iso(), gate["id"]))
     settling = job["payload"].get(gates.SETTLE_KEY)
     if settling:
@@ -1622,7 +1648,7 @@ def job_lane_visual(con, run: dict, job: dict) -> dict:
                 # A sign-in wall or blank page was already retried with backoff inside the capture.
                 if cap.get("reason") not in visual.WALL_REASONS \
                         and int(gate["recaptures"] or 0) < int((run.get("gates") or {}).get("recapture_max", 1)):
-                    with db.transaction(con):
+                    with db.transaction(con, run["id"]):
                         con.execute("UPDATE gates SET recaptures=recaptures+1, status='queued' WHERE id=?", (gate["id"],))
                         state.enqueue(con, run, "lane_visual", {"gate_id": gate["id"], "scope": scope["id"]},
                                       dedup_key=f"lane_visual:{gate['id']}:re{int(gate['recaptures'] or 0) + 1}",
@@ -1645,7 +1671,7 @@ def job_lane_visual(con, run: dict, job: dict) -> dict:
                           "level": "high", "blocking": True} for i, f in enumerate(cap["product_failures"])]
     finally:
         gates.remove_checkout(run, checkout)
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         con.execute("UPDATE gates SET evidence_status='COMPARABLE' WHERE id=?", (gate["id"],))
         lane_receipt = paths.run_dir(run["id"]) / "evidence" / "lanes" / f"{gate['id']}.json"
         lane_receipt.parent.mkdir(parents=True, exist_ok=True)
@@ -1664,7 +1690,7 @@ def job_lane_visual(con, run: dict, job: dict) -> dict:
                    "parsed": review_parse.Parsed(verdict="RECHECK", evidence_status="COMPARABLE", findings=failures,
                                                  contract=contract.CONVERGENCE, next_action="fix the measured failures")}
         visual.record_reviewer_launch(con, run, gate, "deterministic_failures", outcome["summary"])
-        with db.transaction(con):
+        with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
             ingest(con, state.get_run(con, run["id"]), gate["id"], outcome)
         return {"verdict": "RECHECK", "deterministic": len(failures)}
     conformance.ensure_vision_route(con, run, state.pinned_config(run))
@@ -1751,7 +1777,7 @@ def _visual_blocked(con, run: dict, gate: dict, evidence_status: str, cause: str
     from office import visual
     outcome = {"status": status, "verdict": None, "evidence_status": evidence_status, "summary": cause}
     visual.record_reviewer_launch(con, run, gate, code, cause)
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
         ingest(con, state.get_run(con, run["id"]), gate["id"], outcome)
     return outcome
 
@@ -1822,7 +1848,7 @@ def reattribute_gaps(con, run: dict, task_ids) -> list[str]:
             continue
         gaps = [dict(r) for r in con.execute(
             "SELECT * FROM findings WHERE run_id=? AND scope=? AND state='open' AND task_id IS NULL "
-            "AND clone_of IS NULL ORDER BY created_at", (run["id"], scope["id"])).fetchall()]
+            "AND clone_of IS NULL ORDER BY created_at NULLS FIRST", (run["id"], scope["id"])).fetchall()]
         moved = False
         for f in gaps:
             owners = _owners(con, run, scope, {"location": f.get("location"), "summary": f.get("summary"),
@@ -2035,7 +2061,7 @@ def settle(con, run: dict, scope: dict) -> None:
     # RECHECK on at least one gate: one consolidated repair set.
     round_no = int(st.get("round") or 1)
     blocking = [dict(r) for r in con.execute(
-        "SELECT * FROM findings WHERE run_id=? AND scope=? AND state='open' ORDER BY created_at",
+        "SELECT * FROM findings WHERE run_id=? AND scope=? AND state='open' ORDER BY created_at NULLS FIRST",
         (run["id"], scope["id"])).fetchall()]
     gaps = [f for f in blocking if not f.get("task_id")]
     if gaps:
@@ -2249,7 +2275,7 @@ def undispositioned(con, run: dict) -> list[dict]:
     rows = con.execute("SELECT scope, code, MIN(level) AS level, MIN(summary) AS summary, MIN(gate_kind) AS gate_kind, "
                        "MIN(disposition) AS disposition FROM findings WHERE run_id=? AND contract=? AND "
                        "state='nonblocking' AND (disposition IS NULL OR disposition='fix') GROUP BY scope, code "
-                       "ORDER BY MIN(created_at)", (run["id"], contract.CONVERGENCE)).fetchall()
+                       "ORDER BY MIN(created_at) NULLS FIRST, scope NULLS FIRST, code NULLS FIRST", (run["id"], contract.CONVERGENCE)).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -2598,7 +2624,7 @@ def waive_kinds(con, run: dict, scope_id: str, kinds: list[str] | None, *, actor
     if len(re.sub(r"\s+", "", why)) < 2:
         raise Usage("waiver-reason-required", "a waiver records why the unmet gate is accepted",
                     next_step=f'office approve waive {spec} ... --reason "<why>"')
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         run = state.get_run(con, run["id"])
         scope = find_scope(con, run, scope_id)
         if scope is None:
@@ -2659,7 +2685,7 @@ def cap_waive(con, run: dict, scope_id: str, *, reason: str | None) -> Result:
         raise Usage("waiver-reason-required", "a cap waiver records why the open findings are acceptable: at least four "
                     "words that name the findings and the accepted risk; a placeholder is refused",
                     next_step=f'office waive {scope_id} --reason "<why the open findings are acceptable>"')
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         run = state.get_run(con, run["id"])
         scope = find_scope(con, run, scope_id)
         if scope is None:
@@ -2774,7 +2800,7 @@ def decide(con, run: dict, scope_id: str, choice: str, *, quote: str | None, rea
                     next_step=f'office decide {scope_id} {choice} --quote "<user\'s words>"')
     if choice == "waive":
         return waive_kinds(con, run, scope_id, None, actor="user", quote=quote, reason=reason)
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         run = state.get_run(con, run["id"])
         scope = find_scope(con, run, scope_id)
         if scope is None:
@@ -2888,7 +2914,7 @@ def revoke_lane_gate(con, run: dict, spec: str, reason: str) -> Result:
                              + (f" ({g.get('review_status') or g['verdict']})" if g["status"] == "done" else "")
                              + "; nothing to revoke"], next="office status")
     why = f"revoked by orchestrator: {reason}"[:200]  # the marker guide.stalls keys on (#958)
-    with db.transaction(con):
+    with db.transaction(con, run["id"]):
         jobs_ = [j for j in gates.owning_jobs(con, run, g) if j["kind"] in LANE_REVOKE_JOBS]
         for j in jobs_:
             con.execute("UPDATE outbox SET status='failed', error=?, finished_at=?, claimed_pid=NULL, max_attempts=attempts "
@@ -2916,7 +2942,7 @@ def revoke_lane_gate(con, run: dict, spec: str, reason: str) -> Result:
                                                             notes=notes)]
     for did in ended:  # no supervise job is left to settle these reviewers
         gates.release_launched_review(con, run, g["id"], did)
-    with db.transaction(con):  # the gate has no reviewer left; closing it settles the scope
+    with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):  # the gate has no reviewer left; closing it settles the scope
         for sid in subagent_gates:  # nothing settles a subagent whose lane review is revoked
             con.execute("UPDATE gates SET status='done', review_status=?, summary=?, finished_at=? "
                         "WHERE id=? AND status IN ('queued','running')",
@@ -3075,7 +3101,7 @@ def review_only(con, run: dict, spec: str, *, pin: dict | None = None) -> list[s
                     con, "g.run_id=? AND g.scope=? AND g.kind=? AND g.input_key=?",
                     (run["id"], scope["id"], g["kind"], g["input_key"]))
     notices = gates.pin_notices(con, run, scope["tasks"], pinned, roles) if pinned and not pin else []
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         now = _review_only_targets(con, run["id"], spec, pin)
         if now["seen"] != t["seen"]:
             raise Refused("review-state-changed", f"{scope['id']}: its reviews, composition or reviewer pin changed while "
@@ -3117,7 +3143,7 @@ def _review_stalled(con, t: dict, spec: str, pin: dict | None) -> list[str]:
         for role in roles:
             candidates.declared_decision(pin["as"], flag="--as", role=role, config=state.pinned_config(run),
                                          run_id=run["id"])
-    with db.transaction(con):
+    with db.transaction(con, t["run"]["id"], rules=storage_rules.DISPATCHING):
         now = _review_only_targets(con, t["run"]["id"], spec, pin)
         if not now.get("recompose") or now["seen"] != t["seen"]:
             raise Refused("review-state-changed", f"{scope['id']}: its reviews or composition changed while this command "
@@ -3150,7 +3176,7 @@ def fallback_review(con, run: dict, spec: str, report: Path, *, inspected: list[
     if not parsed.valid or not parsed.verdict:
         raise Refused("report-invalid", "the report is not a valid review: " + "; ".join(parsed.errors[:3] or ["no verdict"]),
                       next_step="rewrite it in the review format, then retry")
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
         run = state.get_run(con, run["id"])
         if state.is_terminal(run):
             raise Refused("run-terminal", f"{run['id'][:8]} is {run['phase']}; nothing to review")
@@ -3260,7 +3286,7 @@ def disposition(con, run: dict, spec: str, how: str, note: str, *, quote: str | 
         raise Usage("user-quote-required", "--quote records the user's own words", next_step=f'office disposition {spec} '
                     f'dismissed --quote "<user\'s words>"')
     note = (note or "").strip() or (quote if how == "dismissed" else "")
-    with db.transaction(con):
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         run = state.get_run(con, run["id"])
         from office import plans
         is_plan = scope_id.lower() == "plan"
@@ -3271,7 +3297,7 @@ def disposition(con, run: dict, spec: str, how: str, note: str, *, quote: str | 
         ids = gates.current_ids(con, "run_id=? AND contract=? AND (scope=? OR (? = 'plan' AND gate_kind='plan_review'))",
                                 (run["id"], contract.CONVERGENCE, scope_id, scope_id.lower()), codes, states)
         rows = [dict(r) for r in con.execute(
-            f"SELECT * FROM findings WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()]
+            f"SELECT * FROM findings WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()] if ids else []
         if not rows:
             raise Usage("unknown-finding", f"no non-blocking finding {spec}", next_step="office inspect convergence")
         blocking = [r for r in rows if r["state"] == "open" and not owned]
@@ -3520,15 +3546,8 @@ def receipt(con, run: dict) -> dict:
                         "unresolved_findings": meta.get("unresolved_findings") or [],
                         "landing_authority": False if meta.get("cap_waiver") else None,
                         **({"reviewer_launch": meta["reviewer_launch"]} if meta.get("reviewer_launch") else {})})
-    dispositions = [dict(r) for r in con.execute(
-        f"SELECT DISTINCT f.scope, f.code, f.gate_kind, f.level, f.disposition, f.disposition_note, f.disposition_by, "
-        f"f.blocking, {_DISMISSAL_QUOTE} AS authority_quote FROM findings f "
-        "WHERE f.run_id=? AND f.contract=? AND f.disposition IS NOT NULL ORDER BY f.created_at",
-        (run["id"], contract.CONVERGENCE))]
-    for d in dispositions:
-        d["blocking"] = bool(d["blocking"])
     return {"review_contract": contract.of(run), "risk": risk_mod.summary(run), "scopes": scopes, "waivers": waivers,
-            "dispositions": dispositions, "integrated_review": integrated_review(con, run),
+            "dispositions": _dispositions(con, run), "integrated_review": integrated_review(con, run),
             "degraded": [f"{s['id']}:{r['kind']}" for s in scopes for r in s["reviews"]
                          if r["independence"] == contract.DEGRADED],
             "orchestrator_reviews": [f"{s['id']}:{r['kind']}" for s in scopes for r in s["reviews"]
