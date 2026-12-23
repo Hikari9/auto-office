@@ -69,7 +69,7 @@ Transactions are READ COMMITTED and take advisory locks: the machine lock, then 
 
 ### JSON values
 
-SQLite compares and sorts a `json_extract` or `json_each` value by its own type, which Postgres cannot do on text. Office translates each comparison from what is on the other side, using the column types in the catalog. Where it cannot know the answer it raises an error naming `json_needs_cast` (`function json_needs_cast(...) does not exist`) instead of returning a different one:
+SQLite compares and sorts a `json_extract` or `json_each` value by its own type, which Postgres cannot do on text. Office translates each comparison from what is on the other side, using the column types in the catalog. Where it cannot know the answer, it raises an error instead of returning a different one. The error usually names `json_needs_cast` (`function json_needs_cast(...) does not exist`). Some forms fail with Postgres's own type error instead, such as `ORDER BY coalesce(json_extract(j, '$.n'), 0)` (`COALESCE types text and integer cannot be matched`) and arithmetic on a `json_extract` value (`operator does not exist: text + integer`). The remedy for all of these is the same cast. These are the forms that raise:
 
 - A comparison with an expression whose type cannot be told from its form or its column, such as `coalesce(?, '5')` or a scalar subquery.
 - A JSON value in an `IN` list whose left side is not a TEXT column, such as `'5' IN (json_extract(j, '$.n'))`.
