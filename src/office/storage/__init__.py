@@ -74,6 +74,9 @@ def active(db_path: Path | None = None):
     name = config.get("backend")
     if name == sqlite.BACKEND.name:
         return sqlite.BACKEND
+    if name == "postgres":
+        from office.storage import postgres  # imports no driver until a connection is opened
+        return postgres.backend(config_path(db_path), config)
     raise _stop(config_path(db_path), f"names the backend {name!r}, which this release does not have")
 
 

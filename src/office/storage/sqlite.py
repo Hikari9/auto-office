@@ -184,10 +184,8 @@ class SqliteBackend(Backend):
             con.execute(schema.TRIGGERS)
             for trigger in schema.DISCOVERY_TRIGGERS + schema.HYDROGEN_TRIGGERS:
                 con.execute(trigger)
-            con.execute("CREATE INDEX IF NOT EXISTS runs_repo ON runs(git_common_dir, phase)")
-            con.execute("CREATE INDEX IF NOT EXISTS findings_task ON findings(run_id, task_id, state)")
-            con.execute("CREATE INDEX IF NOT EXISTS dispatches_run ON dispatches(run_id, task_id)")
-            con.execute("CREATE INDEX IF NOT EXISTS dispatches_route_concurrency ON dispatches(harness, model, status, ended_at)")
+            for index in schema.INDEXES:
+                con.execute(index)
             schema.repair_historical_plan_review_routes(con)
             # Never lower a stamp a newer runtime wrote; drift repair runs below it.
             con.execute("INSERT OR REPLACE INTO schema_meta(key, value) VALUES('office_schema', ?)",
