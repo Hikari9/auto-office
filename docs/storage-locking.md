@@ -79,6 +79,13 @@ SQLite compares and sorts a `json_extract` or `json_each` value by its own type,
 - A `UNION`, `INTERSECT` or `EXCEPT` subquery after `IN` with a JSON value in one of its arms.
 - `MIN` and `MAX` over a JSON value, and `ORDER BY` one that is not a plain `json_extract` or `json_each` value (or whose arguments hold a parameter or a call). The plain forms sort as on SQLite: numbers by value, then strings by their bytes.
 
+Two forms raise a Postgres error of their own rather than naming `json_needs_cast`. SQLite accepts both, and no statement in `src/office` uses either:
+
+- `CAST(... AS INTEGER)` of a `coalesce`, `nullif` or `CASE` that mixes a JSON value with text, as in `CAST(coalesce(json_extract(j, '$.n'), '') AS INTEGER)`.
+- `GROUP BY` or `DISTINCT` on a `json_extract` or `json_each` value together with an `ORDER BY` or `HAVING` on it.
+
+Write the JSON value as `CAST(... AS TEXT)` in them. Ordering that text follows the database's collation.
+
 A TEXT column compared with a `json_each` value is escaped, so Postgres cannot use that column's index for the comparison. No statement in `src/office` looks up an indexed column this way.
 
 Write a cast, which means the same on both: `CAST(json_extract(j, '$.n') AS INTEGER) BETWEEN 1 AND 10`, `ORDER BY CAST(json_extract(j, '$.n') AS REAL)`.
