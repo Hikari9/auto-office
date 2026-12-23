@@ -70,7 +70,7 @@ A move is refused, and nothing changes, while any of these holds. The refusal na
 | Refusal names | What it means | How to clear it |
 |---|---|---|
 | `job <id> (<kind>) of run <run> is claimed` | A worker holds an outbox job. | Wait for the worker to finish. If its process has exited, Office returns the job to the queue the next time it kicks that run's jobs. `office wait` does this on each poll. Then run the move again. |
-| `<role> lease <id> of run <run> task <task> is active` | A task holds its lease. | Wait for the task to finish. If its holder is gone, the lease ends four hours after its last renewal. To end it now, run `office revoke <task id>`, but only when that task should stop. |
+| `<role> lease <id> of run <run> task <task> is active` | A task holds its lease. | Wait for the task to finish. If its holder is gone, the lease ends four hours after its last renewal. To end it now, run `office revoke <task id> --run <run id>` with the run the refusal names, but only when that task should stop. |
 | `run <run> is on Auto Office <line>, which cannot read postgres` | An open run is on a release line older than the current one. This check applies to a move to Postgres only, so a move back to SQLite is not refused for this reason. | Run `office upgrade <run id>` to see the change, then `office upgrade <run id> --apply` to make it. That changes the run's release line, not the database. It refuses while the run has a live dispatch or job: wait for it to finish, then run it again. Or end the run without landing it: `office close --run <run id> --abandon "<reason>"` stops the run, so first check that nothing in it must be kept. |
 
 ## Check the database
