@@ -5,6 +5,8 @@ import json
 import sqlite3
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -106,6 +108,31 @@ def test_a_move_cut_off_at_any_step_leaves_one_working_database_with_every_row(p
         helpers.move_to(path, to)
         assert helpers.backend(path) == to
         writable(path, "moved")
+
+
+def test_a_record_a_reader_holds_open_is_removed_on_a_retry(path, monkeypatch):
+    real, held = Path.unlink, []
+
+    def unlink(self, missing_ok=False):  # as Windows answers while another process has the file open
+        if self.name == "storage-move.json" and not held:
+            held.append(self)
+            raise PermissionError("held")
+        real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert helpers.move_to(path, "postgres")["finished"]
+    assert held and leftovers(path) == []
+
+
+def test_a_cut_off_second_move_puts_the_fence_back(path, cluster):
+    helpers.move_to(path, "postgres")
+    helpers.move_to(path, "sqlite")
+    before = snapshot(path)
+    helpers.cut_move(path, "postgres", "copied", "kill")
+    assert snapshot(path) == before and leftovers(path) == []
+    with cluster.admin(helpers_config(path)["database"]) as admin:
+        names = [r[0] for r in admin.execute("SELECT tablename FROM pg_tables WHERE schemaname='office'")]
+    assert names == ["office_fence"]  # or a process still on Postgres could make tables there and fill them
 
 
 def test_the_target_is_never_left_holding_a_half_copy(path, cluster):
@@ -269,6 +296,62 @@ def test_a_command_opened_between_the_fence_and_the_switch_cannot_write(path, mo
     helpers.move_to(path, "postgres")
     helpers.move_to(path, "sqlite")
     assert len(seen) == 2 and all("moved" in message for message in seen)
+
+
+def waits_on_a_lock(admin) -> bool:
+    return admin.execute("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                         "AND wait_event_type = 'Lock'").fetchone()[0] > 0
+
+
+@pytest.mark.parametrize("step", ["locked", "copying", "copied"])
+def test_a_writer_that_is_not_office_cannot_slip_a_row_past_the_copy(path, cluster, monkeypatch, step):
+    helpers.move_to(path, "postgres")
+    writer = Holder("psycopg", path.with_name("storage-postgres.json"))  # takes none of Office's advisory locks
+    answers: list[str] = []
+    thread = threading.Thread(target=lambda: answers.append(writer.do("write")), daemon=True)
+
+    def write_during(name):
+        if name != step:
+            return
+        thread.start()
+        deadline = time.monotonic() + 20
+        with cluster.admin(helpers_config(path)["database"]) as admin:
+            while thread.is_alive() and not waits_on_a_lock(admin):
+                assert time.monotonic() < deadline, "the writer neither answered nor waited"
+                time.sleep(0.02)
+
+    try:
+        assert writer.do("read") == "ok 4"
+        monkeypatch.setattr(move, "reached", write_during)
+        helpers.move_to(path, "sqlite")
+        thread.join(30)
+        con = db.connect(path)
+        copied = con.execute("SELECT count(*) FROM route_cooldowns WHERE route='held'").fetchone()[0]
+        con.close()
+        assert answers and (answers[0].startswith("err ") or copied == 1), (answers, copied)
+    finally:
+        writer.proc.kill()
+
+
+def test_a_row_another_writer_adds_after_the_dump_stops_the_move(path, monkeypatch):
+    helpers.move_to(path, "postgres")
+    writer = Holder("psycopg", path.with_name("storage-postgres.json"))
+
+    def write_after_dump(name):
+        if name == "backed-up":
+            assert writer.do("write") == "ok written"
+
+    try:
+        monkeypatch.setattr(move, "reached", write_after_dump)
+        with pytest.raises(StorageError, match="changed while it was being backed up.*route_cooldowns"):
+            helpers.move_to(path, "sqlite")
+    finally:
+        writer.close()
+    monkeypatch.undo()
+    written = snapshot(path)
+    assert helpers.backend(path) == "postgres" and leftovers(path) == []
+    helpers.move_to(path, "sqlite")  # the row is in the next backup, and moves
+    assert snapshot(path) == written
 
 
 @pytest.mark.parametrize("to", ["postgres", "sqlite"])

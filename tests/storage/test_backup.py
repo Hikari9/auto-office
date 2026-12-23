@@ -54,6 +54,39 @@ def test_a_backup_restores_with_the_same_counts_and_checksums(path, capsys):
     assert code == 0 and "match" in out
 
 
+def test_an_id_handed_out_while_the_dump_runs_is_not_a_difference(cluster, capsys, monkeypatch):
+    from office.storage import backup, pgtools
+    path = helpers.home()
+    seed(path)
+    target(cluster, path)
+    helpers.move_to(path, "postgres")
+    run = pgtools.run
+
+    def write_first(name, *args, **kwargs):
+        if name == "pg_dump":  # after the manifest was read
+            con = db.connect(path)
+            with db.transaction(con, "run-live"):
+                helpers.add_event(con, "run-live", "during the dump")
+            con.close()
+        run(name, *args, **kwargs)
+
+    monkeypatch.setattr(pgtools, "run", write_first)
+    made = make_backup(path, capsys, "--verify")
+    assert made["verified"]
+
+    manifest = Path(made["file"] + ".manifest.json")  # a restore that is behind the manifest is still one
+    record = json.loads(manifest.read_text())
+    record["tables"]["events"]["position"] += 5
+    manifest.write_text(json.dumps(record))
+    assert any("position" in line for line in backup.verify(Path(made["file"]), admin_user="office")["differences"])
+
+
+def test_the_client_programs_dial_localhost_where_office_does():
+    from office.storage import pgtools
+    assert pgtools.environment("localhost")["PGHOSTADDR"] == "127.0.0.1"
+    assert "PGHOSTADDR" not in pgtools.environment("/tmp")
+
+
 def test_verify_refuses_a_backup_that_does_not_restore_to_what_was_backed_up(path, capsys):
     made = make_backup(path, capsys)
     manifest = Path(made["file"] + ".manifest.json")

@@ -87,6 +87,19 @@ def _sqlite(con, sql: str) -> tuple[list, list]:
         raise QueryError("read-only" if read_only else "query-failed", message) from exc
 
 
+def _sqlite_names(sql: str, names: list) -> list:
+    """`names` as SQLite would give them. A `*` stands for several columns, so items are matched from the front up
+    to the first one and from the back after the last."""
+    items = pg_dialect.result_names(sql)
+    stars = [i for i, name in enumerate(items) if name is None]
+    head = items[:stars[0]] if stars else items
+    tail = items[stars[-1] + 1:] if stars else []
+    for at, name in [*enumerate(head), *enumerate(tail, len(names) - len(tail))]:
+        if name and 0 <= at < len(names):
+            names[at] = name
+    return names
+
+
 def _postgres(con, sql: str) -> tuple[list, list]:
     import psycopg
     try:
@@ -101,7 +114,7 @@ def _postgres(con, sql: str) -> tuple[list, list]:
         with psycopg.Cursor(raw) as cur:
             cur.execute(statement.sql, prepare=True)
             written = dict(statement.aliases)
-            names = [written.get(c.name, c.name) for c in cur.description or ()]
+            names = _sqlite_names(sql, [written.get(c.name, c.name) for c in cur.description or ()])
             rows = cur.fetchall() if cur.description else []
         raw.execute("ROLLBACK")
     except psycopg.errors.ReadOnlySqlTransaction as exc:
