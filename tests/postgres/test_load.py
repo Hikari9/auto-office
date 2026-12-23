@@ -1,6 +1,8 @@
 """Twelve runs doing real Office commands on Postgres while machine-wide transactions run throughout (#1716)."""
 from __future__ import annotations
 
+import io
+import json
 import sqlite3
 import sys
 import threading
@@ -40,25 +42,54 @@ def test_no_wait_for_another_run_or_a_machine_wide_transaction_passes_a_second(c
 
 def test_the_bench_holds_the_machine_lock_until_a_run_queues_and_no_longer_than_its_cap(
         pg_path, connections, monkeypatch):
-    run, machine, observer = (connections(pg_path) for _ in range(3))
-    with db.transaction(machine):
+    run, mover, machine, observer = (connections(pg_path) for _ in range(4))
+    cap, written = storage_bench.MACHINE_HOLD_CAP, []
+
+    def write(con, run_id=None):
+        with db.transaction(con, run_id):
+            written.append(run_id)
+
+    def held_to_the_cap():
         started = time.monotonic()
         assert not storage_bench.hold_until_queued(observer)
-        assert time.monotonic() - started >= storage_bench.MACHINE_HOLD_CAP
+        assert cap <= time.monotonic() - started < 10 * cap
+
+    with db.transaction(machine):
+        held_to_the_cap()
+        # A queued machine-wide request is no run waiting on a machine-wide transaction, so it ends no hold.
+        other = threading.Thread(target=write, args=(mover,), daemon=True)
+        other.start()
+        deadline = time.monotonic() + 30
+        while not observer.execute("SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted").fetchone():
+            assert time.monotonic() < deadline
+        held_to_the_cap()
+    other.join(30)
+
     monkeypatch.setattr(storage_bench, "MACHINE_HOLD_CAP", 30.0)  # room for the thread on a busy host
-    written = []
-
-    def write():
-        with db.transaction(run, "run-a"):
-            written.append(True)
-
-    waiter = threading.Thread(target=write, daemon=True)
+    waiter = threading.Thread(target=write, args=(run, "run-a"), daemon=True)
     with db.transaction(machine):
         waiter.start()
         assert storage_bench.hold_until_queued(observer)
-        assert not written  # it is still queued: the hold ended because of it
+        assert "run-a" not in written  # it is still queued: the hold ended because of it
     waiter.join(30)
-    assert written
+    assert written == [None, "run-a"]
+
+
+def test_the_bench_holds_for_a_queued_run_only_until_it_has_seen_one(pg_path, tmp_path, monkeypatch):
+    monkeypatch.setenv("OFFICE_DATA_HOME", str(pg_path.parent))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("go\n"))
+    monkeypatch.setattr(storage_bench, "_watch", lambda log: None)
+    monkeypatch.setattr(storage_bench, "MACHINE_PAUSE", 0.01)
+    holds = []
+
+    def hold(observer):
+        holds.append(observer)
+        return len(holds) > 1  # nobody queued the first time
+
+    monkeypatch.setattr(storage_bench, "hold_until_queued", hold)
+    storage_bench.machine_wide(tmp_path, 3.0)
+    done = json.loads((tmp_path / "waits-machine.jsonl").read_text(encoding="utf-8"))["machine_wide"]
+    assert len(holds) == 2 and done > 2  # tried again until one was seen, and never after
 
 
 def test_serializable_mode_cancels_a_run_for_sharing_an_index_page_with_another(pg_path, connections, monkeypatch):

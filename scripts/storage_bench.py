@@ -10,7 +10,7 @@ harness or model is called. It needs a source checkout; `--backend postgres` sta
 
 Each run is one process in its own repository. Once all have started, each submits and approves a plan, dispatches its
 tasks one by one between status, context and queue commands, and repeats those commands until the time is up.
-`--machine-wide` adds a process that keeps taking the machine-wide lock. On Postgres it first holds it until a session
+`--machine-wide` adds a process that keeps taking the machine-wide lock. On Postgres it first holds it until a run
 is queued behind it, so that the round has such a wait. The waits of the job processes Office starts are measured too.
 """
 from __future__ import annotations
@@ -37,8 +37,10 @@ SLOW_STATEMENT = 0.2  # a row lock is waited for inside a statement
 MACHINE_HOLD, MACHINE_PAUSE = 0.02, 0.2
 MACHINE_HOLD_CAP = 0.3  # the longest a hold waits for a session to queue behind it
 QUEUE_POLL = 0.005  # also held past the sighting, so that the wait is over WAITED
+# A run waiting for the shared machine lock (postgres.MACHINE_LOCK). A queued machine-wide request is not one.
 QUEUED = ("SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
-          "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())")
+          "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
+          "AND classid = 1 AND objid = 0 AND mode = 'ShareLock'")
 TASKS = 3
 HARNESSES = ("codex", "claude", "agy")
 FAKE_AGENT = ROOT / "tests" / "v31" / "fake_agent.py"
@@ -191,8 +193,7 @@ def setup() -> None:
 
 
 def hold_until_queued(observer) -> bool:
-    """Wait, at most MACHINE_HOLD_CAP, until a session of `observer`'s Postgres database is queued for an advisory
-    lock."""
+    """Wait, at most MACHINE_HOLD_CAP, until a run of `observer`'s Postgres database is queued for the machine lock."""
     deadline = time.monotonic() + MACHINE_HOLD_CAP
     while time.monotonic() < deadline:
         queued = observer._raw(QUEUED).fetchone()
