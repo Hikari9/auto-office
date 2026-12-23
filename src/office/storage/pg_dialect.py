@@ -539,7 +539,7 @@ class _Comparisons:
                         yield "CASE", found._replace(kind="wrapped"), Operand()
 
     def forms(self):
-        """(JSON operand, form) for each side that needs one: number | string | affinity | refused."""
+        """(JSON operand, form) for each side that needs one: number | string | typed | affinity | refused."""
         for operator, left, right in self.pairs():
             if operator == "MIXED":
                 yield left, "refused"
@@ -566,9 +566,10 @@ def _form(side: Operand, other: Operand, operator: str) -> str:
         return ""  # SQLite turns a json_extract result into text for a TEXT column
     # A number in the string form sorts above the empty string and below every other, so an order against a string
     # that may be empty has no translation. SQLite leaves json_each's `value` its type against a TEXT column.
-    if other.kind == "string" or (not ordering and other.kind in ("anytext", "textcol", "json", "each")):
+    if other.kind == "string" or (not ordering and other.kind in ("anytext", "textcol")):
         return "string"
-    return "refused"
+    # Two JSON values: the string form of a number is also a string a document can hold, so both escape such strings.
+    return "typed" if not ordering and other.kind in ("json", "each") else "refused"
 
 
 def _qualify_upsert(tokens: list[Token], depths: list[int], out: list[str]) -> None:
@@ -977,6 +978,12 @@ FUNCTIONS = {
   SELECT CASE WHEN json_typeof(v) IN ('number', 'boolean') THEN chr(1) || trim_scale(json_text(v)::numeric)::text
               ELSE json_text(v) END
   FROM (SELECT json_at(doc, path) AS v) AS found""")],
+    # Against another JSON value: as against a string, but a string that starts with chr(1) takes chr(1) || chr(2)
+    # first, so it never reads as a number. Other strings stay as they are.
+    "json_extract_typed": [_function("json_extract_typed(doc text, path text)", "text", """
+  SELECT CASE WHEN json_typeof(v) = 'string' AND starts_with(json_text(v), chr(1))
+              THEN chr(1) || chr(2) || json_text(v) ELSE json_extract_string(doc, path) END
+  FROM (SELECT json_at(doc, path) AS v) AS found""")],
     # Against a numeric column: SQLite reads number-like text as a number first.
     "json_affinity": [_function("json_affinity(value text)", "numeric", r"""
   SELECT CASE WHEN value IS NULL THEN NULL
@@ -988,6 +995,9 @@ FUNCTIONS = {
     "json_each_string": [_function("json_each_string(value text, type text)", "text", """
   SELECT CASE WHEN type IN ('integer', 'real', 'true', 'false') THEN chr(1) || trim_scale(value::numeric)::text
               ELSE value END""")],
+    "json_each_typed": [_function("json_each_typed(value text, type text)", "text", """
+  SELECT CASE WHEN type = 'text' AND starts_with(value, chr(1)) THEN chr(1) || chr(2) || value
+              ELSE json_each_string(value, type) END""")],
     # jsonb is used for no column, so the backend reads a jsonb result as "a selected JSON value".
     "json_extract_value": [_function("json_extract_value(doc text, path text)", "jsonb", """
   SELECT CASE WHEN json_typeof(v) IN ('object', 'array') THEN to_jsonb(json_minify(v))  -- jsonb would reorder keys

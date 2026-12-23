@@ -5,6 +5,8 @@ side from what it is compared with. A form it cannot translate has to raise, nev
 """
 from __future__ import annotations
 
+import itertools
+import json
 import sqlite3
 
 import pytest
@@ -261,6 +263,32 @@ def test_sorting_a_json_value_raises_on_postgres(both, sql):
 ])
 def test_a_cast_or_a_selected_alias_sorts_the_same(both, sql):
     assert same(both, sql, ordered=True)
+
+
+# A number beside the strings its string form could be taken for: chr(1) and the number, and that with the escape too.
+NUMBER_AND_MARKED = ("5", "5.0", "true", "null", *(json.dumps(s) for s in (
+    "5", "abc", "\x015", "\x011", "\x01\x025", "\x01abc")))
+EVERY = "json_each(p.a) e, json_each(p.b) f"
+
+
+@pytest.mark.parametrize("where", [
+    "json_extract(p.a, '$') = json_extract(p.b, '$')",
+    "json_extract(p.b, '$') = json_extract(p.a, '$')",
+    "json_extract(p.a, '$') != json_extract(p.b, '$')",
+    "json_extract(p.a, '$') IN (SELECT json_extract(q.b, '$') FROM pairs q WHERE q.id = p.id)",
+    "json_extract(p.b, '$') IN (SELECT json_extract(q.a, '$') FROM pairs q WHERE q.id = p.id)",
+    f"EXISTS (SELECT 1 FROM {EVERY} WHERE e.value = f.value)",
+    f"EXISTS (SELECT 1 FROM {EVERY} WHERE f.value = e.value)",
+    "json_extract(p.a, '$') IN (SELECT f.value FROM json_each(p.b) f)",
+    "json_extract(p.b, '$') IN (SELECT e.value FROM json_each(p.a) e)",
+])
+def test_a_json_number_is_never_a_string_that_starts_with_its_mark(both, where):
+    """Every ordered pair of the values, so the number and the string meet in both orders."""
+    for con in both:
+        con.execute("CREATE TABLE pairs(id INTEGER PRIMARY KEY, a TEXT, b TEXT)")
+        for i, (a, b) in enumerate(itertools.product(NUMBER_AND_MARKED, repeat=2)):
+            con.execute("INSERT INTO pairs VALUES(?,?,?)", (i, a, b))
+    assert same(both, f"SELECT p.a, p.b FROM pairs p WHERE {where} ORDER BY p.id", ordered=True)
 
 
 def test_one_case_of_each_comparison_review_found_wrong(both):
