@@ -4,6 +4,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import shutil
 import sqlite3
 from pathlib import Path
 
@@ -226,7 +227,9 @@ def installed() -> dict[int, Path]:
     from office.storage import pgtools
     names = ("initdb", "pg_ctl", "postgres", "pg_dump", "pg_restore")
     found = {}
-    for directory in (Path(p) for pattern in pg_cluster._SEARCH for p in glob.glob(pattern)):
+    named, on_path = os.environ.get("OFFICE_PG_BIN"), shutil.which("pg_ctl")
+    first = ([Path(named)] if named else []) + ([Path(on_path).resolve().parent] if on_path else [])
+    for directory in first + [Path(p) for pattern in pg_cluster._SEARCH for p in glob.glob(pattern)]:
         if all((directory / name).is_file() for name in names):
             found.setdefault(pgtools._major(directory / "pg_restore"), directory)
     return found
