@@ -562,6 +562,12 @@ def resolve_gates(gear: str, risk, config: dict, fastlane: dict | None = None) -
         gates["visual_review_max_rounds"] = gates["convergence_max_rounds"]  # one cap for every lane gate
         # #422: integrated-review triggers apply only to runs that pinned them at start.
         gates["integrated_review"] = contract.INTEGRATED_REVIEW
+        # #1719: pinned at start too, so a started run keeps reviewing every move of the default branch.
+        carry = (config.get("review") or {}).get("rebase_carry", True)
+        if not isinstance(carry, bool):
+            raise ValueError(f"review.rebase_carry must be true or false (got {carry!r})")
+        if carry:
+            gates["rebase_carry"] = contract.REBASE_CARRY
     return gates
 
 
