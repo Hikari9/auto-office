@@ -161,7 +161,7 @@ def get_dispatch(con: sqlite3.Connection, dispatch_id: str) -> dict | None:
 
 
 def task_dispatches(con: sqlite3.Connection, run_id: str, task_id: str) -> list[dict]:
-    rows = con.execute("SELECT * FROM dispatches WHERE run_id=? AND task_id=? ORDER BY started_at",
+    rows = con.execute("SELECT * FROM dispatches WHERE run_id=? AND task_id=? ORDER BY started_at NULLS FIRST",
                        (run_id, task_id)).fetchall()
     return [dict(r) for r in rows]
 
@@ -212,7 +212,7 @@ def returned_to_automatic(task: dict) -> bool:
 
 def last_ended_executor(con: sqlite3.Connection, run: dict, tid: str) -> dict | None:
     row = con.execute("SELECT id FROM dispatches WHERE run_id=? AND task_id=? AND role='executor' AND ended_at IS NOT NULL "
-                      "ORDER BY ended_at DESC, started_at DESC LIMIT 1", (run["id"], tid)).fetchone()
+                      "ORDER BY ended_at DESC NULLS LAST, started_at DESC NULLS LAST LIMIT 1", (run["id"], tid)).fetchone()
     return get_dispatch(con, row["id"]) if row else None
 
 
@@ -287,7 +287,8 @@ def unread_events(con: sqlite3.Connection, run_id: str, consumer: str, audiences
 def advance_cursor(con: sqlite3.Connection, run_id: str, consumer: str, seq: int) -> None:
     con.execute(
         "INSERT INTO cursors(run_id, consumer, last_seq, updated_at) VALUES(?,?,?,?) "
-        "ON CONFLICT(run_id, consumer) DO UPDATE SET last_seq=MAX(last_seq, excluded.last_seq), updated_at=excluded.updated_at",
+        "ON CONFLICT(run_id, consumer) DO UPDATE SET updated_at=excluded.updated_at, last_seq=CASE "
+        "WHEN excluded.last_seq > cursors.last_seq THEN excluded.last_seq ELSE cursors.last_seq END",
         (run_id, consumer, seq, now_iso()))
 
 
@@ -303,8 +304,8 @@ def enqueue(con: sqlite3.Connection, run: dict, kind: str, payload: dict, *, ded
     if not version.serves(run["office_version"], payload["office_version"]):
         raise ValueError("job payload office_version must be compatible with the run's release line")
     cur = con.execute(
-        "INSERT OR IGNORE INTO outbox(id, run_id, kind, dedup_key, payload_json, office_version, status, attempts, "
-        "max_attempts, not_before, created_at) VALUES(?,?,?,?,?,?,'queued',0,?,?,?)",
+        "INSERT INTO outbox(id, run_id, kind, dedup_key, payload_json, office_version, status, attempts, "
+        "max_attempts, not_before, created_at) VALUES(?,?,?,?,?,?,'queued',0,?,?,?) ON CONFLICT DO NOTHING",
         (job_id, run["id"], kind, dedup_key, dumps(payload), payload["office_version"], max_attempts, not_before, now_iso()))
     return job_id if cur.rowcount else None
 

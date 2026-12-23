@@ -496,8 +496,8 @@ def reconcile(con, run: dict) -> int:
             return 0
         for row in rows:
             if row["kind"] in ACTIONABLE or row["kind"].endswith(".failed"):
-                con.execute("INSERT OR IGNORE INTO root_wake_intents(run_id, event_seq, kind, state, "
-                            "created_at) VALUES(?,?,?,'pending',?)",
+                con.execute("INSERT INTO root_wake_intents(run_id, event_seq, kind, state, "
+                            "created_at) VALUES(?,?,?,'pending',?) ON CONFLICT DO NOTHING",
                             (run["id"], row["seq"], row["kind"], now_iso()))
         con.execute("UPDATE root_wake_bindings SET last_event_seq=? WHERE run_id=? AND generation=?",
                     (rows[-1]["seq"], run["id"], binding["generation"]))
@@ -927,7 +927,7 @@ def metrics(con, run: dict) -> dict:
                       "i.observed_at, i.acted_at, i.root_activity_at, i.root_activity_command, "
                       "i.root_activity_event_seq, i.last_error "
                       "FROM root_wake_intents i JOIN events e ON e.run_id=i.run_id AND e.seq=i.event_seq "
-                      "WHERE i.run_id=? AND i.delivered_at IS NOT NULL ORDER BY i.delivered_at DESC LIMIT 1",
+                      "WHERE i.run_id=? AND i.delivered_at IS NOT NULL ORDER BY i.delivered_at DESC NULLS LAST LIMIT 1",
                       (run["id"],)).fetchone()
     last = dict(row) if row else None
     delay = int((parse_iso(last["delivered_at"]) - parse_iso(last["event_at"])).total_seconds() * 1000) if last else None

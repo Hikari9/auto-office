@@ -247,7 +247,7 @@ def _set_resumed_from(con, dispatch_id: str, parent: str, session: str | None = 
 
 def _findings_text(con, run: dict, tid: str) -> str:
     rows = con.execute("SELECT code, location, summary FROM findings WHERE run_id=? AND task_id=? AND " + contract.TASK_WORK_FINDINGS + " "
-                       "ORDER BY created_at", (run["id"], tid)).fetchall()
+                       "ORDER BY created_at NULLS FIRST", (run["id"], tid)).fetchall()
     return "; ".join(f"{r['code']} {r['location'] or ''} {r['summary'][:120]}".strip() for r in rows[:8])
 
 
@@ -897,7 +897,7 @@ def dismiss(con, run: dict, target: str | None, *, all_: bool = False) -> Result
     elif target:
         q += " AND task_id=?"
         args += (target.upper(),)
-    rows = [state.get_dispatch(con, r["id"]) for r in con.execute(q + " ORDER BY started_at", args).fetchall()]
+    rows = [state.get_dispatch(con, r["id"]) for r in con.execute(q + " ORDER BY started_at NULLS FIRST", args).fetchall()]
     if single and not rows:
         raise Refused("no-pane", f"{target} has no Office pane", scope=target)
     live = [d["id"] for d in rows if d["status"] in ("launching", "running") and not d.get("ended_at")]

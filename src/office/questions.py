@@ -266,7 +266,7 @@ def _repeat_s() -> float:
 def _live_pane_dispatches(con, run: dict) -> list[dict]:
     return [dict(r) for r in con.execute(
         "SELECT * FROM dispatches WHERE run_id=? AND launcher='herdr' AND pane_id IS NOT NULL "
-        "AND status IN ('launching','running') AND ended_at IS NULL ORDER BY started_at", (run["id"],)).fetchall()]
+        "AND status IN ('launching','running') AND ended_at IS NULL ORDER BY started_at NULLS FIRST", (run["id"],)).fetchall()]
 
 
 def _who(d: dict) -> str:

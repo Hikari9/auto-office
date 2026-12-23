@@ -1027,10 +1027,10 @@ def _archive_receipt(con, run: dict, landing: dict, handoff: str | None) -> dict
 def list_runs(con, *, all_runs: bool = False, cwd: Path | None = None) -> Result:
     ident = paths.repo_identity(cwd)
     if all_runs or ident is None:
-        rows = con.execute("SELECT id FROM runs WHERE office_version IS NOT NULL ORDER BY created_at").fetchall()
+        rows = con.execute("SELECT id FROM runs WHERE office_version IS NOT NULL ORDER BY created_at NULLS FIRST").fetchall()
     else:
         rows = con.execute("SELECT id FROM runs WHERE office_version IS NOT NULL AND git_common_dir=? "
-                           "AND phase NOT IN ('closed','abandoned') ORDER BY created_at", (str(ident[1]),)).fetchall()
+                           "AND phase NOT IN ('closed','abandoned') ORDER BY created_at NULLS FIRST", (str(ident[1]),)).fetchall()
     runs = [state.get_run(con, r[0]) for r in rows]
     if not all_runs:
         runs = [r for r in runs if not state.is_terminal(r)]

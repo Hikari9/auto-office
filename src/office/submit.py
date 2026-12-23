@@ -974,7 +974,7 @@ def revision_artifacts(con, run_id: str, revision_id: str | None) -> list[Path]:
     """The executor artifacts recorded on a revision that are still on disk, in recorded order."""
     if not revision_id:
         return []
-    rows = con.execute("SELECT path FROM evidence WHERE run_id=? AND revision_id=? AND kind=? ORDER BY created_at, path",
+    rows = con.execute("SELECT path FROM evidence WHERE run_id=? AND revision_id=? AND kind=? ORDER BY created_at, path NULLS FIRST",
                        (run_id, revision_id, ARTIFACT_KIND)).fetchall()
     return [Path(r[0]) for r in rows if r[0] and Path(r[0]).is_file() and not Path(r[0]).is_symlink()]
 

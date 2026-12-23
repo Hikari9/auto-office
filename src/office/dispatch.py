@@ -209,7 +209,7 @@ PLANNER_FRESH = "planner.fresh"
 
 def _last_ended_planner(con, run: dict, exclude: str) -> dict | None:
     row = con.execute("SELECT id FROM dispatches WHERE run_id=? AND task_id=? AND role='planner' AND ended_at IS NOT NULL "
-                      "AND id<>? ORDER BY ended_at DESC, started_at DESC LIMIT 1",
+                      "AND id<>? ORDER BY ended_at DESC NULLS LAST, started_at DESC NULLS LAST LIMIT 1",
                       (run["id"], PLANNER_TASK, exclude)).fetchone()
     return state.get_dispatch(con, row["id"]) if row else None
 
@@ -1730,7 +1730,7 @@ def revoked_without_live_lease(con, run_id: str, task_id: str) -> bool:
     session of the task is live. Such a task has no session on purpose: relaunching it takes a fresh lease on its
     scope and blocks overlapping tasks (#1085)."""
     row = con.execute("SELECT revoked_at FROM leases WHERE run_id=? AND task_id=? "
-                      "ORDER BY fencing DESC LIMIT 1", (run_id, task_id)).fetchone()
+                      "ORDER BY fencing DESC NULLS LAST LIMIT 1", (run_id, task_id)).fetchone()
     if row is None or row["revoked_at"] is None:
         return False
     from office import gates
@@ -1931,7 +1931,7 @@ def _revoke_task(con, run: dict, task_id: str, reason: str, only: str | None = N
             # it stayed live and rerun/dispatch refused worker-live in a loop. Fence the live sessions' leases too.
             con.execute("UPDATE leases SET revoked_at=?, revoke_reason=? WHERE run_id=? AND task_id=? AND revoked_at IS NULL "
                         "AND id IN (SELECT lease_id FROM dispatches WHERE run_id=? AND task_id=? AND ended_at IS NULL "
-                        "AND status IN ('launching','running') AND (? IS NULL OR id=?))",
+                        "AND status IN ('launching','running') AND (CAST(? AS TEXT) IS NULL OR id=?))",
                         (now, reason, run["id"], task_id, run["id"], task_id, only, only))
         if status:
             state.update_task(con, run["id"], task_id, status=status,
@@ -2281,7 +2281,7 @@ def reply_pending(con, run: dict) -> list[dict]:
     out = []
     for row in con.execute("SELECT d.id, d.task_id, g.kind, g.scope FROM dispatches d JOIN gates g ON g.id=d.gate_id "
                            "WHERE d.run_id=? AND d.launcher='herdr' AND d.ended_at IS NULL AND d.status='running' "
-                           "ORDER BY d.started_at", (run["id"],)).fetchall():
+                           "ORDER BY d.started_at NULLS FIRST", (run["id"],)).fetchall():
         path = paths.run_dir(run["id"]) / "dispatches" / row["id"] / "reply.txt"
         try:
             info = path.stat()
@@ -4911,7 +4911,7 @@ def headless_fallbacks(con, run: dict) -> list[str]:
     out = []
     for d in con.execute("SELECT id, task_id, role FROM dispatches WHERE run_id=? AND ended_at IS NULL "
                          "AND status IN ('launching','running') AND launcher IN ('process','process-fallback') "
-                         "ORDER BY started_at", (run["id"],)).fetchall():
+                         "ORDER BY started_at NULLS FIRST", (run["id"],)).fetchall():
         try:
             spec = json.loads((paths.run_dir(run["id"]) / "dispatches" / d["id"] / "launch.json").read_text())
         except (OSError, ValueError):
@@ -6480,7 +6480,7 @@ def _after_worker_exit(con, run: dict, dispatch_id: str) -> None:
                        f"{questions.answer_command(d, asked)}; work is preserved in its worktree", task_id=task["id"])
             return
         acked = [r[0] for r in con.execute("SELECT amendment_id FROM deliveries WHERE run_id=? AND dispatch_id=? "
-                                           "AND status='applied' ORDER BY applied_at", (run["id"], dispatch_id))]
+                                           "AND status='applied' ORDER BY applied_at NULLS FIRST", (run["id"], dispatch_id))]
         if acked and task.get("current_revision_id"):
             # An amendment relaunch whose session acknowledged it and ended without
             # submitting (D24): a blind relaunch repeats the same brief with nothing left

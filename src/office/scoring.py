@@ -548,8 +548,8 @@ def label_run_outcomes(con: sqlite3.Connection, run_id: str, terminal: str) -> l
             "labeled_at": datetime.now(timezone.utc).isoformat(), "evidence_hash": evidence_hash,
         }
         con.execute(
-            "INSERT OR IGNORE INTO outcome_labels(id, dispatch_id, label, primary_attribution, "
-            "contributing_attributions, labeled_at, evidence_hash) VALUES(?,?,?,?,?,?,?)",
+            "INSERT INTO outcome_labels(id, dispatch_id, label, primary_attribution, "
+            "contributing_attributions, labeled_at, evidence_hash) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
             tuple(row.values()),
         )
         written.append(row)

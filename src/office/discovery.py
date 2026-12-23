@@ -139,7 +139,7 @@ def recovery_command(run: dict, d: dict) -> str:
 
 def open_executor_dispatches(con, run: dict) -> list[dict]:
     rows = con.execute("SELECT id FROM dispatches WHERE run_id=? AND role='executor' AND status IN ('launching','running') "
-                       "ORDER BY started_at, id", (run["id"],)).fetchall()
+                       "ORDER BY started_at NULLS FIRST, id", (run["id"],)).fetchall()
     return [get_dispatch(con, r[0]) for r in rows]
 
 
@@ -242,7 +242,7 @@ def bind(con, run: dict, keys: list[tuple[str, str]], bound_by: str) -> list[tup
 def active_in_repo(con, common_dir: Path) -> list[dict]:
     rows = con.execute(
         "SELECT id FROM runs WHERE git_common_dir=? AND office_version IS NOT NULL AND phase NOT IN ('closed','abandoned') "
-        "ORDER BY created_at", (str(common_dir),)).fetchall()
+        "ORDER BY created_at NULLS FIRST", (str(common_dir),)).fetchall()
     return [get_run(con, r[0]) for r in rows]
 
 

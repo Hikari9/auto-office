@@ -163,6 +163,15 @@ def _rows_dicts(cur) -> list[dict]:
     return [dict(row) if isinstance(row, (dict, sqlite3.Row)) else dict(zip(cols, row)) for row in cur.fetchall()]
 
 
+_CACHE_PROBE = ("INSERT INTO route_probes(key, harness, harness_version, adapter_hash, profile, invocation_model_id, "
+                "effort, result, reason_class, detail, probed_at, run_id, dispatch_id, attempt_id) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET harness=excluded.harness, "
+                "harness_version=excluded.harness_version, adapter_hash=excluded.adapter_hash, profile=excluded.profile, "
+                "invocation_model_id=excluded.invocation_model_id, effort=excluded.effort, result=excluded.result, "
+                "reason_class=excluded.reason_class, detail=excluded.detail, probed_at=excluded.probed_at, "
+                "run_id=excluded.run_id, dispatch_id=excluded.dispatch_id, attempt_id=excluded.attempt_id")
+
+
 def _cache_row(con, probe_key: str) -> dict | None:
     cur = con.execute("SELECT * FROM route_probes WHERE key=?", (probe_key,))
     return _row_dict(cur, cur.fetchone())
@@ -223,7 +232,7 @@ def stale_pass(con, cand: dict, adapter: dict | None = None) -> dict | None:
     model = cand.get("invocation_model_id") or cand.get("model_id")
     try:
         cur = con.execute("SELECT harness_version FROM route_probes WHERE harness=? AND invocation_model_id=? "
-                          "AND effort=? AND result='pass' ORDER BY probed_at DESC LIMIT 1",
+                          "AND effort=? AND result='pass' ORDER BY probed_at DESC NULLS LAST LIMIT 1",
                           (cand.get("harness"), model, cand.get("effort") or "none"))
         row = _row_dict(cur, cur.fetchone())
     except sqlite3.DatabaseError:
@@ -933,9 +942,7 @@ def _reserve(con, run: dict | None, cand: dict, *, attempt_id: str, context: dic
             con.execute("INSERT INTO route_probe_reservations(id, run_id, probe_key, dispatch_id, task_id, status, "
                         "claim_token, reserved_at) VALUES(?,?,?,?,?,?,?,?)",
                         (attempt_id, run_id, probe_key, dispatch_id, ctx.get("task_id"), "reserved", token, stamp))
-            con.execute("INSERT OR REPLACE INTO route_probes(key, harness, harness_version, adapter_hash, profile, "
-                        "invocation_model_id, effort, result, reason_class, detail, probed_at, run_id, dispatch_id, "
-                        "attempt_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            con.execute(_CACHE_PROBE,
                         (probe_key, fp["harness"], fp["harness_version"], fp["adapter_hash"], fp["profile"],
                          fp["invocation_model_id"], fp["effort"], "pending", None, "probe reserved", stamp, run_id,
                          dispatch_id, attempt_id))
@@ -1541,9 +1548,7 @@ def _record(con, run: dict | None, cand: dict, reservation: dict, ctx: dict, res
         live = cur.rowcount == 1
         stamp = now_iso()
         if live:
-            con.execute("INSERT OR REPLACE INTO route_probes(key, harness, harness_version, adapter_hash, profile, "
-                        "invocation_model_id, effort, result, reason_class, detail, probed_at, run_id, dispatch_id, "
-                        "attempt_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            con.execute(_CACHE_PROBE,
                         (probe_key, fp["harness"], fp["harness_version"], fp["adapter_hash"], fp["profile"],
                          fp["invocation_model_id"], fp["effort"], result, reason_class, detail, stamp, run_id,
                          ctx.get("dispatch_id"), attempt_id))

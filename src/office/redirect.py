@@ -58,7 +58,7 @@ def validate(con, run: dict, spec: dict, *, form: str = AMEND_FORM) -> dict:
                       next_step=f"open plan defects: {codes}" if codes else "office status")
     gate = con.execute("SELECT id, route FROM gates WHERE id=?", (defect["gate_id"],)).fetchone()
     reviewer_row = con.execute("SELECT id FROM dispatches WHERE gate_id=? AND role='plan_reviewer' "
-                               "ORDER BY started_at DESC LIMIT 1", (defect["gate_id"],)).fetchone()
+                               "ORDER BY started_at DESC NULLS LAST LIMIT 1", (defect["gate_id"],)).fetchone()
     return {"defect": code, "quote": quote, "root_cause": root_cause,
             "requirement": (spec.get("requirement") or "").strip() or None, "reviewer": reviewer,
             "summary": defect["summary"], "category": defect["category"],

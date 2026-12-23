@@ -957,8 +957,13 @@ def _deliver(con, run: dict, amendment_id: str, task_ids: list[str], text: str, 
         did = f"{run['id'][:8]}:{amendment_id}:{tid}"
         for r in older:
             con.execute("UPDATE deliveries SET status='superseded', superseded_by=? WHERE id=?", (did, r["id"]))
-        con.execute("INSERT OR REPLACE INTO deliveries(id, run_id, amendment_id, task_id, dispatch_id, target_version, status, "
-                    "content, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+        # A re-delivery under the same id starts over: the delivery marks go back to their defaults.
+        con.execute("INSERT INTO deliveries(id, run_id, amendment_id, task_id, dispatch_id, target_version, status, "
+                    "content, created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET run_id=excluded.run_id, "
+                    "amendment_id=excluded.amendment_id, task_id=excluded.task_id, dispatch_id=excluded.dispatch_id, "
+                    "target_version=excluded.target_version, status=excluded.status, content=excluded.content, "
+                    "created_at=excluded.created_at, delivered_at=NULL, delivered_count=0, applied_at=NULL, "
+                    "superseded_by=NULL",
                     (did, run["id"], amendment_id, tid, d["id"], target_version, "queued",
                      "\n".join(combined) + f"\n(from p{applied} to p{target_version})", now_iso()))
         if task["status"] == "accepted":

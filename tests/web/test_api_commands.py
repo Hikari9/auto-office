@@ -326,6 +326,15 @@ def test_runs_awaiting_plan_authorization_are_flagged_for_the_cli_hint(svc):
     assert svc.snapshot()["entities"]["runs"][run["id"]]["awaiting_plan_authorization"] is False
 
 
+def test_a_run_with_an_empty_plan_version_is_not_awaiting_authorization(svc):
+    run = live_run(svc)
+    assert svc.snapshot()["entities"]["runs"][run["id"]]["awaiting_plan_authorization"] is True  # a real version
+    write(svc, lambda con: con.execute("UPDATE runs SET plan_version='' WHERE id=?", (run["run_id"],)))
+    assert svc.snapshot()["entities"]["runs"][run["id"]]["awaiting_plan_authorization"] is False
+    write(svc, lambda con: con.execute("UPDATE runs SET plan_version=NULL WHERE id=?", (run["run_id"],)))
+    assert svc.snapshot()["entities"]["runs"][run["id"]]["awaiting_plan_authorization"] is False
+
+
 def test_plan_approval_is_not_a_web_command(svc):
     assert "approve_plan" not in KINDS
     run = live_run(svc)

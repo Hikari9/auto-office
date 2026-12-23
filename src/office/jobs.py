@@ -581,7 +581,7 @@ def run_pending(con, run_id: str | None = None, limit: int = 200) -> int:
             q += " AND run_id=?"
             args.append(run_id)
         clause, skip = _unserved(con, run_id)
-        row = con.execute(q + clause + " ORDER BY created_at LIMIT 1", args + skip).fetchone()
+        row = con.execute(q + clause + " ORDER BY created_at NULLS FIRST LIMIT 1", args + skip).fetchone()
         if row is None:
             break
         execute(con, row["id"])

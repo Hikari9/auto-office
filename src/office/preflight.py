@@ -663,7 +663,7 @@ def preflight(con, run: dict, cwd: Path) -> Result:
     fix += _restack_unmerged(run, wt, packet.get("restack") or {}, res)
     if packet.get("fix_of"):
         rows = con.execute("SELECT code, severity, location, summary FROM findings WHERE run_id=? AND task_id=? "
-                           "AND " + contract.TASK_WORK_FINDINGS + " ORDER BY created_at", (run["id"], task["id"])).fetchall()
+                           "AND " + contract.TASK_WORK_FINDINGS + " ORDER BY created_at NULLS FIRST", (run["id"], task["id"])).fetchall()
         res.lines += [f"finding: {r['code']} [{r['severity']}] {r['location'] or ''} {r['summary']}" for r in rows]
         restack = packet.get("restack") or {}
         if restack.get("merged") or restack.get("conflict"):

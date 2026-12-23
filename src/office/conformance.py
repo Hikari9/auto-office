@@ -123,8 +123,12 @@ def probe_vision(con, run: dict, cand: dict, adapter: dict) -> dict:
     detail = (f"expected {digits} {color}; got {' '.join(seen) if seen else 'no answer'}; "
               f"exit {d.get('exit_code')}; structured={'ok' if structured.valid else ','.join(structured.errors[:2])}")
     with db.transaction(con):
-        con.execute("INSERT OR REPLACE INTO capability_proofs(key, harness, harness_version, model, effort, adapter_hash, capability, "
-                    "result, evidence_hash, details, proved_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        con.execute("INSERT INTO capability_proofs(key, harness, harness_version, model, effort, adapter_hash, capability, "
+                    "result, evidence_hash, details, proved_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET harness=excluded.harness, harness_version=excluded.harness_version, "
+                    "model=excluded.model, effort=excluded.effort, adapter_hash=excluded.adapter_hash, "
+                    "capability=excluded.capability, result=excluded.result, evidence_hash=excluded.evidence_hash, "
+                    "details=excluded.details, proved_at=excluded.proved_at",
                     (key(cand, adapter, "vision"), cand["harness"], cand.get("harness_version"), cand.get("invocation_model_id"),
                      cand.get("effort"), adapters.adapter_hash(adapter), "vision", result, sha256_file(image), detail, now_iso()))
         state.emit(con, run, "conformance", f"vision probe {routing.candidate_id(cand)}: {result}", audience="runtime",

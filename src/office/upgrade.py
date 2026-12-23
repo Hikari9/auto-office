@@ -63,7 +63,7 @@ def blockers(con, run_id: str) -> list[str]:
                          "t.accepted_producer_dispatch_id AS accepted_producer "
                          "FROM dispatches d LEFT JOIN tasks t ON t.run_id=d.run_id AND t.id=d.task_id "
                          "WHERE d.run_id=? AND d.ended_at IS NULL "
-                         "AND d.status IN ('launching','running') ORDER BY d.started_at", (run_id,)).fetchall():
+                         "AND d.status IN ('launching','running') ORDER BY d.started_at NULLS FIRST", (run_id,)).fetchall():
         # Accepted immutable revisions do not hold mutable scope. A supervisor
         # launch error can leave their dispatch row running forever (#541).
         # Do not ignore any unaccepted worker, reviewer, or active lease.

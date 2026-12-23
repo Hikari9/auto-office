@@ -76,7 +76,7 @@ def history(con, run_id: str, *, dispatch_id: str | None = None, task_id: str | 
         if val:
             sql, args = sql + f" AND {col}=?", [*args, val]
     out: dict[int, dict] = {}
-    for e in con.execute(sql + " ORDER BY seq", args).fetchall():
+    for e in con.execute(sql + " ORDER BY seq NULLS FIRST", args).fetchall():
         p = loads(e["payload_json"], {})
         if e["kind"] == RAISED:
             out[e["seq"]] = {"seq": e["seq"], "task_id": e["task_id"], "dispatch_id": e["dispatch_id"], "state": "open",

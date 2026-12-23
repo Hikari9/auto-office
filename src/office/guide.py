@@ -708,7 +708,7 @@ def _plan_review_ended(con, run: dict) -> tuple[str, str] | None:
 def _plan_review_live(con, run: dict) -> str:
     """A pending plan-review round, named by the reviewer actually working it."""
     g = [g for g in plans.plan_gates(con, run["id"]) if g["status"] in ("queued", "running")][-1]
-    d = con.execute("SELECT id, pane_id FROM dispatches WHERE gate_id=? AND ended_at IS NULL ORDER BY started_at DESC "
+    d = con.execute("SELECT id, pane_id FROM dispatches WHERE gate_id=? AND ended_at IS NULL ORDER BY started_at DESC NULLS LAST "
                     "LIMIT 1", (g["id"],)).fetchone()
     if d is None:
         did = plans.reviewer_ended_without_verdict(con, g)
@@ -757,7 +757,7 @@ def stalls(con, run: dict, since: str = "", acts: dict | None = None, episodes: 
     # `revoked by orchestrator: <reason>`; a task revoke writes `revoked: <reason>` on a queued launch or a fenced
     # integrate job. A harness error can also start with "revoked:", so that text counts only with its revoke on record.
     for j in con.execute("SELECT kind, dedup_key, error FROM outbox WHERE run_id=? AND status='failed' "
-                         "AND finished_at > ? AND COALESCE(error, '') NOT GLOB 'revoked by orchestrator:*'",
+                         "AND finished_at > ? AND substr(COALESCE(error, ''), 1, 24) <> 'revoked by orchestrator:'",
                          (run["id"], since)).fetchall():
         if _revoke_recorded(con, run, j):
             continue
@@ -1303,7 +1303,7 @@ def worker_status(con, run: dict, dispatch_id: str) -> Result:
     res = Result()
     res.add(f"{task['id']} {task['status']} | rev {task.get('current_revision_id') or '-'} | plan p{run['plan_version']}")
     findings = con.execute("SELECT code, severity, location, summary, action FROM findings WHERE run_id=? AND task_id=? "
-                           "AND " + contract.TASK_WORK_FINDINGS + " ORDER BY created_at", (run["id"], task["id"])).fetchall()
+                           "AND " + contract.TASK_WORK_FINDINGS + " ORDER BY created_at NULLS FIRST", (run["id"], task["id"])).fetchall()
     for f in findings[:8]:
         res.add(f"{f['code']} {f['severity']} {f['location'] or ''} — {f['summary'][:140]}"
                 + (f" -> {f['action'][:80]}" if f["action"] else ""))
