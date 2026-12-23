@@ -72,10 +72,14 @@ Transactions are READ COMMITTED and take advisory locks: the machine lock, then 
 SQLite compares and sorts a `json_extract` or `json_each` value by its own type, which Postgres cannot do on text. Office translates each comparison from what is on the other side, using the column types in the catalog. Where it cannot know the answer it raises an error naming `json_needs_cast` (`function json_needs_cast(...) does not exist`) instead of returning a different one:
 
 - A comparison with an expression whose type cannot be told from its form or its column, such as `coalesce(?, '5')` or a scalar subquery.
+- A JSON value in an `IN` list whose left side is not a TEXT column, such as `'5' IN (json_extract(j, '$.n'))`.
 - A JSON value handed on by `coalesce`, `ifnull`, `nullif`, `iif`, a `CASE` or a subquery column and then compared, and the `CASE value WHEN ...` form.
 - `<`, `<=`, `>`, `>=` or `BETWEEN` between two JSON values, against an empty string, or against text the statement computes.
 - `BETWEEN` when the two bounds need different conversions.
+- A `UNION`, `INTERSECT` or `EXCEPT` subquery after `IN` with a JSON value in one of its arms.
 - `MIN` and `MAX` over a JSON value, and `ORDER BY` one that is not a plain `json_extract` or `json_each` value (or whose arguments hold a parameter or a call). The plain forms sort as on SQLite: numbers by value, then strings by their bytes.
+
+A TEXT column compared with a `json_each` value is escaped, so Postgres cannot use that column's index for the comparison. No statement in `src/office` looks up an indexed column this way.
 
 Write a cast, which means the same on both: `CAST(json_extract(j, '$.n') AS INTEGER) BETWEEN 1 AND 10`, `ORDER BY CAST(json_extract(j, '$.n') AS REAL)`.
 

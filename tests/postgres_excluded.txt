@@ -137,6 +137,9 @@ tests/v31/test_routing_evidence_report.py::test_a_blob_created_at_gives_no_day_a
 # tests/test_routecmd_hydrogen.py
 tests/test_routecmd_hydrogen.py::test_policy_uses_exact_probe_and_enabled_config | asserts no database file was created; the Postgres harness makes one when a path is first asked for its backend
 
+# tests/web/test_api_commands.py
+tests/web/test_api_commands.py::test_a_run_with_an_empty_plan_version_is_not_awaiting_authorization | writes an empty string into plan_version, which only SQLite's untyped column holds; Postgres types it BIGINT
+
 # Tests that need something this host may not have. None depends on the backend.
 
 # tests/storage/test_backup.py

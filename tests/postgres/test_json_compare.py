@@ -291,6 +291,122 @@ def test_a_json_number_is_never_a_string_that_starts_with_its_mark(both, where):
     assert same(both, f"SELECT p.a, p.b FROM pairs p WHERE {where} ORDER BY p.id", ordered=True)
 
 
+# Text that the string form of a number (chr(1) chr(1) and its digits), or of an escaped string, could be taken for.
+MARKED = ("\x015", "\x011", "\x01\x015", "\x01\x025", "\x01\x0110", "\x01abc", "5", "abc", "")
+# Numbers and booleans beside those strings, under one path.
+MARKED_DOCS = tuple(json.dumps({"n": value}) for value in (5, 5.0, 1, 10, True, None, *MARKED))
+MJ = "json_extract(m.j, '$.n')"
+MEACH = "json_each(m.j) e"
+
+
+@pytest.fixture
+def marked(both):
+    """Every document beside every label, the labels being the strings of the documents."""
+    for con in both:
+        con.execute("CREATE TABLE marked(id INTEGER PRIMARY KEY, j TEXT, label TEXT)")
+        for i, (doc, label) in enumerate(itertools.product(MARKED_DOCS, (*MARKED, None))):
+            con.execute("INSERT INTO marked VALUES(?,?,?)", (i, doc, label))
+    return both
+
+
+def agree(cons, side: str, other: str, source: str = "marked m", params=()) -> None:
+    """`side` and `other` under every operator, in both orders; `params` are those of `other`."""
+    found = [same_or_refused(cons, f"SELECT m.id FROM {source} WHERE {sql}", params)
+             for op in OPERATORS for sql in (f"{side} {op} {other}", f"{other} {op} {side}")]
+    assert any(found), (side, other, params)
+
+
+@pytest.mark.parametrize("value", MARKED)
+@pytest.mark.parametrize("side, source", [(MJ, "marked m"), ("e.value", f"marked m, {MEACH}")])
+def test_text_that_starts_with_the_mark_compares_as_sqlite_does(marked, side, source, value):
+    """As a parameter, as a literal and as what an expression computes."""
+    agree(marked, side, "?", source, (value,))
+    agree(marked, side, f"'{value}'", source)
+    agree(marked, side, "? || ''", source, (value,))
+
+
+@pytest.mark.parametrize("side, source", [(MJ, "marked m"), ("e.value", f"marked m, {MEACH}")])
+@pytest.mark.parametrize("other", ["m.label", "lower(m.label)", "CAST(m.label AS TEXT)"])
+def test_a_text_column_that_starts_with_the_mark_compares_as_sqlite_does(marked, side, source, other):
+    agree(marked, side, other, source)
+
+
+@pytest.mark.parametrize("where, params", [
+    (f"{MJ} IN (?, ?)", ("\x015", "\x011")),
+    (f"{MJ} NOT IN ('\x015', '\x01abc')", ()),
+    (f"{MJ} IN (? || '', ?, NULL)", ("\x015", "5")),
+    (f"{MJ} BETWEEN ? AND ?", ("\x01", "\x01z")),
+    (f"{MJ} NOT BETWEEN '\x011' AND '\x015'", ()),
+    (f"e.value IN (?, ?)", ("\x015", "\x01\x025")),
+    (f"e.value BETWEEN ? AND ?", ("\x01\x01", "abc")),
+    (f"? IN (SELECT f.value FROM json_each(m.j) f)", ("\x015",)),
+    (f"'\x015' NOT IN (SELECT DISTINCT f.value FROM json_each(m.j) f)", ()),
+    (f"m.label IN (SELECT f.value FROM json_each(m.j) f)", ()),
+    (f"m.label NOT IN (SELECT f.value FROM json_each(m.j) f)", ()),
+    (f"e.value IN (SELECT n.label FROM marked n WHERE n.id = m.id)", ()),
+    (f"e.value NOT IN (SELECT n.label FROM marked n WHERE n.id = m.id)", ()),
+    (f"{MJ} IN (SELECT n.label FROM marked n WHERE n.id = m.id)", ()),
+    # a bound beside a JSON bound is compared with the same text, so it is escaped with it
+    (f"? BETWEEN {MJ} AND m.label", ("\x015",)),
+    (f"? BETWEEN m.label AND {MJ}", ("\x015",)),
+    (f"{MJ} IS :x OR {MJ} = :y", {"x": "\x015", "y": "\x01abc"}),
+])
+def test_in_and_between_take_text_that_starts_with_the_mark(marked, where, params):
+    source = f"marked m, {MEACH}" if "e.value" in where else "marked m"
+    found = same(marked, f"SELECT m.id FROM {source} WHERE {where}", params)
+    assert found and len(found) < len(MARKED_DOCS) * (len(MARKED) + 1)
+
+
+@pytest.mark.parametrize("sql", [
+    f"SELECT m.id FROM marked m ORDER BY {MJ}, m.id",
+    f"SELECT m.id FROM marked m ORDER BY {MJ} DESC, m.id",
+    f"SELECT m.id FROM marked m, {MEACH} ORDER BY e.value, m.id",
+    f"SELECT m.id FROM marked m, {MEACH} ORDER BY e.value DESC, m.id",
+])
+def test_strings_that_start_with_the_mark_sort_as_on_sqlite(marked, sql):
+    assert same(marked, sql, ordered=True)
+
+
+@pytest.mark.parametrize("sql", [
+    f"SELECT d.id FROM docs d WHERE {J} IN (SELECT '5' UNION SELECT 'abc')",
+    "SELECT k FROM nums WHERE label IN (SELECT 'one' UNION SELECT json_extract(j, '$.n') FROM docs)",
+])
+def test_a_compound_select_with_json_raises_on_postgres(both, sql):
+    """Its arms would need one form between them."""
+    lite, pg = both
+    lite.execute(sql).fetchall()
+    with pytest.raises(sqlite3.OperationalError, match="json_needs_cast"):
+        pg.execute(sql)
+
+
+@pytest.mark.parametrize("where", [
+    f"'5' IN ({MJ})", f"? IN ({MJ}, 'zz')", f"'5' NOT IN ({MJ})", f"'5' IN (VALUES ({MJ}))", f"lower(m.label) IN ({MJ})",
+    "? IN (e.value)", "'5' IN ('zz', e.value)",
+    f"? BETWEEN coalesce(m.label, '') AND {MJ}", f"? BETWEEN {MJ} AND (SELECT '5')",
+    "? = (SELECT m.label WHERE 1 = 0 UNION ALL SELECT f.value FROM json_each(m.j) f)",
+])
+def test_a_json_value_where_no_column_gives_it_a_type_raises(marked, where):
+    lite, pg = marked
+    source = f"marked m, {MEACH}" if "e.value" in where else "marked m"
+    sql = f"SELECT m.id FROM {source} WHERE {where}"
+    params = ("5",) if "?" in where else ()
+    lite.execute(sql, params).fetchall()
+    with pytest.raises(sqlite3.OperationalError, match="json_needs_cast"):
+        pg.execute(sql, params)
+
+
+@pytest.mark.parametrize("sql, params", [
+    (f"SELECT m.id FROM marked m WHERE m.label IN ({MJ})", ()),  # the column's type converts the item
+    (f"SELECT m.id FROM marked m WHERE m.label IN ({MJ}, 'abc')", ()),
+    (f"SELECT m.id FROM marked m, {MEACH} WHERE m.label IN (e.value)", ()),
+    (f"SELECT m.id FROM marked m WHERE {MJ} IN (VALUES ('\x015'), (?))", ("abc",)),
+    # byte order for both bounds, not the database's collation for the one beside the text
+    (f"SELECT m.id FROM marked m WHERE ? BETWEEN {MJ} AND 'a'", ("B",)),
+])
+def test_an_in_list_and_a_between_bound_give_the_same_rows(marked, sql, params):
+    assert same(marked, sql, params)
+
+
 def test_one_case_of_each_comparison_review_found_wrong(both):
     """A case of each in one short test: the tests above hold the full set."""
     lite, pg = both
@@ -301,6 +417,9 @@ def test_one_case_of_each_comparison_review_found_wrong(both):
             (PAIRS + f"{J} = k.k", ())):  # a number column
         assert same(both, sql, params)
     same_or_refused(both, f"SELECT d.id FROM docs d WHERE {J} > ''")  # an order against the empty string
+    for where in (f"{J} != ?", f"{J} > ?", "? > " + J):  # text that reads like the string form of the number 5
+        assert same(both, f"SELECT d.id FROM docs d WHERE {where}", ("\x015",))
+    assert not same(both, f"SELECT d.id FROM docs d WHERE {J} = ?", ("\x015",))
     handed_on = f"SELECT d.id FROM docs d WHERE coalesce({J}, '') = '5'"
     lite.execute(handed_on).fetchall()
     with pytest.raises(sqlite3.OperationalError, match="json_needs_cast"):

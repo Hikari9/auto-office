@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from office import db
+from office.state import Refused
 from office.storage import StorageError, backup, move, transfer
 from tests.storage import helpers
 from tests.storage.helpers import add_event, add_run, office, seed, snapshot, target
@@ -186,13 +187,20 @@ if kind == "old":  # what a release from before storage.json does on every open
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("SELECT count(*) FROM runs").fetchone()
 for line in sys.stdin:
-    what = line.strip()
+    what, _, route = line.strip().partition(" ")
     try:
         if what == "read":
             out = con.execute("SELECT count(*) FROM events").fetchone()[0]
         elif what == "write":
             con.execute("INSERT INTO route_cooldowns(route, expires_at, updated_at) VALUES('held', '1', '2')")
             out = "written"
+        elif what == "prepared":
+            con.execute("INSERT INTO route_cooldowns(route, expires_at, updated_at) VALUES(%s, '1', '2')", (route,),
+                        prepare=True)
+            out = con.execute("SELECT count(*) FROM pg_prepared_statements").fetchone()[0]
+        elif what in ("begin", "commit"):
+            con.execute(what)
+            out = what
         else:  # a release opening the database creates what it finds missing
             for statement in ("CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, summary TEXT)",
                               "CREATE TABLE IF NOT EXISTS route_cooldown_resets(route TEXT PRIMARY KEY)",
@@ -303,12 +311,15 @@ def waits_on_a_lock(admin) -> bool:
                          "AND wait_event_type = 'Lock'").fetchone()[0] > 0
 
 
+@pytest.mark.parametrize("prepared", [False, True], ids=["plain", "prepared"])
 @pytest.mark.parametrize("step", ["locked", "copying", "copied"])
-def test_a_writer_that_is_not_office_cannot_slip_a_row_past_the_copy(path, cluster, monkeypatch, step):
+def test_a_writer_that_is_not_office_cannot_slip_a_row_past_the_copy(path, cluster, monkeypatch, step, prepared):
     helpers.move_to(path, "postgres")
     writer = Holder("psycopg", path.with_name("storage-postgres.json"))  # takes none of Office's advisory locks
     answers: list[str] = []
-    thread = threading.Thread(target=lambda: answers.append(writer.do("write")), daemon=True)
+    what = "prepared held" if prepared else "write"
+    thread = threading.Thread(target=lambda: answers.append(writer.do(what)), daemon=True)
+    waited = []
 
     def write_during(name):
         if name != step:
@@ -319,16 +330,53 @@ def test_a_writer_that_is_not_office_cannot_slip_a_row_past_the_copy(path, clust
             while thread.is_alive() and not waits_on_a_lock(admin):
                 assert time.monotonic() < deadline, "the writer neither answered nor waited"
                 time.sleep(0.02)
+        waited.append(thread.is_alive())
 
     try:
         assert writer.do("read") == "ok 4"
+        if prepared:  # the server holds the statement, planned against the table the move is about to rename
+            assert writer.do("prepared warm") == "ok 1"
         monkeypatch.setattr(move, "reached", write_during)
         helpers.move_to(path, "sqlite")
         thread.join(30)
+        assert waited == [True] and answers and answers[0].startswith("err "), (waited, answers)
+        with cluster.admin(helpers_config(path)["database"]) as admin:
+            (moved,), = admin.execute("SELECT nspname FROM pg_namespace WHERE nspname LIKE 'office\\_moved\\_%'")
+            rows = [r[0] for r in admin.execute(f"SELECT route FROM {moved}.route_cooldowns")]
+        assert "held" not in rows and ("warm" in rows) == prepared, rows
         con = db.connect(path)
-        copied = con.execute("SELECT count(*) FROM route_cooldowns WHERE route='held'").fetchone()[0]
+        copied = [r[0] for r in con.execute("SELECT route FROM route_cooldowns")]
         con.close()
-        assert answers and (answers[0].startswith("err ") or copied == 1), (answers, copied)
+        assert sorted(copied) == sorted(rows)
+    finally:
+        writer.proc.kill()
+
+
+def test_an_uncommitted_row_from_another_writer_stops_the_move_until_it_ends(path, monkeypatch):
+    """Its insert holds a table lock the move cannot take; the row is not in any dump yet."""
+    from office.storage import postgres
+
+    helpers.move_to(path, "postgres")
+    before = snapshot(path)
+    writer = Holder("psycopg", path.with_name("storage-postgres.json"))
+    try:
+        assert writer.do("begin") == "ok begin" and writer.do("write") == "ok written"
+        started = time.monotonic()
+        with monkeypatch.context() as patch:  # undo() would also drop the fixtures' isolated homes
+            patch.setitem(postgres.Connection.__init__.__kwdefaults__, "lock_wait", 2.0)
+            with pytest.raises(Refused, match="open transaction on the Office tables") as refused:
+                helpers.move_to(path, "sqlite")
+        assert time.monotonic() - started < 30 and "run the move again" in refused.value.next_step
+        assert helpers.backend(path) == "postgres" and leftovers(path) == []
+        assert snapshot(path) == before
+        writable(path, "still on postgres")  # the move let go of its own locks
+        assert writer.do("commit") == "ok commit"
+        written = snapshot(path)
+        helpers.move_to(path, "sqlite")
+        assert helpers.backend(path) == "sqlite" and snapshot(path) == written
+        con = db.connect(path)
+        assert con.execute("SELECT count(*) FROM route_cooldowns WHERE route='held'").fetchone()[0] == 1
+        con.close()
     finally:
         writer.proc.kill()
 
@@ -342,12 +390,12 @@ def test_a_row_another_writer_adds_after_the_dump_stops_the_move(path, monkeypat
             assert writer.do("write") == "ok written"
 
     try:
-        monkeypatch.setattr(move, "reached", write_after_dump)
-        with pytest.raises(StorageError, match="changed while it was being backed up.*route_cooldowns"):
-            helpers.move_to(path, "sqlite")
+        with monkeypatch.context() as patch:
+            patch.setattr(move, "reached", write_after_dump)
+            with pytest.raises(StorageError, match="changed while it was being backed up.*route_cooldowns"):
+                helpers.move_to(path, "sqlite")
     finally:
         writer.close()
-    monkeypatch.undo()
     written = snapshot(path)
     assert helpers.backend(path) == "postgres" and leftovers(path) == []
     helpers.move_to(path, "sqlite")  # the row is in the next backup, and moves
