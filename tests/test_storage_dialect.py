@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from office import convergence, db, economics, gates, route_learning, route_override, routing, state
@@ -494,34 +494,53 @@ def findings_db(tmp_path_factory):
     con.close()
 
 
-@given(st.lists(st.tuples(st.sampled_from("ABC"), st.integers(0, 59), st.sampled_from(["x", "y"])),
-                max_size=8, unique_by=lambda r: r[1]))
+_task = st.sampled_from([None, "T1", "T2"])
+
+
+@given(st.lists(st.tuples(st.sampled_from("ABC"), _task, st.integers(0, 3), st.sampled_from(["x", "y"])), max_size=8))
+@example([("A", "T2", 1, "x"), ("A", "T1", 1, "y")])  # equal times: the row scanned first is carried
 def test_the_carried_findings_are_the_oldest_row_of_each_code_as_before(findings_db, rows):
-    _findings(findings_db, [{"code": code, "created_at": _minute(at), "summary": s, "state": "open"}
-                            for code, at, s in rows])
+    _findings(findings_db, [{"code": code, "task_id": task, "created_at": _minute(at), "summary": s, "state": "open"}
+                            for code, task, at, s in rows])
     before = findings_db.execute(
         "SELECT code, level, severity, blocking, location, summary FROM findings WHERE run_id=? AND scope=? "
         "AND gate_kind=? AND state='open' GROUP BY code ORDER BY MIN(created_at)", ("r", "s", "k")).fetchall()
     assert convergence._carried(findings_db, {"id": "r"}, "s", "k") == [dict(r) for r in before]
 
 
-_listed = st.tuples(st.sampled_from("ABC"), st.sampled_from(["x", "y"]))
-#: Rows of one listed finding are disposed by one command, so they share its time; different ones may tie.
-_dismissals = st.tuples(st.lists(_listed, max_size=8), st.dictionaries(_listed, st.integers(0, 3), min_size=6))
+#: Rows of one listed finding can differ in task, state and time (a later review raises and disposes it again).
+_disposed = st.lists(st.tuples(st.sampled_from("ABC"), _task, st.sampled_from(["nonblocking", "resolved"]),
+                               st.integers(0, 3), st.sampled_from(["x", "y"])), max_size=8)
 
 
-@given(_dismissals)
-def test_the_dismissed_findings_are_listed_once_and_in_the_order_they_were(findings_db, drawn):
-    rows, times = drawn
-    _findings(findings_db, [{"code": code, "summary": s, "disposition": "dismissed", "state": "nonblocking",
-                             "disposition_at": _minute(times[code, s]), "created_at": _minute(times[code, s])}
-                            for code, s in rows])
+def _dispose(con, rows) -> None:
+    _findings(con, [{"code": code, "task_id": task, "state": state_, "summary": s, "disposition": "dismissed",
+                     "disposition_at": _minute(at), "created_at": _minute(at)} for code, task, state_, at, s in rows])
+
+
+@given(_disposed)
+@example([("A", "T2", "nonblocking", 1, "x"), ("B", "T1", "nonblocking", 1, "x")])  # inserted last, scanned first
+def test_the_dismissed_findings_are_listed_once_and_in_the_order_they_were(findings_db, rows):
+    _dispose(findings_db, rows)
     quote = convergence._DISMISSAL_QUOTE
     before = findings_db.execute(
         f"SELECT DISTINCT f.code, f.location, f.summary, f.gate_kind, f.disposition_by, f.disposition_note, "
         f"{quote} AS authority_quote FROM findings f WHERE f.run_id=? AND f.scope=? AND f.disposition='dismissed' "
         "ORDER BY f.disposition_at", ("r", "s")).fetchall()
     assert convergence._dismissed(findings_db, {"id": "r"}, "s") == [dict(r) for r in before]
+
+
+@given(_disposed)
+@example([("A", "T2", "nonblocking", 1, "x"), ("B", "T1", "nonblocking", 1, "x")])
+def test_the_receipt_lists_each_disposition_once_and_in_the_order_it_did(findings_db, rows):
+    _dispose(findings_db, rows)
+    quote = convergence._DISMISSAL_QUOTE
+    before = findings_db.execute(
+        f"SELECT DISTINCT f.scope, f.code, f.gate_kind, f.level, f.disposition, f.disposition_note, "
+        f"f.disposition_by, f.blocking, {quote} AS authority_quote FROM findings f "
+        "WHERE f.run_id=? AND f.contract=? AND f.disposition IS NOT NULL ORDER BY f.created_at",
+        ("r", "convergence-v1")).fetchall()
+    assert convergence._dispositions(findings_db, {"id": "r"}) == [{**dict(r), "blocking": True} for r in before]
 
 
 def test_the_tried_reviewer_routes_are_listed_once_in_the_order_first_tried(tmp_path):
