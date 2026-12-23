@@ -15,11 +15,18 @@ from pathlib import Path
 from office.storage import StorageError, config_path, pgtools, postgres
 
 _SOCKET_DIRS = ("/tmp", "/private/tmp", "/var/run/postgresql", "/run/postgresql")
+_LOOPBACK = ("127.0.0.1", "::1", "localhost")
 _RIGHTS = ("superuser", "createdb", "createrole", "replication", "bypassrls")
 
 
 def _has_socket(directory: str, port: int) -> bool:
-    return bool(directory) and os.path.isabs(directory) and os.path.exists(os.path.join(directory, f".s.PGSQL.{port}"))
+    """Whether a server answers on the socket in `directory`: a stopped one can leave the file behind. One that
+    would refuse the login still answers."""
+    if not (directory and os.path.isabs(directory) and os.path.exists(os.path.join(directory, f".s.PGSQL.{port}"))):
+        return False
+    psycopg = postgres._driver()
+    where = psycopg.conninfo.make_conninfo(host=directory, hostaddr="", port=port, connect_timeout=5)
+    return psycopg.pq.PGconn.ping(where.encode()) != psycopg.pq.Ping.NO_RESPONSE
 
 
 def find_host(port: int) -> str:
@@ -48,7 +55,10 @@ def setup(db_path: Path, *, host: str | None = None, port: int = postgres.DEFAUL
     """Make the database and role, check the role can use them, and record the target beside runs.db."""
     import getpass
     path = config_path(db_path).with_name("storage-postgres.json")
-    config = {"backend": "postgres", "host": host or find_host(port), "port": port, "database": database, "role": role}
+    if not host or host in _LOOPBACK:  # before the first connection: TCP may be off, or ask for another login
+        found = find_host(port)
+        host = found if os.path.isabs(found) else host or found
+    config = {"backend": "postgres", "host": host, "port": port, "database": database, "role": role}
     postgres.validate(path, config)  # loopback or a socket, and plain names: before anything is asked of a server
     admin_user = admin_user or os.environ.get("PGUSER") or getpass.getuser()
     created = []
