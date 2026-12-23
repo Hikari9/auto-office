@@ -21,7 +21,7 @@ Setup needs a Postgres server on this machine and an admin role that may create 
 office db setup --host 127.0.0.1 --port 5432 --database office --role office --admin-user <admin role>
 ```
 
-The defaults are port 5432, database `office` and role `office`. Without `--host`, setup uses the server's socket. Setup creates the database and the login role if they are missing, and it records the connection in `storage-postgres.json` beside `runs.db`. That file holds no password: keep the role's password in `~/.pgpass`. Setup moves nothing. Office stays on SQLite until you move it.
+The defaults are port 5432, database `office` and role `office`. Without `--host`, or with a loopback host (`127.0.0.1`, `::1` or `localhost`), setup's first connection uses the server's local socket when one answers. Otherwise that connection goes over TCP to the host you gave, or to `127.0.0.1` when you gave none. Setup creates the database and the login role if they are missing, and it records the connection in `storage-postgres.json` beside `runs.db`. That file holds no password: keep the role's password in `~/.pgpass`. Setup moves nothing. Office stays on SQLite until you move it.
 
 ## Move to Postgres
 
@@ -61,12 +61,7 @@ The steps are the same. The backup this time is a Postgres dump.
 
 ## How long a move takes
 
-A move holds the write lock for the whole copy, so every run waits until it ends. Plan a quiet window of about 5 minutes for a 1.1 GB database with 666,388 rows (the rehearsal below), and expect more for a bigger one. Time grows with the database, because a move reads every row.
-
-Rehearsed on a copy of a 1.1 GB database with 666,388 rows:
-
-- SQLite to Postgres: 123 s in total, with every writer blocked for 121 s.
-- Postgres to SQLite (the way back): 175 s.
+A move holds the write lock for the whole copy, so every run waits until it ends. The copy reads every row, so the wait grows with the database. Plan the quiet window from the size of yours.
 
 ## What blocks a move
 
@@ -102,7 +97,7 @@ Use the cast when you compare a number stored in JSON. It reads the value as a n
 
 Use `AS INTEGER` only for whole numbers. It truncates a decimal on both engines, so 5.7 counts as 5. For decimals, use `AS REAL`. In the same test, `CAST(... AS REAL) > 5.5` gave the same count on both engines.
 
-Where Office cannot translate a JSON comparison or sort, it raises an error instead of returning a different answer. The error usually names `json_needs_cast`. Some forms fail with Postgres's own type error instead, such as `ORDER BY coalesce(json_extract(payload_json, '$.n'), 0)` or arithmetic on a `json_extract` value. The remedy for all of them is the same cast. The forms are listed in [storage-locking.md](storage-locking.md#json-values).
+Where Office cannot translate a JSON comparison or sort, it raises an error instead of returning a different answer. The error usually names `json_needs_cast`. Some forms fail with Postgres's own type error instead, such as `ORDER BY coalesce(json_extract(payload_json, '$.n'), 0)` or arithmetic on a `json_extract` value. The remedy for all of them is the same cast. The forms are listed in [storage-locking.md](storage-locking.md#json-values). Text from outside a JSON document that is the control character chr(1) followed by a number equals that JSON number on Postgres.
 
 ## Routing evidence report
 

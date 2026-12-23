@@ -22,28 +22,19 @@ Office keeps its run state in one database: runs, dispatches, leases, jobs, even
 
 ## Measurements
 
-Measured 2026-12-23 on an Apple M5 Pro (18 cores) with other work on the host. Load average was 11 to 28 across the series. On an idle machine the waits would be at most these values. Source: `docs/storage-locking.md`.
+Measured 2026-12-23 on an Apple M5 Pro (18 cores) with other agents working. Load average was 11 to 28 for the SQLite series and 21 to 47 for the Postgres rounds, so these waits are an upper view of an idle machine's. The full tables are in `docs/storage-locking.md`.
 
 Twelve runs at once, each submitting and approving a plan, dispatching three tasks, and repeating `status`, `context` and `queue` for 30 s:
 
-| Measure | SQLite | Postgres |
-|---|---|---|
-| Commands run | 8,194 | 2,293 |
-| Write transactions | 5,966 | 1,839 |
-| Waits on another run | 2,166 | not recorded |
-| Median wait on another run | 14 ms | not recorded |
-| Worst wait on another run | 1,092 ms | 394 ms |
-| Worst wait of a run behind a machine-wide transaction | not applicable | 560 ms |
-| Worst wait of a machine-wide transaction itself | not applicable | 284 ms |
-
-The command counts depend on how much work each run got under that load, so read the waits, not the counts. The table row is one run; the rounds below are separate.
+- SQLite: 2,166 waits on another run, median 14 ms, worst 1,092 ms.
+- Postgres: ten rounds of 12 runs as `tests/postgres/test_load.py` runs them (5 s each, machine-wide transactions until the last run ends). The worst wait of any kind was 0.42 s, and the worst wait per round ranged from 0.28 s to 0.42 s. No command failed and no transaction gave up.
 
 Why 500 ms and not 200 ms: at 12 runs, three 30 s rounds at 200 ms gave a worst machine-wide wait of 541 to 637 ms. Three 30 s rounds at 500 ms gave 302 to 385 ms. The runs' waits were no worse at 500 ms. One earlier round at 200 ms reached 1008 ms. The measurements show the effect. They do not establish the mechanism.
 
 ## Consequences
 
 - An upgrade never changes the engine or moves data. Only `office db move` does either.
-- A move holds the write lock for the copy, so writers wait for its length. Rehearsed on a copy of a 1.1 GB database with 666,388 rows: SQLite to Postgres took 123 s, with writers blocked for 121 s. The way back took 175 s. Time grows with the database. [storage.md](../storage.md) gives the window to plan.
+- A move holds the write lock for the copy, so writers wait for its length. The length grows with the database, because a move reads every row. [storage.md](../storage.md) gives the steps and how to plan the window.
 - `scripts/routing_evidence_report.py` reads only SQLite files (#1729).
 - A new write transaction must name its run and rules, and `docs/storage-locking.md` must list them.
 - `office db backup --verify` writes a copy and restores it to check it. A backup counts only after that check.
