@@ -572,6 +572,8 @@ def test_screens_compare_by_size_and_decoded_pixels(tmp_path):
     assert visual.png_same_pixels(plain, tmp_path / "sub.png")
     assert not visual.png_same_pixels(plain, put("pixel.png", _png((1, 2, 4), filtered=True)))
     assert not visual.png_same_pixels(plain, put("size.png", _png((1, 2, 3), (6, 8))))
+    short = put("short.png", _png((1, 2, 3), (8, 4)))  # every row it has matches: only the size differs
+    assert not visual.png_same_pixels(plain, short) and not visual.png_same_pixels(short, plain)
     assert not visual.png_same_pixels(plain, tmp_path / "absent.png")
     assert not visual.png_same_pixels(put("bad.png", b"not a png"), put("other.png", b"nor this"))
     red, blue = (put(f"{name}.png", _palette_png(colour)) for name, colour in (("red", b"\xff\0\0"),
@@ -688,6 +690,9 @@ _RGB, _ENTRY = b"\1\2\3", b"\x07\x08\x09"
 MALFORMED_PNGS = {
     "trns-grey-length": (0, ((b"tRNS", b"\0"),), (), b""),
     "trns-rgb-length": (2, ((b"tRNS", b"\0\1"),), (), b""),
+    "trns-grey-high-byte": (0, ((b"tRNS", b"\1\0"),), (), b""),
+    "trns-rgb-high-byte": (2, ((b"tRNS", b"\1\0" * 3),), (), b""),
+    "trns-indexed-without-plte": (3, ((b"tRNS", b"\x80"),), (), b""),
     "trns-indexed-empty": (3, ((b"PLTE", _RGB), (b"tRNS", b"")), (), b""),
     "trns-longer-than-palette": (3, ((b"PLTE", _RGB), (b"tRNS", b"\x80\x80")), (), b""),
     "trns-on-grey-alpha": (4, ((b"tRNS", b"\0\1"),), (), b""),

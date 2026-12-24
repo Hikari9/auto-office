@@ -460,7 +460,8 @@ def _png_colour_chunks_sound(ctype: int, tags: list[bytes], chunks: list[bytes])
         return False
     if ctype == 3:
         return 0 < len(trns) <= len(plte) // 3
-    return len(trns) == {0: 2, 2: 6}.get(ctype)  # none on a type that already has alpha
+    # Grey and RGB name one colour in 16-bit samples, zero above the image's 8 bits. A type with alpha has none.
+    return len(trns) == {0: 2, 2: 6}.get(ctype) and not any(trns[::2])
 
 
 def _png_scanlines(data: bytes, *, strict: bool = False) -> tuple[tuple, list[bytes], int, int, bytes] | None:
@@ -546,7 +547,7 @@ def _png_rgba_rows(scan: tuple):
     if ctype == 3:
         tables = [colours[c::3].ljust(256, b"\0") for c in range(3)] + [trns.ljust(256, b"\xff")]
     # A grey or RGB tRNS names the one transparent colour, as 16-bit samples.
-    clear = trns[1::2] if ctype in (0, 2) and trns and not any(trns[::2]) else None
+    clear = trns[1::2] if ctype in (0, 2) and trns else None
     for line in _png_rows(raw, width * channels, channels):
         out = bytearray(b"\xff") * (4 * width)
         if ctype == 3:
