@@ -442,10 +442,32 @@ def _png_chunks_in_order(tags: list[bytes]) -> bool:
             and tags.count(b"IHDR") == tags.count(b"IEND") == 1)
 
 
+def _png_colour_chunks_sound(ctype: int, tags: list[bytes], chunks: list[bytes]) -> bool:
+    """Whether PLTE and tRNS, the chunks that change how a pixel looks, are ones the colour type allows (#1719)."""
+    if tags.count(b"PLTE") > 1 or tags.count(b"tRNS") > 1:
+        return False
+    found = {chunk[:4]: chunk[4:] for chunk in chunks}
+    plte, trns, idat = found.get(b"PLTE"), found.get(b"tRNS"), tags.index(b"IDAT")
+    if plte is None:
+        if ctype == 3:
+            return False
+    elif ctype in (0, 4) or tags.index(b"PLTE") > idat or len(plte) % 3 or not 0 < len(plte) <= 768:
+        return False
+    if trns is None:
+        return True
+    at = tags.index(b"tRNS")
+    if at > idat or plte is not None and at < tags.index(b"PLTE"):
+        return False
+    if ctype == 3:
+        return 0 < len(trns) <= len(plte) // 3
+    return len(trns) == {0: 2, 2: 6}.get(ctype)  # none on a type that already has alpha
+
+
 def _png_scanlines(data: bytes, *, strict: bool = False) -> tuple[tuple, list[bytes], int, int, bytes] | None:
     """(IHDR fields, palette chunks, channels, compressed size, filtered scanlines) of an 8-bit, non-interlaced PNG,
-    else None. `strict` also returns None for a file that is not whole (#1719): a cut or damaged chunk, chunks out of order or no closing IEND,
-    or an IDAT stream that is not exactly this image."""
+    else None. `strict` also returns None for a file that is not whole or well formed (#1719): a cut or damaged chunk,
+    chunks out of order or no closing IEND, a malformed IHDR, PLTE or tRNS, or an IDAT stream that is not exactly this
+    image."""
     import struct
     import zlib
     if data[:8] != b"\x89PNG\r\n\x1a\n":
@@ -458,6 +480,8 @@ def _png_scanlines(data: bytes, *, strict: bool = False) -> tuple[tuple, list[by
             return None  # also a chunk cut short: its checksum is missing
         tags.append(tag)
         if tag == b"IHDR":
+            if strict and len(body) != 13:
+                return None
             header = struct.unpack(">IIBBBBB", body[:13])
         elif tag == b"IDAT":
             idat.append(body)
@@ -467,7 +491,7 @@ def _png_scanlines(data: bytes, *, strict: bool = False) -> tuple[tuple, list[by
     if header is None or not idat or strict and (pos != len(data) or not _png_chunks_in_order(tags)):
         return None
     width, height, depth, ctype, comp, filt, interlace = header
-    if strict and (comp or filt):
+    if strict and (comp or filt or not _png_colour_chunks_sound(ctype, tags, palette)):
         return None
     channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(ctype)
     if depth != 8 or channels is None or interlace or not width or not height:
@@ -520,9 +544,9 @@ def _png_rgba_rows(scan: tuple):
     colours = extra.get(b"PLTE", b"")
     entries = len(colours) // 3
     if ctype == 3:
-        tables = [colours[c:entries * 3:3].ljust(256, b"\0") for c in range(3)] + [trns.ljust(256, b"\xff")]
+        tables = [colours[c::3].ljust(256, b"\0") for c in range(3)] + [trns.ljust(256, b"\xff")]
     # A grey or RGB tRNS names the one transparent colour, as 16-bit samples.
-    clear = trns[1::2] if ctype in (0, 2) and len(trns) == 2 * channels and not any(trns[::2]) else None
+    clear = trns[1::2] if ctype in (0, 2) and trns and not any(trns[::2]) else None
     for line in _png_rows(raw, width * channels, channels):
         out = bytearray(b"\xff") * (4 * width)
         if ctype == 3:

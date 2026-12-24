@@ -681,3 +681,64 @@ def test_a_screen_that_is_not_a_whole_png_matches_nothing(tmp_path):
     for name, data in {"flat": png(flat, head=large), "flat-no-trailer": png(flat[:-4], head=large),
                        "flat-no-iend": png(flat, head=large, tail=b"")}.items():
         assert visual.png_dominant_ratio(put(name, data)) == 1.0, name
+
+
+_RGB, _ENTRY = b"\1\2\3", b"\x07\x08\x09"
+# name: (colour type, chunks before IDAT, chunks after it, bytes added to IHDR)
+MALFORMED_PNGS = {
+    "trns-grey-length": (0, ((b"tRNS", b"\0"),), (), b""),
+    "trns-rgb-length": (2, ((b"tRNS", b"\0\1"),), (), b""),
+    "trns-indexed-empty": (3, ((b"PLTE", _RGB), (b"tRNS", b"")), (), b""),
+    "trns-longer-than-palette": (3, ((b"PLTE", _RGB), (b"tRNS", b"\x80\x80")), (), b""),
+    "trns-on-grey-alpha": (4, ((b"tRNS", b"\0\1"),), (), b""),
+    "trns-on-rgba": (6, ((b"tRNS", b"\0\1" * 3),), (), b""),
+    "trns-repeated": (2, ((b"tRNS", b"\0\1" * 3),) * 2, (), b""),
+    "trns-before-plte-indexed": (3, ((b"tRNS", b"\x80"), (b"PLTE", _RGB)), (), b""),
+    "trns-before-plte-rgb": (2, ((b"tRNS", b"\0\1" * 3), (b"PLTE", _ENTRY)), (), b""),
+    "trns-after-idat": (2, (), ((b"tRNS", b"\0\1" * 3),), b""),
+    "plte-missing": (3, (), (), b""),
+    "plte-repeated": (3, ((b"PLTE", _RGB),) * 2, (), b""),
+    "plte-after-idat": (3, (), ((b"PLTE", _RGB),), b""),
+    "plte-after-idat-rgb": (2, (), ((b"PLTE", _ENTRY),), b""),
+    "plte-on-grey": (0, ((b"PLTE", _ENTRY),), (), b""),
+    "plte-on-grey-alpha": (4, ((b"PLTE", _ENTRY),), (), b""),
+    "plte-empty": (2, ((b"PLTE", b""),), (), b""),
+    "plte-over-256-entries": (2, ((b"PLTE", _RGB * 257),), (), b""),
+    "plte-not-threes": (3, ((b"PLTE", _RGB + b"\0"),), (), b""),
+    "ihdr-too-long": (2, (), (), b"\0"),
+    "ihdr-too-short": (2, (), (), None),
+}
+
+
+def _chunked_png(ctype: int, before: tuple = (), after: tuple = (), extra: bytes | None = b"") -> bytes:
+    """An 80x60 PNG of zero samples with these chunks around IDAT, large enough for the blank-page check to count
+    its pixels. `extra` None cuts IHDR one byte short."""
+    ihdr = struct.pack(">IIBBBBB", 80, 60, 8, ctype, 0, 0, 0)
+    row = bytes(80 * {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ctype])
+    return (b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr[:-1] if extra is None else ihdr + extra)
+            + b"".join(_chunk(*c) for c in before) + _chunk(b"IDAT", zlib.compress((b"\0" + row) * 60))
+            + b"".join(_chunk(*c) for c in after) + _chunk(b"IEND", b""))
+
+
+@pytest.mark.parametrize("name", MALFORMED_PNGS)
+def test_a_png_with_a_malformed_pixel_chunk_matches_nothing(tmp_path, name):
+    bad, good = tmp_path / "bad.png", tmp_path / "good.png"
+    bad.write_bytes(_chunked_png(*MALFORMED_PNGS[name]))
+    good.write_bytes(_chunked_png(2))
+    assert not visual.png_same_pixels(bad, bad)
+    assert not visual.png_same_pixels(bad, good) and not visual.png_same_pixels(good, bad)
+    # Only the comparison is strict. A short IHDR cannot be read at all.
+    assert visual.png_dominant_ratio(bad) == (None if name == "ihdr-too-short" else 1.0)
+
+
+@pytest.mark.parametrize("ctype, chunks", [
+    (0, ((b"tRNS", b"\0\1"),)),
+    (2, ((b"PLTE", _RGB * 256), (b"tRNS", b"\0\1" * 3))),
+    (3, ((b"PLTE", _RGB * 256), (b"tRNS", b"\x80" * 256))),
+    (3, ((b"PLTE", _RGB * 2), (b"tRNS", b"\x80"))),
+    (6, ((b"PLTE", _ENTRY),)),
+])
+def test_a_png_with_allowed_pixel_chunks_matches_itself(tmp_path, ctype, chunks):
+    path = tmp_path / "good.png"
+    path.write_bytes(_chunked_png(ctype, chunks))
+    assert visual.png_same_pixels(path, path)
