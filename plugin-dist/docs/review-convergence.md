@@ -677,6 +677,10 @@ with the same viewports and states, whether the code approval carried or was rev
 - A screen matches only when the same task, viewport and state has an approved screenshot with the same
   decoded pixels and size, however each file encodes them. A missing approved file, a screenshot that cannot
   be decoded, a new, missing or failed state, and any pixel difference count as differing.
+- A screen whose design reference changed since the approved capture also differs, even when its own pixels are
+  identical. The two reference screenshots (a static reference's file, or an HTML reference's render) are unchanged
+  when their bytes are equal or their decoded pixels are. A reference on one side only, or a missing file, counts
+  as differing. None in both captures does not affect the match.
 - When every screen matches, no visual reviewer launches. The `S-rebase` visual gate is recorded APPROVED
   with route `screen-carry`, naming the approved visual gate and the number of matched screens.
 - When some differ, that one gate reviews only those screens, each beside its approved one, and says how

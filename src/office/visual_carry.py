@@ -3,8 +3,9 @@
 A pinned run's visual reviews judged its lanes on the old base. When S-rebase settles the moved composition, every
 member task of a lane with an approved visual review is captured again on the new tree, with the same viewports and
 states. A screen matches only when the same task, viewport and state has an approved screenshot with the same decoded
-pixels and size. Screens that all match need no reviewer; else one S-rebase visual gate reviews only the screens that
-differ, each beside its approved one. A lane whose visual review was waived, or that never had one, is not captured.
+pixels and size, and its design reference screenshot is unchanged or absent from both captures. Screens that all
+match need no reviewer; else one S-rebase visual gate reviews only the screens that differ, each beside its approved
+one. A lane whose visual review was waived, or that never had one, is not captured.
 `office land` holds the same rule for a head GitHub's update-branch makes (`proof`).
 
 No function here is called with a database transaction open around git or capture work.
@@ -95,6 +96,16 @@ def _approved_frames(con, run: dict, task_id: str, exclude: str | None) -> tuple
     return None, {}
 
 
+def _same_reference(new: str | None, approved: str | None) -> bool:
+    """Whether two frames' reference screenshots show the same design: both absent, the same file bytes (a static
+    reference may be a JPEG or WebP), or the same PNG pixels. One side only, or a missing file, is a change."""
+    if not new and not approved:
+        return True
+    if not (new and approved and Path(new).is_file() and Path(approved).is_file()):
+        return False
+    return Path(new).read_bytes() == Path(approved).read_bytes() or visual.png_same_pixels(Path(approved), Path(new))
+
+
 def _failed(frame: dict) -> bool:
     return bool(frame.get("failed_step") or frame.get("failures") or frame.get("invalid")
                 or not frame.get("screenshot"))
@@ -111,7 +122,11 @@ def _why_differs(new: dict | None, approved: dict | None) -> str | None:
         return "the approved capture of this state failed"
     if not Path(approved["screenshot"]).is_file():
         return "the approved screenshot file is missing"
-    return None if visual.png_same_pixels(Path(approved["screenshot"]), Path(new["screenshot"])) else "pixels differ"
+    if not _same_reference(new.get("reference_screenshot"), approved.get("reference_screenshot")):
+        return "the design reference changed"
+    if not visual.png_same_pixels(Path(approved["screenshot"]), Path(new["screenshot"])):
+        return "pixels differ"
+    return None
 
 
 def compare(con, run: dict, task_ids: list[str], frames: list[dict], *, exclude: str | None = None) -> Screens:

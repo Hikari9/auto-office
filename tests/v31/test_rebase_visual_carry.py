@@ -81,6 +81,7 @@ class Captures:
         self.drop: set = set()
         self.fail: set = set()
         self.measured: set = set()
+        self.references: dict[str, bytes] = {}  # task -> the bytes of its reference screenshot
         self.product_failures: list = []
         self.trees: list[tuple] = []  # per capture: (the revision's commit, the checkout's head, the move is in it)
         self.during = None
@@ -112,6 +113,10 @@ class Captures:
                     frame["failed_step"] = True
                 if key in self.measured:
                     frame["failures"] = [{"summary": "clipped"}]
+                if task["id"] in self.references:
+                    reference = folder / f"ref-{name}-{st['name']}.png"
+                    reference.write_bytes(self.references[task["id"]])
+                    frame["reference_screenshot"] = str(reference)
                 frames.append(frame)
         receipt = folder / "receipt.json"
         receipt.write_text(json.dumps({"reference": None, "frames": frames}))
@@ -120,11 +125,14 @@ class Captures:
                 "receipt_digest": "x"}
 
 
-def _run(env, monkeypatch, plan: str = PLAN_STACKED, visual_tasks: tuple = ("T1", "T2")):
+def _run(env, monkeypatch, plan: str = PLAN_STACKED, visual_tasks: tuple = ("T1", "T2"),
+         references: dict | None = None):
     captures = Captures(monkeypatch)
+    captures.references.update(references or {})
     bare = github(env, monkeypatch)
     env.trust()
-    env.script(**SCRIPT, visual_reviewer=[{"reply": OK}], probe=[{"reply": "auto"}])
+    observed = ALL_SHOTS + (tuple(f"ref-{s}" for s in ALL_SHOTS) if references else ())
+    env.script(**SCRIPT, visual_reviewer=[_ok(*observed)], probe=[{"reply": "auto"}])
     start_inline(env, plan=_visual_plan(plan, visual_tasks), extra=("--issue", "7"))
     env.office("approve", "plan", "--quote", "go end to end", check=0)
     env.office("dispatch", "T1", "T2", "--as", "claude/claude-opus-5-5@medium", check=0)
@@ -238,6 +246,48 @@ def test_only_the_differing_screens_are_reviewed_beside_their_approved_ones(env,
     code, out = env.office("land", "--merge", "--quote", "merge them")
     assert code == 0, out
     assert f"visual gate {gate} approved the other 1" in _approvals(env)[-1], _approvals(env)[-1]
+
+
+JPEG = b"\xff\xd8\xff\xe0 a static mock that is not a PNG"
+
+
+def test_a_changed_design_reference_is_reviewed_though_the_screen_pixels_match(env, monkeypatch):
+    bare, captures = _run(env, monkeypatch, references={"T1": _png((9, 9, 9)), "T2": JPEG})
+    captures.references["T1"] = _png((200, 0, 0))  # T2's reference is unchanged, so its screen still matches
+    _move_main(env, bare, {"NOTES.md": "unrelated\n"})
+    names = [f"{prefix}-T1-{shot}" for shot in ("desktop-default.png", "mobile-default.png")
+             for prefix in ("new", "approved")] + [f"reference-T1-ref-{v}-default.png" for v in ("desktop", "mobile")]
+    env.script(visual_reviewer=[_ok(*names)])
+    _rebase(env)
+    (verdict, _status, _evidence, route, _summary, reviewer, gate, _members), = _visual_gates(env)
+    assert verdict == "APPROVED" and reviewer and route != "screen-carry", _visual_gates(env)
+    brief = _brief(env, gate)
+    assert "1 of 3 screen(s) identical" in brief and brief.count("(the design reference changed)") == 2, brief
+    spec = json.loads(next(env.state.rglob(f"{reviewer}/launch.json")).read_text())
+    shown = {Path(p).name: Path(p).read_bytes() for p in spec["images"]}
+    assert sorted(shown) == sorted(names), spec["images"]
+    assert shown["reference-T1-ref-mobile-default.png"] == _png((200, 0, 0))  # the new reference, not the approved
+
+
+def test_what_counts_as_an_unchanged_design_reference(tmp_path):
+    def shot(name: str, data: bytes) -> str:
+        (tmp_path / name).write_bytes(data)
+        return str(tmp_path / name)
+
+    screen = shot("screen.png", _png((1, 2, 3)))
+    grey, red = shot("grey.png", _png((9, 9, 9))), shot("red.png", _png((200, 0, 0)))
+    encoded = shot("sub.png", _png((9, 9, 9), filtered=True))
+    jpeg, copy, other = shot("a.jpg", JPEG), shot("b.jpg", JPEG), shot("c.jpg", JPEG + b"!")
+    gone = str(tmp_path / "absent.png")
+
+    def why(new: str | None, approved: str | None):
+        return visual_carry._why_differs({"screenshot": screen, "reference_screenshot": new},
+                                         {"screenshot": screen, "reference_screenshot": approved})
+
+    for same in ((None, None), (copy, jpeg), (encoded, grey)):
+        assert why(*same) is None, same
+    for changed in ((red, grey), (other, jpeg), (grey, None), (None, grey), (gone, grey), (grey, gone), (gone, gone)):
+        assert why(*changed) == "the design reference changed", changed
 
 
 def test_a_rejected_screen_uses_the_visual_round_and_reopens_its_task(env, monkeypatch):
@@ -494,6 +544,19 @@ def test_an_updated_head_whose_capture_is_not_comparable_merges_nothing(env, mon
     _behind_once(env, bare, monkeypatch, move)
     code, out = env.office("land")
     assert code == 4 and "approval-not-carried" in out and "screens could not be captured" in out, out
+    assert [p["state"] for p in gh(env)["prs"]] == ["open", "open"], out
+
+
+def test_an_updated_head_whose_design_reference_changed_merges_nothing(env, monkeypatch):
+    bare, captures = _run(env, monkeypatch, _plan("merge"), references={"T2": JPEG})
+
+    def move():
+        captures.references["T2"] = JPEG + b"!"
+        _move_main(env, bare, {"NOTES.md": "unrelated\n"})
+
+    _behind_once(env, bare, monkeypatch, move)
+    code, out = env.office("land")
+    assert code == 4 and "1 of 3 screen(s) differ" in out and "the design reference changed" in out, out
     assert [p["state"] for p in gh(env)["prs"]] == ["open", "open"], out
 
 

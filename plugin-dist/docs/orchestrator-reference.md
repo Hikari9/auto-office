@@ -317,7 +317,7 @@ always (`office approve plan --quote`, `office amend ...`). `office card status`
     changed lines). Otherwise the rebase gets the full review. A conflict moves the run onto the new base and reopens the first
     conflicting task for its executor; then rerun it as `next:` says.
   - Such a run also captures the screens of every lane with an approved visual review again. Screens with identical pixels need
-    no reviewer; only the differing ones are reviewed. A blocked or signed-out capture never carries.
+    no reviewer unless their design reference changed; only the differing ones are reviewed. A blocked or signed-out capture never carries.
   - A run without the pin (started before this release, or with `review.rebase_carry: false`) gets one full review of the
     rebase, and a conflict refuses and prints the steps to compose by hand.
   - Rules and limits: `docs/review-convergence.md` section 13.
