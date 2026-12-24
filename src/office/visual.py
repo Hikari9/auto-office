@@ -15,6 +15,7 @@ INVALID_COMPARISON. No reference means fidelity is unmeasured, never 100%.
 from __future__ import annotations
 
 import fnmatch
+import itertools
 import json
 import os
 import re
@@ -434,17 +435,28 @@ def auth_wall(final_url: str, requested_url: str, password_visible: bool) -> str
     return None
 
 
-def _png_scanlines(data: bytes) -> tuple[tuple, list[bytes], int, int, bytes] | None:
+def _png_chunks_in_order(tags: list[bytes]) -> bool:
+    """IHDR first and IEND last, each once, around one unbroken run of IDAT, with no other critical chunk but PLTE."""
+    critical = [tag for tag, _run in itertools.groupby(tags) if tag[:1].isupper() and tag != b"PLTE"]
+    return (critical == [b"IHDR", b"IDAT", b"IEND"] and tags[0] == b"IHDR" and tags[-1] == b"IEND"
+            and tags.count(b"IHDR") == tags.count(b"IEND") == 1)
+
+
+def _png_scanlines(data: bytes, *, strict: bool = False) -> tuple[tuple, list[bytes], int, int, bytes] | None:
     """(IHDR fields, palette chunks, channels, compressed size, filtered scanlines) of an 8-bit, non-interlaced PNG,
-    else None."""
+    else None. `strict` also returns None for a file that is not whole (#1719): a cut or damaged chunk, chunks out of order or no closing IEND,
+    or an IDAT stream that is not exactly this image."""
     import struct
     import zlib
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         return None
-    pos, idat, header, palette = 8, [], None, []
+    pos, idat, header, palette, tags = 8, [], None, [], []
     while pos + 8 <= len(data):
         size, tag = struct.unpack(">I4s", data[pos:pos + 8])
         body = data[pos + 8:pos + 8 + size]
+        if strict and data[pos + 8 + size:pos + 12 + size] != struct.pack(">I", zlib.crc32(tag + body)):
+            return None  # also a chunk cut short: its checksum is missing
+        tags.append(tag)
         if tag == b"IHDR":
             header = struct.unpack(">IIBBBBB", body[:13])
         elif tag == b"IDAT":
@@ -452,17 +464,22 @@ def _png_scanlines(data: bytes) -> tuple[tuple, list[bytes], int, int, bytes] | 
         elif tag in (b"PLTE", b"tRNS"):
             palette.append(tag + body)
         pos += 12 + size
-    if header is None or not idat:
+    if header is None or not idat or strict and (pos != len(data) or not _png_chunks_in_order(tags)):
         return None
-    width, height, depth, ctype, _comp, _filt, interlace = header
+    width, height, depth, ctype, comp, filt, interlace = header
+    if strict and (comp or filt):
+        return None
     channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(ctype)
     if depth != 8 or channels is None or interlace or not width or not height:
         return None
     expected = (width * channels + 1) * height
     if expected > _MAX_PNG_BYTES:
         return None
-    raw = zlib.decompressobj().decompress(b"".join(idat), expected)  # bounded: a crafted PNG cannot balloon
-    if len(raw) < expected:
+    inflate = zlib.decompressobj()
+    # Bounded: a crafted PNG cannot balloon. The one extra byte lets a whole stream reach its checksum (eof) and
+    # shows an overlong one.
+    raw = inflate.decompress(b"".join(idat), expected + 1 if strict else expected)
+    if len(raw) != expected or strict and (not inflate.eof or inflate.unused_data):
         return None
     return header, palette, channels, sum(len(c) for c in idat), raw
 
@@ -529,11 +546,11 @@ def _png_rgba_rows(scan: tuple):
 
 def png_same_pixels(a: Path, b: Path) -> bool:
     """Whether two screenshots have the same size and decoded pixels, however each is encoded (#1719). A file that
-    cannot be read or decoded matches nothing, not even a copy of itself."""
+    cannot be read, is incomplete or corrupt, or cannot be decoded matches nothing, not even a copy of itself."""
     import struct
     import zlib
     try:
-        x, y = _png_scanlines(Path(a).read_bytes()), _png_scanlines(Path(b).read_bytes())
+        x, y = (_png_scanlines(Path(p).read_bytes(), strict=True) for p in (a, b))
         if x is None or y is None or x[0][:2] != y[0][:2]:
             return False
         header, raw = x[0], x[4]

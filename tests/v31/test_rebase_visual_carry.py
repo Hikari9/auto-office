@@ -43,6 +43,10 @@ def _visual_plan(plan: str, tasks: tuple = ("T1", "T2")) -> str:
     return parts[0] + one + parts[1]
 
 
+def _chunk(tag: bytes, body: bytes) -> bytes:
+    return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
+
+
 def _png(colour: tuple, size: tuple = (8, 6), *, filtered: bool = False) -> bytes:
     """An RGB PNG of one colour. `filtered` encodes the same pixels with the Sub filter."""
     width, height = size
@@ -51,21 +55,15 @@ def _png(colour: tuple, size: tuple = (8, 6), *, filtered: bool = False) -> byte
     else:
         line = b"\x00" + bytes(colour) * width
 
-    def chunk(tag: bytes, body: bytes) -> bytes:
-        return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
-
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(line * height)) + chunk(b"IEND", b""))
+    return (b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + _chunk(b"IDAT", zlib.compress(line * height)) + _chunk(b"IEND", b""))
 
 
 def _encoded_png(ctype: int, row: bytes, *, plte: bytes = b"", trns: bytes = b"", kind: int = 0) -> bytes:
     """A 4x4 PNG of colour type `ctype` whose every scanline is `row` behind filter type `kind`."""
-    def chunk(tag: bytes, body: bytes) -> bytes:
-        return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
-
-    extra = (chunk(b"PLTE", plte) if plte else b"") + (chunk(b"tRNS", trns) if trns else b"")
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, ctype, 0, 0, 0))
-            + extra + chunk(b"IDAT", zlib.compress((bytes([kind]) + row) * 4)) + chunk(b"IEND", b""))
+    extra = (_chunk(b"PLTE", plte) if plte else b"") + (_chunk(b"tRNS", trns) if trns else b"")
+    return (b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, ctype, 0, 0, 0))
+            + extra + _chunk(b"IDAT", zlib.compress((bytes([kind]) + row) * 4)) + _chunk(b"IEND", b""))
 
 
 def _palette_png(colour: bytes) -> bytes:
@@ -225,6 +223,10 @@ def test_only_the_differing_screens_are_reviewed_beside_their_approved_ones(env,
     _rebase(env)
     (verdict, _status, _evidence, route, _summary, reviewer, gate, _members), = _visual_gates(env)
     assert verdict == "APPROVED" and reviewer and route != "screen-carry", _visual_gates(env)
+    spec = json.loads(next(env.state.rglob(f"{reviewer}/launch.json")).read_text())
+    shown = {Path(p).name: Path(p).read_bytes() for p in spec["images"]}
+    assert shown == {"new-T1-mobile-default.png": _png((200, 0, 0)),
+                     "approved-T1-mobile-default.png": _png((10, 20, 30))}, spec["images"]
     brief = _brief(env, gate)
     assert f"2 of 3 screen(s) identical to approved visual gate {lane_gate} are unchanged" in brief, brief
     assert "new new-T1-mobile-default.png | approved approved-T1-mobile-default.png" in brief, brief
@@ -529,6 +531,7 @@ def test_equivalent_encodings_of_the_same_pixels_match(tmp_path):
     assert not same(indexed, _encoded_png(3, b"\0\1\0\1", plte=red + blue, trns=b"\x80"))
     grey = _encoded_png(0, b"\7\7\7\7")
     assert same(grey, _encoded_png(2, b"\7" * 12))
+    assert not same(_encoded_png(2, b"\7" * 12), _encoded_png(2, b"\7" * 12, trns=b"\0\7" * 3))
     assert same(grey, _encoded_png(4, b"\7\xff" * 4))
     assert not same(grey, _encoded_png(4, b"\7\x80" * 4))
     clear = _encoded_png(6, b"\7\7\7\0" * 4)
@@ -551,3 +554,67 @@ def test_identical_undecodable_screens_never_match(tmp_path):
         assert not visual.png_same_pixels(path, path), name
     (tmp_path / "good.png").write_bytes(good)
     assert visual.png_same_pixels(tmp_path / "good.png", tmp_path / "good.png")
+
+
+def test_a_screen_that_is_not_a_whole_png_matches_nothing(tmp_path):
+    lines = (b"\0" + bytes((1, 2, 3)) * 8) * 6
+    stream = zlib.compress(lines)
+    end = _chunk(b"IEND", b"")
+
+    signature = b"\x89PNG\r\n\x1a\n"
+
+    def ihdr(method: int = 0, filtering: int = 0) -> bytes:
+        return _chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 6, 8, 2, method, filtering, 0))
+
+    def png(*idat: bytes, head: bytes = ihdr(), tail: bytes = end) -> bytes:
+        return signature + head + b"".join(_chunk(b"IDAT", part) for part in idat) + tail
+
+    def flip(data: bytes, at: int) -> bytes:
+        return data[:at] + bytes([data[at] ^ 1]) + data[at + 1:]
+
+    def put(name: str, data: bytes) -> Path:
+        (tmp_path / f"{name}.png").write_bytes(data)
+        return tmp_path / f"{name}.png"
+
+    good = put("good", png(stream))
+    split = put("split", png(stream[:3], stream[3:-4], stream[-4:]))
+    assert visual.png_same_pixels(good, good) and visual.png_same_pixels(split, split)
+    assert visual.png_same_pixels(good, split)
+    text = _chunk(b"tEXt", b"Comment\0captured")
+    noted = put("noted", png(stream, head=ihdr() + text, tail=text + end))  # ancillary chunks are fine
+    assert visual.png_same_pixels(noted, noted) and visual.png_same_pixels(good, noted)
+    whole = png(stream)
+    last_crc = len(whole) - len(end) - 1  # the last byte of the IDAT checksum
+    broken = {
+        "no-trailer": png(stream[:-4]),
+        "damaged-trailer": png(stream[:-4] + bytes(4)),
+        "short-scanlines": png(zlib.compress(lines[:-1])),
+        "extra-scanlines": png(zlib.compress(lines + b"\0")),
+        "bytes-after-stream": png(stream + b"\0"),
+        "cut-idat": whole[:last_crc - 6],
+        "cut-iend": whole[:-2],
+        "bad-idat-crc": flip(whole, last_crc),
+        "bad-ihdr-crc": flip(whole, len(signature + ihdr()) - 1),
+        "bad-iend-crc": flip(whole, len(whole) - 1),
+        "no-iend": png(stream, tail=b""),
+        "bytes-after-iend": whole + b"\0",
+        "unknown-compression": png(stream, head=ihdr(method=1)),
+        "unknown-filtering": png(stream, head=ihdr(filtering=1)),
+        "header-not-first": png(stream, head=text + ihdr()),
+        "two-headers": png(stream, head=ihdr() + ihdr()),
+        "data-after-iend": signature + ihdr() + end + _chunk(b"IDAT", stream) + end,
+        "text-after-iend": png(stream, tail=end + text),
+        "broken-idat-run": png(stream[:3], tail=text + _chunk(b"IDAT", stream[3:]) + end),
+        "unknown-critical": png(stream, head=ihdr() + _chunk(b"ABCD", b"")),
+    }
+    for name, data in broken.items():
+        path = put(name, data)
+        assert not visual.png_same_pixels(path, path), name
+        assert not visual.png_same_pixels(good, path) and not visual.png_same_pixels(path, good), name
+    # Only the comparison is strict: the blank-page check reads these as before. A flat page this large deflates
+    # to under 5%, so the check counts its pixels.
+    flat = zlib.compress((b"\0" + bytes((1, 2, 3)) * 80) * 60)
+    large = _chunk(b"IHDR", struct.pack(">IIBBBBB", 80, 60, 8, 2, 0, 0, 0))
+    for name, data in {"flat": png(flat, head=large), "flat-no-trailer": png(flat[:-4], head=large),
+                       "flat-no-iend": png(flat, head=large, tail=b"")}.items():
+        assert visual.png_dominant_ratio(put(name, data)) == 1.0, name
