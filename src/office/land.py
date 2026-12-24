@@ -795,11 +795,13 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
         return
     line = APPROVAL_PREFIX + head
     kind = _REVIEW_KINDS.get(gate["kind"], gate["kind"])
-    difference = None
-    if carried is None and contract.has_rebase_carry(run):
+    difference, moved_waivers = None, []
+    if contract.has_rebase_carry(run):
         from office import rebase_carry
-        carried = rebase_carry.carried_for(con, run, task["id"])
-        difference = None if carried else rebase_carry.difference_for(con, run, task["id"])
+        moved_waivers = rebase_carry.visual_waivers(con, run, task["id"])
+        if carried is None:
+            carried = rebase_carry.carried_for(con, run, task["id"])
+            difference = None if carried else rebase_carry.difference_for(con, run, task["id"])
     if difference:
         body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} convergence review APPROVED (gate "
                 f"{difference['gate']}, round {difference['round']}) of only the difference after the default branch "
@@ -823,7 +825,7 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
                 f"(gate {gate['id']}, round {gate['round']}) on revision {gate['revision_id'] or '-'}; "
                 f"landing on {base} through office land, merge pinned to this head. "
                 "This is the PR's independent review; no separate /review is needed.")
-    for w in [*(dict(gate).get("waivers") or []), *((carried or difference or {}).get("waivers") or [])]:
+    for w in {w["id"]: w for w in [*(dict(gate).get("waivers") or []), *moved_waivers]}.values():
         target = (w.get("target") or "").split("@", 1)[0]
         quote = " ".join((w.get("quote") or "").replace("`", "'").split())[:200]  # one inline line, no markup
         body += (f"\n\nWaived on this composition: {target} by {w.get('authorized_by') or 'unknown'} "

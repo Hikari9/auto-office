@@ -83,6 +83,7 @@ class Captures:
         self.drop: set = set()
         self.fail: set = set()
         self.measured: set = set()
+        self.product_failures: list = []
         self.trees: list[tuple] = []  # per capture: (the revision's commit, the checkout's head, the move is in it)
         self.during = None
         monkeypatch.setattr(visual, "capture_all", self)
@@ -116,7 +117,8 @@ class Captures:
                 frames.append(frame)
         receipt = folder / "receipt.json"
         receipt.write_text(json.dumps({"reference": None, "frames": frames}))
-        return {"evidence_status": "COMPARABLE", "cause": None, "product_failures": [], "receipt_path": str(receipt),
+        return {"evidence_status": "COMPARABLE", "cause": None, "receipt_path": str(receipt),
+                "product_failures": list(self.product_failures),
                 "receipt_digest": "x"}
 
 
@@ -338,12 +340,42 @@ def test_a_blocked_or_walled_capture_never_carries(env, monkeypatch, blocked, st
     assert code != 0 and "S-rebase" in out and all(p["state"] == "open" for p in gh(env)["prs"]), out
 
 
-@pytest.mark.parametrize("move,says", [
-    ({"files": {"NOTES.md": "unrelated\n"}}, "carries the earlier approval"),
-    ({"executable": "calc.py"}, "of only the difference"),
+def test_a_measured_failure_on_identical_screens_never_carries(env, monkeypatch):
+    bare, captures = _run(env, monkeypatch)
+    captures.product_failures = [{"kind": "http", "cause": "http-500", "summary": "the page returned HTTP 500",
+                                  "viewport": "desktop 1440x900", "state": "default"}]
+    _move_main(env, bare, {"NOTES.md": "unrelated\n"})
+    _rebase(env)
+    (verdict, _status, _evidence, route, *_rest), *_later = _visual_gates(env)
+    assert (verdict, route) == ("RECHECK", "deterministic-capture"), _visual_gates(env)
+    assert _s_rebase(env)["status"] != "approved" and _landing(env)["integration"]["status"] != "accepted"
+
+
+def test_only_a_pinned_run_captures_the_screens_again(env, monkeypatch):
+    bare, captures = _run(env, monkeypatch)
+    gates_ = json.loads(_sql(env, "SELECT gates_json FROM runs")[0][0])
+    pinned = gates_.pop("rebase_carry")
+    _sql(env, "UPDATE runs SET gates_json=?", json.dumps(gates_))  # a run started before this release
+    _move_main(env, bare, {"NOTES.md": "one\n"})
+    env.script(convergence_reviewer=[APPROVE])
+    _rebase(env)
+    assert captures.calls == [] and not _visual_gates(env), (captures.calls, _visual_gates(env))
+    assert _sql(env, "SELECT COUNT(*) FROM gates WHERE scope='S-rebase' AND kind='convergence_review'")[0][0] == 1
+    _sql(env, "UPDATE runs SET gates_json=?", json.dumps({**gates_, "rebase_carry": pinned}))
+    _move_main(env, bare, {"NOTES.md": "two\n"})
+    _rebase(env)
+    assert captures.calls == ["T1", "T2"] and _visual_gates(env)[-1][3] == "screen-carry", captures.calls
+
+
+@pytest.mark.parametrize("move,says,limit", [
+    ({"files": {"NOTES.md": "unrelated\n"}}, "carries the earlier approval", None),
+    ({"executable": "calc.py"}, "of only the difference", None),
+    ({"executable": "calc.py"}, "This is the PR's independent review", -1),  # too large a difference: full review
 ])
-def test_a_waived_visual_gate_on_the_moved_base_is_named_on_the_land_comment(env, monkeypatch, move, says):
+def test_a_waived_visual_gate_on_the_moved_base_is_named_on_the_land_comment(env, monkeypatch, move, says, limit):
     bare, captures = _run(env, monkeypatch, _plan("merge"))
+    if limit is not None:
+        monkeypatch.setattr(rebase_carry, "MAX_DIFFERENCE_LINES", limit)
     captures.blocked = {"evidence_status": "CAPTURE_BLOCKED", "cause": "the preview did not start"}
     _move_main(env, bare, **move)
     _rebase(env)
@@ -394,6 +426,8 @@ def test_the_approved_screens_are_the_approved_gates_own_capture(env, monkeypatc
 
     gate("Gnext", status="running", verdict=None, created_at="9999")
     state.record_evidence(con, run["id"], "capture_receipt", receipt, gate_id="Gnext")
+    gate("Grejected", status="done", verdict="RECHECK", created_at="9998")  # newer, captured, and rejected
+    state.record_evidence(con, run["id"], "capture_receipt", receipt, gate_id="Grejected")
     found = visual_carry.compare(con, run, ["T1", "T2"], later, exclude="Gnext")
     assert (found.matched, found.approved) == (0, (lane["id"],)), found
 
@@ -496,6 +530,7 @@ def test_equivalent_encodings_of_the_same_pixels_match(tmp_path):
     grey = _encoded_png(0, b"\7\7\7\7")
     assert same(grey, _encoded_png(2, b"\7" * 12))
     assert same(grey, _encoded_png(4, b"\7\xff" * 4))
+    assert not same(grey, _encoded_png(4, b"\7\x80" * 4))
     clear = _encoded_png(6, b"\7\7\7\0" * 4)
     assert same(clear, _encoded_png(2, b"\7" * 12, trns=b"\0\7" * 3))
     assert same(clear, _encoded_png(0, b"\7" * 4, trns=b"\0\7"))

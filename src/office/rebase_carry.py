@@ -384,13 +384,16 @@ def difference_for(con, run: dict, task_id: str) -> dict | None:
     if not record or st.get("carry") or record["tree"] != st.get("tree") or task_id not in scope["tasks"]:
         return None
     gate = convergence._latest(con, run, SCOPE, st["commit"]).get("convergence_review")
-    return {"gate": gate["id"], "round": gate["round"], "built_on": built_on(record),
-            "waivers": _visual_waivers(con, run, st["commit"])} if _approves(gate) else None
+    return {"gate": gate["id"], "round": gate["round"], "built_on": built_on(record)} if _approves(gate) else None
 
 
-def _visual_waivers(con, run: dict, commit: str) -> list[dict]:
-    """A waiver of S-rebase's own visual gate, which no lane gate carries."""
-    waiver = convergence.waiver_for(con, run, SCOPE, "visual", commit)
+def visual_waivers(con, run: dict, task_id: str) -> list[dict]:
+    """A waiver of S-rebase's own visual gate on the current composition, which no lane gate carries. It is named
+    however S-rebase's code was settled: carried, reviewed as a difference, or reviewed in full."""
+    found = _s_rebase_approval(con, run)
+    if not found or task_id not in found[2]["tasks"]:
+        return []
+    waiver = convergence.waiver_for(con, found[0], SCOPE, "visual", found[1]["commit"])
     return [waiver] if waiver else []
 
 
@@ -582,8 +585,7 @@ def carried_for(con, run: dict, task_id: str) -> dict | None:
         judge = convergence._latest(con, run, SCOPE, record["commit"]).get("visual")
         screens = {**screens, "judged_by": judge["id"] if visual_carry.passed(judge) else None}
     return entry and {"commit": entry["commit"], "gate": entry["gate"], "new_base": record["new_base"],
-                      "identity": record["identity"], "screens": screens,
-                      "waivers": _visual_waivers(con, run, record["commit"])}
+                      "identity": record["identity"], "screens": screens}
 
 
 def prove_head(con, run: dict, task: dict, head: str, base: str) -> dict:
