@@ -371,7 +371,7 @@ def test_only_a_pinned_run_captures_the_screens_again(env, monkeypatch):
     ({"files": {"NOTES.md": "unrelated\n"}}, "carries the earlier approval", None),
     ({"executable": "calc.py"}, "of only the difference", None),
     ({"executable": "calc.py"}, "This is the PR's independent review", -1),  # too large a difference: full review
-])
+], ids=["carried", "difference", "full-review"])
 def test_a_waived_visual_gate_on_the_moved_base_is_named_on_the_land_comment(env, monkeypatch, move, says, limit):
     bare, captures = _run(env, monkeypatch, _plan("merge"))
     if limit is not None:
