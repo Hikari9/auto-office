@@ -675,8 +675,8 @@ difference under review. It refuses once task PRs are merged, as before.
 with the same viewports and states, whether the code approval carried or was reviewed.
 
 - A screen matches only when the same task, viewport and state has an approved screenshot with the same
-  decoded pixels and size. A missing approved file, a new, missing or failed state, and any pixel
-  difference count as differing.
+  decoded pixels and size, however each file encodes them. A missing approved file, a screenshot that cannot
+  be decoded, a new, missing or failed state, and any pixel difference count as differing.
 - When every screen matches, no visual reviewer launches. The `S-rebase` visual gate is recorded APPROVED
   with route `screen-carry`, naming the approved visual gate and the number of matched screens.
 - When some differ, that one gate reviews only those screens, each beside its approved one, and says how

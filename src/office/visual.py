@@ -494,22 +494,53 @@ def _png_rows(raw: bytes, stride: int, channels: int):
         yield line
 
 
+def _png_rgba_rows(scan: tuple):
+    """Each row of a parsed PNG as 8-bit RGBA, whatever its colour type. ValueError when a pixel cannot be decoded."""
+    header, chunks, channels, _compressed, raw = scan
+    width, ctype = header[0], header[3]
+    extra = {c[:4]: c[4:] for c in chunks}
+    trns = extra.get(b"tRNS", b"")
+    colours = extra.get(b"PLTE", b"")
+    entries = len(colours) // 3
+    if ctype == 3:
+        tables = [colours[c:entries * 3:3].ljust(256, b"\0") for c in range(3)] + [trns.ljust(256, b"\xff")]
+    # A grey or RGB tRNS names the one transparent colour, as 16-bit samples.
+    clear = trns[1::2] if ctype in (0, 2) and len(trns) == 2 * channels and not any(trns[::2]) else None
+    for line in _png_rows(raw, width * channels, channels):
+        out = bytearray(b"\xff") * (4 * width)
+        if ctype == 3:
+            if max(line) >= entries:
+                raise ValueError("PNG pixel outside the palette")
+            for c, table in enumerate(tables):
+                out[c::4] = line.translate(table)
+        elif ctype in (0, 4):
+            out[0::4] = out[1::4] = out[2::4] = line[0::channels]
+            if ctype == 4:
+                out[3::4] = line[1::2]
+        else:
+            for c in range(channels):
+                out[c::4] = line[c::channels]
+        if clear is not None:
+            for i in range(width):
+                if line[i * channels:(i + 1) * channels] == clear:
+                    out[4 * i + 3] = 0
+        yield out
+
+
 def png_same_pixels(a: Path, b: Path) -> bool:
-    """Whether two screenshots have the same size and decoded pixels (#1719). A file that cannot be read or decoded is
-    the same only when the bytes are."""
+    """Whether two screenshots have the same size and decoded pixels, however each is encoded (#1719). A file that
+    cannot be read or decoded matches nothing, not even a copy of itself."""
     import struct
     import zlib
     try:
-        first, second = Path(a).read_bytes(), Path(b).read_bytes()
-        if first == second:
-            return True
-        x, y = _png_scanlines(first), _png_scanlines(second)
-        if x is None or y is None or x[:2] != y[:2]:
+        x, y = _png_scanlines(Path(a).read_bytes()), _png_scanlines(Path(b).read_bytes())
+        if x is None or y is None or x[0][:2] != y[0][:2]:
             return False
-        if x[4] == y[4]:
+        header, raw = x[0], x[4]
+        # Identical scanlines need no unfiltering: valid filter types are all it takes to decode them, palettes aside.
+        if x == y and header[3] != 3 and max(raw[::header[0] * x[2] + 1]) <= 4:
             return True
-        stride, channels = x[0][0] * x[2], x[2]
-        return all(p == q for p, q in zip(_png_rows(x[4], stride, channels), _png_rows(y[4], stride, channels)))
+        return all(p == q for p, q in zip(_png_rgba_rows(x), _png_rgba_rows(y)))
     except (OSError, ValueError, IndexError, struct.error, zlib.error):
         return False
 

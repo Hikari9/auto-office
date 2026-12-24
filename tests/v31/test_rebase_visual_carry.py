@@ -58,12 +58,18 @@ def _png(colour: tuple, size: tuple = (8, 6), *, filtered: bool = False) -> byte
             + chunk(b"IDAT", zlib.compress(line * height)) + chunk(b"IEND", b""))
 
 
-def _palette_png(colour: bytes) -> bytes:
+def _encoded_png(ctype: int, row: bytes, *, plte: bytes = b"", trns: bytes = b"", kind: int = 0) -> bytes:
+    """A 4x4 PNG of colour type `ctype` whose every scanline is `row` behind filter type `kind`."""
     def chunk(tag: bytes, body: bytes) -> bytes:
         return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
 
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 3, 0, 0, 0))
-            + chunk(b"PLTE", colour) + chunk(b"IDAT", zlib.compress(b"\0" * 20)) + chunk(b"IEND", b""))
+    extra = (chunk(b"PLTE", plte) if plte else b"") + (chunk(b"tRNS", trns) if trns else b"")
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, ctype, 0, 0, 0))
+            + extra + chunk(b"IDAT", zlib.compress((bytes([kind]) + row) * 4)) + chunk(b"IEND", b""))
+
+
+def _palette_png(colour: bytes) -> bytes:
+    return _encoded_png(3, b"\0" * 4, plte=colour)
 
 
 class Captures:
@@ -472,3 +478,41 @@ def test_screens_compare_by_size_and_decoded_pixels(tmp_path):
     red, blue = (put(f"{name}.png", _palette_png(colour)) for name, colour in (("red", b"\xff\0\0"),
                                                                               ("blue", b"\0\0\xff")))
     assert not visual.png_same_pixels(red, blue)  # the same indices into different palettes
+
+
+def test_equivalent_encodings_of_the_same_pixels_match(tmp_path):
+    def same(first: bytes, second: bytes) -> bool:
+        (tmp_path / "a.png").write_bytes(first)
+        (tmp_path / "b.png").write_bytes(second)
+        return visual.png_same_pixels(tmp_path / "a.png", tmp_path / "b.png")
+
+    red, blue = b"\xff\0\0", b"\0\0\xff"
+    indexed = _encoded_png(3, b"\0\1\0\1", plte=red + blue)
+    assert same(indexed, _encoded_png(3, b"\1\0\1\0", plte=blue + red))  # a reordered palette
+    assert same(indexed, _encoded_png(2, (red + blue) * 2))
+    assert same(indexed, _encoded_png(6, (red + b"\xff" + blue + b"\xff") * 2))
+    assert not same(indexed, _encoded_png(3, b"\0\1\0\1", plte=blue + red))
+    assert not same(indexed, _encoded_png(3, b"\0\1\0\1", plte=red + blue, trns=b"\x80"))
+    grey = _encoded_png(0, b"\7\7\7\7")
+    assert same(grey, _encoded_png(2, b"\7" * 12))
+    assert same(grey, _encoded_png(4, b"\7\xff" * 4))
+    clear = _encoded_png(6, b"\7\7\7\0" * 4)
+    assert same(clear, _encoded_png(2, b"\7" * 12, trns=b"\0\7" * 3))
+    assert same(clear, _encoded_png(0, b"\7" * 4, trns=b"\0\7"))
+    assert not same(grey, clear)
+
+
+def test_identical_undecodable_screens_never_match(tmp_path):
+    good = _png((1, 2, 3))
+    for name, data in {
+        "text": b"not a png",
+        "cut": good[:45],
+        "filter": _encoded_png(2, b"\1" * 12, kind=9),
+        "index": _encoded_png(3, b"\5" * 4, plte=b"\1\2\3"),
+        "no-palette": _encoded_png(3, b"\0" * 4),
+    }.items():
+        path = tmp_path / f"{name}.png"
+        path.write_bytes(data)
+        assert not visual.png_same_pixels(path, path), name
+    (tmp_path / "good.png").write_bytes(good)
+    assert visual.png_same_pixels(tmp_path / "good.png", tmp_path / "good.png")
