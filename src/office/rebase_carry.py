@@ -424,6 +424,39 @@ def reopen_conflict(con, run: dict, found: dict) -> None:
                       "then office submit."}, dedup_key=f"notify:rebase:{tid}:{merge}", max_attempts=1)
 
 
+def outstanding_repair(con, run: dict, task_id: str) -> str | None:
+    """The commit `task_id` has to merge to resolve its recorded rebase conflict, else None. The record is never
+    cleared, so it is judged here: it is over once the task's accepted revision contains its commit. When a task composed
+    into that commit has another accepted revision since, the composition is made again from the current ones."""
+    repair = ((run.get("landing") or {}).get("rebase") or {}).get("repair") or {}
+    if repair.get("task") != task_id:
+        return None
+    merge, base = repair["merge"], integration.compose_base(run)
+    composed, replaced = [("rebased default branch", base)], False
+    for task in state.tasks(con, run["id"]):
+        commits = {r["id"]: r["commit_sha"] for r in con.execute(
+            "SELECT id, commit_sha FROM revisions WHERE run_id=? AND task_id=?", (run["id"], task["id"]))}
+        accepted = commits.get(task["accepted_revision_id"])
+        if task["id"] == task_id:
+            if accepted and gates._is_ancestor(run, merge, accepted):
+                return None  # the repair is accepted
+            continue
+        current = bool(accepted) and gates._is_ancestor(run, accepted, merge)
+        if not current and not any(gates._is_ancestor(run, c, merge) and not gates._is_ancestor(run, c, base)
+                                   for c in commits.values()):
+            continue  # this task is not part of `merge`
+        replaced = replaced or not current
+        if accepted:
+            composed.append((task["id"], accepted))
+    if not replaced:
+        return merge
+    try:
+        return integration.combine(run, composed, shared={
+            t["id"]: integration.shared_paths(t) for t in state.tasks(con, run["id"])})
+    except (integration.CombineConflict, paths.GitError):
+        return None  # the bare base: the rerun hands its executor that conflict
+
+
 # ------------------------------------------------------------------ checks on the combined tree
 
 def _declared_checks(con, run: dict, task_ids: list[str]) -> tuple[list[str], list[str]]:

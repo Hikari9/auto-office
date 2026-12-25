@@ -277,6 +277,88 @@ def test_each_conflicting_task_is_reopened_in_turn(env, monkeypatch):
     assert _gates(env) == {"L-T1": 1, "L-T2": 1, "S-rebase": 1}
 
 
+def _rerun_brief(env, tid: str) -> tuple[str, str, Path, str]:
+    """(dispatch id, brief, worktree, recorded base) of a fresh rerun of `tid` that no worker is launched for."""
+    code, out = env.office("rerun", tid, "--fresh", env={"OFFICE_WORKER_LAUNCHER": "external"})
+    assert code == 0, out
+    did, worktree, base = _sql(env, "SELECT d.id, d.worktree, d.base_commit FROM dispatches d JOIN tasks t "
+                                    "ON t.current_dispatch_id=d.id WHERE t.id=?", tid)[0]
+    return did, next(env.state.rglob(f"{did}/brief.md")).read_text(), Path(worktree), base
+
+
+def test_an_accepted_conflict_repair_is_not_applied_to_a_later_rerun(env, monkeypatch):
+    bare = _run(env, monkeypatch, PLAN_TWO)  # T2 is stacked after T1, so its conflict commit holds T1's repair
+    _move_main(env, bare, {"calc.py": PADDING + CONFLICT, "mul.py": CONFLICT})
+    _rebase(env)
+    _repair(env, "T1", PADDING + GOOD_ADD + "# first\n\n" + CONFLICT, "calc.py")
+    findings = "".join(f"FINDING F-{n} | medium | blocking | {name}:1 | wrong on the new base | fix it | owner: T{n}\n"
+                       for n, name in ((1, "calc.py"), (2, "mul.py")))
+    env.script(convergence_reviewer=[{"reply": f"VERDICT: RECHECK\n{findings}NEXT fix it"}, APPROVE])
+    merge = _landing(env)["rebase"]["repair"]["merge"]
+    # A second rerun of the same unfinished repair still gets the conflict commit.
+    did = _rerun_brief(env, "T2")[0]
+    env.office("revoke", did, check=0)
+    assert f"Run `git merge {merge}`" in _rerun_brief(env, "T2")[1]
+    env.office("revoke", "T2", check=0)
+    _repair(env, "T2", GOOD_MUL + "\n\n" + CONFLICT, "mul.py")
+    assert _tasks(env) == {"T1": "changes_required", "T2": "changes_required"}, env.office("status")[1]
+    # Accepted, with nothing else changed: the next rerun starts from the moved base, not the conflict commit.
+    env.office("revoke", "T2", check=0)
+    accepted_base = _rerun_brief(env, "T2")[3]
+    env.office("revoke", "T2", check=0)
+
+    # T2 now depends on T1 (as an amendment would record), and T1 gets a new accepted revision without "# first".
+    _sql(env, "UPDATE tasks SET depends_json=? WHERE id='T2'", json.dumps(["T1"]))
+    env.office("revoke", "T1", check=0)  # its external session from the repair is still counted as live
+    did, _, worktree, _ = _rerun_brief(env, "T1")
+    (worktree / "calc.py").write_text(PADDING + GOOD_ADD + "\n\n" + CONFLICT)
+    _git(worktree, "commit", "-qam", "drop the first line")
+    lenses = "".join(f"LENS {n} reviewed\n" for n in ("security", "edge-cases", "platform", "test-strength"))
+    (worktree / "OFFICE_SELF_REVIEW.md").write_text(f"COMMIT {_git(worktree, 'rev-parse', 'HEAD')}\nROUND 1\n{lenses}")
+    env.office("submit", cwd=worktree, env={"OFFICE_DISPATCH_ID": did}, check=0)
+    assert _tasks(env)["T1"] == "accepted", env.office("status")[1]
+    newer = _sql(env, "SELECT r.commit_sha FROM tasks t JOIN revisions r ON r.id=t.accepted_revision_id "
+                      "WHERE t.id='T1'")[0][0]
+
+    env.office("revoke", "T2", check=0)
+    _, brief, worktree, base = _rerun_brief(env, "T2")
+    assert base == newer, (base, newer, merge)  # not the old composition with the new dependency merged onto it
+    assert "# first" not in _git(env.repo, "show", f"{base}:calc.py")
+    assert "# first" not in (worktree / "calc.py").read_text() and f"git merge {merge}" not in brief, brief
+    assert accepted_base == _landing(env)["rebase"]["onto"] != merge, (accepted_base, merge)
+
+
+def test_a_conflict_repair_composed_from_a_replaced_revision_is_composed_again(env, monkeypatch):
+    plan = PLAN_THREE.replace("depends: T1", "depends: none").replace("depends: T2", "depends: none")
+    bare = _run(env, monkeypatch, plan, ("T1", "T2", "T3"))
+    _move_main(env, bare, {"calc.py": PADDING + CONFLICT, "mul.py": CONFLICT})
+    _rebase(env)
+    _repair(env, "T1", PADDING + GOOD_ADD + "\n\n" + CONFLICT, "calc.py")
+    merge = _landing(env)["rebase"]["repair"]["merge"]
+    # T3 is accepted and stacked after T2: it is not part of the conflict commit, so that commit still stands.
+    assert f"Run `git merge {merge}`" in _rerun_brief(env, "T2")[1]
+    env.office("revoke", "T2", check=0)
+
+    # T1 gets another accepted revision while T2's conflict is still open.
+    rid, worktree = _sql(env, "SELECT t.accepted_revision_id, d.worktree FROM tasks t JOIN dispatches d "
+                              "ON d.id=t.current_dispatch_id WHERE t.id='T1'")[0]
+    wt = Path(worktree)
+    (wt / "calc.py").write_text(PADDING + GOOD_ADD + "# newer\n\n" + CONFLICT)
+    _git(wt, "commit", "-qam", "newer")
+    newer = _git(wt, "rev-parse", "HEAD")
+    row = dict(_sql(env, "SELECT * FROM revisions WHERE id=?", rid)[0])
+    row.update(id="R-newer", commit_sha=newer, operation_id="newer")
+    _sql(env, f"INSERT INTO revisions({', '.join(row)}) VALUES({', '.join('?' * len(row))})", *row.values())
+    _sql(env, "UPDATE tasks SET accepted_revision_id='R-newer', current_revision_id='R-newer' WHERE id='T1'")
+
+    _, brief, worktree, _ = _rerun_brief(env, "T2")
+    assert f"git merge {merge}" not in brief and f"Run `git merge {newer}`" in brief, brief
+    # T2 still resolves only its own file: T1's arrives at the new revision.
+    subprocess.run(["git", "-C", str(worktree), "merge", "--no-edit", newer], capture_output=True)
+    assert _git(worktree, "diff", "--name-only", "--diff-filter=U") == "mul.py"
+    assert "# newer" in (worktree / "calc.py").read_text()
+
+
 def test_a_failure_while_recording_the_new_base_keeps_the_old_one(env, monkeypatch):
     bare = _run(env, monkeypatch)
     _move_main(env, bare, {"calc.py": PADDING + CONFLICT})

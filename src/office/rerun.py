@@ -386,14 +386,13 @@ def _restack(con, run: dict, task: dict, worktree: str | None) -> dict | None:
         return None
     wt = Path(worktree)
     head = paths.git(wt, "rev-parse", "HEAD")
-    from office import contract, integration
+    from office import contract, integration, rebase_carry
     onto = integration.compose_base(run)
     rebased = onto != run["base_sha"]
     pinned = contract.has_rebase_carry(run)  # #1719: the executor resolves a conflict with the moved base
-    repair = ((run.get("landing") or {}).get("rebase") or {}).get("repair") or {}
     moved_to = onto
-    if repair.get("task") == task["id"]:
-        onto = repair["merge"]  # the base, or the base with the earlier tasks composed on it
+    # While the task's conflict is unresolved: the base, or the base with the earlier tasks composed on it.
+    onto = rebase_carry.outstanding_repair(con, run, task["id"]) or onto
     accepted, pending, reopened = [], [], []
     if rebased:
         accepted.append(("rebased default branch", onto))
