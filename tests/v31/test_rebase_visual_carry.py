@@ -18,7 +18,7 @@ from test_land import SCRIPT, SQUASH_ONLY, _plan
 from test_rebase_carry import (APPROVE, _approvals, _behind_once, _events, _landing, _move_main, _rebase, _s_rebase,
                                _sql, rebase_carry)
 from test_task_prs import PLAN_STACKED, gh, github
-from conftest import start_inline
+from conftest import PLAN_TWO, start_inline
 
 try:
     from office import visual_carry
@@ -439,6 +439,7 @@ def test_a_waived_visual_gate_on_the_moved_base_is_named_on_the_land_comment(env
     approval = _approvals(env)[-1]
     assert says in approval, approval
     assert "Waived on this composition: S-rebase:visual" in approval, approval
+    assert approval.endswith(" The code review above is not waived."), approval
 
 
 def _names_the_move(env, approval: str) -> bool:
@@ -457,10 +458,11 @@ def _lane_review(env, task: str) -> tuple:
     return approved["commit"], gate, round_no, revision
 
 
-@pytest.mark.parametrize("case", ["difference", "degraded-difference", "full-review", "waived"])
+@pytest.mark.parametrize("case", ["difference", "degraded-difference", "full-review", "two-lanes", "waived"])
 def test_a_reviewed_move_names_the_earlier_approval_and_what_ran_on_the_new_base(env, monkeypatch, case):
-    bare, _captures = _run(env, monkeypatch, _plan("merge"))
-    if case in ("full-review", "waived"):
+    independent = PLAN_TWO.replace("blast_radius: repo\n", "blast_radius: repo\nend_state: merge\n")
+    bare, _captures = _run(env, monkeypatch, independent if case == "two-lanes" else _plan("merge"))
+    if case in ("full-review", "two-lanes", "waived"):
         monkeypatch.setattr(rebase_carry, "MAX_DIFFERENCE_LINES", -1)
     if case == "waived":
         env.script(convergence_reviewer=[{"reply": "VERDICT: RECHECK\nFINDING P1 | high | blocking | T1 | add has no "
@@ -482,16 +484,40 @@ def test_a_reviewed_move_names_the_earlier_approval_and_what_ran_on_the_new_base
     for task, (approval,) in zip(("T1", "T2"), approvals):
         assert _names_the_move(env, approval) and "independent review" not in approval, approval
         assert ("of only the difference" in approval) is case.endswith("difference"), approval
-        assert ("reviewed again there" in approval) is (case == "full-review"), approval
+        assert ("reviewed again there" in approval) is (case in ("full-review", "two-lanes")), approval
         assert ("no review approved the change there" in approval) is (case == "waived"), approval
         assert ("Waived on this composition: S-rebase:convergence_review" in approval) is (case == "waived"), approval
         assert "code review above is not waived" not in approval, approval
         if case.endswith("difference"):
             assert earlier["T1"] in approval and earlier["T2"] in approval, approval
         else:
-            assert f"earlier approval: {earlier[task]}." in approval, approval
-        if case == "full-review":
+            assert f"earlier approval: {earlier[task]}. The default branch moved: new base " in approval, approval
+        if case in ("full-review", "two-lanes"):
             assert f"(S-rebase gate {gate}, round 1)" in approval, approval
+
+
+def test_an_updated_head_on_a_waived_code_review_carries_no_approval(env, monkeypatch):
+    bare, _captures = _run(env, monkeypatch, _plan("merge"))
+    monkeypatch.setattr(rebase_carry, "MAX_DIFFERENCE_LINES", -1)
+    env.script(convergence_reviewer=[{"reply": "VERDICT: RECHECK\nFINDING P1 | high | blocking | T1 | add has no "
+                                               "contract | add one\nNEXT fix it"}])
+    _move_main(env, bare, executable="calc.py")
+    _rebase(env)
+    env.office("waive", "S-rebase", "--reason", "the open finding is a naming note with no effect on behaviour",
+               check=0)
+    # A reviewer that never answered: the update-branch proof then compares with what the waiver let through.
+    _sql(env, "UPDATE gates SET review_status='UNAVAILABLE', verdict=NULL WHERE scope='S-rebase' "
+              "AND kind='convergence_review'")
+    moved = []
+    calls = _behind_once(env, bare, monkeypatch,
+                         lambda: moved.append(_move_main(env, bare, {"NOTES.md": "unrelated\n"})))
+    code, out = env.office("land")
+    assert code == 0, out
+    approval = _approvals(env)[-1]
+    assert approval.splitlines()[0] == f"REVIEW: APPROVED head {calls[1]}", approval
+    assert f"new base {moved[0]}" in approval and "no review approved the change there" in approval, approval
+    assert "Waived on this composition: S-rebase:convergence_review" in approval, approval
+    assert "carries" not in approval and "code review above is not waived" not in approval, approval
 
 
 @pytest.mark.parametrize("moved", [False, True], ids=["unmoved", "started-before-this-release"])

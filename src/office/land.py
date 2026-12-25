@@ -802,9 +802,14 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
         if carried is None:
             carried = rebase_carry.carried_for(con, run, task["id"])
             difference = None if carried else rebase_carry.difference_for(con, run, task["id"])
-            moved = None if carried or difference else rebase_carry.moved_for(con, run, task["id"])
-            if moved and moved["waiver"]:
-                moved_waivers = [moved["waiver"], *moved_waivers]
+        if not difference:
+            moved = rebase_carry.moved_for(con, run, task["id"])
+        if moved and moved["waiver"]:  # update-branch's proof compares with a composition no review approved
+            if carried:
+                moved.update(new_base=carried["new_base"], identity=carried["identity"])
+            carried, moved_waivers = None, [moved["waiver"], *moved_waivers]
+        elif carried:
+            moved = None
     if difference:
         body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} convergence review APPROVED (gate "
                 f"{difference['gate']}, round {difference['round']}) of only the difference after the default branch "
@@ -831,7 +836,7 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
         else:
             ran = "no review approved the change there" if moved["waiver"] else "no new review ran there"
         body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} earlier approval: "
-                f"{moved['earlier'] or 'none recorded'}. The default branch then moved: new base {moved['new_base']}, "
+                f"{moved['earlier'] or 'none recorded'}. The default branch moved: new base {moved['new_base']}, "
                 f"patch identity {moved['identity']}; {ran}. Landing on {base} through office land, merge pinned to "
                 "this head.")
     else:
