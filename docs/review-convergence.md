@@ -676,7 +676,9 @@ with the same viewports and states, whether the code approval carried or was rev
 
 - A screen matches only when the same task, viewport and state has an approved screenshot with the same
   decoded pixels and size, however each file encodes them. A missing approved file, a screenshot that cannot
-  be decoded, a new, missing or failed state, and any pixel difference count as differing.
+  be decoded, a new, missing or failed state, and any pixel difference count as differing. A PNG matches nothing
+  when it holds any chunk but IHDR, PLTE, tRNS, IDAT and IEND, a non-empty IEND, or bytes after IEND. Office's own
+  captures hold only IHDR, IDAT and IEND.
 - A screen whose design reference changed since the approved capture also differs, even when its own pixels are
   identical. The two reference screenshots (a static reference's file, or an HTML reference's render) are unchanged
   when their bytes are equal or their decoded pixels are. A reference on one side only, or a missing file, counts

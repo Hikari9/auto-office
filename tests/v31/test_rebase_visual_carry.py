@@ -747,8 +747,6 @@ def test_a_screen_that_is_not_a_whole_png_matches_nothing(tmp_path):
     assert visual.png_same_pixels(good, good) and visual.png_same_pixels(split, split)
     assert visual.png_same_pixels(good, split)
     text = _chunk(b"tEXt", b"Comment\0captured")
-    noted = put("noted", png(stream, head=ihdr() + text, tail=text + end))  # ancillary chunks are fine
-    assert visual.png_same_pixels(noted, noted) and visual.png_same_pixels(good, noted)
     whole = png(stream)
     last_crc = len(whole) - len(end) - 1  # the last byte of the IDAT checksum
     broken = {
@@ -787,8 +785,25 @@ def test_a_screen_that_is_not_a_whole_png_matches_nothing(tmp_path):
 
 
 _RGB, _ENTRY = b"\1\2\3", b"\x07\x08\x09"
-# name: (colour type, chunks before IDAT, chunks after it, bytes added to IHDR)
+# Every chunk but IHDR, PLTE, tRNS, IDAT and IEND, whether or not a viewer would let it change a pixel.
+_EXTRA_CHUNKS = ("gAMA", "cHRM", "sRGB", "iCCP", "cICP", "sBIT", "bKGD", "acTL", "tEXt", "zTXt", "iTXt", "tIME",
+                 "pHYs", "eXIf", "prVt", "ABCD")
+_NOTE = (b"tEXt", b"Comment\0captured")
+# name: (colour type, chunks before IDAT, chunks after it, bytes added to IHDR[, other _chunked_png arguments])
 MALFORMED_PNGS = {
+    **{f"extra-{tag}": (2, ((tag.encode(), b"\0"),), (), b"") for tag in _EXTRA_CHUNKS},
+    "extra-after-idat": (2, (), (_NOTE,), b""),
+    "extra-before-ihdr": (2, (), (), b"", {"head": _chunk(*_NOTE)}),
+    "idat-run-broken": (2, (), (_NOTE, (b"IDAT", b"")), b""),
+    "ihdr-repeated": (2, ((b"IHDR", struct.pack(">IIBBBBB", 80, 60, 8, 2, 0, 0, 0)),), (), b""),
+    "ihdr-compression": (2, (), (), b"", {"methods": b"\1\0\0"}),
+    "ihdr-filtering": (2, (), (), b"", {"methods": b"\0\1\0"}),
+    "ihdr-interlace": (2, (), (), b"", {"methods": b"\0\0\1"}),
+    "iend-payload": (2, (), (), b"", {"iend": b"\0"}),
+    "iend-repeated": (2, (), (), b"", {"tail": _chunk(b"IEND", b"")}),
+    "chunk-after-iend": (2, (), (), b"", {"tail": _chunk(*_NOTE)}),
+    "idat-after-iend": (2, (), (), b"", {"tail": _chunk(b"IDAT", b"") + _chunk(b"IEND", b"")}),
+    "bytes-after-iend": (2, (), (), b"", {"tail": b"\0"}),
     "trns-grey-length": (0, ((b"tRNS", b"\0"),), (), b""),
     "trns-rgb-length": (2, ((b"tRNS", b"\0\1"),), (), b""),
     "trns-grey-high-byte": (0, ((b"tRNS", b"\1\0"),), (), b""),
@@ -816,25 +831,29 @@ MALFORMED_PNGS = {
 }
 
 
-def _chunked_png(ctype: int, before: tuple = (), after: tuple = (), extra: bytes | None = b"") -> bytes:
+def _chunked_png(ctype: int, before: tuple = (), after: tuple = (), extra: bytes | None = b"", *, head: bytes = b"",
+                 methods: bytes = b"\0\0\0", iend: bytes = b"", tail: bytes = b"") -> bytes:
     """An 80x60 PNG of zero samples with these chunks around IDAT, large enough for the blank-page check to count
     its pixels. `extra` None cuts IHDR one byte short."""
-    ihdr = struct.pack(">IIBBBBB", 80, 60, 8, ctype, 0, 0, 0)
+    ihdr = struct.pack(">IIBB", 80, 60, 8, ctype) + methods
     row = bytes(80 * {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ctype])
-    return (b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr[:-1] if extra is None else ihdr + extra)
+    return (b"\x89PNG\r\n\x1a\n" + head + _chunk(b"IHDR", ihdr[:-1] if extra is None else ihdr + extra)
             + b"".join(_chunk(*c) for c in before) + _chunk(b"IDAT", zlib.compress((b"\0" + row) * 60))
-            + b"".join(_chunk(*c) for c in after) + _chunk(b"IEND", b""))
+            + b"".join(_chunk(*c) for c in after) + _chunk(b"IEND", iend) + tail)
 
 
 @pytest.mark.parametrize("name", MALFORMED_PNGS)
-def test_a_png_with_a_malformed_pixel_chunk_matches_nothing(tmp_path, name):
-    bad, good = tmp_path / "bad.png", tmp_path / "good.png"
-    bad.write_bytes(_chunked_png(*MALFORMED_PNGS[name]))
-    good.write_bytes(_chunked_png(2))
+def test_a_png_with_a_malformed_or_extra_chunk_matches_nothing(tmp_path, name):
+    ctype, before, after, extra, *options = MALFORMED_PNGS[name]
+    bad, twin = tmp_path / "bad.png", tmp_path / "twin.png"
+    bad.write_bytes(_chunked_png(ctype, before, after, extra, **(options[0] if options else {})))
+    # The clean twin has the same colour type and only the chunks that type needs.
+    twin.write_bytes(_chunked_png(ctype, ((b"PLTE", _RGB),) if ctype == 3 else ()))
+    assert visual.png_same_pixels(twin, twin)
     assert not visual.png_same_pixels(bad, bad)
-    assert not visual.png_same_pixels(bad, good) and not visual.png_same_pixels(good, bad)
-    # Only the comparison is strict. A short IHDR cannot be read at all.
-    assert visual.png_dominant_ratio(bad) == (None if name == "ihdr-too-short" else 1.0)
+    assert not visual.png_same_pixels(bad, twin) and not visual.png_same_pixels(twin, bad)
+    # Only the comparison is strict. A short or interlaced header cannot be read at all.
+    assert visual.png_dominant_ratio(bad) == (None if name in ("ihdr-too-short", "ihdr-interlace") else 1.0)
 
 
 @pytest.mark.parametrize("ctype, chunks", [
@@ -843,6 +862,7 @@ def test_a_png_with_a_malformed_pixel_chunk_matches_nothing(tmp_path, name):
     (3, ((b"PLTE", _RGB * 256), (b"tRNS", b"\x80" * 256))),
     (3, ((b"PLTE", _RGB * 2), (b"tRNS", b"\x80"))),
     (6, ((b"PLTE", _ENTRY),)),
+    (2, ((b"IDAT", b""),)),  # how the stream is split over IDAT chunks changes nothing
 ])
 def test_a_png_with_allowed_pixel_chunks_matches_itself(tmp_path, ctype, chunks):
     path = tmp_path / "good.png"

@@ -15,7 +15,6 @@ INVALID_COMPARISON. No reference means fidelity is unmeasured, never 100%.
 from __future__ import annotations
 
 import fnmatch
-import itertools
 import json
 import os
 import re
@@ -436,28 +435,26 @@ def auth_wall(final_url: str, requested_url: str, password_visible: bool) -> str
 
 
 def _png_chunks_in_order(tags: list[bytes]) -> bool:
-    """IHDR first and IEND last, each once, around one unbroken run of IDAT, with no other critical chunk but PLTE."""
-    critical = [tag for tag, _run in itertools.groupby(tags) if tag[:1].isupper() and tag != b"PLTE"]
-    return (critical == [b"IHDR", b"IDAT", b"IEND"] and tags[0] == b"IHDR" and tags[-1] == b"IEND"
-            and tags.count(b"IHDR") == tags.count(b"IEND") == 1)
+    """The chunks that make up an image, in their one legal order, and no other (#1719). The list is closed because
+    gAMA, cHRM, sRGB, iCCP, cICP, sBIT, bKGD, acTL, text, time or an unknown chunk can change what a viewer shows. How
+    IDAT chunks split the stream changes nothing."""
+    # Every tag and every term is four bytes, so a match cannot straddle two tags.
+    return re.fullmatch(rb"IHDR(PLTE)?(tRNS)?(IDAT)+IEND", b"".join(tags)) is not None
 
 
-def _png_colour_chunks_sound(ctype: int, tags: list[bytes], chunks: list[bytes]) -> bool:
-    """Whether PLTE and tRNS, the chunks that change how a pixel looks, are ones the colour type allows (#1719)."""
-    if tags.count(b"PLTE") > 1 or tags.count(b"tRNS") > 1:
-        return False
+def _png_colour_chunks_sound(ctype: int, chunks: list[bytes]) -> bool:
+    """Whether PLTE and tRNS hold what the colour type allows (#1719). Indexed entries are decoded as colours and
+    alphas, and an entry no pixel uses shows nothing. On RGB and RGBA, PLTE only suggests a palette and changes no
+    pixel."""
     found = {chunk[:4]: chunk[4:] for chunk in chunks}
-    plte, trns, idat = found.get(b"PLTE"), found.get(b"tRNS"), tags.index(b"IDAT")
+    plte, trns = found.get(b"PLTE"), found.get(b"tRNS")
     if plte is None:
         if ctype == 3:
             return False
-    elif ctype in (0, 4) or tags.index(b"PLTE") > idat or len(plte) % 3 or not 0 < len(plte) <= 768:
+    elif ctype in (0, 4) or len(plte) % 3 or not 0 < len(plte) <= 768:
         return False
     if trns is None:
         return True
-    at = tags.index(b"tRNS")
-    if at > idat or plte is not None and at < tags.index(b"PLTE"):
-        return False
     if ctype == 3:
         return 0 < len(trns) <= len(plte) // 3
     # Grey and RGB name one colour in 16-bit samples, zero above the image's 8 bits. A type with alpha has none.
@@ -466,9 +463,10 @@ def _png_colour_chunks_sound(ctype: int, tags: list[bytes], chunks: list[bytes])
 
 def _png_scanlines(data: bytes, *, strict: bool = False) -> tuple[tuple, list[bytes], int, int, bytes] | None:
     """(IHDR fields, palette chunks, channels, compressed size, filtered scanlines) of an 8-bit, non-interlaced PNG,
-    else None. `strict` also returns None for a file that is not whole or well formed (#1719): a cut or damaged chunk,
-    chunks out of order or no closing IEND, a malformed IHDR, PLTE or tRNS, or an IDAT stream that is not exactly this
-    image."""
+    else None. `strict` also returns None for a file that is not whole, well formed and limited to what draws the
+    image (#1719): a cut or damaged chunk, any chunk but IHDR, PLTE, tRNS, IDAT and IEND, one of those out of order or
+    repeated, a malformed IHDR, PLTE or tRNS, a missing or non-empty IEND, bytes after it, or an IDAT stream that is
+    not exactly this image."""
     import struct
     import zlib
     if data[:8] != b"\x89PNG\r\n\x1a\n":
@@ -484,6 +482,8 @@ def _png_scanlines(data: bytes, *, strict: bool = False) -> tuple[tuple, list[by
             if strict and len(body) != 13:
                 return None
             header = struct.unpack(">IIBBBBB", body[:13])
+        elif tag == b"IEND" and strict and body:
+            return None
         elif tag == b"IDAT":
             idat.append(body)
         elif tag in (b"PLTE", b"tRNS"):
@@ -492,7 +492,7 @@ def _png_scanlines(data: bytes, *, strict: bool = False) -> tuple[tuple, list[by
     if header is None or not idat or strict and (pos != len(data) or not _png_chunks_in_order(tags)):
         return None
     width, height, depth, ctype, comp, filt, interlace = header
-    if strict and (comp or filt or not _png_colour_chunks_sound(ctype, tags, palette)):
+    if strict and (comp or filt or not _png_colour_chunks_sound(ctype, palette)):
         return None
     channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(ctype)
     if depth != 8 or channels is None or interlace or not width or not height:
