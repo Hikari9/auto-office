@@ -17,6 +17,8 @@ from office import paths, state, visual
 from test_land import SCRIPT, SQUASH_ONLY, _plan
 from test_rebase_carry import (APPROVE, _approvals, _behind_once, _events, _landing, _move_main, _rebase, _s_rebase,
                                _sql, rebase_carry)
+from test_rebase_delta_review import CONFLICT, GOOD_ADD, PADDING, _repair
+from test_rebase_delta_review import _move_main as _move_files, _run as _run_delta
 from test_task_prs import PLAN_STACKED, gh, github
 from conftest import PLAN_TWO, start_inline
 
@@ -846,3 +848,128 @@ def test_a_png_with_allowed_pixel_chunks_matches_itself(tmp_path, ctype, chunks)
     path = tmp_path / "good.png"
     path.write_bytes(_chunked_png(ctype, chunks))
     assert visual.png_same_pixels(path, path)
+
+
+# ------------------------------------------------------------------ every outcome, with and without update-branch
+
+# Unreachable, because update-branch's proof refuses before a comment is posted: a degraded review with an updated
+# head (only an independent review counts, so those rows assert the refusal), and likewise a code review waived after
+# a review that rejected (the waived rows use one that never completed). An unmoved composition has no S-rebase
+# review, so there the proof's own carry text is all that runs.
+@pytest.mark.parametrize("head", ["pushed", "updated-same-base", "updated-newer-base"])
+@pytest.mark.parametrize("outcome", ["carry", "difference", "full-review", "degraded", "waived-code", "waived-visual"])
+def test_the_land_comment_says_what_ran_whatever_made_the_head(env, monkeypatch, outcome, head):
+    bare, captures = _run(env, monkeypatch, _plan("merge"))
+    reviewed = outcome in ("full-review", "degraded", "waived-code")
+    if reviewed:
+        monkeypatch.setattr(rebase_carry, "MAX_DIFFERENCE_LINES", -1)
+    if outcome == "waived-code":
+        env.script(convergence_reviewer=[{"reply": "VERDICT: RECHECK\nFINDING P1 | high | blocking | T1 | add has no "
+                                                   "contract | add one\nNEXT fix it"}])
+    if outcome == "waived-visual":
+        captures.blocked = {"evidence_status": "CAPTURE_BLOCKED", "cause": "the preview did not start"}
+    commit, lane_gate, _round, _revision = _lane_review(env, "T1")
+    identical = outcome in ("carry", "waived-visual")
+    _move_main(env, bare, {"NOTES.md": "one\n"} if identical else None, executable=None if identical else "calc.py")
+    _rebase(env)
+    if outcome == "waived-visual":
+        env.office("approve", "waive", "S-rebase:visual", "--as", "orchestrator", "--reason", "preview is down",
+                   check=0)
+        captures.blocked = None
+    if outcome == "waived-code":
+        env.office("waive", "S-rebase", "--reason", "the open finding is a naming note with no effect on behaviour",
+                   check=0)
+        _sql(env, "UPDATE gates SET review_status='UNAVAILABLE', verdict=NULL WHERE scope='S-rebase' "
+                  "AND kind='convergence_review'")
+    if outcome == "degraded":  # the orchestrator fallback whose session could not be told apart
+        _sql(env, "UPDATE gates SET independence='degraded-orchestrator' WHERE kind='convergence_review'")
+    base = _landing(env)["rebase"]["onto"]
+    identity = rebase_carry.identity_of(rebase_carry.patch(env.repo, base,
+                                                           _landing(env)["convergence"]["S-rebase"]["commit"]))
+    newest, calls = [], []
+    if head != "pushed":
+        move = (lambda: newest.append(_move_main(env, bare, {"OTHER.md": "two\n"}))) \
+            if head == "updated-newer-base" else (lambda: None)
+        calls = _behind_once(env, bare, monkeypatch, move)
+    code, out = env.office("land")
+    if outcome == "degraded" and head != "pushed":
+        assert code == 4 and "approval-not-carried" in out, out
+        assert not any(calls[1] in a for a in _approvals(env)), _approvals(env)  # only the head before the update
+        return
+    assert code == 0, out
+    approval = _approvals(env)[-1 if calls else 0]  # the first one names the head before update-branch
+    if calls:
+        assert approval.splitlines()[0] == f"REVIEW: APPROVED head {calls[1]}", approval
+    assert f"new base {base}" in approval and f"patch identity {identity}" in approval, approval
+    assert "independent review" not in approval, approval
+
+    lane = f"approved commit {commit} (gate {lane_gate}"
+    s_gates = _sql(env, "SELECT id FROM gates WHERE scope='S-rebase' AND kind='convergence_review'")
+    if identical:
+        assert f"approved commit {commit} (convergence review gate {lane_gate})" in approval, approval
+        assert ("No new review ran" if outcome == "waived-visual" else "No new code review ran. Screens") in approval
+    elif outcome == "difference":
+        assert f"(S-rebase gate {s_gates[0][0]}, round 1) of only the difference" in approval, approval
+        assert f"building on {lane})" in approval, approval
+    elif outcome == "full-review":
+        assert f"earlier approval: {lane})." in approval, approval
+        assert f"reviewed again there: convergence review APPROVED (S-rebase gate {s_gates[0][0]}, round 1)." in approval
+    elif outcome == "degraded":
+        note = "a degraded, non-independent orchestrator fallback"
+        assert f"earlier approval: {lane}, {note})." in approval, approval
+        assert f"(S-rebase gate {s_gates[0][0]}, round 1, {note})." in approval, approval
+    else:
+        assert f"earlier approval: {lane})." in approval and "no review approved the change there" in approval
+    waived = {"waived-code": "S-rebase:convergence_review", "waived-visual": "S-rebase:visual"}.get(outcome)
+    assert (f"Waived on this composition: {waived}" in approval) if waived else "Waived" not in approval, approval
+
+    if head == "updated-newer-base":
+        assert (f"The default branch moved again after base {base}: this head is on new base {newest[0]}, patch "
+                f"identity {identity}. No new review ran on it") in approval, approval
+    else:
+        assert "moved again" not in approval, approval
+        if reviewed or outcome == "difference":
+            assert "No new review ran" not in approval and "no new review ran" not in approval, approval
+
+
+def test_a_degraded_screen_review_is_named_as_such(env, monkeypatch):
+    bare, captures = _run(env, monkeypatch, _plan("merge"))
+    captures.colours[("T2", "desktop", "default")] = (200, 0, 0)
+    _move_main(env, bare, {"NOTES.md": "unrelated\n"})
+    env.script(visual_reviewer=[_ok("new-T2-desktop-default.png", "approved-T2-desktop-default.png")])
+    _rebase(env)
+    gate = _visual_gates(env)[-1][6]
+    _sql(env, "UPDATE gates SET independence='degraded-orchestrator' WHERE id=?", gate)
+    code, out = env.office("land")
+    assert code == 0, out
+    approval = _approvals(env)[-1]
+    assert (f"visual gate {gate} (a degraded, non-independent orchestrator fallback) approved the other 1;"
+            in approval), approval
+
+
+def test_a_lane_review_that_covered_the_moved_tree_is_named_as_what_ran_there(env, monkeypatch):
+    plan = PLAN_TWO.replace("depends: none", "depends: none\nlane: core").replace(
+        "blast_radius: repo\n", "blast_radius: repo\nend_state: merge\n")
+    bare = _run_delta(env, monkeypatch, plan)
+    landing = _landing(env)
+    first = _sql(env, "SELECT id FROM gates WHERE scope='L-core'")[0][0]
+    commit = landing["convergence"]["L-core"]["approved"]["commit"]
+    landing["convergence"]["L-core"]["status"] = "waived"  # no APPROVED cleanup: the lane is reviewed again
+    _sql(env, "UPDATE runs SET landing_json=?", json.dumps(landing))
+    _move_files(env, bare, {"calc.py": PADDING + CONFLICT})
+    _rebase_conflict(env)
+    _repair(env, "T1", PADDING + GOOD_ADD + "\n\n" + CONFLICT, "calc.py")
+    assert _s_rebase(env)["covered_by"] == "L-core", _s_rebase(env)
+    (again,), = _sql(env, "SELECT id FROM gates WHERE scope='L-core' AND kind='convergence_review' AND id!=?", first)
+    code, out = env.office("land")
+    assert code == 0, out
+    approval = _approvals(env)[0]
+    assert f"earlier approval: approved commit {commit} (gate {first})." in approval, approval
+    assert (f"reviewed again there: lane L-core convergence review APPROVED (gate {again}, round 1), which judged "
+            "this exact tree, so no separate S-rebase review ran.") in approval, approval
+    assert "no new review ran" not in approval, approval
+
+
+def _rebase_conflict(env) -> None:
+    code, out = env.office("land", "--rebase")
+    assert code == 0 and "conflicts with origin/main" in out, out

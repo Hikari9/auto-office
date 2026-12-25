@@ -692,8 +692,13 @@ with the same viewports and states, whether the code approval carried or was rev
 
 **Land comment.** On a moved run it names the earlier approved commit with its gate, the new base and the patch
 identity, then what ran there: nothing new, a review of only the difference, a full second review with its own
-`S-rebase` gate, or a waiver with no approval. It never says it is the PR's independent review. An unmoved run,
-and a run without the pin, post the same comment as before.
+`S-rebase` gate, a lane review that judged that exact tree (so no `S-rebase` review ran), or a waiver with no
+approval. A degraded orchestrator fallback is named as not independent. It never says it is the PR's independent
+review. An unmoved run, and a run without the pin, post the same comment as before.
+
+A head that update-branch made gets the same statement about the reviewed base. When the default branch moved past
+that base again, the comment also names the newest base and says no new review ran on it. An updated head never
+carries a degraded review: that land refuses.
 
 **At land.** A head that GitHub's update-branch makes is merged only after Office proves the same patch,
 the production build and the checks on it, and, when the combined tree differs from the reviewed one,

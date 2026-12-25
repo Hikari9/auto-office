@@ -795,25 +795,27 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
         return
     line = APPROVAL_PREFIX + head
     kind = _REVIEW_KINDS.get(gate["kind"], gate["kind"])
-    difference, moved, moved_waivers = None, None, []
+    difference, moved, moved_waivers, newer = None, None, [], ""
     if contract.has_rebase_carry(run):
         from office import rebase_carry
         moved_waivers = rebase_carry.visual_waivers(con, run, task["id"])
-        if carried is None:
+        proof, reviewed_base = carried, integration.compose_base(run)
+        # #1719: a proven update-branch head states what ran on the reviewed base as any head does, and adds that
+        # it sits on a newer one. An unmoved composition had no review of its own: the proof is all there is.
+        if proof is None or reviewed_base != run["base_sha"]:
             carried = rebase_carry.carried_for(con, run, task["id"])
             difference = None if carried else rebase_carry.difference_for(con, run, task["id"])
-        if not difference:
-            moved = rebase_carry.moved_for(con, run, task["id"])
-        if moved and moved["waiver"]:  # update-branch's proof compares with a composition no review approved
-            if carried:
-                moved.update(new_base=carried["new_base"], identity=carried["identity"])
-            carried, moved_waivers = None, [moved["waiver"], *moved_waivers]
-        elif carried:
-            moved = None
+            moved = None if carried or difference else rebase_carry.moved_for(con, run, task["id"])
+            if proof and proof["new_base"] != reviewed_base:
+                newer = (f"\n\nThe default branch moved again after base {reviewed_base}: this head is on new base "
+                         f"{proof['new_base']}, patch identity {proof['identity']}. No new review ran on it, only "
+                         "Office's proof of the patch and its checks; it stands on the approval named above.")
+        if moved and moved["waiver"]:
+            moved_waivers = [moved["waiver"], *moved_waivers]
     if difference:
-        body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} convergence review APPROVED (gate "
-                f"{difference['gate']}, round {difference['round']}) of only the difference after the default branch "
-                f"moved, building on {difference['built_on']}; new base {difference['new_base']}, patch identity "
+        body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} convergence review APPROVED (S-rebase gate "
+                f"{difference['gate']}, round {difference['round']}{difference['degraded']}) of only the difference after "
+                f"the default branch moved, building on {difference['built_on']}; new base {difference['new_base']}, patch identity "
                 f"{difference['identity']}. The rest of the change was approved earlier and is "
                 f"unchanged; landing on {base} through office land, merge pinned to this head.")
     elif carried:
@@ -831,8 +833,12 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
                 "through office land, merge pinned to this head.")
     elif moved:
         if moved["gate"]:
-            ran = ("the whole change was reviewed again there: convergence review APPROVED (S-rebase gate "
-                   f"{moved['gate']}, round {moved['round']})")
+            review, label = (f"lane {moved['covering']} convergence review", "gate") if moved["covering"] \
+                else ("convergence review", "S-rebase gate")
+            ran = (f"the whole change was reviewed again there: {review} APPROVED ({label} "
+                   f"{moved['gate']}, round {moved['round']}{moved['degraded']})")
+            if moved["covering"]:
+                ran += ", which judged this exact tree, so no separate S-rebase review ran"
         else:
             ran = "no review approved the change there" if moved["waiver"] else "no new review ran there"
         body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} earlier approval: "
@@ -844,6 +850,7 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
                 f"(gate {gate['id']}, round {gate['round']}) on revision {gate['revision_id'] or '-'}; "
                 f"landing on {base} through office land, merge pinned to this head. "
                 "This is the PR's independent review; no separate /review is needed.")
+    body += newer
     unwaived = "" if moved and moved["waiver"] else " The code review above is not waived."
     for w in {w["id"]: w for w in [*(dict(gate).get("waivers") or []), *moved_waivers]}.values():
         target = (w.get("target") or "").split("@", 1)[0]
