@@ -422,7 +422,7 @@ def test_only_a_pinned_run_captures_the_screens_again(env, monkeypatch):
 @pytest.mark.parametrize("move,says,limit", [
     ({"files": {"NOTES.md": "unrelated\n"}}, "carries the earlier approval", None),
     ({"executable": "calc.py"}, "of only the difference", None),
-    ({"executable": "calc.py"}, "This is the PR's independent review", -1),  # too large a difference: full review
+    ({"executable": "calc.py"}, "the whole change was reviewed again there", -1),  # too large a difference: full review
 ], ids=["carried", "difference", "full-review"])
 def test_a_waived_visual_gate_on_the_moved_base_is_named_on_the_land_comment(env, monkeypatch, move, says, limit):
     bare, captures = _run(env, monkeypatch, _plan("merge"))
@@ -439,6 +439,79 @@ def test_a_waived_visual_gate_on_the_moved_base_is_named_on_the_land_comment(env
     approval = _approvals(env)[-1]
     assert says in approval, approval
     assert "Waived on this composition: S-rebase:visual" in approval, approval
+
+
+def _names_the_move(env, approval: str) -> bool:
+    """The comment names the new base and the identity of the patch that landed on it."""
+    base = _landing(env)["rebase"]["onto"]
+    landed = rebase_carry.patch(env.repo, base, _landing(env)["convergence"]["S-rebase"]["commit"])
+    return f"new base {base}" in approval and f"patch identity {rebase_carry.identity_of(landed)}" in approval
+
+
+def _lane_review(env, task: str) -> tuple:
+    """(approved commit, gate, round, revision) of the review of the lane that holds the task."""
+    (lane, approved), = [(sid, st["approved"]) for sid, st in _landing(env)["convergence"].items()
+                         if sid.startswith("L-") and task in st["approved"]["tasks"]]
+    (gate, round_no, revision), = _sql(env, "SELECT id, round, revision_id FROM gates WHERE scope=? "
+                                            "AND kind='convergence_review'", lane)
+    return approved["commit"], gate, round_no, revision
+
+
+@pytest.mark.parametrize("case", ["difference", "degraded-difference", "full-review", "waived"])
+def test_a_reviewed_move_names_the_earlier_approval_and_what_ran_on_the_new_base(env, monkeypatch, case):
+    bare, _captures = _run(env, monkeypatch, _plan("merge"))
+    if case in ("full-review", "waived"):
+        monkeypatch.setattr(rebase_carry, "MAX_DIFFERENCE_LINES", -1)
+    if case == "waived":
+        env.script(convergence_reviewer=[{"reply": "VERDICT: RECHECK\nFINDING P1 | high | blocking | T1 | add has no "
+                                                   "contract | add one\nNEXT fix it"}])
+    earlier = {t: "approved commit {} (gate {})".format(*_lane_review(env, t)[:2]) for t in ("T1", "T2")}
+    _move_main(env, bare, executable="calc.py")
+    _rebase(env)
+    if case == "waived":
+        env.office("waive", "S-rebase", "--reason", "the open finding is a naming note with no effect on behaviour",
+                   check=0)
+    if case == "degraded-difference":  # the orchestrator fallback whose session could not be told apart
+        _sql(env, "UPDATE gates SET independence='degraded-orchestrator' WHERE scope='S-rebase' "
+                  "AND kind='convergence_review'")
+    code, out = env.office("land")
+    assert code == 0, out
+    (gate,), = _sql(env, "SELECT id FROM gates WHERE scope='S-rebase' AND kind='convergence_review'")
+    approvals = [_approvals(env, index) for index in (0, 1)]
+    assert [len(a) for a in approvals] == [1, 1], approvals
+    for task, (approval,) in zip(("T1", "T2"), approvals):
+        assert _names_the_move(env, approval) and "independent review" not in approval, approval
+        assert ("of only the difference" in approval) is case.endswith("difference"), approval
+        assert ("reviewed again there" in approval) is (case == "full-review"), approval
+        assert ("no review approved the change there" in approval) is (case == "waived"), approval
+        assert ("Waived on this composition: S-rebase:convergence_review" in approval) is (case == "waived"), approval
+        assert "code review above is not waived" not in approval, approval
+        if case.endswith("difference"):
+            assert earlier["T1"] in approval and earlier["T2"] in approval, approval
+        else:
+            assert f"earlier approval: {earlier[task]}." in approval, approval
+        if case == "full-review":
+            assert f"(S-rebase gate {gate}, round 1)" in approval, approval
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["unmoved", "started-before-this-release"])
+def test_the_comment_is_unchanged_on_an_unmoved_run_and_on_one_started_before_this_release(env, monkeypatch, moved):
+    bare, _captures = _run(env, monkeypatch, _plan("merge"))
+    if moved:
+        gates_ = json.loads(_sql(env, "SELECT gates_json FROM runs")[0][0])
+        gates_.pop("rebase_carry")
+        _sql(env, "UPDATE runs SET gates_json=?", json.dumps(gates_))
+        _move_main(env, bare, {"NOTES.md": "unrelated\n"})
+        _rebase(env)
+    code, out = env.office("land")
+    assert code == 0, out
+    (rid,), = _sql(env, "SELECT id FROM runs")
+    approval = _approvals(env)[0]
+    _commit, gate, round_no, revision = _lane_review(env, "T1")
+    assert approval == (
+        f"{approval.splitlines()[0]}\n\noffice: run {rid[:8]} T1 convergence review APPROVED (gate {gate}, round "
+        f"{round_no}) on revision {revision or '-'}; landing on main through office land, merge pinned to this head. "
+        "This is the PR's independent review; no separate /review is needed.")
 
 
 def test_a_waived_gate_is_never_said_to_have_judged_the_differing_screens(env, monkeypatch):

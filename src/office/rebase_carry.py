@@ -135,9 +135,13 @@ def compare(approved: dict, new: dict, run_change: dict, move: dict) -> Decision
 
 # ------------------------------------------------------------------ the approvals a carry stands on
 
-def _approves(gate: dict | None) -> bool:
+def _passed(gate: dict | None) -> bool:
     return bool(gate and gate["status"] == "done" and gate["verdict"] == "APPROVED"
-                and gate.get("review_status") == contract.COMPLETED and gate.get("independence") in _INDEPENDENT)
+                and gate.get("review_status") == contract.COMPLETED)
+
+
+def _approves(gate: dict | None) -> bool:
+    return _passed(gate) and gate.get("independence") in _INDEPENDENT
 
 
 def _current(con, run: dict, scope: dict, approved: dict) -> bool:
@@ -375,7 +379,7 @@ def _s_rebase_approval(con, run: dict) -> tuple[dict, dict, dict] | None:
 
 def difference_for(con, run: dict, task_id: str) -> dict | None:
     """What the land comment of `task_id` states when a difference review approved the current S-rebase
-    composition: {gate, round, built_on}."""
+    composition: {gate, round, built_on, new_base, identity}."""
     found = _s_rebase_approval(con, run)
     if not found:
         return None
@@ -384,7 +388,37 @@ def difference_for(con, run: dict, task_id: str) -> dict | None:
     if not record or st.get("carry") or record["tree"] != st.get("tree") or task_id not in scope["tasks"]:
         return None
     gate = convergence._latest(con, run, SCOPE, st["commit"]).get("convergence_review")
-    return {"gate": gate["id"], "round": gate["round"], "built_on": built_on(record)} if _approves(gate) else None
+    return {"gate": gate["id"], "round": gate["round"], "built_on": built_on(record),
+            **_landed_patch(run, st["commit"])} if _passed(gate) else None
+
+
+def _landed_patch(run: dict, commit: str) -> dict:
+    """The new base and the identity of the patch that `commit` lands on it."""
+    base = integration.compose_base(run)
+    return {"new_base": base, "identity": identity_of(patch(run["repo_root"], base, commit))}
+
+
+def moved_for(con, run: dict, task_id: str) -> dict | None:
+    """What the land comment of `task_id` states on a moved run with neither a carry nor a difference review:
+    {earlier, gate, round, waiver, new_base, identity}, else None on an unmoved run. `gate` is the full S-rebase
+    review that approved the moved composition; `waiver` is the S-rebase code review waiver, when that let it land."""
+    run = state.get_run(con, run["id"])
+    if integration.compose_base(run) == run["base_sha"]:
+        return None
+    commit = convergence.scope_state(run, SCOPE)["commit"]
+    gate = convergence._latest(con, run, SCOPE, commit).get("convergence_review")
+    passed = _passed(gate)
+    earlier = []
+    for lane in convergence.lanes(con, run):
+        approved = (convergence.scope_state(run, lane["id"]).get("approved") or {}).get("commit")
+        if task_id in lane["tasks"] and approved:
+            lane_gate = convergence._latest(con, run, lane["id"], approved).get("convergence_review")
+            if _passed(lane_gate):
+                earlier.append({"commit": approved, "gate": lane_gate["id"]})
+    return {"earlier": built_on({"approved": earlier}) if earlier else None,
+            "gate": gate["id"] if passed else None, "round": gate["round"] if passed else None,
+            "waiver": None if passed else convergence.waiver_for(con, run, SCOPE, "convergence_review", commit),
+            **_landed_patch(run, commit)}
 
 
 def visual_waivers(con, run: dict, task_id: str) -> list[dict]:

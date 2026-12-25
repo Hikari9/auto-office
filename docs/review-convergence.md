@@ -690,6 +690,11 @@ with the same viewports and states, whether the code approval carried or was rev
   A run with no visual review captures nothing.
 - The run does not integrate or land until the visual gate is settled.
 
+**Land comment.** On a moved run it names the earlier approved commit with its gate, the new base and the patch
+identity, then what ran there: nothing new, a review of only the difference, a full second review with its own
+`S-rebase` gate, or a waiver with no approval. It never says it is the PR's independent review. An unmoved run,
+and a run without the pin, post the same comment as before.
+
 **At land.** A head that GitHub's update-branch makes is merged only after Office proves the same patch,
 the production build and the checks on it, and, when the combined tree differs from the reviewed one,
 that the captured screens match. Land does not launch a reviewer: a head it cannot prove merges nothing,
