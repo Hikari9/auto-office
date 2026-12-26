@@ -493,7 +493,8 @@ def reopen_conflict(con, run: dict, found: dict) -> None:
 def outstanding_repair(con, run: dict, task_id: str) -> str | None:
     """The commit `task_id` has to merge to resolve its recorded rebase conflict, else None. The record is never
     cleared, so it is judged here: it is over once the task's accepted revision contains its commit. When a task composed
-    into that commit has another accepted revision since, the composition is made again from the current ones."""
+    into that commit has another accepted revision since, or is cancelled, the composition is made again from the current
+    ones, without the cancelled task."""
     repair = ((run.get("landing") or {}).get("rebase") or {}).get("repair") or {}
     if repair.get("task") != task_id:
         return None
@@ -507,12 +508,13 @@ def outstanding_repair(con, run: dict, task_id: str) -> str | None:
             if accepted and gates._is_ancestor(run, merge, accepted):
                 return None  # the repair is accepted
             continue
-        current = bool(accepted) and gates._is_ancestor(run, accepted, merge)
+        cancelled = task["status"] == "cancelled"  # its accepted revision stays on the row
+        current = not cancelled and bool(accepted) and gates._is_ancestor(run, accepted, merge)
         if not current and not any(gates._is_ancestor(run, c, merge) and not gates._is_ancestor(run, c, base)
                                    for c in commits.values()):
             continue  # this task is not part of `merge`
         replaced = replaced or not current
-        if accepted:
+        if accepted and not cancelled:
             composed.append((task["id"], accepted))
     if not replaced:
         return merge
