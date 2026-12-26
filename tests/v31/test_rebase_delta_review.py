@@ -8,10 +8,11 @@ import re
 import subprocess
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from office import integration, jobs, land, paths, routing, state
+from office import convergence, integration, jobs, land, paths, routing, state
 from conftest import GOOD_ADD, GOOD_MUL, PLAN_TWO, start_inline
 from test_task_prs import PLAN_STACKED, gh, github, remote_head
 
@@ -958,6 +959,63 @@ def test_a_differing_name_that_is_not_utf8_gets_the_full_review(env, monkeypatch
     else:
         assert why is None and "\\xff.txt" in record["paths"], (record, why)
         assert "+x = " in rebase_carry.difference_text(run, record)
+
+
+def _prove_head(env, monkeypatch, start: str, approved: str, base: str, commit: str) -> str:
+    """The landing proof of one task whose PR head is `commit` on the moved `base`: the approved commit it names, else why
+    it refused. The fetch and the git comparison are real; the database, the composition and the checks are stubbed."""
+    bare = env.tmp / "proof-origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    _git(env.repo, "remote", "add", "origin", str(bare))
+    _git(env.repo, "push", "-q", "origin", f"{base}:refs/heads/main", f"{commit}:refs/heads/office/t1")
+    scope = {"id": "S-rebase", "tasks": ["T1"]}
+    reference = {"approved": [{"commit": approved, "gate": "G1", "tasks": ["T1"]}]}
+    for owner, name, answer in (
+            (state, "get_dispatch", {"branch": "office/t1"}), (state, "get_task", {}), (state, "tasks", []),
+            (integration, "accepted_set", [{"id": "T1", "accepted_revision_id": "R1"}]),
+            (integration, "final_commit", approved),
+            (convergence, "_compose", {"status": "composed", "commit": commit}),
+            (convergence, "_check_production_build", {"status": "composed"}), (convergence, "find_scope", scope),
+            (rebase_carry, "_declared_checks", []), (rebase_carry, "_commands", ["true"]),
+            (rebase_carry, "check_failure", None), (rebase_carry, "_reviewed", None),
+            (rebase_carry, "_reference", (reference, None))):
+        monkeypatch.setattr(owner, name, lambda *a, answer=answer, **k: answer)
+    con = SimpleNamespace(execute=lambda *a: SimpleNamespace(fetchone=lambda: (commit,)))
+    try:
+        return rebase_carry.prove_head(con, _plain_run(env, start), {"id": "T1", "current_dispatch_id": "D1"},
+                                       commit, "main")["commit"]
+    except state.Refused as exc:
+        return str(exc)
+
+
+@pytest.mark.parametrize("other", [b"\xff.txt", b"plain.txt"], ids=["same-escape", "valid-names"])
+@pytest.mark.parametrize("place", ["decide", "difference", "landing"])
+def test_a_name_that_is_not_utf8_never_hides_a_changed_file(env, monkeypatch, place, other):
+    valid = b"\\xff.txt"  # how `patch` shows the raw name, so the two were one entry
+    carries = other == b"plain.txt"
+    start = _commit_on(env, _git(env.repo, "rev-parse", "HEAD"), {"calc.py": PADDING})
+    approved = _commit_raw(env, start, {other: b"x = 1\n", valid: b"v = 1\n"})
+    base = _commit_raw(env, start, {b"calc.py": b"# from main\n" + PADDING.encode()})
+    # Beside the raw name only the valid one differs from what was approved; the control changes nothing.
+    commit = _commit_raw(env, base, {other: b"x = 1\n", valid: b"v = 1\n" if carries else b"v = 2\n"})
+    reason = "a compared change holds a file whose name is not valid UTF-8"
+    reference = {"commit": approved, "base": start, "approved": [{"commit": approved, "gate": "G1", "tasks": ["T1"]}]}
+    moved = {**_plain_run(env, start), "landing": {"rebase": {"onto": base}}}
+    scope = {"id": "S-rebase", "tasks": []}
+    composed = {"commit": commit, "tree": _git(env.repo, "rev-parse", f"{commit}^{{tree}}")}
+
+    if place == "decide":
+        monkeypatch.setattr(rebase_carry, "_reference", lambda *a: (reference, None))
+        decision = rebase_carry.decide(None, moved, scope, composed)
+        assert decision.why == (None if carries else reason), decision
+    elif place == "difference":
+        monkeypatch.setattr(rebase_carry, "_approved_composition", lambda *a: (reference, None))
+        monkeypatch.setattr(state, "get_run", lambda *a: {"requirements_version": 1})
+        found = rebase_carry.difference(None, moved, scope, composed)
+        assert found == (None, None if carries else reason), found
+    else:
+        outcome = _prove_head(env, monkeypatch, start, approved, base, commit)
+        assert (outcome == approved if carries else reason in outcome), outcome
 
 
 def _no_path_list_on_a_command_line(env, monkeypatch):
