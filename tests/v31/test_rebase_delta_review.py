@@ -761,6 +761,21 @@ def _plain_run(env, start: str) -> dict:
     return {"id": "0" * 32, "repo_root": str(env.repo), "base_sha": start}
 
 
+def _commit_raw(env, parent: str, files: dict[bytes, bytes]) -> str:
+    """`_commit_on` from git objects alone, for names that not every filesystem can hold."""
+    index = {**os.environ, "GIT_INDEX_FILE": str(env.tmp / f"raw-index-{uuid.uuid4().hex[:6]}")}
+
+    def raw(*args: str, data: bytes = b"") -> bytes:
+        return subprocess.run(["git", "-C", str(env.repo), *args], input=data, env=index, capture_output=True,
+                              check=True).stdout.strip()
+
+    raw("read-tree", parent)
+    for name, text in files.items():
+        blob = raw("hash-object", "-w", "--stdin", data=text)
+        raw("update-index", "--add", "--index-info", data=b"100644 " + blob + b"\t" + name + b"\n")
+    return raw("commit-tree", raw("write-tree").decode(), "-p", parent, "-m", "raw names").decode()
+
+
 def test_removed_lines_left_while_editing_elsewhere_are_not_accepted(env, monkeypatch):
     _, old = _stacked_on_one_file(env, monkeypatch, PADDING + GOOD_ADD.replace("a + b", "b + a"))
     did, brief, worktree, _ = _rerun_brief(env, "T2")
@@ -911,19 +926,38 @@ def _tips_git_cannot_combine(env, monkeypatch):
 
 def test_a_removed_file_whose_name_is_not_utf8_is_still_found(env):
     start = _commit_on(env, _git(env.repo, "rev-parse", "HEAD"), {"calc.py": PADDING})
-    # The name exists only in git objects: not every filesystem can hold it.
-    index = {**os.environ, "GIT_INDEX_FILE": str(env.tmp / "raw-index")}
-
-    def raw(*args: str, data: bytes = b"") -> bytes:
-        return subprocess.run(["git", "-C", str(env.repo), *args], input=data, env=index, capture_output=True,
-                              check=True).stdout.strip()
-
-    raw("read-tree", start)
-    blob = raw("hash-object", "-w", "--stdin", data=b"x = 1\n")
-    raw("update-index", "--add", "--index-info", data=b"100644 " + blob + b"\t\xff.txt\n")
-    removed = _git(env.repo, "commit-tree", raw("write-tree").decode(), "-p", start, "-m", "raw name")
+    removed = _commit_raw(env, start, {b"\xff.txt": b"x = 1\n"})
     work = rebase_carry._removed_work(_plain_run(env, start), removed, {removed: "T1"}, [], {})
     assert work["paths"] == {"\\xff.txt": "present"}, work
+
+
+@pytest.mark.parametrize("side", ["both", "approved", "resolution", "default-branch"])
+@pytest.mark.parametrize("name", [b"\\xff.txt", b"\xff.txt"], ids=["backslash", "not-utf8"])
+def test_a_differing_name_that_is_not_utf8_gets_the_full_review(env, monkeypatch, name, side):
+    one, two = {name: b"x = 1\n"}, {name: b"x = 2\n"}
+    moved, own = {b"calc.py": b"# from main\n" + PADDING.encode()}, {b"mul.py": GOOD_MUL.encode()}
+    # What holds the name: the approved commit, the default branch's move, and the resolution on the new base.
+    run_side, main, resolved = {"both": (one, moved, two), "approved": (one, moved, {}),
+                                "resolution": ({}, moved, two), "default-branch": (own, one, own)}[side]
+    if side == "default-branch":  # only a path class puts the default branch's own path in the difference
+        monkeypatch.setattr(rebase_carry, "PATH_CLASSES", ANY_PATH)
+    start = _commit_on(env, _git(env.repo, "rev-parse", "HEAD"), {"calc.py": PADDING})
+    approved = _commit_raw(env, start, run_side)
+    base = _commit_raw(env, start, main)
+    commit = _commit_raw(env, base, resolved)
+    reference = {"commit": approved, "base": start, "approved": [{"commit": approved, "gate": "G1"}]}
+    monkeypatch.setattr(rebase_carry, "_approved_composition", lambda *a: (reference, None))
+    monkeypatch.setattr(state, "get_run", lambda *a: {"requirements_version": 1})
+    run = {**_plain_run(env, start), "landing": {"rebase": {"onto": base}}}
+
+    record, why = rebase_carry.difference(None, run, {"id": "S-rebase", "tasks": []},
+                                          {"commit": commit, "tree": _git(env.repo, "rev-parse", f"{commit}^{{tree}}")})
+
+    if name == b"\xff.txt":
+        assert (record, why) == (None, "the difference includes a file whose name is not valid UTF-8")
+    else:
+        assert why is None and "\\xff.txt" in record["paths"], (record, why)
+        assert "+x = " in rebase_carry.difference_text(run, record)
 
 
 def _no_path_list_on_a_command_line(env, monkeypatch):
