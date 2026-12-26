@@ -23,6 +23,7 @@ APPROVE = {"reply": "VERDICT: APPROVED\nNEXT proceed"}
 # Committed before the run starts, so the run and the default branch can change different parts of one file.
 PADDING = "".join(f"# line {i}\n" for i in range(30))
 GOOD_SUB = "def sub(a, b):\n    return a - b\n"
+GOOD_DIV = "def div(a, b):\n    return a / b\n"
 PLAN_THREE = PLAN_STACKED + """
 ### T3: Implement sub
 scope: sub.py
@@ -46,9 +47,9 @@ def _run(env, monkeypatch, plan: str = PLAN_STACKED, tasks=("T1", "T2"), togethe
     _git(env.repo, "commit", "-qm", "calc exists")
     bare = github(env, monkeypatch)
     env.trust()
-    work = {"calc.py": PADDING + GOOD_ADD, "mul.py": GOOD_MUL, "sub.py": GOOD_SUB}
+    work = {"calc.py": PADDING + GOOD_ADD, "mul.py": GOOD_MUL, "sub.py": GOOD_SUB, "div.py": GOOD_DIV}
     env.script(executor=[{"write": {name: work[name]}, "submit": True}
-                         for name in ("calc.py", "mul.py", "sub.py")[:len(tasks)]],
+                         for name in list(work)[:len(tasks)]],
                convergence_reviewer=[APPROVE])
     start_inline(env, plan=plan, extra=("--issue", "7"))
     env.office("approve", "plan", "--quote", "go end to end", check=0)
@@ -363,30 +364,44 @@ def test_a_conflict_repair_composed_from_a_replaced_revision_is_composed_again(e
 
 
 def test_a_conflict_repair_never_holds_the_work_of_a_cancelled_task(env, monkeypatch):
-    plan = PLAN_THREE.replace("depends: T1", "depends: none").replace("depends: T2", "depends: none")
-    plan = plan.replace("scope: calc.py", "scope: calc.py, mul.py")
-    bare = _run(env, monkeypatch, plan, ("T1", "T2", "T3"), together=False)  # no branch holds another task's work
+    fourth = """
+### T4: Implement div
+scope: div.py
+depends: none
+checks: python3 -c "import div; assert div.div(6, 3) == 2"
+task_size: M
+task_size_rationale: fixture task sized M so the plan passes the unsized-task refusal
+accept:
+- div.div(6, 3) == 2
+visual: none
+"""
+    plan = (PLAN_THREE + fourth).replace("depends: T1", "depends: none").replace("depends: T2", "depends: none")
+    plan = plan.replace("scope: calc.py", "scope: calc.py, mul.py, sub.py")
+    bare = _run(env, monkeypatch, plan, ("T1", "T2", "T3", "T4"), together=False)  # no branch holds another's work
     base = _move_main(env, bare, {"calc.py": PADDING + CONFLICT})
     _rebase(env)
-    _repair(env, "T1", PADDING + GOOD_ADD + "\n\n" + CONFLICT, "calc.py", also={"mul.py": CONFLICT})
-    merge = _landing(env)["rebase"]["repair"]["merge"]  # T2 merges the base alone, so it collides with T1's work
-    removed = _sql(env, "SELECT r.commit_sha FROM tasks t JOIN revisions r ON r.id=t.accepted_revision_id "
-                        "WHERE t.id='T1'")[0][0]
-    assert _landing(env)["rebase"]["repair"]["task"] == "T2" and merge != base
+    # T1's repair collides with T3 (sub.py) and shares mul.py with T2, so T3's conflict commit holds T1 and T2.
+    _repair(env, "T1", PADDING + GOOD_ADD + "\n\n" + CONFLICT, "calc.py", also={"sub.py": CONFLICT, "mul.py": GOOD_MUL})
+    merge = _landing(env)["rebase"]["repair"]["merge"]
+    assert _landing(env)["rebase"]["repair"]["task"] == "T3"
+    removed, kept = [r[0] for r in _sql(env, "SELECT r.commit_sha FROM tasks t JOIN revisions r ON "
+                                             "r.id=t.accepted_revision_id WHERE t.id IN ('T1', 'T2') ORDER BY t.id")]
 
-    # As plans.sync_tasks removes a task: only the status changes. T3 is not part of the conflict commit.
-    _sql(env, "UPDATE tasks SET status='cancelled' WHERE id='T3'")
-    assert f"Run `git merge {merge}`" in _rerun_brief(env, "T2")[1]
-    env.office("revoke", "T2", check=0)
+    # As plans.sync_tasks removes a task: only the status changes. T4 is not part of the conflict commit.
+    _sql(env, "UPDATE tasks SET status='cancelled' WHERE id='T4'")
+    assert f"Run `git merge {merge}`" in _rerun_brief(env, "T3")[1]
+    env.office("revoke", "T3", check=0)
 
-    _sql(env, "UPDATE tasks SET status='cancelled' WHERE id='T1'")  # T1 is, while T2's conflict is open
-    _, brief, worktree, recorded = _rerun_brief(env, "T2")
+    _sql(env, "UPDATE tasks SET status='cancelled' WHERE id='T1'")  # T1 is, while T3's conflict is open
+    _, brief, worktree, recorded = _rerun_brief(env, "T3")
     for named in re.findall(r"Run `git merge (\w+)`", brief):  # do what the brief says
         subprocess.run(["git", "-C", str(worktree), "merge", "--no-edit", named], capture_output=True)
     assert "return a + b" not in (worktree / "calc.py").read_text()
     assert "return a + b" not in _git(env.repo, "show", f"{recorded}:calc.py")
     assert subprocess.run(["git", "-C", str(env.repo), "merge-base", "--is-ancestor", removed, recorded]).returncode == 1
-    _git(env.repo, "merge-base", "--is-ancestor", base, _git(worktree, "rev-parse", "HEAD"))
+    for held in (base, kept):  # the move and the task that was not cancelled stay
+        _git(env.repo, "merge-base", "--is-ancestor", held, recorded)
+        _git(env.repo, "merge-base", "--is-ancestor", held, _git(worktree, "rev-parse", "HEAD"))
 
 
 def test_a_failure_while_recording_the_new_base_keeps_the_old_one(env, monkeypatch):
