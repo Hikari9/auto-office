@@ -1516,6 +1516,13 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
         # into it and it is never set back to running.
         closed = con.execute("SELECT status FROM gates WHERE id=? AND status NOT IN ('queued', 'running')",
                              (gate["id"],)).fetchone()
+        if closed is None and plan_review and convergence:
+            # A newer plan revision may have got its own review since this job started: the older one launches nothing.
+            from office import plans
+            newer = plans.newer_review(con, run, gate)
+            if newer:
+                plans.supersede_review(con, run, gate, newer)
+                closed = {"status": "stale"}
         full = closed is None and routing.filled_since(con, cand, counted)
         if closed is None and not full:
             dispatch_id = _reviewer_dispatch(con, run, gate, role, decision, epoch=epoch)

@@ -654,10 +654,10 @@ def job_plan_review(con, run: dict, job: dict) -> dict:
     settling = job["payload"].get(gate_engine.SETTLE_KEY)
     if contract.is_convergence(run) and gate["status"] in ("queued", "running"):
         # Only a lead that already answered still has something to record; anything else would launch a reviewer.
-        newer = None if settling and stage is gate else _newer_review(con, run, gate)
+        newer = None if settling and stage is gate else newer_review(con, run, gate)
         if newer:
             with db.transaction(con, run["id"]):
-                _supersede_review(con, run, gate, newer)
+                supersede_review(con, run, gate, newer)
             gate = dict(con.execute("SELECT * FROM gates WHERE id=?", (gate["id"],)).fetchone())
     if gate["status"] not in ("queued", "running"):
         if stage is not gate and stage["status"] in ("queued", "running"):
@@ -697,14 +697,14 @@ def job_plan_review(con, run: dict, job: dict) -> dict:
     return {"verdict": outcome.get("verdict")}
 
 
-def _newer_review(con, run: dict, gate: dict) -> int | None:
+def newer_review(con, run: dict, gate: dict) -> int | None:
     """The newest later revision that has its own plan review, else None. A later revision whose review was vetoed
     has none, so the review in flight is left to finish."""
     return con.execute("SELECT MAX(plan_version) v FROM gates WHERE run_id=? AND kind='plan_review' AND plan_version>?",
                        (run["id"], gate["plan_version"])).fetchone()["v"]
 
 
-def _supersede_review(con, run: dict, gate: dict, version: int) -> None:
+def supersede_review(con, run: dict, gate: dict, version: int) -> None:
     """End an older revision's open review for good: it launches no further reviewer, spends no round and applies
     nothing. Caller holds the tx."""
     if con.execute("UPDATE gates SET status='stale', stale_reason=?, finished_at=? WHERE id=? AND status IN ('queued','running')",
@@ -1273,7 +1273,7 @@ def _queue_convergence_review(con, run: dict, plan_version: int, *, exclude: lis
     for g in gates:
         # Still queued: its lead has not launched. A running lead is left to finish and its verdict is archived (#624).
         if g["status"] == "queued" and g["plan_version"] < plan_version:
-            _supersede_review(con, run, g, plan_version)
+            supersede_review(con, run, g, plan_version)
     state.enqueue(con, run, "plan_review", {"gate_id": gate_id, "plan_version": plan_version, **payload},
                   dedup_key=f"plan_review:{gate_id}", max_attempts=2)
     if pr.get("status") in (None, "unavailable", "attention"):

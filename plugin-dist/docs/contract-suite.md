@@ -431,6 +431,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_startup_prompts.py` | keep |
 | `tests/v31/test_startup_trust_short_pane.py` | keep |
 | `tests/v31/test_state_core.py` | keep |
+| `tests/v31/test_superseded_plan_review.py` | keep |
 | `tests/v31/test_task_aware_routing.py` | keep |
 | `tests/v31/test_task_prs.py` | keep |
 | `tests/v31/test_task_prs_stacking.py` | keep |

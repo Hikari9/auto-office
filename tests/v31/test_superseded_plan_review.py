@@ -126,6 +126,28 @@ def test_a_running_lead_of_an_older_revision_is_archived_and_not_rerun(env, monk
     _approved_on(env, 2)
 
 
+def test_a_revision_submitted_while_an_older_fallback_starts_stops_its_launch(env, monkeypatch):
+    """The newer review is looked for again in the transaction that creates the dispatch, not only when the job starts."""
+    from office import gates
+    env.script(plan_reviewer=[{"exit": 1}, {"reply": APPROVED}])
+    _submit(env, "L")
+    _run_jobs(env, monkeypatch, until=lambda: _q(env, "SELECT 1 FROM outbox WHERE kind='review_fallback' AND status='queued'"))
+    real, revised = gates.run_reviewer, []
+
+    def revise_first(con, run, gate, *args, **kw):
+        if not revised:  # the fallback job has passed its own check
+            revised.append(gate["plan_version"])
+            _revise(env, 1, "--contract")
+        return real(con, run, gate, *args, **kw)
+
+    monkeypatch.setattr(gates, "run_reviewer", revise_first)
+    _run_jobs(env, monkeypatch)
+    assert revised == [1]
+    assert [r["plan_version"] for r in _reviewers(env)] == [1, 2]
+    assert _leads(env)[1]["status"] == "stale" and _open_gates(env) == []
+    _approved_on(env, 2)
+
+
 def test_a_late_verdict_of_an_older_lead_is_archived_and_the_current_one_counts(env, monkeypatch):
     env.script(plan_reviewer=[{"reply": "VERDICT: RECHECK\nFINDING P1 | high | blocking | T1 | no contract | add one\nNEXT fix"},
                               {"reply": APPROVED}])
