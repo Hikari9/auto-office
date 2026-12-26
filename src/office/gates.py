@@ -581,7 +581,10 @@ def job_run_checks(con, run: dict, job: dict) -> dict:
         except Exception:  # a failure to classify must not lose the checks result: it counts against the task
             outcome["preexisting"] = []
     from office import rebase_carry
-    rebase_carry.judge_removal(con, run, rev["commit_sha"])  # git work, so before the transaction that accepts
+    try:
+        rebase_carry.judge_removal(con, run, rev["commit_sha"])  # git work, so before the transaction that accepts
+    except Exception:  # a failure to judge must not lose the checks result: the commit stays unchecked, unaccepted
+        pass
     with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         ingest_task_gate(con, state.get_run(con, run["id"]), gate["id"], outcome)
     return {"verdict": outcome["verdict"]}
