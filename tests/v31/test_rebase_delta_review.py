@@ -709,6 +709,11 @@ def test_removed_work_office_cannot_take_out_goes_to_the_executor(env, monkeypat
     _submit(env, did, worktree)
     assert _tasks(env)["T2"] == "accepted", env.office("status")[1]
     assert {_show(env, c, "calc.py") for c in _composed(env, "L-T2")} == {PADDING + OWN}
+    integrated = _composed(env)[0]
+    assert "def add" not in _show(env, integrated, "calc.py")
+
+    def cleanups() -> int:
+        return _sql(env, "SELECT COUNT(*) FROM events WHERE kind='convergence.cleanup' AND summary LIKE ?", "L-T2:%")[0][0]
 
     # A later fix round does not report what the executor already took out.
     _sql(env, "UPDATE tasks SET status='changes_required', pause_reason='a fix' WHERE id='T2'")
@@ -716,12 +721,30 @@ def test_removed_work_office_cannot_take_out_goes_to_the_executor(env, monkeypat
     did, brief, worktree, _ = _rerun_brief(env, "T2")
     assert "still holds that work" not in brief and (worktree / "calc.py").read_text() == PADDING + OWN, brief
 
+    # The lane is approved, so from here it keeps its commit (APPROVED cleanup) and only the integration is rebuilt.
+    seen = cleanups()
+    (worktree / "calc.py").write_text(PADDING + OWN + "# repaired\n")
+    _git(worktree, "commit", "-qam", "repair")
+    _submit(env, did, worktree)
+    assert _tasks(env)["T2"] == "accepted", env.office("status")[1]
+    assert cleanups() > seen
+    repaired = _composed(env)[0]
+    assert repaired != integrated
+    assert _show(env, repaired, "calc.py") == PADDING + OWN + "# repaired\n"
+    assert "def add" not in _show(env, repaired, "calc.py")
+
     # The executor took the work out itself, so lines it writes after that are its own, the original ones too.
+    _sql(env, "UPDATE tasks SET status='changes_required', pause_reason='another fix' WHERE id='T2'")
+    env.office("revoke", "T2", check=0)
+    did, brief, worktree, _ = _rerun_brief(env, "T2")
+    assert "still holds that work" not in brief, brief
+    seen = cleanups()
     (worktree / "calc.py").write_text(OWN + PADDING + GOOD_ADD)
     _git(worktree, "commit", "-qam", "add is needed after all")
     _submit(env, did, worktree)
     assert _tasks(env)["T2"] == "accepted", env.office("status")[1]
-    assert {_show(env, c, "calc.py") for c in _composed(env, "L-T2")} == {OWN + PADDING + GOOD_ADD}
+    assert cleanups() > seen
+    assert _show(env, _composed(env)[0], "calc.py") == OWN + PADDING + GOOD_ADD
 
 
 def _commit_on(env, parent: str, files: dict[str, str]) -> str:
@@ -1016,21 +1039,23 @@ def test_a_returned_task_never_takes_in_a_live_tasks_unaccepted_commit(env, monk
 
 def test_a_conflict_commit_leaves_out_a_task_that_still_holds_removed_work(env, monkeypatch):
     plan = _plan(("T1", "calc.py, sub.py", "none", "calc"), ("T2", "calc.py, mul.py", "none", "mul"),
-                 ("T3", "div.py", "none", "div"), ("T4", "sub.py", "none", "sub"))
+                 ("T3", "calc.py, div.py", "none", "div"), ("T4", "sub.py", "none", "sub"))
     main = "# main\n" + PADDING
     # T2 is built on T1 by one dispatch and already has main's new first line, so it combines cleanly with the moved
     # base while it still holds T1's function.
+    # T3 does not build on T1. It changes a line of calc.py nobody else touches, which puts it in the same shared scope.
     writes = [{"calc.py": "# t1\n" + PADDING + GOOD_ADD}, {"calc.py": main + GOOD_ADD, "mul.py": GOOD_MUL},
-              {"div.py": GOOD_DIV}, {"sub.py": GOOD_SUB}]
+              {"calc.py": PADDING.replace("# line 15\n", "# line 15, T3\n"), "div.py": GOOD_DIV}, {"sub.py": GOOD_SUB}]
     bare = _run(env, monkeypatch, plan, ("T1", "T2", "T3", "T4"), writes=writes,
                 batches=[("T1", "T2"), ("T3",), ("T4",)])
     removed = _accepted(env, "T1")
-    assert _has(env, _accepted(env, "T2"), removed)
+    assert _has(env, _accepted(env, "T2"), removed) and not _has(env, _accepted(env, "T3"), removed)
     base = _move_main(env, bare, {"calc.py": main})
     _rebase(env)
     # T1's repair adds sub.py, so T4 conflicts with the earlier tasks and its conflict commit holds them.
     _repair(env, "T1", main + GOOD_ADD, "calc.py", also={"sub.py": CONFLICT})
     assert _landing(env)["rebase"]["repair"]["task"] == "T4", _landing(env)["rebase"]
+    assert "S-T1+T2+T3+T4" in _landing(env)["convergence"], sorted(_landing(env)["convergence"])
     _sql(env, "UPDATE tasks SET status='cancelled' WHERE id='T1'")
 
     _, _, worktree, recorded = _rerun_brief(env, "T4")
