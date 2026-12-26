@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.55.1
+
+- A plan revision with its own review ends the reviews of the revisions before it (#1764). An XL run used to start every remaining audit of every older revision, so five quick revisions could launch thirty reviewers. An older review whose lead has not launched now goes stale at once, a running reviewer is left to finish, and a failed one gets no other route. An older lead that answers while a newer revision's audits run can no longer make one of those audits the plan verdict. `office status` names the audit that is running instead of "no reviewer running yet".
+
 ## 3.54.1
 
 - `office db move` no longer stops for a job that a dead worker left claimed in a closed or abandoned run (#1739). Nothing could settle such a job, so the move could never start. A worker that is not proven gone still stops the move, and so does any claimed job of an open run.

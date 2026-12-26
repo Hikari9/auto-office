@@ -647,11 +647,25 @@ def _after_plan_next(con, run: dict) -> str:
 def job_plan_review(con, run: dict, job: dict) -> dict:
     from office import gates as gate_engine
     from office import xl_review
-    gate = dict(con.execute("SELECT * FROM gates WHERE id=?", (job["payload"]["gate_id"],)).fetchone())
+    gate = stage = dict(con.execute("SELECT * FROM gates WHERE id=?", (job["payload"]["gate_id"],)).fetchone())
     if gate["kind"] == xl_review.GOLDFISH_KIND:
         # A Goldfish's supervise or fallback job names its own gate: the review it belongs to is the lead's.
         gate = dict(con.execute("SELECT * FROM gates WHERE id=?", (job["payload"]["xl"]["lead_gate"],)).fetchone())
+    settling = job["payload"].get(gate_engine.SETTLE_KEY)
+    if contract.is_convergence(run) and gate["status"] in ("queued", "running"):
+        # Only a lead that already answered still has something to record; anything else would launch a reviewer.
+        newer = None if settling and stage is gate else _newer_review(con, run, gate)
+        if newer:
+            with db.transaction(con, run["id"]):
+                _supersede_review(con, run, gate, newer)
+            gate = dict(con.execute("SELECT * FROM gates WHERE id=?", (gate["id"],)).fetchone())
     if gate["status"] not in ("queued", "running"):
+        if stage is not gate and stage["status"] in ("queued", "running"):
+            with db.transaction(con, run["id"]):  # its review is over: the audit's report goes to no lead
+                con.execute("UPDATE gates SET status='stale', stale_reason=?, reviewer_dispatch_id=?, finished_at=? "
+                            "WHERE id=? AND status IN ('queued','running')",
+                            (gate.get("stale_reason") or f"its review is {gate['status']}",
+                             (settling or {}).get("dispatch_id"), now_iso(), stage["id"]))
         return {"skipped": gate["status"]}
     plan = state.get_plan(con, run["id"], gate["plan_version"])
     req = state.current_requirements(con, run["id"])
@@ -664,7 +678,8 @@ def job_plan_review(con, run: dict, job: dict) -> dict:
     else:
         brief = briefs.plan_review_brief(run, plan, req["frozen"], open_defects(con, run["id"]), rereview,
                                          used_codes=gate_engine.finding_codes(con, *_defect_plan_scope(run)))
-    if xl_review.eligible(con, run, gate):
+    if job["payload"].get("xl") or xl_review.eligible(con, run, gate):
+        # A chain that started runs to its own lead, also when an older revision's archived verdict arrives meanwhile.
         # #809: only a pinned XL run's initial review has the Goldfish; it never resumes a reviewer. Each launches
         # through this job and is settled by its supervise job, which enters this job again for the stage.
         outcome = xl_review.audit_plan_job(con, run, gate, plan, brief, Path(run["repo_root"]), job,
@@ -680,6 +695,23 @@ def job_plan_review(con, run: dict, job: dict) -> dict:
     with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         ingest_plan_review(con, state.get_run(con, run["id"]), gate["id"], outcome)
     return {"verdict": outcome.get("verdict")}
+
+
+def _newer_review(con, run: dict, gate: dict) -> int | None:
+    """The newest later revision that has its own plan review, else None. A later revision whose review was vetoed
+    has none, so the review in flight is left to finish."""
+    return con.execute("SELECT MAX(plan_version) v FROM gates WHERE run_id=? AND kind='plan_review' AND plan_version>?",
+                       (run["id"], gate["plan_version"])).fetchone()["v"]
+
+
+def _supersede_review(con, run: dict, gate: dict, version: int) -> None:
+    """End an older revision's open review for good: it launches no further reviewer, spends no round and applies
+    nothing. Caller holds the tx."""
+    if con.execute("UPDATE gates SET status='stale', stale_reason=?, finished_at=? WHERE id=? AND status IN ('queued','running')",
+                   (f"superseded p{gate['plan_version']} by p{version}", now_iso(), gate["id"])).rowcount:
+        state.emit(con, run, "plan.review_superseded", f"plan review {gate['id']} of p{gate['plan_version']} ended: "
+                   f"p{version} has its own review", audience="runtime",
+                   payload={"gate": gate["id"], "old_version": gate["plan_version"], "current_version": version})
 
 
 def ingest_plan_review(con, run: dict, gate_id: str, outcome: dict) -> None:
@@ -1238,6 +1270,10 @@ def _queue_convergence_review(con, run: dict, plan_version: int, *, exclude: lis
                 "contract, cycle) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 (gate_id, run["id"], PLAN_SUBJECT, plan_version, "plan_review", f"plan:{plan_version}", "queued",
                  rounds + 1, 0, now_iso(), contract.CONVERGENCE, _cycle(run)))
+    for g in gates:
+        # Still queued: its lead has not launched. A running lead is left to finish and its verdict is archived (#624).
+        if g["status"] == "queued" and g["plan_version"] < plan_version:
+            _supersede_review(con, run, g, plan_version)
     state.enqueue(con, run, "plan_review", {"gate_id": gate_id, "plan_version": plan_version, **payload},
                   dedup_key=f"plan_review:{gate_id}", max_attempts=2)
     if pr.get("status") in (None, "unavailable", "attention"):

@@ -1,2 +1,2 @@
 """The one place the Auto Office release version lives. Bump it here and nowhere else (see AGENTS.md)."""
-__version__ = "3.54.1"
+__version__ = "3.55.1"
