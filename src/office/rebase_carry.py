@@ -75,18 +75,29 @@ PATH_CLASSES = (
 )
 
 
-def patch(repo: Path | str, base: str, head: str) -> dict[str, tuple[str, str, str, str, str]]:
-    """path -> (status, old mode, old blob, new mode, new blob) of everything `head` changes against `base`."""
+def _diff_tree(repo: Path | str, base: str, head: str) -> list[bytes]:
+    """The raw NUL-separated fields of `base..head`: metadata and name by turns."""
     proc = subprocess.run(["git", "-C", str(repo), "diff-tree", "-r", "-z", "--no-renames", "--no-commit-id",
                            "--full-index", base, head], capture_output=True)
     if proc.returncode != 0:
         raise paths.GitError(("diff-tree", base, head), proc.returncode, proc.stderr.decode(errors="replace").strip())
-    fields = proc.stdout.decode("utf-8", "backslashreplace").split("\0")
+    return proc.stdout.split(b"\0")
+
+
+def patch(repo: Path | str, base: str, head: str) -> dict[str, tuple[str, str, str, str, str]]:
+    """path -> (status, old mode, old blob, new mode, new blob) of everything `head` changes against `base`."""
+    fields = [field.decode("utf-8", "backslashreplace") for field in _diff_tree(repo, base, head)]
     out = {}
     for meta, path in zip(fields[::2], fields[1::2]):
         old_mode, new_mode, old, new, status = meta.lstrip(":").split(" ")
         out[path] = (status[0], old_mode, old, new_mode, new)
     return out
+
+
+def _not_utf8(repo: Path | str, base: str, head: str) -> set[str]:
+    """As `patch` shows them, the paths of `base..head` whose real name is not valid UTF-8."""
+    return {name.decode("utf-8", "backslashreplace") for name in _diff_tree(repo, base, head)[1::2]
+            if name.decode("utf-8", "replace").encode() != name}
 
 
 def identity_of(change: dict) -> str:
@@ -307,6 +318,10 @@ def difference(con, run: dict, scope: dict, composed: dict) -> tuple[dict | None
     if len(found.differing) > MAX_DIFFERENCE_PATHS:
         return None, (f"the difference spans {len(found.differing)} paths, past the {MAX_DIFFERENCE_PATHS} a "
                       "difference review covers")
+    # git cannot be asked for such a path by the name `patch` shows, so its diffs would read as unchanged.
+    spans = ((reference["base"], reference["commit"]), (new_base, composed["commit"]), (reference["base"], new_base))
+    if any(_not_utf8(repo, *span) & set(found.differing) for span in spans):
+        return None, "the difference includes a file whose name is not valid UTF-8"
     record = {"commit": composed["commit"], "tree": composed["tree"], "base": new_base,
               "reference": reference["commit"], "reference_base": reference["base"],
               "approved": reference["approved"], "paths": list(found.differing),
