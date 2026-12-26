@@ -660,7 +660,8 @@ fallback reviewer grants no waiver or landing authority.
   shares still counts, and a run with no check carries nothing.
 
 The record names the approved gates, both bases and the patch identity. A default branch or a task that
-moves while the checks run discards the carry, and it is decided again.
+moves while the checks run discards the carry, and it is decided again. When a compared change holds a file whose name
+is not valid UTF-8, no code approval is carried: it gets the full review.
 
 **Difference review.** A patch that differs gets one `S-rebase` review of only the difference, which
 names what it builds on. It covers at most 8 paths and 150 changed lines. A larger difference, a file
