@@ -9,7 +9,8 @@ GitHub's update-branch makes. A move that conflicts reopens the first task that 
 
 A patch is the whole change of a composition against its own base: (old mode, old blob, new mode, new blob) per
 changed path, never a git patch-id. An identical patch can still be a different change when the run and the
-default branch's move both touch one of PATH_CLASSES.
+default branch's move both touch one of PATH_CLASSES. Nothing is carried over a change that holds a file name that is
+not valid UTF-8, since a valid name spelled like its escape would share its entry.
 
 No function here is called with a database transaction open around git or check work.
 """
@@ -33,6 +34,7 @@ CONFLICT = "rebase conflict"
 # The difference one focused read can judge; a larger resolution is new design work and gets the full review.
 MAX_DIFFERENCE_LINES = 150
 MAX_DIFFERENCE_PATHS = 8
+NOT_UTF8 = "a compared change holds a file whose name is not valid UTF-8"
 _INDEPENDENT = (contract.INDEPENDENT, contract.INDEPENDENT_ORCHESTRATOR)
 
 _MANIFESTS = frozenset((
@@ -94,10 +96,11 @@ def patch(repo: Path | str, base: str, head: str) -> dict[str, tuple[str, str, s
     return out
 
 
-def _not_utf8(repo: Path | str, base: str, head: str) -> set[str]:
-    """As `patch` shows them, the paths of `base..head` whose real name is not valid UTF-8."""
-    return {name.decode("utf-8", "backslashreplace") for name in _diff_tree(repo, base, head)[1::2]
-            if name.decode("utf-8", "replace").encode() != name}
+def _not_utf8(repo: Path | str, *spans: tuple[str, str]) -> set[str]:
+    """As `patch` shows them, the paths of these (base, head) changes whose real name is not valid UTF-8. A valid name
+    can be spelled like that escape, and then `patch` keeps one entry for the two: nothing is carried over them."""
+    return {name.decode("utf-8", "backslashreplace") for base, head in spans
+            for name in _diff_tree(repo, base, head)[1::2] if name.decode("utf-8", "replace").encode() != name}
 
 
 def identity_of(change: dict) -> str:
@@ -223,6 +226,9 @@ def decide(con, run: dict, scope: dict, composed: dict) -> Decision:
     new_base = integration.compose_base(run)
     approved = patch(repo, reference["base"], reference["commit"])
     new = patch(repo, new_base, composed["commit"])
+    if _not_utf8(repo, (reference["base"], reference["commit"]), (new_base, composed["commit"]),
+                 (reference["base"], new_base)):
+        return Decision(NOT_UTF8)
     found = compare(approved, new, {**approved, **new}, patch(repo, reference["base"], new_base))
     return Decision(found.why, reference, found.identity, found.differing)
 
@@ -313,15 +319,17 @@ def difference(con, run: dict, scope: dict, composed: dict) -> tuple[dict | None
     approved = patch(repo, reference["base"], reference["commit"])
     new = patch(repo, new_base, composed["commit"])
     found = compare(approved, new, {**approved, **new}, patch(repo, reference["base"], new_base))
+    # git cannot be asked for such a path by the name `patch` shows, so its diffs would read as unchanged.
+    raw = _not_utf8(repo, (reference["base"], reference["commit"]), (new_base, composed["commit"]),
+                    (reference["base"], new_base))
+    if raw:
+        return None, ("the difference includes a file whose name is not valid UTF-8"
+                      if raw & set(found.differing) else NOT_UTF8)
     if not found.differing:
         return None, None
     if len(found.differing) > MAX_DIFFERENCE_PATHS:
         return None, (f"the difference spans {len(found.differing)} paths, past the {MAX_DIFFERENCE_PATHS} a "
                       "difference review covers")
-    # git cannot be asked for such a path by the name `patch` shows, so its diffs would read as unchanged.
-    spans = ((reference["base"], reference["commit"]), (new_base, composed["commit"]), (reference["base"], new_base))
-    if any(_not_utf8(repo, *span) & set(found.differing) for span in spans):
-        return None, "the difference includes a file whose name is not valid UTF-8"
     record = {"commit": composed["commit"], "tree": composed["tree"], "base": new_base,
               "reference": reference["commit"], "reference_base": reference["base"],
               "approved": reference["approved"], "paths": list(found.differing),
@@ -1205,6 +1213,9 @@ def prove_head(con, run: dict, task: dict, head: str, base: str) -> dict:
         approved = patch(repo, landed, reviewed)
         combined = compose(list(commits), new_base)
         new = patch(repo, new_base, combined["commit"])
+        if _not_utf8(repo, (landed, reviewed), (new_base, combined["commit"]), (ref_base, reviewed),
+                     (landed, new_base)):
+            raise refuse(NOT_UTF8)
         found = compare(approved, new, patch(repo, ref_base, reviewed), patch(repo, landed, new_base))
         if found.why:
             raise refuse(found.why)

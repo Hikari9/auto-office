@@ -962,8 +962,9 @@ def test_a_differing_name_that_is_not_utf8_gets_the_full_review(env, monkeypatch
 
 
 def _prove_head(env, monkeypatch, start: str, approved: str, base: str, commit: str) -> str:
-    """The landing proof of one task whose PR head is `commit` on the moved `base`: the approved commit it names, else why
-    it refused. The fetch and the git comparison are real; the database, the composition and the checks are stubbed."""
+    """The landing proof of one task whose PR head is `commit` on the moved `base`: the approved commit it names, else
+    why it refused. The fetch and the git comparison are real; the database, the composition and the checks are
+    stubbed."""
     bare = env.tmp / "proof-origin.git"
     subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
     _git(env.repo, "remote", "add", "origin", str(bare))
