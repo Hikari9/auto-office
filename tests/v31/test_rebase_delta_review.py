@@ -730,6 +730,24 @@ def _plain_run(env, start: str) -> dict:
     return {"id": "0" * 32, "repo_root": str(env.repo), "base_sha": start}
 
 
+def test_removed_lines_left_while_editing_elsewhere_are_not_accepted(env, monkeypatch):
+    _, old = _stacked_on_one_file(env, monkeypatch, PADDING + GOOD_ADD.replace("a + b", "b + a"))
+    did, brief, worktree, _ = _rerun_brief(env, "T2")
+    assert "Take it out yourself" in brief, brief
+    # The removed lines exactly as T1 wrote them, and an edit of the executor's own in another place.
+    (worktree / "calc.py").write_text(OWN + PADDING + GOOD_ADD)
+    _git(worktree, "commit", "-qam", "edit another place")
+    _submit(env, did, worktree)
+    assert _tasks(env)["T2"] == "changes_required" and _accepted(env, "T2") == old, env.office("status")[1]
+
+    env.office("revoke", "T2", check=0)
+    did, brief, worktree, _ = _rerun_brief(env, "T2")
+    assert "takes that work out" in brief and (worktree / "calc.py").read_text() == OWN + PADDING, brief
+    _submit(env, did, worktree)
+    assert _tasks(env)["T2"] == "accepted", env.office("status")[1]
+    assert {_show(env, c, "calc.py") for c in _composed(env, "L-T2")} == {OWN + PADDING}
+
+
 def test_the_same_change_made_beside_the_removed_work_is_not_taken_out(env):
     start = _commit_on(env, _git(env.repo, "rev-parse", "HEAD"), {"calc.py": PADDING})
     removed = _commit_on(env, start, {"calc.py": PADDING + GOOD_ADD})

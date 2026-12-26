@@ -682,11 +682,14 @@ def _removed_work(run: dict, commit: str, gone: dict[str, str], live: list[str],
 
 
 def _still_held(run: dict, commit: str, found: dict | None, note: dict | None, live: list[str]) -> bool:
-    """Whether `commit` holds removed work. A commit made after its executor was given the removal holds it only in a
-    file that executor left as it was and that no live commit has in that form."""
+    """Whether `commit` holds removed work. A commit made after its executor was given the removal holds it where the
+    lines are verifiably still there (they read "present" and no commit beside them changed the file). Elsewhere the
+    lines may be the task's own, so it holds them only in a file left as it was that no live commit has in that form."""
     if not found or not found["paths"]:
         return False
     if not note or not note.get("head") or note["head"] == commit or found["after"] is None:
+        return True
+    if {p for p, how in found["paths"].items() if how == "present"} - _independent(run, commit, found):
         return True
     repo, names = run["repo_root"], list(found["paths"])
     now, then = _entries(repo, commit, names), _entries(repo, note["head"], names)
