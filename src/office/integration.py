@@ -62,7 +62,8 @@ def _topo(tasks: list[dict]) -> list[dict]:
 
 def accepted_set(con, run: dict) -> list[dict] | None:
     tasks = [t for t in state.tasks(con, run["id"]) if t["status"] != "cancelled"]
-    if not tasks or any(t["status"] != "accepted" for t in tasks):
+    from office import rebase_carry
+    if not tasks or any(t["status"] != "accepted" for t in tasks) or rebase_carry.removal_pending(con, run):
         return None
     return _topo(tasks)
 

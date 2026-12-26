@@ -580,6 +580,8 @@ def job_run_checks(con, run: dict, job: dict) -> dict:
                 con, run, rev, gate, outcome, exclude_commands=newer)
         except Exception:  # a failure to classify must not lose the checks result: it counts against the task
             outcome["preexisting"] = []
+    from office import rebase_carry
+    rebase_carry.judge_removal(con, run, rev["commit_sha"])  # git work, so before the transaction that accepts
     with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         ingest_task_gate(con, state.get_run(con, run["id"]), gate["id"], outcome)
     return {"verdict": outcome["verdict"]}
@@ -3518,7 +3520,8 @@ def _requeue_reviews_cancelled_by_checks(con, run: dict, task_id: str, rev_id: s
 
 def _acceptance_outlook(con, run: dict, task_id: str) -> tuple | None:
     """What evaluating the task's acceptance would write now, or None. Reads only, so a caller can ask before it takes
-    the write lock (#1699): ("requeue",), ("restack", why) or ("accept", revision row, basis, waived kinds)."""
+    the write lock (#1699): ("requeue",), ("restack", why), ("removal", commit) or ("accept", revision, basis,
+    waived kinds)."""
     from office import plans
     task = state.get_task(con, run["id"], task_id)
     rev_id = task["current_revision_id"]
@@ -3582,6 +3585,10 @@ def _acceptance_outlook(con, run: dict, task_id: str) -> tuple | None:
         said = con.execute("SELECT 1 FROM events WHERE run_id=? AND kind='task.restack_needed' AND task_id=? "
                            "AND summary LIKE ?", (run["id"], task_id, f"{task_id} {rev_id} %")).fetchone()
         return None if said else ("restack", f"{task_id} {rev_id} {stale}")
+    from office import rebase_carry
+    removal = rebase_carry.removal_verdict(con, run, rev["commit_sha"])
+    if removal != "clean":  # a commit holding a removed task's work is never accepted (#1719)
+        return ("removal", rev["commit_sha"]) if removal == "unchecked" else None
     return "accept", rev, basis, waived
 
 
@@ -3593,6 +3600,10 @@ def evaluate_acceptance(con, run: dict, task_id: str) -> bool:
         return False
     if outlook[0] == "restack":
         state.emit(con, run, "task.restack_needed", outlook[1], task_id=task_id)
+        return False
+    if outlook[0] == "removal":
+        from office import rebase_carry
+        rebase_carry.queue_removal_check(con, run, outlook[1])
         return False
     if outlook[0] == "requeue":
         _requeue_reviews_cancelled_by_checks(con, run, task_id, state.get_task(con, run["id"], task_id)["current_revision_id"])
