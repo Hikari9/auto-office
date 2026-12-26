@@ -62,7 +62,8 @@ def _topo(tasks: list[dict]) -> list[dict]:
 
 def accepted_set(con, run: dict) -> list[dict] | None:
     tasks = [t for t in state.tasks(con, run["id"]) if t["status"] != "cancelled"]
-    if not tasks or any(t["status"] != "accepted" for t in tasks):
+    from office import rebase_carry
+    if not tasks or any(t["status"] != "accepted" for t in tasks) or rebase_carry.removal_pending(con, run):
         return None
     return _topo(tasks)
 
@@ -72,6 +73,9 @@ def status(con, run: dict) -> dict:
     integ = (run.get("landing") or {}).get("integration")
     tasks = accepted_set(con, run)
     if tasks is None:
+        from office import rebase_carry
+        if stuck := rebase_carry.removal_stuck(con, run):
+            return {"required": True, "status": "blocked", "detail": stuck}
         return {"required": True, "status": "waiting", "detail": "tasks not all accepted"}
     if contract.is_convergence(run):
         from office import convergence, raising
@@ -83,7 +87,8 @@ def status(con, run: dict) -> dict:
             from office import rebase_carry
             return {"required": True, "status": "converging",
                     "detail": "; ".join(f"{s['id']} {s['status']}" + (f": {s['detail']}" if (s.get("detail") or "")
-                                        .startswith(rebase_carry.WAITING) else "") for s in open_scopes[:4])}
+                                        .startswith((rebase_carry.WAITING, rebase_carry.DIFFERENCE)) else "")
+                                        for s in open_scopes[:4])}
     key = _set_key(con, tasks)
     if not integ or integ.get("key") != key:
         return {"required": True, "status": "pending", "detail": "composition queued"}
@@ -182,6 +187,10 @@ def retry_failed(con, run: dict) -> bool:
     whose job failed outright) on the current accepted set once its cause has
     been fixed outside Office. A conflict needs a plan change, not a retry.
     Caller holds the tx."""
+    from office import rebase_carry
+    if rebase_carry.unjudged(con, run):  # its job may have failed for good: queue the removed-work check again
+        rebase_carry.queue_removal_check(con, run, retry=True)
+        return True
     if accepted_set(con, run) is None:
         return False
     if con.execute("SELECT 1 FROM outbox WHERE run_id=? AND kind='integrate' AND status IN ('queued','claimed')",

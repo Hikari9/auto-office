@@ -615,11 +615,13 @@ def test_a_carry_holds_only_for_the_approvals_and_the_patch_it_compared(env, mon
     con.commit()
     con.close()
 
-    _move_main(env, bare, {"NOTES.md": "two\n"})  # discarded, then the automatic rebase is refused
+    _move_main(env, bare, {"NOTES.md": "two\n"})  # discarded, then the automatic rebase reopens the conflicting task
     actions.append(lambda: _move_main(env, bare, {"calc.py": "def add(a, b):\n    return 0\n"}))
     _rebase(env)
-    scope = _s_rebase(env)
-    assert scope["status"] == "blocked" and "calc.py" in scope["detail"], scope
+    assert len(_events(env, "convergence.carry_approved")) == 1  # the second move's carry was discarded
+    repair = _landing(env)["rebase"]["repair"]
+    assert (repair["task"], repair["files"]) == ("T1", ["calc.py"]), repair
+    assert _sql(env, "SELECT status FROM tasks WHERE id='T1'")[0][0] == "changes_required"
 
 
 def test_land_rebase_writes_no_record_when_the_production_build_fails(env, monkeypatch):
