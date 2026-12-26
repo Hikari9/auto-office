@@ -397,7 +397,7 @@ The move and `verify` times grow with the database: they read every row. A move 
 | `queuecmd` | `_item_transaction` | `run_id` | `run + queue` | 1 |
 | `queuecmd` | `add` | `-` | `queue` | 1 |
 | `queuecmd` | `auto` | `run_id` | `run + queue` | 1 |
-| `rebase_carry` | `apply_removals` | `run['id']` | `run` | 1 |
+| `rebase_carry` | `_record_removal` | `run['id']` | `run` | 1 |
 | `rebase_carry` | `attempt` | `run['id']` | `run` | 1 |
 | `rebase_carry` | `attempt` | `run['id']` | `run + session-binding` | 1 |
 | `rebase_carry` | `check_removed` | `run['id']` | `run + DISPATCHING` | 1 |

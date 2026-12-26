@@ -540,16 +540,18 @@ def unjudged(con, run: dict) -> list[str]:
 
 
 def removal_stuck(con, run: dict) -> str | None:
-    """Why the removed-work check left tasks unjudged for good, else None. Reads the database only."""
-    waiting = unjudged(con, run)
-    if not waiting:
+    """Why the removed-work check left tasks unjudged for good, else None. A task whose revision still has a gate to run
+    is not stuck (that gate's job judges it), and only the newest check job says whether checking failed. Reads the
+    database only."""
+    waiting = [tid for tid in unjudged(con, run) if not con.execute(
+        "SELECT 1 FROM gates g JOIN tasks t ON t.run_id=g.run_id AND t.id=g.task_id "
+        "AND t.current_revision_id=g.revision_id WHERE g.run_id=? AND g.task_id=? "
+        "AND g.status IN ('waiting','queued','running') LIMIT 1", (run["id"], tid)).fetchone()]
+    last = con.execute("SELECT status, error FROM outbox WHERE run_id=? AND kind='converge' AND payload_json LIKE ? "
+                       "ORDER BY created_at DESC LIMIT 1", (run["id"], '%"removal"%')).fetchone()
+    if not waiting or not last or last[0] != "failed":
         return None
-    jobs = con.execute("SELECT status, error FROM outbox WHERE run_id=? AND kind='converge' AND payload_json LIKE ? "
-                       "ORDER BY created_at", (run["id"], '%"removal"%')).fetchall()
-    failed = [error for status, error in jobs if status == "failed"]
-    if not failed or any(status in ("queued", "claimed") for status, _ in jobs):
-        return None
-    return f"the removed-work check failed for {', '.join(waiting)}: {(failed[-1] or 'no error recorded')[:160]}"
+    return f"the removed-work check failed for {', '.join(waiting)}: {(last[1] or 'no error recorded')[:160]}"
 
 
 def _gone(con, run: dict) -> dict[str, str]:
@@ -571,11 +573,16 @@ def _live_commits(con, run: dict) -> list[str]:
 
 
 def _entries(repo: Path | str, commit: str, names) -> dict[str, str]:
-    """path -> "mode type blob" at `commit`, for those of `names` it has."""
-    if not names:
+    """path -> "mode type blob" at `commit`, for those of `names` it has. The whole tree is listed, so no path goes on a
+    command line, and names are decoded as `patch` decodes them, so one that is not UTF-8 is still found."""
+    wanted = set(names)
+    if not wanted:
         return {}
-    out = paths.git(repo, "--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", commit, "--", *names)
-    return {path: meta for meta, _, path in (row.partition("\t") for row in out.split("\0") if row)}
+    proc = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "-z", "--full-tree", commit], capture_output=True)
+    if proc.returncode != 0:
+        raise paths.GitError(("ls-tree", commit), proc.returncode, proc.stderr.decode(errors="replace").strip())
+    rows = (row.partition("\t") for row in proc.stdout.decode("utf-8", "backslashreplace").split("\0"))
+    return {path: meta for meta, _, path in rows if path in wanted}
 
 
 def _office_commit(run: dict, tree: str, parents: list[str], subject: str) -> str:
@@ -652,6 +659,9 @@ def _taken_out(run: dict, removed: str, commit: str, held: list[str], gone: dict
     return any(not _left(run, c, before, after)[1] for c in later if c not in skip)
 
 
+UNSEPARATED = "(files git cannot separate)"
+
+
 def _removed_work(run: dict, commit: str, gone: dict[str, str], live: list[str], taken: dict) -> dict | None:
     """The removed work in the history of `commit`, else None: the removed tasks, their newest commits there (`tips`),
     the commit the work started from (`before`) and ended at (`after`), and the `paths` whose change `commit` still has
@@ -662,12 +672,19 @@ def _removed_work(run: dict, commit: str, gone: dict[str, str], live: list[str],
 
     def of(tips: list[str]) -> dict:
         return {"tasks": sorted({gone[c] for c in tips}), "tips": tips, "before": None, "after": None,
-                "paths": {"(files git cannot separate)": "unknown"}}
+                "paths": {UNSEPARATED: "unknown"}}
 
     found = of(_newest(run, held))
     before, after = _span(run, found["tips"], gone, live)
     if before is None:
-        return found
+        if len(found["tips"]) == 1:
+            return found
+        # git cannot combine the tips: each is judged by itself, so taking one out still reads as taken out.
+        apart = {}
+        for tip in found["tips"]:
+            own = {c: t for c, t in gone.items() if _reaches(run, c, tip)}
+            apart.update((_removed_work(run, commit, own, live, taken) or {}).get("paths") or {})
+        return {**found, "paths": apart}
     reverse, left = _left(run, commit, before, after)
     if left and (done := [c for c in held if _taken_out(run, c, commit, held, gone, live, taken)]):
         rest = [c for c in held if not any(_reaches(run, c, d) for d in done)]
@@ -682,21 +699,29 @@ def _removed_work(run: dict, commit: str, gone: dict[str, str], live: list[str],
 
 
 def _still_held(run: dict, commit: str, found: dict | None, note: dict | None, live: list[str]) -> bool:
-    """Whether `commit` holds removed work. A commit made after its executor was given the removal holds it where the
-    lines are verifiably still there (they read "present" and no commit beside them changed the file). Elsewhere the
-    lines may be the task's own, so it holds them only in a file left as it was that no live commit has in that form."""
+    """Whether `commit` holds removed work. A commit made after its executor was told to take that work out holds it
+    where the lines are verifiably still there (they read "present" and no commit beside them changed the file).
+    Elsewhere the lines may be the task's own, so it holds them only in a file left as it was that no live commit has in
+    that form. Removed work the executor was not told about is held."""
     if not found or not found["paths"]:
         return False
-    if not note or not note.get("head") or note["head"] == commit or found["after"] is None:
+    if not note or not note.get("head") or note["head"] == commit:
         return True
-    if {p for p, how in found["paths"].items() if how == "present"} - _independent(run, commit, found):
+    told = note.get("told") or []
+    if not all(any(_reaches(run, tip, c) for c in told) for tip in found["tips"]):
         return True
     repo, names = run["repo_root"], list(found["paths"])
+    if UNSEPARATED in names:  # no file to look at: only an untouched tree is known to hold the work still
+        return paths.git(repo, "rev-parse", f"{commit}^{{tree}}") == paths.git(repo, "rev-parse",
+                                                                            f"{note['head']}^{{tree}}")
+    if {p for p, how in found["paths"].items() if how == "present"} - _independent(run, commit, found):
+        return True
     now, then = _entries(repo, commit, names), _entries(repo, note["head"], names)
     elsewhere = [_entries(repo, c, names) for c in (integration.compose_base(run), *live) if c != commit
                  and not any(gates._is_ancestor(run, tip, c) for tip in found["tips"])]
-    result = _entries(repo, found["after"], names)
-    return any(now.get(p) == then.get(p) and not any(e.get(p) == result.get(p) for e in elsewhere) for p in names)
+    result = _entries(repo, found["after"], names) if found["after"] else None
+    return any(now.get(p) == then.get(p)
+               and not (result is not None and any(e.get(p) == result.get(p) for e in elsewhere)) for p in names)
 
 
 def _keep_taken(record: dict, task_id: str, work: dict, by: str) -> None:
@@ -734,7 +759,7 @@ def check_removed(con, run: dict) -> dict:
                     tid: _removed_work(run, commit, {c: t for c, t in gone.items() if t == tid}, live,
                                        recorded["taken"])
                     for tid in found["tasks"]}
-            except (paths.GitError, OSError) as exc:
+            except (paths.GitError, OSError, UnicodeError) as exc:
                 failed[task["id"]] = str(exc)[:160]  # no verdict: it is not accepted or composed
                 continue
             judged.append((task["id"], rid, commit, found, held, taken))
@@ -795,6 +820,8 @@ def removed_note(con, run: dict, task_id: str) -> str | None:
 def _independent(run: dict, head: str, work: dict) -> set[str]:
     """Paths of the removed work that a commit beside it, not built on it, also changed. Such a commit may hold the
     same lines as its own work."""
+    if work["before"] is None:
+        return set()
     repo = run["repo_root"]
     beside = set(paths.git(repo, "rev-list", "--no-merges", head, f"^{work['before']}",
                            *(f"^{tip}" for tip in work["tips"])).split())
@@ -824,11 +851,11 @@ def _take_out(run: dict, task_id: str, head: str, work: dict, gone: dict, live: 
     return (commit, "") if not (left or {}).get("paths") else (None, "the removed work would partly remain")
 
 
-def _bring_back(run: dict, task_id: str, head: str, entry: dict) -> tuple[str | None, str, list[str]]:
-    """(one commit on `head` with the returned task's work again, "", the commits that had taken it out), else
-    (None, why, those commits). A commit of None and no why: `head` already has the work."""
+def _bring_back(run: dict, task_id: str, head: str, entry: dict, carriers: list[str]) -> tuple[str | None, str, list[str]]:
+    """(one commit on `head` with the returned task's work again, "", the accepted revisions it merges), else
+    (None, why, those revisions). A commit of None and no why: `head` already has the work."""
     repo = run["repo_root"]
-    missing = [c for c in entry["by"] if not gates._is_ancestor(run, c, head)]
+    missing = [c for c in carriers if not _reaches(run, c, head)]
     merged = head
     for commit in missing:
         tree, conflicts = integration._merge_tree(repo, merged, commit)
@@ -844,76 +871,135 @@ def _bring_back(run: dict, task_id: str, head: str, entry: dict) -> tuple[str | 
     return _office_commit(run, tree, [head, *missing], f"office: bring the {task_id} work back"), "", missing
 
 
+def _take_outs(con, run: dict, task_id: str, entry: dict, notes: dict) -> tuple[list[str], list[str]]:
+    """For a removed task that is back: (the accepted revisions of other tasks that hold a take-out of its work, the
+    tasks with a take-out none of those covers). Only an accepted revision may be merged into the returned task."""
+    others = []
+    for other in state.tasks(con, run["id"]):
+        if other["id"] == task_id or other["status"] == "cancelled":
+            continue
+        commits = {r[0]: r[1] for r in con.execute("SELECT id, commit_sha FROM revisions WHERE run_id=? AND task_id=?",
+                                                   (run["id"], other["id"])).fetchall()}
+        latest = [commits.get(other["current_revision_id"])]
+        if other.get("current_dispatch_id"):
+            branch = state.get_dispatch(con, other["current_dispatch_id"])["branch"]
+            latest.append(paths.git(run["repo_root"], "rev-parse", "--verify", "-q", f"refs/heads/{branch}",
+                                    check=False))
+        others.append((other, commits.get(other["accepted_revision_id"]), [c for c in latest if c]))
+    carriers = [a for _, a, _ in others if a and any(_reaches(run, k, a) for k in entry["by"])]
+    # A take-out built on one a carrier holds is covered: merging the carrier gives both sides that common commit.
+    covered = [k for k in entry["by"] if any(_reaches(run, k, a) for a in carriers)]
+    open_ = [k for k in entry["by"] if not any(_reaches(run, c, k) for c in covered)]
+    own = [r[0] for r in con.execute("SELECT commit_sha FROM revisions WHERE run_id=? AND task_id=?",
+                                     (run["id"], task_id)).fetchall()]
+    waiting = []
+    for other, _, latest in others:
+        note = notes.get(other["id"]) or {}  # told to take it out and not yet accepted since: it still may
+        told = other["status"] != "accepted" and any(c in own for c in note.get("told") or [])
+        if told or any(_reaches(run, k, c) for k in open_ for c in latest):
+            waiting.append(other["id"])
+    return carriers, waiting
+
+
+def _depends_on(con, run: dict, task_id: str, other: str, seen: frozenset = frozenset()) -> bool:
+    deps = state.get_task(con, run["id"], task_id)["depends"]
+    return other in deps or any(_depends_on(con, run, d, other, seen | {task_id}) for d in deps if d not in seen)
+
+
+def _record_removal(con, run: dict, task_id: str, taken: list, note: dict | None, *, forget: bool = False) -> None:
+    """Keep the take-outs and the note of one rerun; `forget` drops what a returned task has been given back."""
+    with db.transaction(con, run["id"]):
+        record = _removal_record(con, run)
+        if forget:
+            record["taken"].pop(task_id, None)
+        for removed_id, work, by in taken:
+            _keep_taken(record, removed_id, work, by)
+        if note:
+            record["notes"][task_id] = note
+        _save_removal(con, run, record)
+
+
 def apply_removals(con, run: dict, task: dict, worktree: str | None) -> dict | None:
     """Before a rerun restacks: take removed work out of the task branch, or give a returned task its work again, each
     as one new commit. Changes nothing when that cannot be proven; the brief then tells the executor. Returns
-    {line, parents} with the commits the task's base has to include, or None when neither applies. No history is
-    rewritten. Runs git, so call it outside a transaction."""
+    {line, parents} with the commits the task's base has to include, also on a retry that has nothing left to do, or
+    None when neither applies. No history is rewritten. Runs git, so call it outside a transaction."""
     if not worktree or not (Path(worktree) / ".git").exists() or not contract.has_rebase_carry(run):
         return None
     tid, wt = task["id"], Path(worktree)
     record = _removal_record(con, run)
     entry, gone, live = record["taken"].get(tid), _gone(con, run), _live_commits(con, run)
+    if tid in gone.values():
+        entry = None  # still removed
     head = paths.git(wt, "rev-parse", "HEAD")
     work = _removed_work(run, head, gone, live, record["taken"])
     # What an executor already took out is judged as the check judges it, so it is not reported again.
     if not _still_held(run, head, work, record["notes"].get(tid), live):
         work = None
+    note = record["notes"].get(tid)
+    # A rerun that failed after the commit below is retried with nothing left to do: its base is still this one.
+    before = ({"line": note["text"], "parents": note.get("parents") or []}
+              if note and note["after"] == task.get("current_revision_id") else None)
     if not work and not entry:
-        return None
+        return before
     if paths.git(wt, "status", "--porcelain", "--untracked-files=no").strip():
         raise Refused("restack-dirty-worktree", f"{tid} has uncommitted changes", preserved="the task worktree",
                       next_step=f"office rerun {tid} --fresh --stash-wip")
-
-    def advance(commit: str) -> None:
-        done = subprocess.run(["git", "-C", str(wt), "merge", "--ff-only", commit], capture_output=True, text=True,
-                              encoding="utf-8", env={**os.environ, **paths.commit_identity_env(wt)})
-        if done.returncode != 0:
-            raise Refused("restack-publish-failed", f"cannot advance task branch: {done.stderr[:180]}",
-                          preserved="task HEAD unchanged", next_step="inspect worktree and retry")
-
-    line, parents, taken, unproven = [], [], [], None
+    line, parents, taken, told, unproven, tip = [], [], [], [], None, head
     if entry:
-        commit, why, missing = _bring_back(run, tid, head, entry)
+        carriers, waiting = _take_outs(con, run, tid, entry, record["notes"])
+        if waiting:
+            stuck = [t for t in waiting if _depends_on(con, run, t, tid)]
+            raise Refused("restack-held", f"{tid} is back, and the take-out of its work by {', '.join(waiting)} is not "
+                          "accepted yet: its work would be lost when the two are combined", scope=tid,
+                          preserved="the task worktree",
+                          next_step=(f"amend the plan so {', '.join(stuck)} does not depend on {tid} until it is "
+                                     "accepted" if stuck else "office wait, then rerun it"))
+        commit, why, missing = _bring_back(run, tid, tip, entry, carriers)
         if why:
             line.append(f"REMOVED WORK: an earlier plan removed {tid}, and its work ({entry['after']}) was taken out of "
                         f"the history. Office could not put it back ({why}), so make it again: first git merge "
-                        f"{' '.join(entry['by'])}, then redo the change")
+                        f"{' '.join(carriers)}, then redo the change")
         elif commit:
-            advance(commit)
-            head, parents = commit, missing
+            tip, parents = commit, missing
             line.append(f"REMOVED WORK: an earlier plan removed {tid} and its work was taken out; commit {commit} puts "
                         "it back in your branch")
-        work = _removed_work(run, head, gone, live, record["taken"])
+        work = _removed_work(run, tip, gone, live, record["taken"])
     if work and work["paths"]:
         removed = {c: gone[c] for c in work["tips"]}
-        commit, why = _take_out(run, tid, head, work, gone, live, record["taken"])
+        commit, why = _take_out(run, tid, tip, work, gone, live, record["taken"])
         named = "; ".join(f"{t} (commit {c})" for c, t in removed.items())
         files = ", ".join(work["paths"])
         if commit:
-            advance(commit)
             for removed_id in work["tasks"]:
-                own = _removed_work(run, work["tips"][0] if len(work["tasks"]) == 1 else head,
+                own = _removed_work(run, work["tips"][0] if len(work["tasks"]) == 1 else tip,
                                     {c: t for c, t in gone.items() if t == removed_id}, live, record["taken"])
                 if own and own["before"]:
                     taken.append((removed_id, own, commit))
+            tip = commit
             line.append(f"REMOVED WORK: the plan removed {named}. Commit {commit} takes that work out of your branch "
                         f"({files}); do not add it again")
         else:
-            unproven = head
+            unproven, told = tip, work["tips"]
             line.append(f"REMOVED WORK: the plan removed {named}, and your branch still holds that work in {files}. "
                         f"Office could not take it out ({why}). Take it out yourself in a new commit: keep your own "
                         "work and that of the tasks you build on, and do not rewrite history")
     said = "; ".join(line)
-    with db.transaction(con, run["id"]):
-        fresh = _removal_record(con, run)
-        fresh["taken"].pop(tid, None)
-        for removed_id, own, commit in taken:
-            _keep_taken(fresh, removed_id, own, commit)
-        if said:
-            fresh["notes"][tid] = {"text": said, "after": task.get("current_revision_id"), "head": unproven}
-        _save_removal(con, run, fresh)
-    return {"line": said, "parents": parents} if said else None
+    # Recorded before the branch moves, so a failure in between loses neither the base nor the take-out. The ref keeps
+    # what is recorded until then.
+    if tip != head:
+        paths.git(run["repo_root"], "update-ref", f"refs/office/{run['id'][:8]}/removed/{tip}", tip)
+    _record_removal(con, run, tid, taken, said and {"text": said, "after": task.get("current_revision_id"),
+                                                    "head": unproven, "told": told, "parents": parents} or None)
+    if tip != head:
+        done = subprocess.run(["git", "-C", str(wt), "merge", "--ff-only", tip], capture_output=True, text=True,
+                              encoding="utf-8", env={**os.environ, **paths.commit_identity_env(wt)})
+        if done.returncode != 0:
+            raise Refused("restack-publish-failed", f"cannot advance task branch: {done.stderr[:180]}",
+                          preserved="task HEAD unchanged", next_step="inspect worktree and retry")
+    if entry:
+        _record_removal(con, run, tid, [], None, forget=True)
+    return {"line": said, "parents": parents} if said else before
 
 
 # ------------------------------------------------------------------ checks on the combined tree

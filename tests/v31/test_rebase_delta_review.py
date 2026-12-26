@@ -3,6 +3,7 @@ reopens the first conflicting task for its executor."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import uuid
@@ -10,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from office import integration, jobs, land, paths, state
+from office import integration, jobs, land, paths, routing, state
 from conftest import GOOD_ADD, GOOD_MUL, PLAN_TWO, start_inline
 from test_task_prs import PLAN_STACKED, gh, github, remote_head
 
@@ -712,8 +713,15 @@ def test_removed_work_office_cannot_take_out_goes_to_the_executor(env, monkeypat
     # A later fix round does not report what the executor already took out.
     _sql(env, "UPDATE tasks SET status='changes_required', pause_reason='a fix' WHERE id='T2'")
     env.office("revoke", "T2", check=0)
-    _, brief, worktree, _ = _rerun_brief(env, "T2")
+    did, brief, worktree, _ = _rerun_brief(env, "T2")
     assert "still holds that work" not in brief and (worktree / "calc.py").read_text() == PADDING + OWN, brief
+
+    # The executor took the work out itself, so lines it writes after that are its own, the original ones too.
+    (worktree / "calc.py").write_text(OWN + PADDING + GOOD_ADD)
+    _git(worktree, "commit", "-qam", "add is needed after all")
+    _submit(env, did, worktree)
+    assert _tasks(env)["T2"] == "accepted", env.office("status")[1]
+    assert {_show(env, c, "calc.py") for c in _composed(env, "L-T2")} == {OWN + PADDING + GOOD_ADD}
 
 
 def _commit_on(env, parent: str, files: dict[str, str]) -> str:
@@ -794,7 +802,8 @@ def test_lines_the_executor_writes_again_after_a_clean_up_are_its_own(env, monke
     assert (worktree / "calc.py").read_text() == OWN + PADDING + GOOD_ADD and "REMOVED WORK" not in brief, brief
 
 
-def test_a_git_failure_keeps_the_checks_result_and_says_how_to_go_on(env, monkeypatch):
+@pytest.mark.parametrize("reader", ["_gone", "_removed_work"])
+def test_a_git_failure_keeps_the_checks_result_and_says_how_to_go_on(env, monkeypatch, reader):
     _run(env, monkeypatch, _plan(*STACK_TWO))
     _sql(env, "UPDATE tasks SET depends_json='[]' WHERE id='T2'")
     _amend(env, _plan(("T2", "mul.py", "none", "mul")))
@@ -804,7 +813,7 @@ def test_a_git_failure_keeps_the_checks_result_and_says_how_to_go_on(env, monkey
         raise paths.GitError(("rev-list",), 128, "bad object")
 
     with monkeypatch.context() as patched:
-        patched.setattr(rebase_carry, "_removed_work", fails)
+        patched.setattr(rebase_carry, reader, fails)
         _submit(env, did, worktree)
         _sql(env, "UPDATE outbox SET not_before=NULL WHERE kind='converge' AND status='queued'")
         con = env.con()
@@ -819,9 +828,131 @@ def test_a_git_failure_keeps_the_checks_result_and_says_how_to_go_on(env, monkey
         said = _sql(env, "SELECT summary FROM events WHERE kind='task.removal_unchecked'")[0][0]
         assert said.startswith("T2:") and "office resume" in said, said
 
+        # The old failure says nothing about a revision that still waits for its checks.
+        _sql(env, "UPDATE gates SET status='queued' WHERE kind='checks' AND revision_id=?", rev)
+        con = env.con()
+        run = state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
+        assert integration.status(con, run)["status"] == "waiting"
+        con.close()
+        _sql(env, "UPDATE gates SET status='done' WHERE kind='checks' AND revision_id=?", rev)
+
     env.office("resume", check=0)
     env.office("wait", "--timeout", "2")
     assert _tasks(env)["T2"] == "accepted", env.office("status")[1]
+
+
+def test_the_live_tasks_own_lines_are_not_held_after_its_executor_was_told(env):
+    start = _commit_on(env, _git(env.repo, "rev-parse", "HEAD"), {"calc.py": PADDING})
+    removed = _commit_on(env, start, {"calc.py": PADDING + GOOD_ADD})
+    own = _commit_on(env, start, {"calc.py": PADDING + GOOD_ADD + "\n"})
+    own = _commit_on(env, own, {"calc.py": PADDING + GOOD_ADD})
+    _git(env.repo, "merge", "-q", "--no-edit", removed)
+    head = _git(env.repo, "rev-parse", "HEAD")
+    run = _plain_run(env, start)
+    work = rebase_carry._removed_work(run, head, {removed: "T1"}, [], {})
+    assert work["paths"] == {"calc.py": "present"}, work
+    # A commit beside the removed work wrote the same lines, and the file changed since the executor was told.
+    assert not rebase_carry._still_held(run, head, work, {"head": start, "told": [removed]}, [])
+    # The file is as the executor got it: held, unless a live commit has it in that form.
+    untouched = {"head": removed, "told": [removed]}
+    assert rebase_carry._still_held(run, head, work, untouched, [])
+    assert not rebase_carry._still_held(run, head, work, untouched, [own])
+
+
+def test_a_note_covers_only_the_removed_work_it_told_about(env):
+    start = _commit_on(env, _git(env.repo, "rev-parse", "HEAD"), {"calc.py": PADDING})
+    first = _commit_on(env, start, {"calc.py": PADDING + GOOD_ADD})
+    second = _commit_on(env, first, {"div.py": GOOD_DIV})  # another removed task, its first line already told about
+    head = _commit_on(env, second, {"div.py": GOOD_DIV.replace("a / b", "a // b")})
+    run = _plain_run(env, start)
+    work = rebase_carry._removed_work(run, head, {second: "T3"}, [first], {})
+    assert work["paths"] == {"div.py": "unknown"}, work
+    assert rebase_carry._still_held(run, head, work, {"head": start, "told": [first]}, [first])
+    assert not rebase_carry._still_held(run, head, work, {"head": start, "told": [second]}, [first])
+
+
+def test_removed_tips_git_cannot_combine_can_still_be_taken_out(env):
+    start = _commit_on(env, _git(env.repo, "rev-parse", "HEAD"), {"calc.py": PADDING})
+    one = _commit_on(env, start, {"calc.py": PADDING + "x = 1\n"})
+    two = _commit_on(env, start, {"calc.py": PADDING + "x = 2\n"})
+    _git(env.repo, "checkout", "-q", "--detach", one)
+    assert subprocess.run(["git", "-C", str(env.repo), "merge", "-q", two], capture_output=True).returncode != 0
+    (env.repo / "calc.py").write_text(PADDING + "x = 1\nx = 2\n")
+    _git(env.repo, "commit", "-qam", "resolve")
+    head = _git(env.repo, "rev-parse", "HEAD")
+    run, gone = _plain_run(env, start), {one: "T1", two: "T3"}
+    assert rebase_carry._removed_work(run, head, gone, [], {})["paths"]
+    cleaned = _commit_on(env, head, {"calc.py": PADDING})
+    assert rebase_carry._removed_work(run, cleaned, gone, [], {})["paths"] == {}
+
+
+def test_a_removed_file_whose_name_is_not_utf8_is_still_found(env):
+    start = _commit_on(env, _git(env.repo, "rev-parse", "HEAD"), {"calc.py": PADDING})
+    # The name exists only in git objects: not every filesystem can hold it.
+    index = {**os.environ, "GIT_INDEX_FILE": str(env.tmp / "raw-index")}
+
+    def raw(*args: str, data: bytes = b"") -> bytes:
+        return subprocess.run(["git", "-C", str(env.repo), *args], input=data, env=index, capture_output=True,
+                              check=True).stdout.strip()
+
+    raw("read-tree", start)
+    blob = raw("hash-object", "-w", "--stdin", data=b"x = 1\n")
+    raw("update-index", "--add", "--index-info", data=b"100644 " + blob + b"\t\xff.txt\n")
+    removed = _git(env.repo, "commit-tree", raw("write-tree").decode(), "-p", start, "-m", "raw name")
+    work = rebase_carry._removed_work(_plain_run(env, start), removed, {removed: "T1"}, [], {})
+    assert work["paths"] == {"\\xff.txt": "present"}, work
+
+
+def test_a_large_removal_puts_no_path_list_on_a_git_command_line(env, monkeypatch):
+    head = _git(env.repo, "rev-parse", "HEAD")
+    sizes, real = [], subprocess.run
+
+    def spy(args, *rest, **kwargs):
+        sizes.append(sum(len(str(a)) + 1 for a in args))
+        return real(args, *rest, **kwargs)
+
+    monkeypatch.setattr(rebase_carry.subprocess, "run", spy)
+    rebase_carry._entries(env.repo, head, [f"src/{n:05d}-{'x' * 40}.py" for n in range(2000)])
+    assert sizes and max(sizes) < 32767, max(sizes)  # the Windows limit
+
+
+def test_a_failing_ancestry_check_raises_instead_of_reading_clean(env):
+    head = _git(env.repo, "rev-parse", "HEAD")
+    with pytest.raises(paths.GitError):
+        rebase_carry._removed_work(_plain_run(env, head), "1" * 40, {head: "T1"}, [], {})
+
+
+def test_a_retried_rerun_after_a_failed_one_keeps_the_base_without_the_removed_work(env, monkeypatch):
+    _run(env, monkeypatch, _plan(*STACK_TWO))
+    removed = _accepted(env, "T1")
+    _sql(env, "UPDATE tasks SET depends_json='[]' WHERE id='T2'")
+    _amend(env, _plan(("T2", "mul.py", "none", "mul")))
+    with monkeypatch.context() as patched:  # fails after the take-out commit, before there is a dispatch
+        patched.setattr(routing, "filled_since", lambda *a, **k: "the route is full")
+        code, out = env.office("rerun", "T2", "--fresh", env={"OFFICE_WORKER_LAUNCHER": "external"})
+        assert code != 0 and "the route is full" in out, out
+    _, brief, _, base = _rerun_brief(env, "T2")
+    assert not _has(env, base, removed) and "REMOVED WORK" in brief, (base, brief)
+
+
+def test_a_running_executor_is_told_to_take_the_removed_work_out(env, monkeypatch):
+    _run(env, monkeypatch, _plan(*STACK_TWO))
+    old = _accepted(env, "T2")
+    _sql(env, "UPDATE tasks SET status='changes_required', pause_reason='a fix', depends_json='[]' WHERE id='T2'")
+    did, _, worktree, _ = _rerun_brief(env, "T2")  # a live external session on T2
+    assert _tasks(env)["T2"] == "running", _tasks(env)
+    _amend(env, _plan(("T2", "mul.py", "none", "mul")))
+    assert _tasks(env)["T2"] == "running", env.office("status")[1]  # its session keeps the task
+    assert _sql(env, "SELECT 1 FROM outbox WHERE kind='notify_worker' AND dedup_key LIKE ?", "notify:removed:T2:%")
+    said = " ".join(r[0] for r in _sql(env, "SELECT summary FROM events WHERE kind='task.restack_needed'"))
+    assert "removed T1" in said, said
+
+    (worktree / "mul.py").write_text(GOOD_MUL + "# more\n")
+    _git(worktree, "commit", "-qam", "more, with the removed work still there")
+    lenses = "".join(f"LENS {n} reviewed\n" for n in ("security", "edge-cases", "platform", "test-strength"))
+    (worktree / "OFFICE_SELF_REVIEW.md").write_text(f"COMMIT {_git(worktree, 'rev-parse', 'HEAD')}\nROUND 1\n{lenses}")
+    env.office("submit", cwd=worktree, env={"OFFICE_DISPATCH_ID": did})
+    assert _tasks(env)["T2"] != "accepted" and _accepted(env, "T2") == old, env.office("status")[1]
 
 
 def test_an_unpinned_run_keeps_a_removed_tasks_work_as_before(env, monkeypatch):
@@ -884,32 +1015,25 @@ def test_a_returned_task_never_takes_in_a_live_tasks_unaccepted_commit(env, monk
 
 
 def test_a_conflict_commit_leaves_out_a_task_that_still_holds_removed_work(env, monkeypatch):
-    fourth = """
-### T4: Implement div
-scope: div.py
-depends: none
-checks: python3 -c "import div; assert div.div(6, 3) == 2"
-task_size: M
-task_size_rationale: fixture task sized M so the plan passes the unsized-task refusal
-accept:
-- div.div(6, 3) == 2
-visual: none
-"""
-    plan = (PLAN_THREE + fourth).replace("depends: T1", "depends: none").replace("depends: T2", "depends: none")
-    plan = plan.replace("scope: calc.py", "scope: calc.py, mul.py, sub.py")
-    # T2 is built on T1 by one dispatch, and no dependency says so.
-    bare = _run(env, monkeypatch, plan, ("T1", "T2", "T3", "T4"), batches=[("T1", "T2"), ("T3",), ("T4",)])
-    base = _move_main(env, bare, {"calc.py": PADDING + CONFLICT})
-    removed, kept = _accepted(env, "T1"), _accepted(env, "T2")
-    assert _has(env, kept, removed)
+    plan = _plan(("T1", "calc.py, sub.py", "none", "calc"), ("T2", "calc.py, mul.py", "none", "mul"),
+                 ("T3", "div.py", "none", "div"), ("T4", "sub.py", "none", "sub"))
+    main = "# main\n" + PADDING
+    # T2 is built on T1 by one dispatch and already has main's new first line, so it combines cleanly with the moved
+    # base while it still holds T1's function.
+    writes = [{"calc.py": "# t1\n" + PADDING + GOOD_ADD}, {"calc.py": main + GOOD_ADD, "mul.py": GOOD_MUL},
+              {"div.py": GOOD_DIV}, {"sub.py": GOOD_SUB}]
+    bare = _run(env, monkeypatch, plan, ("T1", "T2", "T3", "T4"), writes=writes,
+                batches=[("T1", "T2"), ("T3",), ("T4",)])
+    removed = _accepted(env, "T1")
+    assert _has(env, _accepted(env, "T2"), removed)
+    base = _move_main(env, bare, {"calc.py": main})
     _rebase(env)
-    _repair(env, "T1", PADDING + GOOD_ADD + "\n\n" + CONFLICT, "calc.py", also={"sub.py": CONFLICT})
-    assert _landing(env)["rebase"]["repair"]["task"] == "T3"
+    # T1's repair adds sub.py, so T4 conflicts with the earlier tasks and its conflict commit holds them.
+    _repair(env, "T1", main + GOOD_ADD, "calc.py", also={"sub.py": CONFLICT})
+    assert _landing(env)["rebase"]["repair"]["task"] == "T4", _landing(env)["rebase"]
     _sql(env, "UPDATE tasks SET status='cancelled' WHERE id='T1'")
 
-    _, brief, worktree, recorded = _rerun_brief(env, "T3")
-    for named in re.findall(r"Run `git merge (\w+)`", brief):
-        subprocess.run(["git", "-C", str(worktree), "merge", "--no-edit", named], capture_output=True)
-    assert "return a + b" not in _git(env.repo, "show", f"{recorded}:calc.py")
-    assert "return a + b" not in (worktree / "calc.py").read_text()
+    _, _, worktree, recorded = _rerun_brief(env, "T4")
+    assert "def add" not in _show(env, recorded, "calc.py") and "def add" not in (worktree / "calc.py").read_text()
     assert not _has(env, recorded, removed) and _has(env, recorded, base)
+    assert _show(env, recorded, "div.py") == GOOD_DIV  # a live task without removed work is still part of it
