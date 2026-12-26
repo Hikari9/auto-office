@@ -23,7 +23,8 @@ import difflib
 from dataclasses import dataclass
 from pathlib import Path
 
-from office import contract, convergence, db, gates, integration, paths, state, storage_rules, verification_coverage
+from office import (contract, convergence, db, gates, integration, paths, state, storage_rules, verification_coverage,
+                    visual_carry)
 from office.state import Refused
 from office.util import now_iso, sha256_obj
 
@@ -149,9 +150,13 @@ def compare(approved: dict, new: dict, run_change: dict, move: dict) -> Decision
 
 # ------------------------------------------------------------------ the approvals a carry stands on
 
-def _approves(gate: dict | None) -> bool:
+def _passed(gate: dict | None) -> bool:
     return bool(gate and gate["status"] == "done" and gate["verdict"] == "APPROVED"
-                and gate.get("review_status") == contract.COMPLETED and gate.get("independence") in _INDEPENDENT)
+                and gate.get("review_status") == contract.COMPLETED)
+
+
+def _approves(gate: dict | None) -> bool:
+    return _passed(gate) and gate.get("independence") in _INDEPENDENT
 
 
 def _current(con, run: dict, scope: dict, approved: dict) -> bool:
@@ -359,7 +364,12 @@ def kept_difference(con, run: dict, scope: dict, st: dict, composed: dict) -> di
 
 def built_on(record: dict) -> str:
     """"approved commit <sha> (gate <id>)" of each approval a difference review builds on."""
-    return ", ".join(f"approved commit {a['commit']} (gate {a['gate']})" for a in record["approved"])
+    return ", ".join(f"approved commit {a['commit']} (gate {a['gate']}{a.get('degraded', '')})" for a in record["approved"])
+
+
+def degraded_note(gate: dict) -> str:
+    """What a land comment adds to the gate of a review that was not independent."""
+    return ", a degraded, non-independent orchestrator fallback" if gate.get("independence") == contract.DEGRADED else ""
 
 
 def difference_text(run: dict, record: dict) -> str:
@@ -384,20 +394,21 @@ def difference_text(run: dict, record: dict) -> str:
 
 
 def _s_rebase_approval(con, run: dict) -> tuple[dict, dict, dict] | None:
-    """(run, scope state, scope) when S-rebase holds an approval of what is accepted now on the compose base."""
+    """(run, scope state, scope) when S-rebase holds an approval of what is accepted now on the compose base. A
+    "waived" scope counts too: its callers check the code approval, and the land comment names the waiver."""
     run = state.get_run(con, run["id"])
     st = convergence.scope_state(run, SCOPE)
     scope = convergence.find_scope(con, run, SCOPE)
     approved = st.get("approved") or {}
-    if scope is None or st.get("status") != "approved" or st.get("key") != convergence._key(con, run, scope) \
-            or approved.get("base") != integration.compose_base(run) or not _current(con, run, scope, approved):
+    if scope is None or st.get("status") not in ("approved", "waived") \
+            or st.get("key") != convergence._key(con, run, scope) or approved.get("base") != integration.compose_base(run) or not _current(con, run, scope, approved):
         return None  # a repair accepted since was never compared with it
     return run, st, scope
 
 
 def difference_for(con, run: dict, task_id: str) -> dict | None:
     """What the land comment of `task_id` states when a difference review approved the current S-rebase
-    composition: {gate, round, built_on}."""
+    composition: {gate, round, built_on, new_base, identity}."""
     found = _s_rebase_approval(con, run)
     if not found:
         return None
@@ -406,7 +417,62 @@ def difference_for(con, run: dict, task_id: str) -> dict | None:
     if not record or st.get("carry") or record["tree"] != st.get("tree") or task_id not in scope["tasks"]:
         return None
     gate = convergence._latest(con, run, SCOPE, st["commit"]).get("convergence_review")
-    return {"gate": gate["id"], "round": gate["round"], "built_on": built_on(record)} if _approves(gate) else None
+    return {"gate": gate["id"], "round": gate["round"], "degraded": degraded_note(gate), "built_on": built_on(record),
+            **_landed_patch(run, st["commit"])} if _passed(gate) else None
+
+
+def _landed_patch(run: dict, commit: str) -> dict:
+    """The new base and the identity of the patch that `commit` lands on it."""
+    base = integration.compose_base(run)
+    return {"new_base": base, "identity": identity_of(patch(run["repo_root"], base, commit))}
+
+
+def moved_for(con, run: dict, task_id: str) -> dict | None:
+    """What the land comment of `task_id` states on a moved run with neither a carry nor a difference review:
+    {earlier, gate, round, degraded, covering, waiver, new_base, identity}, else None on an unmoved run. `gate` is
+    the full review that approved the moved composition: S-rebase's own, else that of the `covering` lane, whose
+    review judged this exact tree. `waiver` is the S-rebase code review waiver, when that let it land."""
+    run = state.get_run(con, run["id"])
+    if integration.compose_base(run) == run["base_sha"]:
+        return None
+    st = convergence.scope_state(run, SCOPE)
+    commit = st["commit"]
+    gate = convergence._latest(con, run, SCOPE, commit).get("convergence_review")
+    waiver = None if _passed(gate) else convergence.waiver_for(con, run, SCOPE, "convergence_review", commit)
+    covering = None
+    if not _passed(gate) and not waiver and st.get("covered_by"):
+        covered = convergence.scope_state(run, st["covered_by"])
+        found = convergence._latest(con, run, st["covered_by"], covered["commit"]).get("convergence_review")
+        if covered.get("tree") == st.get("tree") and _passed(found):
+            covering, gate = st["covered_by"], found
+    passed = _passed(gate)
+    earlier = []
+    for lane in convergence.lanes(con, run):
+        if task_id not in lane["tasks"]:
+            continue
+        approved = (convergence.scope_state(run, lane["id"]).get("approved") or {}).get("commit")
+        lane_gate = convergence._latest(con, run, lane["id"], approved).get("convergence_review") if approved else None
+        if covering:  # the lane's latest review is the one named as running there: the earlier one precedes it
+            before = [g for g in convergence.scope_gates(con, run, lane["id"])
+                      if g["kind"] == "convergence_review" and _passed(g) and g["id"] != gate["id"]]
+            lane_gate = before[-1] if before else None
+            approved = lane_gate and lane_gate["input_key"].split(":", 1)[1]
+        if _passed(lane_gate):
+            earlier.append({"commit": approved, "gate": lane_gate["id"], "degraded": degraded_note(lane_gate)})
+    return {"earlier": built_on({"approved": earlier}) if earlier else None,
+            "gate": gate["id"] if passed else None, "round": gate["round"] if passed else None,
+            "degraded": degraded_note(gate) if passed else "", "covering": covering, "waiver": waiver,
+            **_landed_patch(run, commit)}
+
+
+def visual_waivers(con, run: dict, task_id: str) -> list[dict]:
+    """A waiver of S-rebase's own visual gate on the current composition, which no lane gate carries. It is named
+    however S-rebase's code was settled: carried, reviewed as a difference, or reviewed in full."""
+    found = _s_rebase_approval(con, run)
+    if not found or task_id not in found[2]["tasks"]:
+        return []
+    waiver = convergence.waiver_for(con, found[0], SCOPE, "visual", found[1]["commit"])
+    return [waiver] if waiver else []
 
 
 # ------------------------------------------------------------------ a conflicting move
@@ -1130,14 +1196,23 @@ def attempt(con, run: dict, scope: dict, composed: dict, key: str) -> tuple[dict
         convergence._set_scope(con, run, sid, commit=commit, tree=composed["tree"], branch=composed["branch"],
                                key=key, base=record["new_base"], carry=record, carry_waiting=None, carry_from=None,
                                hold_key=None, fallback_available=False, fallback_kind=None, difference=None,
+                               screens=None,
                                reviewed_versions=convergence._contract_versions(con, run, scope),
                                reviewed_requirements=run["requirements_version"])
         state.emit(con, run, "convergence.carry_approved", f"{sid}: approval carried onto {record['new_base'][:12]} "
                    f"over an identical patch (composed {commit[:10]}, patch identity {record['identity']})",
                    payload=record, audience="runtime")
-        convergence._converge_scope(con, run, scope, basis="carried",
-                                    detail=f"carried the earlier approval over an identical patch onto "
-                                           f"{record['new_base'][:12]}")
+        detail = f"carried the earlier approval over an identical patch onto {record['new_base'][:12]}"
+        if visual_carry.targets(con, run, scope):  # its screens are captured again before the scope converges
+            st = convergence.scope_state(run, sid)
+            round_no, cycle = int(st.get("round") or 1), int(st.get("cycle") or 1)
+            convergence._set_scope(con, run, sid, status="reviewing", round=round_no, cycle=cycle,
+                                   detail=f"{detail}; its screens are being captured again")
+            gid, _ = convergence._new_gate(con, run, scope, convergence._rev(sid, commit), "visual", round_no, cycle)
+            state.enqueue(con, run, "lane_visual", {"gate_id": gid, "scope": sid}, dedup_key=f"visual:{gid}",
+                          max_attempts=2)
+        else:
+            convergence._converge_scope(con, run, scope, basis="carried", detail=detail)
     return {"status": "carried", "tree": composed["tree"]}, None, None
 
 
@@ -1160,8 +1235,14 @@ def carried_for(con, run: dict, task_id: str) -> dict | None:
     if not record or record["new_base"] != integration.compose_base(run) or record["commit"] != st["approved"]["commit"]:
         return None
     entry = next((a for a in record["approved"] if task_id in a["tasks"]), None)
+    screens = st.get("screens")
+    if screens:  # a gate that was blocked, then waived, judged none of the differing screens
+        judge = convergence._latest(con, run, SCOPE, record["commit"]).get("visual")
+        note = judge and degraded_note(judge).removeprefix(", ")
+        judged_by = f"{judge['id']} ({note})" if note else judge and judge["id"]
+        screens = {**screens, "judged_by": judged_by if visual_carry.passed(judge) else None}
     return entry and {"commit": entry["commit"], "gate": entry["gate"], "new_base": record["new_base"],
-                      "identity": record["identity"]}
+                      "identity": record["identity"], "screens": screens}
 
 
 def prove_head(con, run: dict, task: dict, head: str, base: str) -> dict:
@@ -1234,6 +1315,12 @@ def prove_head(con, run: dict, task: dict, head: str, base: str) -> dict:
     failure = check_failure(con, run, combined["commit"], commands)
     if failure:
         raise refuse(failure)
+    # The reviewed tree's screens are settled; another tree's are captured and compared before it merges.
+    if paths.git(repo, "rev-parse", f"{combined['commit']}^{{tree}}") \
+            != paths.git(repo, "rev-parse", f"{reviewed}^{{tree}}"):
+        stale = visual_carry.proof(con, run, [s["id"] for s in convergence.lanes(con, run)], combined["commit"])
+        if stale:
+            raise refuse(stale)
     refetched = subprocess.run(["git", "-C", repo, "fetch", "-q", "origin", base], capture_output=True)
     if refetched.returncode != 0:
         raise refuse(f"could not fetch origin/{base} again after the checks", "office land again")

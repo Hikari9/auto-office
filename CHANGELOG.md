@@ -2,6 +2,11 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.55.0
+
+- A moved default branch no longer costs a full second review (#1719). A new `convergence-v1` run (`review.rebase_carry`, default `true`) carries its approval when the patch is identical on the new base and the checks pass (never over a file name that is not valid UTF-8, which gets the full review), reviews only the difference while it is small, and reopens the first conflicting task for its executor. Approved screens are captured again, and only those whose pixels or design reference differ are reviewed. The land comment on a moved run names the earlier approval, the new base, the patch identity and what ran there. Runs already started are unchanged.
+- On such a run, when a plan amendment removes a task, its work is taken out of the live tasks built on it (#1719). Office does it where that is safe, otherwise the task's executor is told to. A task that still holds removed work is reopened and does not carry. The take-out is all or nothing across files.
+
 ## 3.54.1
 
 - `office db move` no longer stops for a job that a dead worker left claimed in a closed or abandoned run (#1739). Nothing could settle such a job, so the move could never start. A worker that is not proven gone still stops the move, and so does any claimed job of an open run.

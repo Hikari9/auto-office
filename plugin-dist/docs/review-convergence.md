@@ -319,7 +319,8 @@ one composed commit and runs, on that same commit and in parallel:
 - one independent convergence review, when the gear funds independent code review
   (`independent_code_review` in the gear preset, recorded on the run as `code_review`);
 - one specialist visual review, when a task in the lane has user-visible acceptance. Shared scopes
-  get no visual review.
+  get no visual review, except `S-rebase` on a run that carries approvals over a moved default branch
+  ([section 13](#13-integration-rebase-landing-and-receipts)).
   The orchestrator walks a UI lane itself while these reviews run (in parallel, never as a gate before them)
   and routes its own findings with the reviewers' (#1077, Rico 2026-11-04).
   The visual reviewer's reply lists one `OBSERVATION <screenshot> | <what is on screen>` line per screenshot it was given,
@@ -632,12 +633,97 @@ fallback reviewer grants no waiver or landing authority.
 - Integration composes everything and runs the run-level checks. There is no separate integration
   review under `convergence-v1`: the lane and shared-scope reviews already covered the boundaries.
 - `office land --rebase` re-composes onto the new base. Lanes stay converged; the `S-rebase` shared
-  scope is reviewed once, then integration runs again.
+  scope settles the moved composition, then integration runs again. A run that pinned the carry (below)
+  carries the earlier approval, or reviews only the difference; every other run reviews `S-rebase` once
+  in full.
 - Landing and close are blocked by an unconverged scope or an undispositioned APPROVED finding.
 - The archive receipt (`archive-receipt.json`) names `review_contract`. For convergence runs it has a
   `convergence` section: scopes, reviews (verdict, runtime status, evidence status, independence,
   route, commit), waivers (target, actor, quote, reason, underlying verdict, authority basis) and
   finding dispositions.
+
+### Moved default branch (#1719)
+
+`review.rebase_carry` (default `true`) is pinned at `office start` as `gates.rebase_carry`, on
+`convergence-v1` runs only. A run started without the pin keeps the behavior it started with: its
+`S-rebase` scope gets one full convergence review and no visual review, and a conflicting
+`office land --rebase` refuses. `office config --apply-routing` adds no pin.
+
+**Carry.** A pinned run approves `S-rebase` without a new code review when all of these hold:
+
+- every lane has a current, completed, independent approval (or an earlier `S-rebase` approval or carry
+  of the same revisions, contracts and requirements exists);
+- the patch on the new base equals the approved one, compared per path by mode and blob;
+- the run and the default branch's move do not both change one dependency manifest or lockfile, one
+  generated tree, or one migrations directory;
+- the run-level checks (else the member tasks' checks) pass on the new tree. A failure the new base
+  shares still counts, and a run with no check carries nothing.
+
+The record names the approved gates, both bases and the patch identity. A default branch or a task that
+moves while the checks run discards the carry, and it is decided again. When a compared change holds a file whose name
+is not valid UTF-8, no code approval is carried: it gets the full review.
+
+**Difference review.** A patch that differs gets one `S-rebase` review of only the difference, which
+names what it builds on. It covers at most 8 paths and 150 changed lines. A larger difference, a file
+git cannot show as text, a difference too large to show whole in one brief, or a changed contract or
+requirements version gets the full review. So does a failed or missing check.
+
+**Conflict.** When the accepted work conflicts with the new base, `office land --rebase` moves the run onto
+it and reopens the first conflicting task for its executor to merge and resolve. The repair is the
+difference under review. It refuses once task PRs are merged, as before.
+
+**Removed work.** When a plan amendment removes a task that had submitted work, Office checks the live tasks
+built on it. A task whose commit still holds that work is not accepted and does not carry: a submitted or accepted
+one is reopened, and one with a live session is sent a message. Nothing composes the accepted revisions until each
+has been checked; a check that keeps failing blocks integration until the cause is fixed and `office resume` runs.
+
+- At the task's rerun Office takes the work out in one new commit, without rewriting history, when it can prove that
+  safe: git can separate the work, no commit made beside it changed the same files, the take-out does not conflict
+  and none of the work remains. Otherwise the brief tells the executor to take it out.
+- The take-out is all or nothing across files. If Office cannot prove it for one file, it takes out none, and the
+  executor removes all of it.
+- When a later plan brings the task back, its rerun gets the work again: Office puts it back where it applies
+  without conflict, else the brief tells the executor to make it again. That rerun is refused while another task's
+  take-out of the work is not accepted yet.
+- The commit a rerun is told to merge for a conflict repair leaves out removed tasks and tasks that still hold
+  their work.
+- A run without the pin keeps the behavior it started with.
+
+**Screens.** Every member task of a lane with an approved visual review is captured again on the new tree,
+with the same viewports and states, whether the code approval carried or was reviewed.
+
+- A screen matches only when the same task, viewport and state has an approved screenshot with the same
+  decoded pixels and size, however each file encodes them. A missing approved file, a screenshot that cannot
+  be decoded, a new, missing or failed state, and any pixel difference count as differing. A PNG matches nothing
+  when it holds any chunk but IHDR, PLTE, tRNS, IDAT and IEND, a non-empty IEND, or bytes after IEND. Office's own
+  captures hold only IHDR, IDAT and IEND.
+- A screen whose design reference changed since the approved capture also differs, even when its own pixels are
+  identical. The two reference screenshots (a static reference's file, or an HTML reference's render) are unchanged
+  when their bytes are equal or their decoded pixels are. A reference on one side only, or a missing file, counts
+  as differing. None in both captures does not affect the match.
+- When every screen matches, no visual reviewer launches. The `S-rebase` visual gate is recorded APPROVED
+  with route `screen-carry`, naming the approved visual gate and the number of matched screens.
+- When some differ, that one gate reviews only those screens, each beside its approved one, and says how
+  many matched. Verdicts, routing, fallback, round cap and evidence states are the usual visual ones.
+- A blocked, invalid or signed-out capture never carries and ends in the usual evidence states.
+- A lane whose visual review was waived is not captured, and the land comment still discloses the waiver.
+  A run with no visual review captures nothing.
+- The run does not integrate or land until the visual gate is settled.
+
+**Land comment.** On a moved run it names the earlier approved commit with its gate, the new base and the patch
+identity, then what ran there: nothing new, a review of only the difference, a full second review with its own
+`S-rebase` gate, a lane review that judged that exact tree (so no `S-rebase` review ran), or a waiver with no
+approval. A degraded orchestrator fallback is named as not independent. It never says it is the PR's independent
+review. An unmoved run, and a run without the pin, post the same comment as before.
+
+A head that update-branch made gets the same statement about the reviewed base. When the default branch moved past
+that base again, the comment also names the newest base and says no new review ran on it. An updated head never
+carries a degraded review: that land refuses.
+
+**At land.** A head that GitHub's update-branch makes is merged only after Office proves the same patch,
+the production build and the checks on it, and, when the combined tree differs from the reviewed one,
+that the captured screens match. Land does not launch a reviewer: a head it cannot prove merges nothing,
+and `office land --rebase` decides it.
 
 ## 14. CLI quick reference
 

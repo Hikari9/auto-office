@@ -463,6 +463,9 @@ The move and `verify` times grow with the database: they read every row. A move 
 | `submit` | `submit_revision` | `run['id']` | `run` | 2 |
 | `submit` | `submit_revision` | `run['id']` | `run + DISPATCHING` | 2 |
 | `upgrade` | `upgrade` | `run['id']` | `run` | 1 |
+| `visual_carry` | `match` | `run['id']` | `run + session-binding` | 1 |
+| `visual_carry` | `proof` | `run['id']` | `run` | 1 |
+| `visual_carry` | `record` | `run['id']` | `run` | 1 |
 | `visual` | `_ingest_visual_outcome` | `run['id']` | `run` | 1 |
 | `visual` | `_ingest_visual_outcome` | `run['id']` | `run + DISPATCHING` | 1 |
 | `visual` | `_record_reclaim` | `run['id']` | `run` | 1 |
