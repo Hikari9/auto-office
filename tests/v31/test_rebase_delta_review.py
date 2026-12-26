@@ -864,7 +864,7 @@ def test_a_git_failure_keeps_the_checks_result_and_says_how_to_go_on(env, monkey
     assert _tasks(env)["T2"] == "accepted", env.office("status")[1]
 
 
-def test_the_live_tasks_own_lines_are_not_held_after_its_executor_was_told(env):
+def _own_lines_after_the_executor_was_told(env, monkeypatch):
     start = _commit_on(env, _git(env.repo, "rev-parse", "HEAD"), {"calc.py": PADDING})
     removed = _commit_on(env, start, {"calc.py": PADDING + GOOD_ADD})
     own = _commit_on(env, start, {"calc.py": PADDING + GOOD_ADD + "\n"})
@@ -882,7 +882,7 @@ def test_the_live_tasks_own_lines_are_not_held_after_its_executor_was_told(env):
     assert not rebase_carry._still_held(run, head, work, untouched, [own])
 
 
-def test_a_note_covers_only_the_removed_work_it_told_about(env):
+def _a_note_covers_only_what_it_told(env, monkeypatch):
     start = _commit_on(env, _git(env.repo, "rev-parse", "HEAD"), {"calc.py": PADDING})
     first = _commit_on(env, start, {"calc.py": PADDING + GOOD_ADD})
     second = _commit_on(env, first, {"div.py": GOOD_DIV})  # another removed task, its first line already told about
@@ -894,7 +894,7 @@ def test_a_note_covers_only_the_removed_work_it_told_about(env):
     assert not rebase_carry._still_held(run, head, work, {"head": start, "told": [second]}, [first])
 
 
-def test_removed_tips_git_cannot_combine_can_still_be_taken_out(env):
+def _tips_git_cannot_combine(env, monkeypatch):
     start = _commit_on(env, _git(env.repo, "rev-parse", "HEAD"), {"calc.py": PADDING})
     one = _commit_on(env, start, {"calc.py": PADDING + "x = 1\n"})
     two = _commit_on(env, start, {"calc.py": PADDING + "x = 2\n"})
@@ -926,7 +926,7 @@ def test_a_removed_file_whose_name_is_not_utf8_is_still_found(env):
     assert work["paths"] == {"\\xff.txt": "present"}, work
 
 
-def test_a_large_removal_puts_no_path_list_on_a_git_command_line(env, monkeypatch):
+def _no_path_list_on_a_command_line(env, monkeypatch):
     head = _git(env.repo, "rev-parse", "HEAD")
     sizes, real = [], subprocess.run
 
@@ -939,13 +939,20 @@ def test_a_large_removal_puts_no_path_list_on_a_git_command_line(env, monkeypatc
     assert sizes and max(sizes) < 32767, max(sizes)  # the Windows limit
 
 
-def test_a_failing_ancestry_check_raises_instead_of_reading_clean(env):
+def _a_failing_ancestry_check(env, monkeypatch):
     head = _git(env.repo, "rev-parse", "HEAD")
     with pytest.raises(paths.GitError):
         rebase_carry._removed_work(_plain_run(env, head), "1" * 40, {head: "T1"}, [], {})
 
 
-def test_a_retried_rerun_after_a_failed_one_keeps_the_base_without_the_removed_work(env, monkeypatch):
+@pytest.mark.parametrize("case", [_own_lines_after_the_executor_was_told, _a_note_covers_only_what_it_told,
+                                  _tips_git_cannot_combine, _no_path_list_on_a_command_line, _a_failing_ancestry_check],
+                         ids=["own-lines", "note", "uncombinable-tips", "long-path-list", "failing-ancestry"])
+def test_the_rules_for_removed_work_hold_on_a_plain_history(env, monkeypatch, case):
+    case(env, monkeypatch)
+
+
+def _a_retried_rerun_keeps_the_base(env, monkeypatch):
     _run(env, monkeypatch, _plan(*STACK_TWO))
     removed = _accepted(env, "T1")
     _sql(env, "UPDATE tasks SET depends_json='[]' WHERE id='T2'")
@@ -958,7 +965,7 @@ def test_a_retried_rerun_after_a_failed_one_keeps_the_base_without_the_removed_w
     assert not _has(env, base, removed) and "REMOVED WORK" in brief, (base, brief)
 
 
-def test_a_running_executor_is_told_to_take_the_removed_work_out(env, monkeypatch):
+def _a_running_executor_is_told(env, monkeypatch):
     _run(env, monkeypatch, _plan(*STACK_TWO))
     old = _accepted(env, "T2")
     _sql(env, "UPDATE tasks SET status='changes_required', pause_reason='a fix', depends_json='[]' WHERE id='T2'")
@@ -976,6 +983,12 @@ def test_a_running_executor_is_told_to_take_the_removed_work_out(env, monkeypatc
     (worktree / "OFFICE_SELF_REVIEW.md").write_text(f"COMMIT {_git(worktree, 'rev-parse', 'HEAD')}\nROUND 1\n{lenses}")
     env.office("submit", cwd=worktree, env={"OFFICE_DISPATCH_ID": did})
     assert _tasks(env)["T2"] != "accepted" and _accepted(env, "T2") == old, env.office("status")[1]
+
+
+@pytest.mark.parametrize("case", [_a_running_executor_is_told, _a_retried_rerun_keeps_the_base],
+                         ids=["running-executor", "retried-rerun"])
+def test_a_take_out_reaches_a_running_executor_and_a_retried_rerun(env, monkeypatch, case):
+    case(env, monkeypatch)
 
 
 def test_an_unpinned_run_keeps_a_removed_tasks_work_as_before(env, monkeypatch):
