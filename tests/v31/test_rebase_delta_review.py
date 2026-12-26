@@ -978,6 +978,7 @@ def _prove_head(env, monkeypatch, start: str, approved: str, base: str, commit: 
             (convergence, "_compose", {"status": "composed", "commit": commit}),
             (convergence, "_check_production_build", {"status": "composed"}), (convergence, "find_scope", scope),
             (convergence, "lanes", []),
+            (state, "get_run", {}),
             (rebase_carry, "_declared_checks", []), (rebase_carry, "_commands", ["true"]),
             (rebase_carry, "check_failure", None), (rebase_carry, "_reviewed", None),
             (rebase_carry, "_reference", (reference, None))):
