@@ -375,6 +375,7 @@ The move and `verify` times grow with the database: they read every row. A move 
 | `lifecycle` | `start` | `run_id` | `run + DISPATCHING + repository` | 1 |
 | `lifecycle` | `start` | `source['id']` | `run` | 1 |
 | `plans` | `_repin_open_review` | `run['id']` | `run + session-binding` | 1 |
+| `plans` | `job_plan_review` | `run['id']` | `run` | 2 |
 | `plans` | `job_plan_review` | `run['id']` | `run + DISPATCHING` | 1 |
 | `plans` | `request_review` | `run['id']` | `run + session-binding` | 1 |
 | `plans` | `show_diagram` | `run['id']` | `run + route-learning` | 1 |

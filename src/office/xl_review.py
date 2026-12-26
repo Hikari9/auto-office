@@ -232,7 +232,12 @@ def audit_plan_job(con, run: dict, gate: dict, plan: dict, lead_brief: str, cwd:
             if len(xl["reports"]) < len(specs):
                 name, _, reason = specs[len(xl["reports"])]
                 with db.transaction(con, run["id"]):
-                    stage_gate = _make_gate(con, run, gate, name, reason)
+                    # The review may have closed since this job entered it (a newer revision, a waiver): no next audit.
+                    closed = con.execute("SELECT status FROM gates WHERE id=? AND status NOT IN ('queued','running')",
+                                         (gate["id"],)).fetchone()
+                    stage_gate = None if closed else _make_gate(con, run, gate, name, reason)
+                if closed:
+                    return {"fallback_queued": f"none: gate {closed['status']}", "skipped": closed["status"]}
                 cur = {"name": name, "gate": stage_gate["id"]}
             else:
                 cur = {"name": None, "gate": gate["id"]}

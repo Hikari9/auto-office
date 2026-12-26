@@ -298,6 +298,10 @@ def test_resume_and_a_late_result_cannot_reopen_a_closed_review(env):
     resume queues nothing; the stored verdicts are untouched."""
     _start(env, plan=PLAN_TWO)
     first = _queued(env)[0]["id"]
+    con = env.con()
+    with con:  # its reviewer has launched: only then can a late result arrive (a queued round ends with the revision)
+        con.execute("UPDATE gates SET status='running' WHERE id=?", (first,))
+    con.close()
     _o(env, "amend", "plan", "--", "reword the docstring", check=0)
     second = [g["id"] for g in _queued(env) if g["id"] != first]
     assert len(second) == 1, "the open cycle reviews the revision"

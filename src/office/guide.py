@@ -713,6 +713,13 @@ def _plan_review_live(con, run: dict) -> str:
     d = con.execute("SELECT id, pane_id FROM dispatches WHERE gate_id=? AND ended_at IS NULL ORDER BY started_at DESC NULLS LAST "
                     "LIMIT 1", (g["id"],)).fetchone()
     if d is None:
+        # An XL run's independent audits run on their own gates before the lead launches on this one.
+        audit = con.execute("SELECT a.subject, d.id, d.pane_id FROM gates a JOIN dispatches d ON d.gate_id=a.id "
+                            "WHERE a.run_id=? AND a.kind='goldfish_audit' AND a.input_key LIKE ? AND d.ended_at IS NULL "
+                            "ORDER BY d.started_at DESC NULLS LAST LIMIT 1", (run["id"], f"goldfish:{g['id']}:%")).fetchone()
+        if audit:
+            return (f"running (p{g['plan_version']} {audit['subject'].partition(':')[2]} audit, reviewer {audit['id']}"
+                    + (f" pane {audit['pane_id']}" if audit["pane_id"] else "") + "; the lead reviews after the audits)")
         did = plans.reviewer_ended_without_verdict(con, g)
         return (f"queued (p{g['plan_version']} {g['id']}; reviewer {did} ended with no verdict, next route pending)"
                 if did else f"queued (p{g['plan_version']} {g['id']}; no reviewer running yet)")

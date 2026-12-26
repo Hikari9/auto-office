@@ -565,6 +565,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_startup_prompts.py` | keep |  |
 | `tests/v31/test_startup_trust_short_pane.py` | keep |  |
 | `tests/v31/test_state_core.py` | keep |  |
+| `tests/v31/test_superseded_plan_review.py` | keep | added for #1764: a newer plan revision ends the older reviews |
 | `tests/v31/test_task_aware_routing.py` | keep |  |
 | `tests/v31/test_task_prs.py` | keep |  |
 | `tests/v31/test_task_prs_stacking.py` | keep |  |
@@ -690,7 +691,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_pg_exclusions.py` | keep | added for the Postgres backend: the list of tests the Postgres run leaves out: what it lets through and what fails |
 | `tests/test_storage_bench.py` | keep | added for the Postgres backend: scripts/storage_bench.py puts each wait down to its cause |
 
-Totals: {'keep': 444, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 445, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 
