@@ -3,6 +3,7 @@ reopens the first conflicting task for its executor."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import uuid
@@ -10,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from office import land, state
+from office import integration, jobs, land, paths, routing, state
 from conftest import GOOD_ADD, GOOD_MUL, PLAN_TWO, start_inline
 from test_task_prs import PLAN_STACKED, gh, github, remote_head
 
@@ -41,19 +42,21 @@ def _git(root: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout.strip()
 
 
-def _run(env, monkeypatch, plan: str = PLAN_STACKED, tasks=("T1", "T2"), together: bool = True) -> Path:
+def _run(env, monkeypatch, plan: str = PLAN_STACKED, tasks=("T1", "T2"), together: bool = True,
+         writes: list[dict] | None = None, batches: list[tuple] | None = None) -> Path:
     (env.repo / "calc.py").write_text(PADDING)
     _git(env.repo, "add", "calc.py")
     _git(env.repo, "commit", "-qm", "calc exists")
     bare = github(env, monkeypatch)
     env.trust()
     work = {"calc.py": PADDING + GOOD_ADD, "mul.py": GOOD_MUL, "sub.py": GOOD_SUB, "div.py": GOOD_DIV}
-    env.script(executor=[{"write": {name: work[name]}, "submit": True}
-                         for name in list(work)[:len(tasks)]],
+    env.script(executor=[{"write": w, "submit": True}
+                         for w in writes or [{name: work[name]} for name in list(work)[:len(tasks)]]],
                convergence_reviewer=[APPROVE])
     start_inline(env, plan=plan, extra=("--issue", "7"))
     env.office("approve", "plan", "--quote", "go end to end", check=0)
-    for batch in [tasks] if together else [(t,) for t in tasks]:  # one dispatch stacks each task on the one before
+    # one dispatch stacks each task on the one before
+    for batch in batches or ([tasks] if together else [(t,) for t in tasks]):
         env.office("dispatch", *batch, check=0)
     assert _tasks(env) == dict.fromkeys(tasks, "accepted")
     env.script(convergence_reviewer=[APPROVE])
@@ -132,7 +135,6 @@ def test_a_small_difference_is_reviewed_alone_and_says_what_it_builds_on(env, mo
     real = gates.run_reviewer
 
     def watched(con, run, *args, **kwargs):
-        from office import integration
         seen["status"] = integration.status(con, run)["detail"]
         seen["resume_from"] = kwargs.get("resume_from")
         return real(con, run, *args, **kwargs)
@@ -556,3 +558,520 @@ def test_a_running_executor_is_told_of_the_conflict_and_a_large_resolution_gets_
     assert _gates(env) == {"L-T1": 1, "S-rebase": 1}
     assert "DIFFERENCE REVIEW" not in _review_brief(env)
     assert "changed lines, past the 150" in _stopped(env), _stopped(env)
+
+
+# ------------------------------------------------------------------ a removed task's work
+
+def _plan(*tasks: tuple[str, str, str, str]) -> str:
+    """A plan of (id, file, depends, function) tasks."""
+    head = PLAN_TWO.split("### T1:")[0].replace("add and mul exist", "the functions exist")
+    blocks = [f"### {tid}: Implement {fn}\nscope: {scope}\ndepends: {depends}\n"
+              f"checks: python3 -c \"import {fn}\"\ntask_size: M\n"
+              "task_size_rationale: fixture task sized M so the plan passes the unsized-task refusal\n"
+              f"accept:\n- {fn} exists\nvisual: none\n" for tid, scope, depends, fn in tasks]
+    return head + "\n".join(blocks)
+
+
+def _amend(env, plan: str) -> None:
+    env.write_plan(plan)
+    env.office("amend", "plan", "--contract", "--", "the plan changed", check=0)
+    env.office("approve", "plan", "--quote", "approved", check=0)
+
+
+def _reason(env, tid: str) -> str:
+    return _sql(env, "SELECT pause_reason FROM tasks WHERE id=?", tid)[0][0] or ""
+
+
+def _accepted(env, tid: str) -> str:
+    return _sql(env, "SELECT r.commit_sha FROM tasks t JOIN revisions r ON r.id=t.accepted_revision_id "
+                     "WHERE t.id=?", tid)[0][0]
+
+
+def _has(env, commit: str, ancestor: str) -> bool:
+    return subprocess.run(["git", "-C", str(env.repo), "merge-base", "--is-ancestor", ancestor, commit]).returncode == 0
+
+
+def _submit(env, did: str, worktree: Path) -> None:
+    lenses = "".join(f"LENS {n} reviewed\n" for n in ("security", "edge-cases", "platform", "test-strength"))
+    (worktree / "OFFICE_SELF_REVIEW.md").write_text(f"COMMIT {_git(worktree, 'rev-parse', 'HEAD')}\nROUND 1\n{lenses}")
+    env.office("submit", cwd=worktree, env={"OFFICE_DISPATCH_ID": did}, check=0)
+
+
+def _composed(env, *lanes: str) -> list[str]:
+    """The integration and `lanes` compositions of what is accepted now."""
+    env.office("wait", "--timeout", "2")
+    con = env.con()
+    try:
+        run = state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
+        now = integration.status(con, run)
+    finally:
+        con.close()
+    landing = _landing(env)
+    assert now["status"] == "accepted", (now, env.office("status")[1])
+    return [landing["integration"]["commit"],
+            *(landing["convergence"][lane]["commit"] for lane in lanes)]
+
+
+def _show(env, commit: str, path: str) -> str:
+    done = subprocess.run(["git", "-C", str(env.repo), "show", f"{commit}:{path}"], capture_output=True, text=True)
+    return done.stdout
+
+
+STACK_TWO = (("T1", "calc.py", "none", "calc"), ("T2", "mul.py", "T1", "mul"))
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "undeclared"])
+def test_a_removed_task_is_taken_out_of_the_task_stacked_on_it(env, monkeypatch, declared):
+    bare = _run(env, monkeypatch, _plan(*STACK_TWO))
+    removed, old = _accepted(env, "T1"), _accepted(env, "T2")
+    assert _has(env, old, removed)
+    if not declared:  # T2 stays stacked, but no plan version says so any more
+        _sql(env, "UPDATE tasks SET depends_json='[]' WHERE id='T2'")
+    env.script(executor=[{"ack": "A1", "write": {"mul.py": GOOD_MUL}, "submit": True}], convergence_reviewer=[APPROVE])
+    _amend(env, _plan(("T2", "mul.py", "none", "mul")))
+    # A declared dependency makes the amendment relaunch T2 itself; without one only the commits tell that T2 holds it.
+    if declared:
+        did = _sql(env, "SELECT current_dispatch_id FROM tasks WHERE id='T2'")[0][0]
+        brief = next(env.state.rglob(f"{did}/brief.md")).read_text()
+        worktree = Path(_sql(env, "SELECT worktree FROM dispatches WHERE id=?", did)[0][0])
+    else:
+        assert _tasks(env) == {"T1": "cancelled", "T2": "changes_required"}, env.office("status")[1]
+        assert "removed T1" in _reason(env, "T2") and _accepted(env, "T2") == old
+        did, brief, worktree, _ = _rerun_brief(env, "T2")
+    cleaned = _git(worktree, "log", "-1", "--format=%H", "--grep", "take the removed T1 work out of T2")
+    assert "REMOVED WORK: the plan removed T1" in brief and "takes that work out" in brief, brief
+    assert _git(worktree, "rev-list", "--parents", "-n", "1", cleaned).split()[1:] == [old]  # one ordinary commit
+    assert (worktree / "calc.py").read_text() == PADDING and (worktree / "mul.py").read_text() == GOOD_MUL
+    if not declared:
+        _submit(env, did, worktree)
+
+    assert _tasks(env) == {"T1": "cancelled", "T2": "accepted"}, env.office("status")[1]
+    assert _has(env, _accepted(env, "T2"), cleaned)
+    for commit in _composed(env, "L-T2"):
+        assert _show(env, commit, "calc.py") == PADDING and _show(env, commit, "mul.py") == GOOD_MUL
+        assert _has(env, commit, removed)  # in the history, its work is not, and T2 is not reopened again
+
+
+def test_removing_the_middle_of_a_stack_leaves_the_tasks_that_do_not_hold_it_alone(env, monkeypatch):
+    stack = (("T1", "calc.py", "none", "calc"), ("T2", "mul.py", "T1", "mul"), ("T3", "sub.py", "T2", "sub"),
+             ("T4", "div.py", "none", "div"))
+    _run(env, monkeypatch, _plan(*stack), ("T1", "T2", "T3", "T4"), together=False)
+    removed, apart = _accepted(env, "T2"), {tid: _accepted(env, tid) for tid in ("T1", "T4")}
+    assert _has(env, _accepted(env, "T3"), removed) and not _has(env, apart["T4"], removed)
+    env.script(executor=[{"ack": "A1", "write": {"sub.py": GOOD_SUB}, "submit": True}], convergence_reviewer=[APPROVE])
+    _amend(env, _plan(stack[0], ("T3", "sub.py", "T1", "sub"), stack[3]))
+    assert _tasks(env) == {"T1": "accepted", "T2": "cancelled", "T3": "accepted", "T4": "accepted"}, env.office("status")[1]
+    assert {tid: _accepted(env, tid) for tid in apart} == apart
+    assert not _sql(env, "SELECT 1 FROM events WHERE kind='task.restack_needed' AND task_id IN ('T1', 'T4')")
+    for commit in _composed(env):
+        assert _show(env, commit, "mul.py") == "" and _show(env, commit, "sub.py") == GOOD_SUB
+        assert _show(env, commit, "calc.py") == PADDING + GOOD_ADD and _show(env, commit, "div.py") == GOOD_DIV
+
+
+SAME_FILE = (("T1", "calc.py", "none", "calc"), ("T2", "calc.py", "T1", "calc"))
+OWN = "# the second task's own line\n"
+
+
+def _stacked_on_one_file(env, monkeypatch, second: str) -> tuple[str, str]:
+    """T1 and T2 both change calc.py, T2 on top of T1, then the plan removes T1 and no dependency says they stacked."""
+    _run(env, monkeypatch, _plan(*SAME_FILE), writes=[{"calc.py": PADDING + GOOD_ADD}, {"calc.py": second}])
+    removed, old = _accepted(env, "T1"), _accepted(env, "T2")
+    _sql(env, "UPDATE tasks SET depends_json='[]' WHERE id='T2'")
+    _amend(env, _plan(("T2", "calc.py", "none", "calc")))
+    assert _tasks(env) == {"T1": "cancelled", "T2": "changes_required"}, env.office("status")[1]
+    return removed, old
+
+
+def test_taking_removed_work_out_keeps_the_tasks_own_lines_in_the_same_file(env, monkeypatch):
+    _stacked_on_one_file(env, monkeypatch, OWN + PADDING + GOOD_ADD)
+    did, _, worktree, _ = _rerun_brief(env, "T2")
+    assert (worktree / "calc.py").read_text() == OWN + PADDING
+    _submit(env, did, worktree)
+    assert _tasks(env)["T2"] == "accepted", env.office("status")[1]
+    assert {_show(env, c, "calc.py") for c in _composed(env, "L-T2")} == {OWN + PADDING}
+
+
+def test_removed_work_office_cannot_take_out_goes_to_the_executor(env, monkeypatch):
+    changed = PADDING + GOOD_ADD.replace("a + b", "b + a")
+    removed, old = _stacked_on_one_file(env, monkeypatch, changed)
+    did, brief, worktree, _ = _rerun_brief(env, "T2")
+    assert f"the plan removed T1 (commit {removed})" in brief and "still holds that work in calc.py" in brief, brief
+    assert "Take it out yourself" in brief, brief
+    assert _git(worktree, "rev-parse", "HEAD") == old and (worktree / "calc.py").read_text() == changed
+
+    # A new commit that leaves the file as it was still holds the work, so it is not accepted.
+    _git(worktree, "commit", "-qm", "nothing", "--allow-empty")
+    _submit(env, did, worktree)
+    assert _tasks(env)["T2"] == "changes_required" and _accepted(env, "T2") == old, env.office("status")[1]
+
+    (worktree / "calc.py").write_text(PADDING + OWN)
+    _git(worktree, "commit", "-qam", "take it out")
+    _submit(env, did, worktree)
+    assert _tasks(env)["T2"] == "accepted", env.office("status")[1]
+    assert {_show(env, c, "calc.py") for c in _composed(env, "L-T2")} == {PADDING + OWN}
+    integrated = _composed(env)[0]
+    assert "def add" not in _show(env, integrated, "calc.py")
+
+    def cleanups() -> int:
+        return _sql(env, "SELECT COUNT(*) FROM events WHERE kind='convergence.cleanup' AND summary LIKE ?", "L-T2:%")[0][0]
+
+    # A later fix round does not report what the executor already took out.
+    _sql(env, "UPDATE tasks SET status='changes_required', pause_reason='a fix' WHERE id='T2'")
+    env.office("revoke", "T2", check=0)
+    did, brief, worktree, _ = _rerun_brief(env, "T2")
+    assert "still holds that work" not in brief and (worktree / "calc.py").read_text() == PADDING + OWN, brief
+
+    # The lane is approved, so from here it keeps its commit (APPROVED cleanup) and only the integration is rebuilt.
+    seen = cleanups()
+    (worktree / "calc.py").write_text(PADDING + OWN + "# repaired\n")
+    _git(worktree, "commit", "-qam", "repair")
+    _submit(env, did, worktree)
+    assert _tasks(env)["T2"] == "accepted", env.office("status")[1]
+    assert cleanups() > seen
+    repaired = _composed(env)[0]
+    assert repaired != integrated
+    assert _show(env, repaired, "calc.py") == PADDING + OWN + "# repaired\n"
+    assert "def add" not in _show(env, repaired, "calc.py")
+
+    # The executor took the work out itself, so lines it writes after that are its own, the original ones too.
+    _sql(env, "UPDATE tasks SET status='changes_required', pause_reason='another fix' WHERE id='T2'")
+    env.office("revoke", "T2", check=0)
+    did, brief, worktree, _ = _rerun_brief(env, "T2")
+    assert "still holds that work" not in brief, brief
+    seen = cleanups()
+    (worktree / "calc.py").write_text(OWN + PADDING + GOOD_ADD)
+    _git(worktree, "commit", "-qam", "add is needed after all")
+    _submit(env, did, worktree)
+    assert _tasks(env)["T2"] == "accepted", env.office("status")[1]
+    assert cleanups() > seen
+    assert _show(env, _composed(env)[0], "calc.py") == OWN + PADDING + GOOD_ADD
+
+
+def _commit_on(env, parent: str, files: dict[str, str]) -> str:
+    """A commit of `files` on `parent`, for the history a test of the git rules needs."""
+    _git(env.repo, "checkout", "-q", "--detach", parent)
+    for name, text in files.items():
+        (env.repo / name).write_text(text)
+        _git(env.repo, "add", name)
+    _git(env.repo, "commit", "-qm", "change")
+    return _git(env.repo, "rev-parse", "HEAD")
+
+
+def _plain_run(env, start: str) -> dict:
+    return {"id": "0" * 32, "repo_root": str(env.repo), "base_sha": start}
+
+
+def test_removed_lines_left_while_editing_elsewhere_are_not_accepted(env, monkeypatch):
+    _, old = _stacked_on_one_file(env, monkeypatch, PADDING + GOOD_ADD.replace("a + b", "b + a"))
+    did, brief, worktree, _ = _rerun_brief(env, "T2")
+    assert "Take it out yourself" in brief, brief
+    # The removed lines exactly as T1 wrote them, and an edit of the executor's own in another place.
+    (worktree / "calc.py").write_text(OWN + PADDING + GOOD_ADD)
+    _git(worktree, "commit", "-qam", "edit another place")
+    _submit(env, did, worktree)
+    assert _tasks(env)["T2"] == "changes_required" and _accepted(env, "T2") == old, env.office("status")[1]
+
+    env.office("revoke", "T2", check=0)
+    did, brief, worktree, _ = _rerun_brief(env, "T2")
+    assert "takes that work out" in brief and (worktree / "calc.py").read_text() == OWN + PADDING, brief
+    _submit(env, did, worktree)
+    assert _tasks(env)["T2"] == "accepted", env.office("status")[1]
+    assert {_show(env, c, "calc.py") for c in _composed(env, "L-T2")} == {OWN + PADDING}
+
+
+def test_the_same_change_made_beside_the_removed_work_is_not_taken_out(env):
+    start = _commit_on(env, _git(env.repo, "rev-parse", "HEAD"), {"calc.py": PADDING})
+    removed = _commit_on(env, start, {"calc.py": PADDING + GOOD_ADD})
+    own = _commit_on(env, start, {"calc.py": PADDING + GOOD_ADD + "\n"})
+    own = _commit_on(env, own, {"calc.py": PADDING + GOOD_ADD})  # the live task wrote the same lines itself
+    _git(env.repo, "merge", "-q", "--no-edit", removed)
+    head = _git(env.repo, "rev-parse", "HEAD")
+    run = _plain_run(env, start)
+    work = rebase_carry._removed_work(run, head, {removed: "T1"}, [], {})
+    commit, why = rebase_carry._take_out(run, "T2", head, work, {removed: "T1"}, [], {})
+    assert commit is None and why == "other commits also changed calc.py", (commit, why)
+
+
+def test_a_newer_removed_commit_is_still_found_after_a_clean_up(env):
+    start = _commit_on(env, _git(env.repo, "rev-parse", "HEAD"), {"calc.py": PADDING})
+    first = _commit_on(env, start, {"calc.py": PADDING + GOOD_ADD})
+    live = _commit_on(env, first, {"mul.py": GOOD_MUL})
+    cleaned = _commit_on(env, live, {"calc.py": PADDING})  # takes the first commit's work out
+    newer = _commit_on(env, first, {"div.py": GOOD_DIV})  # the removed task's later commit, on an uncleaned branch
+    run, gone = _plain_run(env, start), {first: "T1", newer: "T1"}
+    assert rebase_carry._removed_work(run, cleaned, gone, [], {})["paths"] == {}
+
+    _git(env.repo, "checkout", "-q", "--detach", cleaned)
+    _git(env.repo, "merge", "-q", "--no-edit", newer)
+    merged = _git(env.repo, "rev-parse", "HEAD")
+    assert _show(env, merged, "calc.py") == PADDING  # the merge does not bring the cleaned work back
+    found = rebase_carry._removed_work(run, merged, gone, [], {})
+    assert found["paths"] == {"div.py": "present"} and found["tips"] == [newer], found
+
+
+def test_lines_the_executor_writes_again_after_a_clean_up_are_its_own(env, monkeypatch):
+    _stacked_on_one_file(env, monkeypatch, OWN + PADDING + GOOD_ADD)
+    did, _, worktree, _ = _rerun_brief(env, "T2")
+    assert (worktree / "calc.py").read_text() == OWN + PADDING
+    (worktree / "calc.py").write_text(OWN + PADDING + GOOD_ADD)  # the task needs the same lines
+    _git(worktree, "commit", "-qam", "add is needed here")
+    _submit(env, did, worktree)
+    assert _tasks(env)["T2"] == "accepted", env.office("status")[1]
+    assert {_show(env, c, "calc.py") for c in _composed(env, "L-T2")} == {OWN + PADDING + GOOD_ADD}
+
+    _sql(env, "UPDATE tasks SET status='changes_required', pause_reason='a fix' WHERE id='T2'")
+    env.office("revoke", "T2", check=0)
+    _, brief, worktree, _ = _rerun_brief(env, "T2")
+    assert (worktree / "calc.py").read_text() == OWN + PADDING + GOOD_ADD and "REMOVED WORK" not in brief, brief
+
+
+@pytest.mark.parametrize("reader", ["_gone", "_removed_work"])
+def test_a_git_failure_keeps_the_checks_result_and_says_how_to_go_on(env, monkeypatch, reader):
+    _run(env, monkeypatch, _plan(*STACK_TWO))
+    _sql(env, "UPDATE tasks SET depends_json='[]' WHERE id='T2'")
+    _amend(env, _plan(("T2", "mul.py", "none", "mul")))
+    did, _, worktree, _ = _rerun_brief(env, "T2")
+
+    def fails(*args, **kwargs):
+        raise paths.GitError(("rev-list",), 128, "bad object")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(rebase_carry, reader, fails)
+        _submit(env, did, worktree)
+        _sql(env, "UPDATE outbox SET not_before=NULL WHERE kind='converge' AND status='queued'")
+        con = env.con()
+        jobs.run_pending(con)  # the removal check's last attempt
+        now = integration.status(con, state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0]))
+        con.close()
+        rev = _sql(env, "SELECT current_revision_id FROM tasks WHERE id='T2'")[0][0]
+        checks = _sql(env, "SELECT status, verdict FROM gates WHERE kind='checks' AND revision_id=?", rev)
+        assert [tuple(g) for g in checks] == [("done", "APPROVED")], checks
+        assert _tasks(env)["T2"] == "submitted", _tasks(env)
+        assert now["status"] == "blocked" and "removed-work check failed for T2" in now["detail"], now
+        said = _sql(env, "SELECT summary FROM events WHERE kind='task.removal_unchecked'")[0][0]
+        assert said.startswith("T2:") and "office resume" in said, said
+
+        # The old failure says nothing about a revision that still waits for its checks.
+        _sql(env, "UPDATE gates SET status='queued' WHERE kind='checks' AND revision_id=?", rev)
+        con = env.con()
+        run = state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
+        assert integration.status(con, run)["status"] == "waiting"
+        con.close()
+        _sql(env, "UPDATE gates SET status='done' WHERE kind='checks' AND revision_id=?", rev)
+
+    env.office("resume", check=0)
+    env.office("wait", "--timeout", "2")
+    assert _tasks(env)["T2"] == "accepted", env.office("status")[1]
+
+
+def _own_lines_after_the_executor_was_told(env, monkeypatch):
+    start = _commit_on(env, _git(env.repo, "rev-parse", "HEAD"), {"calc.py": PADDING})
+    removed = _commit_on(env, start, {"calc.py": PADDING + GOOD_ADD})
+    own = _commit_on(env, start, {"calc.py": PADDING + GOOD_ADD + "\n"})
+    own = _commit_on(env, own, {"calc.py": PADDING + GOOD_ADD})
+    _git(env.repo, "merge", "-q", "--no-edit", removed)
+    head = _git(env.repo, "rev-parse", "HEAD")
+    run = _plain_run(env, start)
+    work = rebase_carry._removed_work(run, head, {removed: "T1"}, [], {})
+    assert work["paths"] == {"calc.py": "present"}, work
+    # A commit beside the removed work wrote the same lines, and the file changed since the executor was told.
+    assert not rebase_carry._still_held(run, head, work, {"head": start, "told": [removed]}, [])
+    # The file is as the executor got it: held, unless a live commit has it in that form.
+    untouched = {"head": removed, "told": [removed]}
+    assert rebase_carry._still_held(run, head, work, untouched, [])
+    assert not rebase_carry._still_held(run, head, work, untouched, [own])
+
+
+def _a_note_covers_only_what_it_told(env, monkeypatch):
+    start = _commit_on(env, _git(env.repo, "rev-parse", "HEAD"), {"calc.py": PADDING})
+    first = _commit_on(env, start, {"calc.py": PADDING + GOOD_ADD})
+    second = _commit_on(env, first, {"div.py": GOOD_DIV})  # another removed task, its first line already told about
+    head = _commit_on(env, second, {"div.py": GOOD_DIV.replace("a / b", "a // b")})
+    run = _plain_run(env, start)
+    work = rebase_carry._removed_work(run, head, {second: "T3"}, [first], {})
+    assert work["paths"] == {"div.py": "unknown"}, work
+    assert rebase_carry._still_held(run, head, work, {"head": start, "told": [first]}, [first])
+    assert not rebase_carry._still_held(run, head, work, {"head": start, "told": [second]}, [first])
+
+
+def _tips_git_cannot_combine(env, monkeypatch):
+    start = _commit_on(env, _git(env.repo, "rev-parse", "HEAD"), {"calc.py": PADDING})
+    one = _commit_on(env, start, {"calc.py": PADDING + "x = 1\n"})
+    two = _commit_on(env, start, {"calc.py": PADDING + "x = 2\n"})
+    _git(env.repo, "checkout", "-q", "--detach", one)
+    assert subprocess.run(["git", "-C", str(env.repo), "merge", "-q", two], capture_output=True).returncode != 0
+    (env.repo / "calc.py").write_text(PADDING + "x = 1\nx = 2\n")
+    _git(env.repo, "commit", "-qam", "resolve")
+    head = _git(env.repo, "rev-parse", "HEAD")
+    run, gone = _plain_run(env, start), {one: "T1", two: "T3"}
+    assert rebase_carry._removed_work(run, head, gone, [], {})["paths"]
+    cleaned = _commit_on(env, head, {"calc.py": PADDING})
+    assert rebase_carry._removed_work(run, cleaned, gone, [], {})["paths"] == {}
+
+
+def test_a_removed_file_whose_name_is_not_utf8_is_still_found(env):
+    start = _commit_on(env, _git(env.repo, "rev-parse", "HEAD"), {"calc.py": PADDING})
+    # The name exists only in git objects: not every filesystem can hold it.
+    index = {**os.environ, "GIT_INDEX_FILE": str(env.tmp / "raw-index")}
+
+    def raw(*args: str, data: bytes = b"") -> bytes:
+        return subprocess.run(["git", "-C", str(env.repo), *args], input=data, env=index, capture_output=True,
+                              check=True).stdout.strip()
+
+    raw("read-tree", start)
+    blob = raw("hash-object", "-w", "--stdin", data=b"x = 1\n")
+    raw("update-index", "--add", "--index-info", data=b"100644 " + blob + b"\t\xff.txt\n")
+    removed = _git(env.repo, "commit-tree", raw("write-tree").decode(), "-p", start, "-m", "raw name")
+    work = rebase_carry._removed_work(_plain_run(env, start), removed, {removed: "T1"}, [], {})
+    assert work["paths"] == {"\\xff.txt": "present"}, work
+
+
+def _no_path_list_on_a_command_line(env, monkeypatch):
+    head = _git(env.repo, "rev-parse", "HEAD")
+    sizes, real = [], subprocess.run
+
+    def spy(args, *rest, **kwargs):
+        sizes.append(sum(len(str(a)) + 1 for a in args))
+        return real(args, *rest, **kwargs)
+
+    monkeypatch.setattr(rebase_carry.subprocess, "run", spy)
+    rebase_carry._entries(env.repo, head, [f"src/{n:05d}-{'x' * 40}.py" for n in range(2000)])
+    assert sizes and max(sizes) < 32767, max(sizes)  # the Windows limit
+
+
+def _a_failing_ancestry_check(env, monkeypatch):
+    head = _git(env.repo, "rev-parse", "HEAD")
+    with pytest.raises(paths.GitError):
+        rebase_carry._removed_work(_plain_run(env, head), "1" * 40, {head: "T1"}, [], {})
+
+
+@pytest.mark.parametrize("case", [_own_lines_after_the_executor_was_told, _a_note_covers_only_what_it_told,
+                                  _tips_git_cannot_combine, _no_path_list_on_a_command_line, _a_failing_ancestry_check],
+                         ids=["own-lines", "note", "uncombinable-tips", "long-path-list", "failing-ancestry"])
+def test_the_rules_for_removed_work_hold_on_a_plain_history(env, monkeypatch, case):
+    case(env, monkeypatch)
+
+
+def _a_retried_rerun_keeps_the_base(env, monkeypatch):
+    _run(env, monkeypatch, _plan(*STACK_TWO))
+    removed = _accepted(env, "T1")
+    _sql(env, "UPDATE tasks SET depends_json='[]' WHERE id='T2'")
+    _amend(env, _plan(("T2", "mul.py", "none", "mul")))
+    with monkeypatch.context() as patched:  # fails after the take-out commit, before there is a dispatch
+        patched.setattr(routing, "filled_since", lambda *a, **k: "the route is full")
+        code, out = env.office("rerun", "T2", "--fresh", env={"OFFICE_WORKER_LAUNCHER": "external"})
+        assert code != 0 and "the route is full" in out, out
+    _, brief, _, base = _rerun_brief(env, "T2")
+    assert not _has(env, base, removed) and "REMOVED WORK" in brief, (base, brief)
+
+
+def _a_running_executor_is_told(env, monkeypatch):
+    _run(env, monkeypatch, _plan(*STACK_TWO))
+    old = _accepted(env, "T2")
+    _sql(env, "UPDATE tasks SET status='changes_required', pause_reason='a fix', depends_json='[]' WHERE id='T2'")
+    did, _, worktree, _ = _rerun_brief(env, "T2")  # a live external session on T2
+    assert _tasks(env)["T2"] == "running", _tasks(env)
+    _amend(env, _plan(("T2", "mul.py", "none", "mul")))
+    assert _tasks(env)["T2"] == "running", env.office("status")[1]  # its session keeps the task
+    assert _sql(env, "SELECT 1 FROM outbox WHERE kind='notify_worker' AND dedup_key LIKE ?", "notify:removed:T2:%")
+    said = " ".join(r[0] for r in _sql(env, "SELECT summary FROM events WHERE kind='task.restack_needed'"))
+    assert "removed T1" in said, said
+
+    (worktree / "mul.py").write_text(GOOD_MUL + "# more\n")
+    _git(worktree, "commit", "-qam", "more, with the removed work still there")
+    lenses = "".join(f"LENS {n} reviewed\n" for n in ("security", "edge-cases", "platform", "test-strength"))
+    (worktree / "OFFICE_SELF_REVIEW.md").write_text(f"COMMIT {_git(worktree, 'rev-parse', 'HEAD')}\nROUND 1\n{lenses}")
+    env.office("submit", cwd=worktree, env={"OFFICE_DISPATCH_ID": did})
+    assert _tasks(env)["T2"] != "accepted" and _accepted(env, "T2") == old, env.office("status")[1]
+
+
+@pytest.mark.parametrize("case", [_a_running_executor_is_told, _a_retried_rerun_keeps_the_base],
+                         ids=["running-executor", "retried-rerun"])
+def test_a_take_out_reaches_a_running_executor_and_a_retried_rerun(env, monkeypatch, case):
+    case(env, monkeypatch)
+
+
+def test_an_unpinned_run_keeps_a_removed_tasks_work_as_before(env, monkeypatch):
+    _run(env, monkeypatch, _plan(*STACK_TWO))
+    gates_ = json.loads(_sql(env, "SELECT gates_json FROM runs")[0][0])
+    del gates_["rebase_carry"]
+    _sql(env, "UPDATE runs SET gates_json=?", json.dumps(gates_))
+    old = _accepted(env, "T2")
+    _sql(env, "UPDATE tasks SET depends_json='[]' WHERE id='T2'")
+    _amend(env, _plan(("T2", "mul.py", "none", "mul")))
+    assert _tasks(env) == {"T1": "cancelled", "T2": "accepted"} and _accepted(env, "T2") == old
+    assert "removed_work" not in _landing(env)
+    assert _sql(env, "SELECT accepted_revision_id FROM tasks WHERE id='T1'")[0][0]
+
+
+@pytest.mark.parametrize("conflicts", [False, True], ids=["put-back", "made-again"])
+def test_a_removed_task_that_returns_does_not_lose_its_work(env, monkeypatch, conflicts):
+    _run(env, monkeypatch, _plan(*STACK_TWO))
+    removed = _accepted(env, "T1")
+    _sql(env, "UPDATE tasks SET depends_json='[]' WHERE id='T2'")
+    _amend(env, _plan(("T2", "mul.py", "none", "mul")))
+    did, _, worktree, _ = _rerun_brief(env, "T2")
+    cleaned = _git(worktree, "rev-parse", "HEAD")
+    _submit(env, did, worktree)
+    assert _tasks(env)["T2"] == "accepted", env.office("status")[1]
+    if conflicts:  # T1's branch moved on in the same lines, so its old work cannot be applied by itself
+        wt = Path(_sql(env, "SELECT d.worktree FROM dispatches d WHERE task_id='T1'")[0][0])
+        (wt / "calc.py").write_text(PADDING + GOOD_ADD.replace("a + b", "b + a"))
+        _git(wt, "commit", "-qam", "more")
+
+    _amend(env, _plan(("T1", "calc.py", "none", "calc"), ("T2", "mul.py", "none", "mul")))
+    did, brief, worktree, _ = _rerun_brief(env, "T1")
+    if conflicts:
+        assert f"make it again: first git merge {cleaned}" in brief, brief
+        return
+    assert "puts it back in your branch" in brief, brief
+    assert (worktree / "calc.py").read_text() == PADDING + GOOD_ADD and _has(env, _git(worktree, "rev-parse", "HEAD"), cleaned)
+    _submit(env, did, worktree)
+    assert _tasks(env) == {"T1": "accepted", "T2": "accepted"}, env.office("status")[1]
+    for commit in _composed(env):
+        assert _show(env, commit, "calc.py") == PADDING + GOOD_ADD and _show(env, commit, "mul.py") == GOOD_MUL
+
+
+def test_a_returned_task_never_takes_in_a_live_tasks_unaccepted_commit(env, monkeypatch):
+    _run(env, monkeypatch, _plan(*STACK_TWO))
+    _sql(env, "UPDATE tasks SET depends_json='[]' WHERE id='T2'")
+    _amend(env, _plan(("T2", "mul.py", "none", "mul")))
+    _, _, second, _ = _rerun_brief(env, "T2")
+    unaccepted = _git(second, "rev-parse", "HEAD")  # takes T1's work out, and T2 has not submitted it
+    assert _accepted(env, "T2") != unaccepted
+
+    _amend(env, _plan(("T1", "calc.py", "none", "calc"), ("T2", "mul.py", "none", "mul")))
+    code, out = env.office("rerun", "T1", "--fresh", env={"OFFICE_WORKER_LAUNCHER": "external"})
+    first = Path(_sql(env, "SELECT worktree FROM dispatches WHERE task_id='T1'")[0][0])
+    assert not _has(env, _git(first, "rev-parse", "HEAD"), unaccepted), out
+    assert not any(_has(env, base, unaccepted)
+                   for (base,) in _sql(env, "SELECT base_commit FROM dispatches WHERE task_id='T1'")), out
+    assert code != 0 and "T2" in out and "not accepted" in out, out
+    assert (first / "calc.py").read_text() == PADDING + GOOD_ADD
+
+
+def test_a_conflict_commit_leaves_out_a_task_that_still_holds_removed_work(env, monkeypatch):
+    plan = _plan(("T1", "calc.py, sub.py", "none", "calc"), ("T2", "calc.py, mul.py", "none", "mul"),
+                 ("T3", "calc.py, div.py", "none", "div"), ("T4", "sub.py", "none", "sub"))
+    main = "# main\n" + PADDING
+    # T2 is built on T1 by one dispatch and already has main's new first line, so it combines cleanly with the moved
+    # base while it still holds T1's function.
+    # T3 does not build on T1. It changes a line of calc.py nobody else touches, which puts it in the same shared scope.
+    writes = [{"calc.py": "# t1\n" + PADDING + GOOD_ADD}, {"calc.py": main + GOOD_ADD, "mul.py": GOOD_MUL},
+              {"calc.py": PADDING.replace("# line 15\n", "# line 15, T3\n"), "div.py": GOOD_DIV}, {"sub.py": GOOD_SUB}]
+    bare = _run(env, monkeypatch, plan, ("T1", "T2", "T3", "T4"), writes=writes,
+                batches=[("T1", "T2"), ("T3",), ("T4",)])
+    removed = _accepted(env, "T1")
+    assert _has(env, _accepted(env, "T2"), removed) and not _has(env, _accepted(env, "T3"), removed)
+    base = _move_main(env, bare, {"calc.py": main})
+    _rebase(env)
+    # T1's repair adds sub.py, so T4 conflicts with the earlier tasks and its conflict commit holds them.
+    _repair(env, "T1", main + GOOD_ADD, "calc.py", also={"sub.py": CONFLICT})
+    assert _landing(env)["rebase"]["repair"]["task"] == "T4", _landing(env)["rebase"]
+    assert "S-T1+T2+T3+T4" in _landing(env)["convergence"], sorted(_landing(env)["convergence"])
+    _sql(env, "UPDATE tasks SET status='cancelled' WHERE id='T1'")
+
+    _, _, worktree, recorded = _rerun_brief(env, "T4")
+    assert "def add" not in _show(env, recorded, "calc.py") and "def add" not in (worktree / "calc.py").read_text()
+    assert not _has(env, recorded, removed) and _has(env, recorded, base)
+    assert _show(env, recorded, "div.py") == GOOD_DIV  # a live task without removed work is still part of it

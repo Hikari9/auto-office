@@ -457,6 +457,9 @@ def executor_brief(con, run: dict, packet: dict, setup: dict | None = None, carr
         out.append(f"SETUP Office ran the repo's worktree setup (`{setup['command']}`) in this worktree; dependencies are installed")
     out.append("DEPENDENCIES never symlink or copy node_modules (or any dependency directory) from another checkout; "
                "install inside this worktree with the repo's own command")
+    from office import rebase_carry
+    if removed := rebase_carry.removed_note(con, run, packet["task_id"]):
+        out.append(removed)
     restack = packet.get("restack") or {}
     if restack.get("merged"):
         out.append("RESTACKED Office merged " + ", ".join(f"{m['task']} {m['revision']}" for m in restack["merged"])

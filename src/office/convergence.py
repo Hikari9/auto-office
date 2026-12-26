@@ -1010,14 +1010,19 @@ def _check_production_build(con, run: dict, scope: dict, composed: dict, job_id:
 
 
 def job_converge(con, run: dict, job: dict) -> dict:
+    from office import rebase_carry
     run = state.get_run(con, run["id"])
+    if "removal" in job["payload"]:
+        return rebase_carry.check_removed(con, run)
+    if rebase_carry.removal_pending(con, run):
+        rebase_carry.check_removed(con, run)
+        run = state.get_run(con, run["id"])
     scope = find_scope(con, run, job["payload"]["scope"])
     if scope is None or _key(con, run, scope) != job["payload"]["key"]:
         return {"skipped": "scope changed"}
     composed = _compose(con, run, scope)
     if composed["status"] == "composed":
         composed = _check_production_build(con, run, scope, composed, job["id"])
-    from office import rebase_carry
     no_carry = found = None
     pinned_move = contract.has_rebase_carry(run) and _rebased(run)
     if composed["status"] == "composed" and pinned_move and scope["id"] == "S-rebase":

@@ -372,6 +372,30 @@ def _barrier_restack_guard():
 
 
 def _restack(con, run: dict, task: dict, worktree: str | None) -> dict | None:
+    """`_restack_dependencies`, after removed work was taken out of the task branch or given back to it (#1719)."""
+    from office import integration, rebase_carry
+    removal = rebase_carry.apply_removals(con, run, task, worktree)
+    done = _restack_dependencies(con, run, task, worktree)
+    if removal is None:
+        return done
+    done = done or {"base": None, "merged": [], "conflict": None, "reopened": [], "line": ""}
+    # The task's own files are measured from its live parents, so the removal is not counted as the task's work.
+    parents = [("base", done["base"] or integration.compose_base(run))]
+    for dep in task["depends"]:
+        dt = state.get_task(con, run["id"], dep)
+        if dt and dt["status"] == "accepted" and dt.get("accepted_revision_id"):
+            parents.append((dep, con.execute("SELECT commit_sha FROM revisions WHERE id=?",
+                                             (dt["accepted_revision_id"],)).fetchone()[0]))
+    parents += [("returned work", commit) for commit in removal["parents"]]
+    try:
+        done["base"] = integration.combine(run, parents)
+    except (integration.CombineConflict, paths.GitError):
+        done["base"] = parents[0][1]
+    done["line"] = "; ".join(x for x in (done["line"], removal["line"]) if x)
+    return done
+
+
+def _restack_dependencies(con, run: dict, task: dict, worktree: str | None) -> dict | None:
     """Bring the task worktree up to its dependencies' accepted revisions.
 
     A task built on a dependency revision that review later superseded can
