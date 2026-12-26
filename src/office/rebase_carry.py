@@ -827,7 +827,7 @@ def _reopen_holder(con, run: dict, task: dict, found: dict) -> None:
 
 def removed_note(con, run: dict, task_id: str) -> str | None:
     """What the executor brief of `task_id` says about removed work, until its next revision."""
-    note = _removal_record(con, run)["notes"].get(task_id)
+    note = contract.has_rebase_carry(run) and _removal_record(con, run)["notes"].get(task_id)
     task = note and state.get_task(con, run["id"], task_id)
     return note["text"] if task and note["after"] == task["current_revision_id"] else None
 
