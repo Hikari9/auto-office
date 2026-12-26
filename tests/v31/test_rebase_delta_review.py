@@ -865,6 +865,24 @@ def test_a_removed_task_that_returns_does_not_lose_its_work(env, monkeypatch, co
         assert _show(env, commit, "calc.py") == PADDING + GOOD_ADD and _show(env, commit, "mul.py") == GOOD_MUL
 
 
+def test_a_returned_task_never_takes_in_a_live_tasks_unaccepted_commit(env, monkeypatch):
+    _run(env, monkeypatch, _plan(*STACK_TWO))
+    _sql(env, "UPDATE tasks SET depends_json='[]' WHERE id='T2'")
+    _amend(env, _plan(("T2", "mul.py", "none", "mul")))
+    _, _, second, _ = _rerun_brief(env, "T2")
+    unaccepted = _git(second, "rev-parse", "HEAD")  # takes T1's work out, and T2 has not submitted it
+    assert _accepted(env, "T2") != unaccepted
+
+    _amend(env, _plan(("T1", "calc.py", "none", "calc"), ("T2", "mul.py", "none", "mul")))
+    code, out = env.office("rerun", "T1", "--fresh", env={"OFFICE_WORKER_LAUNCHER": "external"})
+    first = Path(_sql(env, "SELECT worktree FROM dispatches WHERE task_id='T1'")[0][0])
+    assert not _has(env, _git(first, "rev-parse", "HEAD"), unaccepted), out
+    assert not any(_has(env, base, unaccepted)
+                   for (base,) in _sql(env, "SELECT base_commit FROM dispatches WHERE task_id='T1'")), out
+    assert code != 0 and "T2" in out and "not accepted" in out, out
+    assert (first / "calc.py").read_text() == PADDING + GOOD_ADD
+
+
 def test_a_conflict_commit_leaves_out_a_task_that_still_holds_removed_work(env, monkeypatch):
     fourth = """
 ### T4: Implement div
