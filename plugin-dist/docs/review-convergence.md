@@ -671,6 +671,23 @@ requirements version gets the full review. So does a failed or missing check.
 it and reopens the first conflicting task for its executor to merge and resolve. The repair is the
 difference under review. It refuses once task PRs are merged, as before.
 
+**Removed work.** When a plan amendment removes a task that had submitted work, Office checks the live tasks
+built on it. A task whose commit still holds that work is not accepted and does not carry: a submitted or accepted
+one is reopened, and one with a live session is sent a message. Nothing composes the accepted revisions until each
+has been checked; a check that keeps failing blocks integration until the cause is fixed and `office resume` runs.
+
+- At the task's rerun Office takes the work out in one new commit, without rewriting history, when it can prove that
+  safe: git can separate the work, no commit made beside it changed the same files, the take-out does not conflict
+  and none of the work remains. Otherwise the brief tells the executor to take it out.
+- The take-out is all or nothing across files. If Office cannot prove it for one file, it takes out none, and the
+  executor removes all of it.
+- When a later plan brings the task back, its rerun gets the work again: Office puts it back where it applies
+  without conflict, else the brief tells the executor to make it again. That rerun is refused while another task's
+  take-out of the work is not accepted yet.
+- The commit a rerun is told to merge for a conflict repair leaves out removed tasks and tasks that still hold
+  their work.
+- A run without the pin keeps the behavior it started with.
+
 **Screens.** Every member task of a lane with an approved visual review is captured again on the new tree,
 with the same viewports and states, whether the code approval carried or was reviewed.
 

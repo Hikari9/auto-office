@@ -318,6 +318,8 @@ always (`office approve plan --quote`, `office amend ...`). `office card status`
     conflicting task for its executor; then rerun it as `next:` says.
   - Such a run also captures the screens of every lane with an approved visual review again. Screens with identical pixels need
     no reviewer unless their design reference changed; only the differing ones are reviewed. A blocked or signed-out capture never carries.
+  - When a plan amendment removes a task, such a run takes that task's work out of the live tasks built on it, or has their
+    executors do it, and reopens a task that still holds it.
   - A run without the pin (started before this release, or with `review.rebase_carry: false`) gets one full review of the
     rebase, and a conflict refuses and prints the steps to compose by hand.
   - Rules and limits: `docs/review-convergence.md` section 13.
