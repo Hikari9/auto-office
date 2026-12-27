@@ -128,8 +128,11 @@ def signal_refused(con, run: dict, d: dict, reason: str) -> None:
         nxt = f"none: {tid} has a newer session; office status shows it"
     else:
         task = state.get_task(con, run["id"], tid)
-        nxt = (f"office status; then office rerun {tid} --resume|--fresh, office revoke {tid}, "
-               f"or office amend {lane_repair.amend_scope(con, run, task) if task else tid} -- \"<change>\"")
+        amend = f'office amend {tid} -- "<change>"'
+        if task and lane_repair.is_repair(task):  # an ordinary amendment of its members only blocks them (#1719)
+            first, scope = lane_repair.amend_step(con, run, task)
+            amend = f'{first}office amend {scope} --contract -- "<change>"'
+        nxt = f"office status; then office rerun {tid} --resume|--fresh, office revoke {tid}, or {amend}"
     state.signal_orchestrator(con, run, source="submit refused", task_id=d.get("task_id"), dispatch_id=d["id"],
                               reason=reason, next_step=nxt)
 
