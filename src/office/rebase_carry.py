@@ -969,7 +969,7 @@ def removal_waits(con, run: dict) -> list[tuple[dict, dict, str | None]]:
     """(repair, its wait, holder) for each live session still to be told to take removed work out; `holder` is None
     once no live lease holds its files. A newer session of the task, or a plan that brings the work back, ends the
     wait. Reads the database only."""
-    waits = ((state.get_run(con, run["id"]).get("landing") or {}).get(REMOVED) or {}).get("waiting")
+    waits = _removal_record(con, run)["waiting"]
     if not waits:
         return []
     from office import dispatch
