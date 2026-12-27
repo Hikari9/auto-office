@@ -372,6 +372,30 @@ def _barrier_restack_guard():
 
 
 def _restack(con, run: dict, task: dict, worktree: str | None) -> dict | None:
+    """`_restack_dependencies`, after removed work was taken out of the task branch or given back to it (#1719)."""
+    from office import integration, rebase_carry
+    removal = rebase_carry.apply_removals(con, run, task, worktree)
+    done = _restack_dependencies(con, run, task, worktree)
+    if removal is None:
+        return done
+    done = done or {"base": None, "merged": [], "conflict": None, "reopened": [], "line": ""}
+    # The task's own files are measured from its live parents, so the removal is not counted as the task's work.
+    parents = [("base", done["base"] or integration.compose_base(run))]
+    for dep in task["depends"]:
+        dt = state.get_task(con, run["id"], dep)
+        if dt and dt["status"] == "accepted" and dt.get("accepted_revision_id"):
+            parents.append((dep, con.execute("SELECT commit_sha FROM revisions WHERE id=?",
+                                             (dt["accepted_revision_id"],)).fetchone()[0]))
+    parents += [("returned work", commit) for commit in removal["parents"]]
+    try:
+        done["base"] = integration.combine(run, parents)
+    except (integration.CombineConflict, paths.GitError):
+        done["base"] = parents[0][1]
+    done["line"] = "; ".join(x for x in (done["line"], removal["line"]) if x)
+    return done
+
+
+def _restack_dependencies(con, run: dict, task: dict, worktree: str | None) -> dict | None:
     """Bring the task worktree up to its dependencies' accepted revisions.
 
     A task built on a dependency revision that review later superseded can
@@ -386,9 +410,13 @@ def _restack(con, run: dict, task: dict, worktree: str | None) -> dict | None:
         return None
     wt = Path(worktree)
     head = paths.git(wt, "rev-parse", "HEAD")
-    from office import integration
+    from office import contract, integration, rebase_carry
     onto = integration.compose_base(run)
     rebased = onto != run["base_sha"]
+    pinned = contract.has_rebase_carry(run)  # #1719: the executor resolves a conflict with the moved base
+    moved_to = onto
+    # While the task's conflict is unresolved: the base, or the base with the earlier tasks composed on it.
+    onto = rebase_carry.outstanding_repair(con, run, task["id"]) or onto
     accepted, pending, reopened = [], [], []
     if rebased:
         accepted.append(("rebased default branch", onto))
@@ -406,14 +434,18 @@ def _restack(con, run: dict, task: dict, worktree: str | None) -> dict | None:
         elif dt and (rev_id or dt["status"] == "changes_required"):
             reopened.append({"task": dep, "status": dt["status"], "revision": rev_id})
     note = ", ".join(f"{r['task']} is {r['status']} and was not restacked" for r in reopened)
+
+    def combine_accepted() -> str:
+        return integration.combine(run, accepted, shared={
+            dep: integration.shared_paths(state.get_task(con, run["id"], dep)) for dep, _ in accepted
+            if dep in task["depends"]})
+
     tips = {sha for _, sha in integration.dependency_tips(run, [(dep, sha) for dep, _, sha in pending])}
     pending = [item for item in pending if item[2] in tips]
     if not pending:
         if accepted:
             try:
-                base = integration.combine(run, accepted, shared={
-                    dep: integration.shared_paths(state.get_task(con, run["id"], dep)) for dep, _ in accepted
-                    if dep in task["depends"]})
+                base = combine_accepted()
             except (integration.CombineConflict, paths.GitError) as exc:
                 raise Refused("rebase-conflict" if rebased else "dependency-conflict",
                               f"{task['id']} cannot combine the current base with accepted dependencies: {exc}",
@@ -441,22 +473,30 @@ def _restack(con, run: dict, task: dict, worktree: str | None) -> dict | None:
                                        f"office: restack {task['id']} onto {dep} {rev_id}", sha],
                                       capture_output=True, text=True, encoding="utf-8", env=env)
                 if proc.returncode != 0:
+                    files = paths.git(scratch, "diff", "--name-only", "--diff-filter=U", check=False).splitlines()
                     subprocess.run(["git", "-C", str(scratch), "merge", "--abort"], capture_output=True)
-                    if rebased and dep == "rebased default branch":
+                    if rebased and dep == "rebased default branch" and not pinned:
                         raise Refused("rebase-conflict", f"{task['id']} cannot restack onto {dep} {sha[:12]}; "
                                       "executor not launched",
                                       preserved="original task HEAD and worktree",
                                       next_step=f"merge {sha[:12]} into the task branch by hand in its worktree, "
                                                 f"commit the resolution, then office rerun {task['id']} --fresh")
-                    return {"base": None, "merged": [], "conflict": {"task": dep, "revision": rev_id,
-                            "commit": sha}, "unmerged": [
-                            {"task": t, "revision": r, "commit": c} for t, r, c in pending],
-                            "reopened": reopened, "line": f"restack onto {dep} conflicts; task HEAD unchanged"}
+                    base = None
+                    if rebased and pinned:
+                        # The new dispatch is measured against the moved base it is about to merge.
+                        try:
+                            base = combine_accepted()
+                        except (integration.CombineConflict, paths.GitError):
+                            base = onto
+                    unmerged = [{"task": t, "revision": r, "commit": c, **({"files": files} if c == sha else {}),
+                                 **({"base": moved_to} if r == "base" else {})} for t, r, c in pending]
+                    return {"base": base, "merged": [], "conflict": {"task": dep, "revision": rev_id, "commit": sha,
+                            "files": files}, "unmerged": unmerged, "reopened": reopened,
+                            "line": f"restack onto {dep} {sha[:12]} conflicts on {', '.join(files) or 'files'}; "
+                                    "task HEAD unchanged"}
                 merged.append({"task": dep, "revision": rev_id, "commit": sha})
             try:
-                base = integration.combine(run, accepted, shared={
-                    dep: integration.shared_paths(state.get_task(con, run["id"], dep)) for dep, _ in accepted
-                    if dep in task["depends"]})
+                base = combine_accepted()
             except (integration.CombineConflict, paths.GitError) as exc:
                 if rebased:
                     raise Refused("rebase-conflict", f"{task['id']} cannot combine rebased base: {exc}",
@@ -838,8 +878,10 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
             instruction = restack["line"]
             if restack.get("conflict"):
                 missing = restack.get("unmerged") or [restack["conflict"]]
-                instruction = ("RESTACK FIRST: merge the accepted dependencies "
-                               + ", ".join(f"{m['task']} {m['commit']}" for m in missing)
+                instruction = ("RESTACK FIRST: merge " + ("" if missing[0]["revision"] == "base" else "the accepted dependencies ")
+                               + ", ".join(f"{m['task']} {m['commit']}"
+                                           + (f" (conflicts on {', '.join(m['files'])})" if m.get("files") else "")
+                                           for m in missing)
                                + "; resolve conflicts inside your scope, commit each merge, then run checks and submit. "
                                "Read the updated brief for every required merge; do not rebase or force-push")
             extra["resume"]["findings"] = "; ".join(x for x in (instruction, extra["resume"]["findings"]) if x)

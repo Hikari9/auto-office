@@ -97,6 +97,15 @@ def round_cap(run: dict | None) -> int:
 INTEGRATED_REVIEW = "v1"
 
 
+# #1719: a move of the default branch keeps the approval when the run's patch is identical on the new base.
+REBASE_CARRY = "v1"
+
+
+def has_rebase_carry(run: dict | None) -> bool:
+    """Only runs that pinned the carry at start; every other run reviews S-rebase in full."""
+    return is_convergence(run) and ((run or {}).get("gates") or {}).get("rebase_carry") == REBASE_CARRY
+
+
 def has_integrated_review(run: dict | None) -> bool:
     """Only convergence-v1 runs started with the #422 triggers pinned get the
     acceptance/risk triggers and the covered-result skip; older runs keep the

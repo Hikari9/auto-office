@@ -132,10 +132,14 @@ def _changed(con, run: dict, task: dict) -> set[str]:
                       (task.get("accepted_revision_id"),)).fetchone()
     if rev is None:
         return set()
-    files = set(json.loads(rev["changed_json"] or "[]"))
     # Task ownership is relative to *its* recorded base, not the run's old
     # default base or the newer base used for composed review (#580).
-    return files | paths.changed_files(run["repo_root"], rev["base_commit"] or run["base_sha"], rev["commit_sha"])
+    own = paths.changed_files(run["repo_root"], rev["base_commit"] or run["base_sha"], rev["commit_sha"])
+    if contract.has_rebase_carry(run) and _rebased(run):
+        # A conflict repair merges the moved base, so what changed since the previous revision is mostly the default
+        # branch's work, which makes no two lanes share a file (#1719).
+        return own
+    return own | set(json.loads(rev["changed_json"] or "[]"))
 
 
 def shared_scopes(con, run: dict, lane_list: list[dict] | None = None) -> list[dict]:
@@ -291,6 +295,10 @@ def _key(con, run: dict, scope: dict) -> str | None:
     return sha256_obj(rows + extra)
 
 
+def _revisions(con, run: dict, scope: dict) -> dict:
+    return {tid: (state.get_task(con, run["id"], tid) or {}).get("accepted_revision_id") for tid in scope["tasks"]}
+
+
 def _contract_versions(con, run: dict, scope: dict) -> dict:
     out = {}
     for tid in scope["tasks"]:
@@ -377,7 +385,8 @@ def visual_tasks(con, run: dict, scope: dict) -> list[tuple[dict, dict]]:
     user-visible. Planner-declared, runtime-guarded: acceptance that reads
     user-visible without a visual block is `probe` and still gets a gate."""
     if scope.get("shared"):
-        return []
+        from office import visual_carry
+        return visual_carry.targets(con, run, scope)  # #1719: only S-rebase of a pinned run, else none
     from office import visual
     out = []
     for tid in scope["tasks"]:
@@ -404,11 +413,15 @@ def on_task_accepted(con, run: dict, task_id: str) -> None:
 
 def _has_unreviewed_clean_restack(con, run: dict, scope: dict, approved_commit: str | None) -> bool:
     """Mechanical restacks certify only the task patch, not new dependency content."""
+    # #1719: on a rebased pinned run, S-rebase reviews what was restacked onto the new base, so no lane does.
+    moved = _base(run) if scope["id"] != "S-rebase" and contract.has_rebase_carry(run) and _rebased(run) else None
     for tid in scope["tasks"]:
         row = con.execute(
             "SELECT r.commit_sha, r.refs_json FROM tasks t JOIN revisions r ON r.id=t.accepted_revision_id "
             "WHERE t.run_id=? AND t.id=?", (run["id"], tid)).fetchone()
         if row and json.loads(row["refs_json"] or "{}").get("clean_restack_from"):
+            if moved and gates._is_ancestor(run, moved, row["commit_sha"]):
+                continue
             if not approved_commit or not gates._is_ancestor(run, row["commit_sha"], approved_commit):
                 # Recompose first. _carry_over can still prove that the new tree
                 # is identical to the one reviewed, without rerunning a reviewer.
@@ -425,11 +438,16 @@ def _consider(con, run: dict, scope: dict) -> None:
     if st.get("status") in HELD:
         # A new review of a held scope requires an operator decision.
         return
+    if st.get("status") == "pending" and st.get("key") == key and st.get("carry_waiting") \
+            and _lane_jobs(con, run, scope["id"], kinds=("converge",)):
+        return  # the compose job that is running the carry checks owns the scope
     if st.get("key") == key and st.get("status") not in (None, "pending") \
             and not dropped_gates(con, run, scope["id"]):
         return
     approved = st.get("approved") or {}
-    if (st.get("status") == "approved" and approved and approved.get("tasks") == scope["tasks"]
+    # #1719: a pinned run decides S-rebase again on each new base: carried over an identical patch, else reviewed.
+    new_base = scope["id"] == "S-rebase" and contract.has_rebase_carry(run) and approved.get("base") != _base(run)
+    if (st.get("status") == "approved" and approved and not new_base and approved.get("tasks") == scope["tasks"]
             and approved.get("versions") == _contract_versions(con, run, scope)
             and not _has_unreviewed_clean_restack(con, run, scope, approved.get("commit"))
             and not _visual_redone(con, run, scope, st, _latest(con, run, scope["id"], st.get("commit")),
@@ -449,7 +467,7 @@ def _consider(con, run: dict, scope: dict) -> None:
     carry = st.get("status") if st.get("status") in (*CONVERGED, "reviewing", *CARRY_BLOCKED) else (
         st.get("carry_from") if st.get("status") == "pending" else None)
     _set_scope(con, run, scope["id"], status="pending", key=key, detail="composition queued", carry_from=carry,
-               fallback_available=False, fallback_kind=None)
+               carry_waiting=None, fallback_available=False, fallback_kind=None)
     # The cycle is part of the key: an operator decision may review the same composition again.
     dedup = f"converge:{run['id']}:{scope['id']}:{key}:c{int(st.get('cycle') or 1)}"
     if state.enqueue(con, run, "converge", {"scope": scope["id"], "key": key}, dedup_key=dedup, max_attempts=2) is None \
@@ -775,10 +793,12 @@ def requeue_all(con, run: dict) -> None:
 
 # ------------------------------------------------------------------ compose
 
-def _compose(con, run: dict, scope: dict) -> dict:
+def _compose(con, run: dict, scope: dict, *, base: str | None = None, detached: str | None = None) -> dict:
+    """The scope's accepted revisions merged onto `base` (the compose base). `detached` names a scratch checkout for
+    a composition that is only compared, so no branch moves."""
     repo = Path(run["repo_root"])
-    slug = re.sub(r"[^A-Za-z0-9_.-]", "_", scope["id"])
-    branch = f"office/{run['id'][:8]}/converge-{slug}"
+    slug = detached or re.sub(r"[^A-Za-z0-9_.-]", "_", scope["id"])
+    branch = None if detached else f"office/{run['id'][:8]}/converge-{slug}"
     wt = paths.worktrees_dir() / run["id"][:8] / f"_converge-{slug}"
     if (wt / ".git").exists():
         subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
@@ -786,7 +806,7 @@ def _compose(con, run: dict, scope: dict) -> dict:
     spotlight.ensure()  # macOS: a convergence checkout is never Spotlight-indexed (#1523)
     wt.parent.mkdir(parents=True, exist_ok=True)
     try:
-        paths.git(repo, "worktree", "add", "-B", branch, str(wt), _base(run))
+        paths.git(repo, "worktree", "add", *(["-B", branch] if branch else ["--detach"]), str(wt), base or _base(run))
     except paths.GitError as exc:
         return {"status": "blocked", "detail": f"could not create the {scope['id']} worktree: {exc.stderr[:200]}"}
     genv = dict(os.environ, **paths.commit_identity_env(repo))
@@ -809,7 +829,9 @@ def _compose(con, run: dict, scope: dict) -> dict:
                 conflicted = paths.git(wt, "diff", "--name-only", "--diff-filter=U", check=False)
                 subprocess.run(["git", "-C", str(wt), "merge", "--abort"], capture_output=True)
                 return {"status": "conflict", "detail": f"{t['id']} conflicts with the rest of {scope['id']} on "
-                                                       f"{conflicted.replace(chr(10), ', ') or 'files'}"}
+                                                       f"{conflicted.replace(chr(10), ', ') or 'files'}",
+                        "task": t["id"], "files": conflicted.splitlines(),
+                        "before": paths.git(wt, "rev-parse", "HEAD")}
             try:
                 integration.preserve_shared_append_multiplicity(
                     wt, {**t, "base_commit": task_base or run["base_sha"]}, previous, env=genv)
@@ -988,13 +1010,27 @@ def _check_production_build(con, run: dict, scope: dict, composed: dict, job_id:
 
 
 def job_converge(con, run: dict, job: dict) -> dict:
+    from office import rebase_carry
     run = state.get_run(con, run["id"])
+    if "removal" in job["payload"]:
+        return rebase_carry.check_removed(con, run)
+    if rebase_carry.removal_pending(con, run):
+        rebase_carry.check_removed(con, run)
+        run = state.get_run(con, run["id"])
     scope = find_scope(con, run, job["payload"]["scope"])
     if scope is None or _key(con, run, scope) != job["payload"]["key"]:
         return {"skipped": "scope changed"}
     composed = _compose(con, run, scope)
     if composed["status"] == "composed":
         composed = _check_production_build(con, run, scope, composed, job["id"])
+    no_carry = found = None
+    pinned_move = contract.has_rebase_carry(run) and _rebased(run)
+    if composed["status"] == "composed" and pinned_move and scope["id"] == "S-rebase":
+        done, no_carry, found = rebase_carry.attempt(con, run, scope, composed, job["payload"]["key"])
+        if done is not None:
+            return done
+    if pinned_move and composed.get("task"):
+        composed = rebase_carry.conflict_on(con, run, composed, _base(run))
     with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
         run = state.get_run(con, run["id"])
         scope = find_scope(con, run, job["payload"]["scope"])
@@ -1011,7 +1047,10 @@ def job_converge(con, run: dict, job: dict) -> dict:
             _set_scope(con, run, scope["id"], status=composed["status"], detail=composed["detail"])
             state.emit(con, run, f"convergence.{composed['status']}", f"{scope['id']} {composed['status'].upper()}: "
                        f"{composed['detail']}")
+            if pinned_move and composed.get("task"):
+                rebase_carry.reopen_conflict(con, run, composed)
             return composed
+        _set_scope(con, run, scope["id"], base=_base(run), reviewed_requirements=run["requirements_version"])
         if receipt:
             _set_scope(con, run, scope["id"], production_build=receipt)
             state.emit(con, run, "convergence.build_passed",
@@ -1035,11 +1074,21 @@ def job_converge(con, run: dict, job: dict) -> dict:
         cycle = int(st.get("cycle") or 1)
         round_no = int(st.get("round") or 1)
         rev = _rev(scope["id"], composed["commit"])
+        queued = f"round {round_no} review queued"
+        if pinned_move and scope["id"] == "S-rebase":
+            found = found or rebase_carry.kept_difference(con, run, scope, st, composed)
+            if found:
+                queued = (f"{rebase_carry.DIFFERENCE}: round {round_no} review queued of {len(found['paths'])} path(s), "
+                          f"{found['lines']} line(s), building on {rebase_carry.built_on(found)}")
         _set_scope(con, run, scope["id"], status="reviewing", commit=composed["commit"], tree=composed["tree"],
-                   branch=composed["branch"], cycle=cycle, round=round_no, detail=f"round {round_no} review queued",
+                   branch=composed["branch"], cycle=cycle, round=round_no,
+                   detail=queued + (f"; no carry: {no_carry}" if no_carry else ""),
                    hold_key=None, carry_from=None, fallback_available=False, fallback_kind=None,
+                   carry=None, carry_waiting=None, difference=found, screens=None,
                    # #1036: the contract the reviewer is shown, not whatever it is when the verdict lands.
                    reviewed_versions=_contract_versions(con, run, scope))
+        if no_carry:
+            state.emit(con, run, "convergence.carry_stopped", f"{scope['id']}: no carry: {no_carry}")
         made = []
         if review_required(run) or sensitive_lane(con, run, scope):
             made.append(_new_gate(con, run, scope, rev, "convergence_review", round_no, cycle))
@@ -1067,11 +1116,13 @@ def _carry_over(con, run: dict, scope: dict, st: dict, composed: dict) -> bool:
     runs again on the recomposition while the code review's verdict stays (`_carry_code_review`); a scope that
     was blocked or in RECHECK carries only that way. Caller holds tx."""
     prior, old = st.get("carry_from"), st.get("commit")
-    if not prior or not old or st.get("tree") != composed["tree"]:
-        return False
+    if not prior or not old or st.get("tree") != composed["tree"] or st.get("carry"):
+        return False  # a carried composition has no code gate of its own: the rebase carry decides it again
+    from office import visual_carry
     new = composed["commit"]
     latest = _latest(con, run, scope["id"], old)
-    if any(gate_members(g) is not None and gate_members(g) != scope["tasks"] for g in latest.values()):
+    if any(gate_members(g) is not None and gate_members(g) != visual_carry.gate_tasks(con, run, scope, g["kind"])
+           for g in latest.values()):
         # The same bytes do not prove an expanded task contract. A new lane
         # member needs a fresh packet/review even when it changes no file (#687).
         return False
@@ -1161,12 +1212,13 @@ def _carry_code_review(con, run: dict, scope: dict, st: dict, composed: dict, ol
 
 
 def _new_gate(con, run: dict, scope: dict, rev: dict, kind: str, round_no: int, cycle: int) -> tuple[str, str]:
+    from office import visual_carry
     gid = "G" + uuid.uuid4().hex[:8]
     con.execute("INSERT INTO gates(id, run_id, subject, revision_id, plan_version, kind, input_key, status, round, created_at, "
                 "contract, scope, cycle, members_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (gid, run["id"], "lane", rev["id"], run["plan_version"], kind, f"{scope['id']}:{rev['commit_sha']}",
                  "queued", round_no, now_iso(), contract.CONVERGENCE, scope["id"], cycle,
-                 dumps(sorted(scope["tasks"], key=_tid_key))))
+                 dumps(visual_carry.gate_tasks(con, run, scope, kind))))
     if kind == "visual":
         _set_scope(con, run, scope["id"], reviewed_visual=_visual_digest(con, run, scope))
     return gid, kind
@@ -1229,12 +1281,23 @@ def _same_reviewer(con, run: dict, scope_id: str, kind: str, cycle: int) -> str 
     return row["reviewer_dispatch_id"] if row else None
 
 
+def _difference_of(st: dict) -> dict | None:
+    """The difference the scope's current composition is reviewed as, else None: a full review."""
+    found = st.get("difference")
+    return found if found and found["tree"] == st.get("tree") else None
+
+
 def _lane_review_options(con, run: dict, job: dict, gate: dict, scope: dict, st: dict,
                          kind: str) -> dict:
     """One source for code/visual reviewer continuation and retry exclusions."""
     excluded = list(st.get("exclude_routes") or [])
     fallback = job["payload"].get("review_fallback")
     resume = _same_reviewer(con, run, scope["id"], kind, int(gate.get("cycle") or 1))
+    if resume is None and kind == "convergence_review" and (difference := _difference_of(st)):
+        # A first difference review continues the reviewer of the approval it builds on.
+        row = con.execute("SELECT reviewer_dispatch_id FROM gates WHERE id=?",
+                          (difference["approved"][0]["gate"],)).fetchone()
+        resume = row and row["reviewer_dispatch_id"]
     if excluded or job["payload"].get("review_only"):
         resume = None
     if fallback and fallback.get("epoch"):
@@ -1432,7 +1495,12 @@ def job_convergence_review(con, run: dict, job: dict) -> dict:
     checkout = _checkout(run, commit, f"converge-{gate['id']}")
     outcome, waiting = None, False
     try:
-        diff = gates.cap_diff(paths.git(Path(run["repo_root"]), "diff", _base(run), commit))
+        diff, only = "", None
+        if found := _difference_of(st):
+            from office import rebase_carry
+            only = rebase_carry.difference_text(run, {**found, "commit": commit})
+        else:
+            diff = gates.cap_diff(paths.git(Path(run["repo_root"]), "diff", _base(run), commit))
         build = st.get("production_build") or {}
         checks = ([f"{build['command']} PASS on composed tree"]
                   if build.get("command") and build.get("tree") == st.get("tree") else [])
@@ -1479,7 +1547,8 @@ def job_convergence_review(con, run: dict, job: dict) -> dict:
             requirements_quote=requirements.get("quote"),
             dismissed=_dismissed(con, run, scope["id"]),
             earlier_requirements_quotes=_earlier_requirements_quotes(con, run, requirements["version"]),
-            used_codes=gates.finding_codes(con, "run_id=? AND scope=?", (run["id"], scope["id"])))
+            used_codes=gates.finding_codes(con, "run_id=? AND scope=?", (run["id"], scope["id"])),
+            difference=only)
         if sensitive_lane(con, run, scope):
             brief += ("\nSECURITY: this lane changes a security-sensitive path and the executors did not review security. "
                       "Cover it in your one verdict: secrets and token exposure, auth and permission bypass, missing "
@@ -1590,7 +1659,7 @@ def _executor_artifacts(con, run: dict, tasks: list[dict]) -> dict[str, list[Pat
 
 
 def job_lane_visual(con, run: dict, job: dict) -> dict:
-    from office import conformance, visual
+    from office import conformance, visual, visual_carry
     gate = dict(con.execute("SELECT * FROM gates WHERE id=?", (job["payload"]["gate_id"],)).fetchone())
     if gate["status"] not in ("queued", "running"):
         return {"skipped": gate["status"]}
@@ -1601,7 +1670,8 @@ def job_lane_visual(con, run: dict, job: dict) -> dict:
             # #1183: the same test as the convergence review job. A visual review of a composition whose members
             # moved would record a verdict nothing can settle beside the stale code review.
             or _key(con, run, scope) != st.get("key")
-            or (gate_members(gate) is not None and gate_members(gate) != scope["tasks"])):
+            or (gate_members(gate) is not None
+                and gate_members(gate) != visual_carry.gate_tasks(con, run, scope, "visual"))):
         with db.transaction(con, run["id"]):
             con.execute("UPDATE gates SET status='stale', stale_reason='scope recomposed', finished_at=? WHERE id=?",
                         (now_iso(), gate["id"]))
@@ -1693,24 +1763,34 @@ def job_lane_visual(con, run: dict, job: dict) -> dict:
         with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
             ingest(con, state.get_run(con, run["id"]), gate["id"], outcome)
         return {"verdict": "RECHECK", "deterministic": len(failures)}
+    screens = None
+    if visual_carry.recaptures(run, scope):
+        screens = visual_carry.compare(con, run, [t["id"] for t, _ in targets], frames, exclude=gate["id"])
+        visual_carry.record(con, run, gate, screens)
+        if not screens.differing:
+            return visual_carry.match(con, run, gate, screens)
     conformance.ensure_vision_route(con, run, state.pinned_config(run))
-    images, lines = [], []
-    for f in frames:
-        if f.get("screenshot"):
-            images.append(Path(f["screenshot"]))
-            lines.append(f"{f['task']} candidate {f['viewport']} state {f['state']}"
-                         + (" (as the failed scripted step left it)" if f.get("failed_step") else "")
-                         + f": {Path(f['screenshot']).name}")
-        if f.get("reference_screenshot"):
-            images.append(Path(f["reference_screenshot"]))
-            lines.append(f"{f['task']} reference {f['viewport']} state {f['state']}: {Path(f['reference_screenshot']).name}")
-    # #1544: what the executor captured itself (other roles, widths, before/after) reaches the reviewer too.
-    for tid, files in _executor_artifacts(con, run, [t for t, _ in targets]).items():
-        for p in files:
-            if p.suffix.lower() in briefs.ARTIFACT_IMAGE_SUFFIXES:
-                images.append(p)
-                lines.append(f"{tid} executor-captured (from {briefs.ARTIFACTS_DIR}/, producer evidence): {p.name}")
-    measurements = [m for f in frames for m in (f.get("measurements") or [])]
+    if screens:
+        images, lines = visual_carry.review_inputs(screens, lane_receipt.parent / f"{gate['id']}-screens")
+    else:
+        images, lines = [], []
+        for f in frames:
+            if f.get("screenshot"):
+                images.append(Path(f["screenshot"]))
+                lines.append(f"{f['task']} candidate {f['viewport']} state {f['state']}"
+                             + (" (as the failed scripted step left it)" if f.get("failed_step") else "")
+                             + f": {Path(f['screenshot']).name}")
+            if f.get("reference_screenshot"):
+                images.append(Path(f["reference_screenshot"]))
+                lines.append(f"{f['task']} reference {f['viewport']} state {f['state']}: {Path(f['reference_screenshot']).name}")
+        # #1544: what the executor captured itself (other roles, widths, before/after) reaches the reviewer too.
+        for tid, files in _executor_artifacts(con, run, [t for t, _ in targets]).items():
+            for p in files:
+                if p.suffix.lower() in briefs.ARTIFACT_IMAGE_SUFFIXES:
+                    images.append(p)
+                    lines.append(f"{tid} executor-captured (from {briefs.ARTIFACTS_DIR}/, producer evidence): {p.name}")
+    shown = frames if not screens else [d["new"] for d in screens.differing if d["new"]]
+    measurements = [m for f in shown for m in (f.get("measurements") or [])]
     requirements = state.current_requirements(con, run["id"])
     brief = "\n".join([
         "ROLE independent visual reviewer (read-only). You did not build this UI.",
@@ -1957,6 +2037,11 @@ def ingest(con, run: dict, gate_id: str, outcome: dict, *, independence: str = c
     parsed = outcome.get("parsed")
     st = scope_state(run, gate["scope"])
     current = gate["input_key"] == f"{gate['scope']}:{st.get('commit')}" and gate["status"] != "cancelled"
+    difference = ""  # a review of only the difference says so, and names what it builds on
+    if current and gate["kind"] == "convergence_review" and (found := _difference_of(st)):
+        from office import rebase_carry
+        difference = f"{rebase_carry.DIFFERENCE} building on {rebase_carry.built_on(found)}"
+        outcome = {**outcome, "summary": f"{difference}: {outcome.get('summary') or ''}"}
     con.execute("UPDATE gates SET status=?, verdict=?, review_status=?, evidence_status=COALESCE(?, evidence_status), "
                 "summary=?, finished_at=?, route=COALESCE(?, route), reviewer_dispatch_id=COALESCE(?, reviewer_dispatch_id), "
                 "independence=?, next_action=?, stale_reason=? WHERE id=?",
@@ -2009,7 +2094,8 @@ def ingest(con, run: dict, gate_id: str, outcome: dict, *, independence: str = c
         for tid in scope["tasks"]:
             prs.queue(con, run, tid, "verdict", gate_id)
         state.emit(con, run, "convergence.verdict", f"{scope['id']} {label} {verdict} (round {gate['round']}"
-                   + (", degraded orchestrator fallback" if independence == contract.DEGRADED else "") + ")",
+                   + (", degraded orchestrator fallback" if independence == contract.DEGRADED else "") + ")"
+                   + (f", {difference}" if difference else ""),
                    audience="runtime")
     settle(con, run, scope)
 
@@ -2035,7 +2121,17 @@ def settle(con, run: dict, scope: dict) -> None:
         return  # wait for the parallel gate before deciding (one consolidated repair set)
     marks = {k: _satisfied(con, run, scope["id"], g, commit) for k, g in latest.items()}
     if all(marks.values()):
-        _converge_scope(con, run, scope, basis="waived" if "waived" in marks.values() else "approved")
+        carried = st.get("carry")
+        if "waived" in marks.values():
+            _converge_scope(con, run, scope, basis="waived")
+        elif carried and carried["commit"] == commit:  # #1719: only the screens of a carried composition had a gate
+            from office import visual_carry
+            screens = st.get("screens")
+            _converge_scope(con, run, scope, basis="carried",
+                            detail=f"carried the earlier approval over an identical patch onto {carried['new_base'][:12]}"
+                                   + (f"; screens: {visual_carry.counted(screens)}" if screens else ""))
+        else:
+            _converge_scope(con, run, scope, basis="approved")
         return
     unmet = {k: g for k, g in latest.items() if not marks[k]}
     blocked = [g for g in unmet.values() if g.get("review_status") != contract.COMPLETED]
@@ -2173,13 +2269,15 @@ def _escalation(con, run: dict, scope: dict, blocking: list[dict], latest: dict)
     }
 
 
-def _converge_scope(con, run: dict, scope: dict, *, basis: str) -> None:
+def _converge_scope(con, run: dict, scope: dict, *, basis: str, detail: str | None = None) -> None:
     st = scope_state(state.get_run(con, run["id"]), scope["id"])
-    status = "approved" if basis == "approved" else ("waived" if basis == "waived" else "not_required")
-    _set_scope(con, run, scope["id"], status=status, basis=basis, detail=basis, escalation=None, intake_gap=None,
-               fallback_available=False,
+    status = "approved" if basis in ("approved", "carried") else ("waived" if basis == "waived" else "not_required")
+    _set_scope(con, run, scope["id"], status=status, basis=basis, detail=detail or basis, escalation=None,
+               intake_gap=None, fallback_available=False,
                approved={"key": st.get("key"), "commit": st.get("commit"), "tasks": scope["tasks"],
-                         "versions": st.get("reviewed_versions") or _contract_versions(con, run, scope)})
+                         "versions": st.get("reviewed_versions") or _contract_versions(con, run, scope),
+                         "revisions": _revisions(con, run, scope), "base": st.get("base"),
+                         "requirements": st.get("reviewed_requirements")})
     open_nb = con.execute("SELECT COUNT(DISTINCT code) FROM findings WHERE run_id=? AND scope=? AND state='nonblocking' "
                           "AND disposition IS NULL", (run["id"], scope["id"])).fetchone()[0]
     state.emit(con, run, "convergence.approved" if status == "approved" else f"convergence.{status}",
@@ -3581,6 +3679,19 @@ def inspect_lines(con, run: dict, scope_id: str | None = None) -> list[str]:
             continue
         lines.append(f"{s['id']} [{s['status']}] tasks {', '.join(s['tasks'])} round {s['round']} cycle {s['cycle']}"
                      + (f" | shared: {s['why']}" if s["shared"] else "") + (f" | {s['detail']}" if s.get("detail") else ""))
+        record = scope_state(run, s["id"]).get("carry")
+        if record:
+            approvals = ", ".join(f"{a['commit'][:10]} (gate {a['gate']})" for a in record["approved"])
+            lines.append(f"  carried approval of {approvals} onto {record['new_base'][:12]}: composed "
+                         f"{record['commit'][:10]}, old base {record['old_base'][:12]}, patch identity {record['identity']}")
+        if screens := scope_state(run, s["id"]).get("screens"):
+            from office import visual_carry
+            lines.append(f"  screens (gate {screens['gate']}): {visual_carry.counted(screens)}; "
+                         f"{len(screens['differing'])} differ")
+        if found := _difference_of(scope_state(run, s["id"])):
+            from office import rebase_carry
+            lines.append(f"  {rebase_carry.DIFFERENCE} of {', '.join(found['paths'])} ({found['lines']} line(s)), "
+                         f"building on {rebase_carry.built_on(found)}")
         for g in scope_gates(con, run, s["id"]):
             if g["status"] == "cancelled":
                 continue

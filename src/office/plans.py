@@ -434,6 +434,9 @@ def sync_tasks(con, run: dict, planned: list[dict], plan_version: int, *, rerun_
             con.execute("UPDATE leases SET revoked_at=?, revoke_reason='task removed' WHERE run_id=? AND task_id=? "
                         "AND released_at IS NULL AND revoked_at IS NULL", (now, run["id"], tid))
             changes["cancelled"].append(tid)
+    if changes["cancelled"]:
+        from office import rebase_carry
+        rebase_carry.queue_removal_check(con, run)
     return changes
 
 
