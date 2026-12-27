@@ -360,6 +360,7 @@ The move and `verify` times grow with the database: they read every row. A move 
 | `land` | `_recover_conflicting` | `run['id']` | `run` | 2 |
 | `land` | `_restack` | `run['id']` | `run` | 2 |
 | `land` | `_update_branch` | `run['id']` | `run` | 1 |
+| `land` | `cover_members` | `run['id']` | `run` | 1 |
 | `land` | `job_auto_rebase.block` | `run['id']` | `run` | 1 |
 | `landing_recovery` | `_checks` | `run['id']` | `run` | 1 |
 | `landing_recovery` | `_reclaim_checks` | `run['id']` | `run + DISPATCHING` | 1 |
