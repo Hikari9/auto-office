@@ -296,7 +296,7 @@ def test_missing_browser_capture_names_install_and_resume_without_spending_a_rev
     assert task_row(env)["status"] == "accepted"
     code, result = env.ojson("status")
     assert code == 0 and install in result["next"], result
-    assert "office resume" in result["next"] and "no action" not in result["next"], result
+    assert "office review L-T1:visual" in result["next"] and "no action" not in result["next"], result
     assert "office amend" not in result["next"], result
 
 
