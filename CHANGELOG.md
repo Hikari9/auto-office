@@ -4,7 +4,7 @@ One line or short list per version, newest first. The version itself lives only 
 
 ## 3.56.0
 
-- A lane review RECHECK can be repaired on the composed lane branch instead of task by task (#1719). Start a run with `--set review.repair_mode=lane`: the lane's tasks stay accepted, one repair task takes every blocking finding, the resumed reviewer reads only the change since the commit it judged, and the lane lands as one PR pinned to the repaired head. The default stays `task`, and runs already started do not change. A repository that only merges by rebase keeps repairing task by task. GitHub's branch protection, merge queue, head-pin enforcement, marking of the task PRs and update-branch on a lane PR are not proven by the tests. Rules: `docs/review-convergence.md` section 8.
+- A lane review RECHECK can be repaired on the composed lane branch instead of task by task (#1719). Start a run with `--set review.repair_mode=lane`: the lane's tasks stay accepted, one repair task takes every blocking finding, the resumed reviewer reads only the change since the commit it judged (the whole lane or the moved-base difference after the default branch moves), and the lane lands as one PR pinned to the repaired head. The default stays `task`, and runs already started do not change. A repository that only merges by rebase keeps repairing task by task. GitHub's branch protection, merge queue, head-pin enforcement, marking of the task PRs and update-branch on a lane PR are not proven by the tests. Rules: `docs/review-convergence.md` section 8.
 
 ## 3.55.1
 

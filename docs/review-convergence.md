@@ -501,8 +501,11 @@ first RECHECK (or its first `disposition ... fix`, if it had none) and reused by
 **Change review.** When the same reviewer session is really resumed after a repair, its brief holds the diff
 from the commit it last judged to the new composed commit and the open findings, the whole lane stays readable
 in its checkout, and its verdict covers the whole lane. A different or fresh reviewer, an earlier round with no
-completed independent verdict, or a changed task contract or requirements version gets the lane's whole diff.
-Evidence and the land comment name a change review only when the session was resumed.
+completed independent verdict, a changed task contract or requirements version, or a change diff that is empty
+or cannot be read gets the lane's whole diff. So does a moved default branch, or an earlier round with no
+recorded base: that review gets the whole brief, or the moved-base difference brief of section 13 where that
+applies, never the change brief. Evidence and the land comment name a change review only when the session was
+resumed on the change brief.
 
 **Who can review.** No session that produced any of the lane's work may review it: not a task's executor, not
 the repair's (a cancelled repair included), and not the orchestrator when it made the repair inline. The fixer
@@ -514,14 +517,16 @@ given to the repair, while the findings that have an owner are. Widen a task's s
 acceptance. A repair that edits outside its tasks' scopes is refused at submit.
 
 **Amending, adding and removing tasks.** The repair's contract follows its tasks, so `office amend X1` is
-refused (`lane-repair-amend`); amend the tasks. That refusal names them all, as an ordinary amendment
-(`office amend T1,T2,T3 -- "<delta>"`), which cannot change scope, interfaces or authority and reopens each
-accepted task it names. The next steps
-Office prints for a scope request, an edit outside scope, a contract conflict, checks at their round cap, an
-oversize repair and a question the repair ended on depend on who plans. When a separate planner revises the plan, they name the tasks
-(`office amend T1,T2,T3 --contract`). Under inline planning, they say to edit the member entries that change in
-`PLAN.md` first, then run `office amend plan --contract`: a contract amendment that names a task `PLAN.md`
-leaves unchanged is refused (`contract-not-edited`).
+refused (`lane-repair-amend`); amend the tasks. The next step of that refusal, and the ones Office prints for a
+scope request, an edit outside scope, a refused submit, a contract conflict, checks at their round cap, an
+oversize repair and a question the repair ended on, are contract amendments, and their form depends on who
+plans. When a separate planner revises the plan, they name the tasks (`office amend T1,T2,T3 --contract`).
+Under inline planning, they say to edit the member entries that change in `PLAN.md` first, then run
+`office amend plan --contract`: a contract amendment that names a task `PLAN.md` leaves unchanged is refused
+(`contract-not-edited`).
+
+A fix round of the repair with no open finding and no amendment to apply is not resolved by amending its tasks,
+which never reaches it: run `office revoke X1`, then `office rerun X1 --fresh` once findings are recorded.
 
 - An ordinary amendment that changes only checks updates the repair's checks and starts nothing. Under
   `--contract` the same edit redoes that task, as any contract change does.
