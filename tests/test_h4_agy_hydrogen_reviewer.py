@@ -46,8 +46,8 @@ def _labels(entries):
     return {e["candidate"]: e for e in entries}
 
 
-# Hydrogen@high plus (2026-12-02, #1414) Neon medium and high; each still needs the user's own allow for the role.
-REVIEWER_ROUTES = ["gemini-4-hydrogen-high@high", "gemini-4-neon-medium@medium", "gemini-4-neon-high@high"]
+# Hydrogen@high plus Helium@high (#1774) and (2026-12-02, #1414) Neon medium and high; each still needs the user's own allow for the role.
+REVIEWER_ROUTES = ["gemini-4-hydrogen-high@high", "gemini-helium-high@high", "gemini-4-neon-medium@medium", "gemini-4-neon-high@high"]
 
 
 def test_seed_reviewer_profile_is_read_only_and_scoped():
@@ -65,7 +65,10 @@ def test_seed_reviewer_profile_is_read_only_and_scoped():
 def test_profile_for_opens_only_the_hydrogen_route():
     agy = _agy()
     assert adapters.profile_for(agy, "reviewer", "gemini-4-hydrogen-high", "high")
+    assert adapters.profile_for(agy, "reviewer", "gemini-helium-high", "high")
     for model, effort in [("gemini-4-hydrogen-medium", "medium"), ("gemini-4-hydrogen-high", "medium"),
+                          ("gemini-helium-low", "low"), ("gemini-helium-medium", "medium"),
+                          ("gemini-helium-high", "medium"), ("gemini-helium-xhigh", "xhigh"),
                           ("Claude Opus 5.5 (Low)", "low"), ("gemini-3.8-flash-medium", "medium"),
                           ("gemini-4-argon-high", "high")]:
         assert adapters.profile_for(agy, "reviewer", model, effort) is None, (model, effort)

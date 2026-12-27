@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.57.0
+
+- Gemini Helium is admitted to Hydrogen's three reviewer roles (`code_reviewer` and `plan_reviewer` at `high`, `visual_reviewer` at `low`) behind the same exact-allow and fresh-probe gate, with no automatic reviewer discovery (#1774). `integration_reviewer`, `worker`, `planner`, `xhigh` and XL execution remain hard denies. Hydrogen stays unchanged as the way back. Because `adapters/seed/agy.yaml`'s `reviewer.routes` gains `gemini-helium-high@high`, the `agy` adapter hash changes and every `agy` exact probe and vision proof must be rerun after installing.
+
 ## 3.55.2
 
 - Test-only updates align outdated tests with current behavior (#1776, #1777, #1705).

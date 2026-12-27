@@ -29,6 +29,7 @@ DIFF_LIMIT = 120_000
 REVIEWERS = {
     "luna": {"route": "codex/gpt-6-luna@high"},
     "hydrogen": {"route": "agy/gemini-4-hydrogen@high"},
+    "helium": {"route": "agy/gemini-helium@high"},
 }
 
 PROMPT = """You are an independent code reviewer. Review ONLY the change below for real defects:
@@ -83,9 +84,10 @@ def reviewer_cmd(name: str, prompt: str, cwd: Path, last_msg: Path) -> list[str]
     if name == "luna":
         return ["codex", "exec", "-m", "gpt-6-luna", "-c", 'model_reasoning_effort="high"',
                 "-s", "read-only", "-C", str(cwd), "--skip-git-repo-check", "-o", str(last_msg), prompt]
-    if name == "hydrogen":
+    if name in ("hydrogen", "helium"):
         # Plan mode is agy's read-only mode; no permission bypass is passed.
-        return ["agy", "--model", "gemini-4-hydrogen-high", "--effort", "high", "--mode", "plan",
+        model = "gemini-4-hydrogen-high" if name == "hydrogen" else "gemini-helium-high"
+        return ["agy", "--model", model, "--effort", "high", "--mode", "plan",
                 "--add-dir", str(cwd), "--print-timeout", "30m",
                 f"--print={prompt}"]
     raise SystemExit(f"unknown reviewer {name}")

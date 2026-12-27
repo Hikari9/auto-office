@@ -1,13 +1,14 @@
 # Hydrogen shadow-review lane (#1168)
 
-This lane tests whether `agy/gemini-4-hydrogen` reviews code as well as Luna (`codex/gpt-6-luna@high`). It is out of band. Luna's Office review is the only gate. Hydrogen's verdict never blocks, approves or reroutes anything. Office still vetoes Hydrogen for every reviewer role (`hydrogen_trials.route_refusal`), and nothing here changes that.
+This lane tests whether `agy/gemini-4-hydrogen` (and, since 2026-12-27, `agy/gemini-helium`) reviews code as well as Luna (`codex/gpt-6-luna@high`). It is out of band. Luna's Office review is the only gate. A shadow verdict never blocks, approves or reroutes anything. Both Hydrogen and Helium now serve the three reviewer roles (`code_reviewer` and `plan_reviewer` at `high`, `visual_reviewer` at `low`) only under the user's exact allow for the role and a fresh exact probe (`hydrogen_trials.route_refusal`); the shadow lane stays independent of that gate.
 
 The AA v5 shadow lane from #862/#1144 (`eval/aa_v5_*`) replays executor calibration against benchmark scores. It has no reviewer launches or review findings, so this lane is separate.
 
 ## Files
 
 - `planted/<case>/change.diff` and `truth.yaml`: five realistic patches against real Office code at `planted/BASE`, one seeded defect each (logic, auth, off-by-one, missing test, race). `make_planted.py` regenerates the diffs from a clean checkout of that base.
-- `shadow_review.py`: runs one reviewer, read-only, in a detached scratch worktree, with one shared prompt. It writes `results/<case>/<reviewer>.json` and removes the worktree afterwards. Luna runs through `codex exec -s read-only`. Hydrogen runs through `agy --mode plan` at `gemini-4-hydrogen-high`.
+- `shadow_review.py`: runs one reviewer, read-only, in a detached scratch worktree, with one shared prompt. It writes `results/<case>/<reviewer>.json` and removes the worktree afterwards. Luna runs through `codex exec -s read-only`. Hydrogen and Helium run through `agy --mode plan` at `gemini-4-hydrogen-high` or `gemini-helium-high`.
+- `vision/`: Helium vision-probe results (`vision-single-{1,2,3}.json`, `vision-104.json`) and redacted `identity.json`, kept outside `results/` so `scorecard.py` does not glob them.
 - `scorecard.py`: computes per-reviewer planted recall, blocker agreement with Luna, false-positive rate and escapes, and writes `SCORECARD.md`.
 - `dispositions.yaml`: the orchestrator's accept or reject for each finding, keyed `case -> reviewer -> finding index`.
 - `escapes.yaml`: post-merge defects traced to a shadow-reviewed PR, with the reviewers that missed them.

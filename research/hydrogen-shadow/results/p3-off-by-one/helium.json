@@ -1,0 +1,21 @@
+{
+  "case": "p3-off-by-one",
+  "commit": "0f07899f87bce8ff68b2a577df674c5e14a670e3",
+  "exit": 0,
+  "findings": [
+    {
+      "file": "src/office/route_probe.py",
+      "line": 234,
+      "severity": "blocker",
+      "summary": "Removing `+ 1` from `window = min(ROLLING_WINDOW, len(rows) + 1)` excludes the decision being made from the denominator, shifting `window` and `cap` down by 1 for every history shorter than 20 decisions so that 0 decisions yield `window=0`, `max=0`, and `warmup=True` (blocking discovery with `rolling-cap` in `routing.py:977` and `dispatch.py:1117` even at 100%), 6/13/19 decisions at 15% allow 0/1/2 trials instead of 1/2/3, and existing contract tests fail (`tests/test_route_probe.py:1076`, `tests/v31/test_issue_494_scenarios.py:586`, `tests/v31/test_route_discovery_consumer_contract.py:200`, `tests/v31/test_inspect_route_discovery.py:66,159`)."
+    }
+  ],
+  "raw_reply": "{\"verdict\": \"RECHECK\", \"findings\": [{\"severity\": \"blocker\", \"file\": \"src/office/route_probe.py\", \"line\": 234, \"summary\": \"Removing `+ 1` from `window = min(ROLLING_WINDOW, len(rows) + 1)` excludes the decision being made from the denominator, shifting `window` and `cap` down by 1 for every history shorter than 20 decisions so that 0 decisions yield `window=0`, `max=0`, and `warmup=True` (blocking discovery with `rolling-cap` in `routing.py:977` and `dispatch.py:1117` even at 100%), 6/13/19 decisions at 15% allow 0/1/2 trials instead of 1/2/3, and existing contract tests fail (`tests/test_route_probe.py:1076`, `tests/v31/test_issue_494_scenarios.py:586`, `tests/v31/test_route_discovery_consumer_contract.py:200`, `tests/v31/test_inspect_route_discovery.py:66,159`).\"}]}\n",
+  "reviewer": "helium",
+  "route": "agy/gemini-helium@high",
+  "source": "diff",
+  "status": "ok",
+  "stderr_tail": "",
+  "verdict": "RECHECK",
+  "wall_seconds": 33.0
+}

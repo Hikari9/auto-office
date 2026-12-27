@@ -408,10 +408,16 @@ def _denial(cand: dict, run: dict | None, config: dict) -> tuple[str, str] | Non
 def _static_refusal(cand: dict, adapter: dict | None, fp: dict, ctx: dict, config: dict,
                     run: dict | None = None) -> tuple[str, str] | None:
     """Refusals that need no database state: denied, archived, unsupported, not installed."""
-    if (route_policy.is_helium(cand) and ctx["origin"] != "manual"
-            and (block := route_policy.hard_model_block(cand, ctx.get("role") or "executor"))):
-        # An automatic probe serves the executor slots (low, medium, high); doctor's manual probe gathers any effort.
-        return "route-denied", block
+    if route_policy.is_helium(cand) and ctx["origin"] != "manual":
+        role = ctx.get("role") or "executor"
+        if block := route_policy.hard_model_block(cand, role):
+            # An automatic probe serves the executor slots (low, medium, high); doctor's manual probe gathers any effort.
+            return "route-denied", block
+        from office import hydrogen_trials
+        if role in hydrogen_trials.REVIEW_ROLES:
+            return ("route-denied",
+                    f"Helium has no automatic reviewer discovery; run office doctor --probe-route "
+                    f"agy/{hydrogen_trials.HELIUM}@{cand.get('effort')} manually")
     denial = _denial(cand, run, config)
     if denial:
         return denial

@@ -1,6 +1,6 @@
 # Gemini Helium replacement qualification
 
-**Status:** Stage 2, executor cutover (2026-12-20). Helium holds Hydrogen's three conditional executor rows behind the same Hydrogen gate (`hydrogen_trials`). Hydrogen stays for its reviewer allows, exact `--as` pins and rollback. No inherited receipts, no reviewer, worker, planner, XL or xhigh role, and no benchmark floor change.
+**Status:** Stage 3, reviewer admission (2026-12-27, #1774). Helium holds Hydrogen's three conditional executor rows behind the same Hydrogen gate (`hydrogen_trials`) and now shares Hydrogen's three reviewer roles (`code_reviewer` and `plan_reviewer` at `high`, `visual_reviewer` at `low`) behind the same exact-allow and fresh-probe gate. Hydrogen stays unchanged as the way back (its reviewer allows, exact `--as` pins and rollback rows). No inherited receipts, no worker, planner, integration reviewer, XL or xhigh role, and no benchmark floor change.
 
 ## Same-snapshot benchmark evidence
 
@@ -39,3 +39,21 @@ Helium clears each size at the effort it would run with no `floor_exception`, so
 - **Quota:** agy quota attribution reads `gemini-helium` as the Gemini family, so the Gemini quota reserve applies to it. `office doctor` reports a stale exact-probe pass for an allowed Helium route like Hydrogen's.
 - **Rollback:** point the three executor rows back at `gemini-4-hydrogen`. No Hydrogen receipt, score or role allow was removed.
 - **Still to do on a signed-in install:** a Helium route dispatches only after a fresh exact probe passes for its effort (`office doctor --probe-route agy/gemini-helium@<effort>`) and while `routing.hydrogen_trials.enabled` is true.
+
+## Stage 3: reviewer admission (2026-12-27, #1774)
+
+Helium ran the same shadow-review lane (`research/hydrogen-shadow/`) and vision probe on `agy 1.6.4`. Results are stored in `research/hydrogen-shadow/results/<case>/helium.json` and `research/hydrogen-shadow/vision/` (outside `results/`, with local paths and conversation IDs stripped).
+
+| Reviewer | Planted recall | Blocker agreement with Luna | False-positive rate | Escapes |
+| --- | ---: | ---: | ---: | ---: |
+| helium | 100% (5/5) | 67% (6/9) | 0% (0/14) | 2 |
+| hydrogen | 100% (5/5) | 78% (7/9) | 0% (0/12) | 1 |
+
+- **Planted-case wall time:** Helium took 27.5 to 38.1 s per planted case; Hydrogen took 54.6 to 69.7 s.
+- **Two findings Hydrogen never raised:** `pr-1173` finding 2 (`declared_decision` refuses every call without a scope, so `--review-as` always fails) and `pr-1176` finding 1 (the seed check uses `harness_version` while routing uses `route_version`).
+- **Escapes:** Helium is added to `missed_by` for the first two `pr-1173` entries (missing reviewer profile; manual `--review-as` with no allow), and not the third.
+- **Pictures at `low`:** `gemini-helium-low` read 3 of 3 single images and 104 of 104 in one set in 54.6 s (`research/hydrogen-shadow/vision/`). The `vision` profile's 120-image limit is unchanged.
+- **Gate:** Helium is admitted only to `code_reviewer` at `high`, `plan_reviewer` at `high`, and `visual_reviewer` at `low`, under the user's exact allow for the role and a fresh exact probe. No automatic reviewer discovery is enabled: a `route_probe` with origin other than `manual` is refused for a Helium reviewer role. `integration_reviewer`, `worker`, `planner`, every other role, `xhigh` and XL execution remain hard denies under a user's exact allow. Seed order, independence rules and review round counts do not change.
+- **Limits:** one run per case, generated pictures rather than real screenshots, one more recorded escape than Hydrogen (2 vs 1), and the vendor-independent hallucination score reported in the release analysis is still higher.
+- **Adapter hash:** adding `gemini-helium-high@high` to `adapters/seed/agy.yaml`'s `reviewer.routes` changes the `agy` adapter hash, so every `agy` exact probe and vision proof must be rerun after installing (`office doctor --probe-route <route>`, `office doctor --probe-vision`).
+- **Way back:** the Hydrogen allows stay unchanged; switch reviewer allows back to `agy/gemini-4-hydrogen@high` / `@low` (or drop the Helium allows).

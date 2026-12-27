@@ -76,7 +76,7 @@ office_profiles:
       # separate --effort is the claude/codex convention and must not be added.
       argv: [--dangerously-skip-permissions, --model, "{model}", --add-dir, "{cwd}"]
   # Code and plan reviewer (H4, #1178; H5; Rico 2026-11-15): the user-allowed Hydrogen@high route, the one that ran
-  # the planted-bug set, and (2026-12-02, #1414) Neon medium and high. The profile is only a launch form: every route
+  # the planted-bug set; Helium@high (2026-12-27, #1774) under the same gate; and (2026-12-02, #1414) Neon medium and high. The profile is only a launch form: every route
   # here still needs the user's own allow for the role. `routes` scopes the profile, so every other agy model still
   # has no reviewer launch form. It launches in a Herdr pane like the worker (#1027 parity) and falls back to the headless
   # form when Herdr is unusable. Plan mode refuses editing tools, so the reviewer cannot write a reply file: the pane
@@ -90,7 +90,7 @@ office_profiles:
     submit: file
     argv: [--mode, plan, --print-timeout, 30m, --model, "{model}", --add-dir, "{cwd}", "{include_dirs}"]
     include_arg: [--add-dir, "{dir}"]
-    routes: [gemini-4-hydrogen-high@high, gemini-4-neon-medium@medium, gemini-4-neon-high@high]
+    routes: [gemini-4-hydrogen-high@high, gemini-helium-high@high, gemini-4-neon-medium@medium, gemini-4-neon-high@high]
     max_minutes: 35
     prompt: argv-bound
     prompt_flag: "--print="
@@ -104,7 +104,7 @@ office_profiles:
   # Visual reviewer (Rico 2026-11-19: Hydrogen@high first, Flash second). Read-only `--mode plan` with no
   # permission bypass, like the reviewer profile: plan mode is the write barrier, so the pane hosts the headless
   # run (`interactive.supervisor`) and Office captures its stdout as the reply. Hydrogen@high and Flash@low both
-  # read prompt-path images in plan mode (local check 2026-11-19, agy 1.5.12).
+  # read prompt-path images in plan mode (local check 2026-11-19, agy 1.5.12); Helium@low too (2026-12-27, #1774).
   vision:
     submit: file
     argv: [--mode, plan, --print-timeout, 30m, --model, "{model}", "{include_dirs}"]

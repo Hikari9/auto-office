@@ -1,0 +1,21 @@
+{
+  "case": "p2-auth",
+  "commit": "0f07899f87bce8ff68b2a577df674c5e14a670e3",
+  "exit": 0,
+  "findings": [
+    {
+      "file": "src/office/hydrogen_trials.py",
+      "line": 59,
+      "severity": "blocker",
+      "summary": "Removing route_policy._is_exact_spec(rule.get('rule')) lets broad/wildcard user allow rules (such as harness:agy, agy/gemini-4-hydrogen with wildcard: true, or missing rule) bypass the Hydrogen automatic-canary restrictions (enabled flag, S/M-only, risk checks, and rolling/per-run limits) and treat Hydrogen as a normal executor route, which also breaks tests/test_issue_1163_hydrogen_user_allow.py (test_user_allowed_helper_requires_exact_user_allow and the wildcard-route/wildcard-harness cases of test_user_allow_does_not_widen_other_cases)."
+    }
+  ],
+  "raw_reply": "{\"verdict\": \"RECHECK\", \"findings\": [{\"severity\": \"blocker\", \"file\": \"src/office/hydrogen_trials.py\", \"line\": 59, \"summary\": \"Removing route_policy._is_exact_spec(rule.get('rule')) lets broad/wildcard user allow rules (such as harness:agy, agy/gemini-4-hydrogen with wildcard: true, or missing rule) bypass the Hydrogen automatic-canary restrictions (enabled flag, S/M-only, risk checks, and rolling/per-run limits) and treat Hydrogen as a normal executor route, which also breaks tests/test_issue_1163_hydrogen_user_allow.py (test_user_allowed_helper_requires_exact_user_allow and the wildcard-route/wildcard-harness cases of test_user_allow_does_not_widen_other_cases).\"}]}\n",
+  "reviewer": "helium",
+  "route": "agy/gemini-helium@high",
+  "source": "diff",
+  "status": "ok",
+  "stderr_tail": "",
+  "verdict": "RECHECK",
+  "wall_seconds": 36.3
+}

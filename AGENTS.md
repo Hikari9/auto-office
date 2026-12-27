@@ -22,10 +22,12 @@ For an ordinary PR, run `scripts/validate.sh --pr`: it always runs `tests/contra
 
 ## Owner-approved experimental exception (#1143)
 
-`gemini-4-hydrogen` is an explicit narrow exception to generic #845 role-allow activation:
+`gemini-4-hydrogen` and `gemini-helium` are explicit narrow exceptions to generic #845 role-allow activation:
 no automatic use outside the independent disabled-by-default S/M canary; no XS/L
 without a manually named route and a fresh exact conformance receipt; never XL
-or a reviewer. A verified account-level quota exhaustion demotes the verified
+(`xhigh` is also held for Helium); and code/plan review at `high` and visual review at `low` only under the
+user's exact allow for the role and a fresh exact probe (never `integration_reviewer`, `worker` or `planner`;
+no automatic reviewer discovery for Helium; #1774). A verified account-level quota exhaustion demotes the verified
 shared pool. Hard authorization/security errors **block** instead of falling
 back, while ordinary provider failure may use a qualified fallback. Legacy
 flat-seed receipts remain byte compatible; new seeds support equal adaptive rungs.

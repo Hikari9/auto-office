@@ -23,6 +23,9 @@ DESC = {"task_size": "S", "bounds": "bounded", "domain": "docs"}
 PINNED_ON = {"routing": {"hydrogen_trials": {"enabled": True}}}
 OTHER = "claude/claude-sonnet-5-5@medium"
 NON_EXECUTOR_ROLES = ("code_reviewer", "plan_reviewer", "visual_reviewer", "planner", "worker")
+REVIEW_SPECS = {"code_reviewer": "high", "plan_reviewer": "high", "visual_reviewer": "low"}
+BLOCKED_ROLES = ("integration_reviewer", "worker", "planner", "browser_verifier", "closeout_verifier")
+ALL_EFFORTS = ("low", "medium", "high", "xhigh")
 
 
 @pytest.fixture
@@ -94,8 +97,11 @@ def test_shipped_row_is_resolvable_and_only_the_executor_efforts_pass_the_pin_bo
         with pytest.raises(Refused, match="probe-only"):
             candidates.declared_candidate("agy", f"gemini-helium-{effort}", effort)
     for role in NON_EXECUTOR_ROLES:
-        with pytest.raises(Refused, match="probe-only"):
-            candidates.declared_candidate("agy", f"gemini-helium-{effort}", effort, role=role)
+        if role in REVIEW_SPECS and effort == REVIEW_SPECS[role]:
+            assert candidates.declared_candidate("agy", f"gemini-helium-{effort}", effort, role=role)["effort"] == effort
+        else:
+            with pytest.raises(Refused, match="probe-only"):
+                candidates.declared_candidate("agy", f"gemini-helium-{effort}", effort, role=role)
 
 
 def test_december_comparison_clears_the_floors_with_no_exception_and_hydrogens_scores_remain():
@@ -145,6 +151,8 @@ def test_helium_catalog_rows_describe_the_gate_and_stay_gate_controlled():
             assert "Hydrogen gate" in row["discovery_reason"]
         else:
             assert "xhigh is not an automatic executor effort" in row["discovery_reason"]
+        assert "held for reviewer roles, XL and xhigh" not in row["discovery_reason"]
+        assert "held for every reviewer role" not in row["discovery_reason"]
 
 
 # ------------------------------------------------------------------ what Helium no longer blocks, what it still blocks
@@ -163,8 +171,11 @@ def test_every_non_executor_role_stays_blocked_even_under_a_users_exact_allow(ro
     cand = {"harness": "agy", "model_id": "gemini-helium", "invocation_model_id": f"gemini-helium-{effort}", "effort": effort}
     allow = _policy(f"{ROUTE}@{effort}", role=role)
     verdict = route_policy.effective_role_state(cand, role, [allow])
-    assert verdict == {"state": "deny", "source": "hard-model-role-boundary", "reason": route_policy.HELIUM_PROBE_ONLY}
-    assert not h.user_allowed(verdict)
+    if role in REVIEW_SPECS and effort == REVIEW_SPECS[role]:
+        assert verdict["state"] == "allow" and h.user_allowed(verdict)
+    else:
+        assert verdict == {"state": "deny", "source": "hard-model-role-boundary", "reason": route_policy.HELIUM_PROBE_ONLY}
+        assert not h.user_allowed(verdict)
 
 
 @pytest.mark.parametrize("effort", EXECUTOR_EFFORTS)
@@ -196,14 +207,22 @@ def test_hydrogen_is_not_touched_by_the_helium_boundary():
 
 @pytest.mark.parametrize("role", ["code_reviewer", "plan_reviewer", "visual_reviewer"])
 def test_a_reviewer_role_never_builds_a_helium_candidate_and_hydrogens_still_builds(home, role):
-    allow = _policy(f"{HYDROGEN}@{h.REVIEW_EFFORTS[role]}", role=role)
+    effort = h.REVIEW_EFFORTS[role]
+    allow = _policy(f"{HYDROGEN}@{effort}", role=role)
     allow["role_rules"].append({"role": role, "route": f"{ROUTE}@high", "state": "allow"})
     with db.connect() as con:
         built, skipped = candidates.build_candidates(con, role, probe=False, user_policies=[], allow_policies=[allow])
-    assert not [c for c in built if h.gated_model(c) == h.HELIUM]
-    assert any(s["category"] == "role-deny" and s["reason"] == route_policy.HELIUM_PROBE_ONLY
-               and s["candidate"].startswith("agy/gemini-helium@") for s in skipped)
-    assert [(c["model_id"], c["effort"]) for c in built if h.is_hydrogen(c)] == [("gemini-4-hydrogen", h.REVIEW_EFFORTS[role])]
+    helium_built = [(c["model_id"], c["effort"]) for c in built if h.gated_model(c) == h.HELIUM]
+    if role == "visual_reviewer":
+        # Visual review accepts @low only; @high allow is still denied by the boundary.
+        assert helium_built == []
+        assert any(s["category"] == "role-deny" and s["reason"] == route_policy.HELIUM_PROBE_ONLY
+                   and s["candidate"].startswith("agy/gemini-helium@high") for s in skipped)
+    else:
+        assert helium_built == [("gemini-helium", effort)]
+        assert any(s["category"] == "role-deny" and s["reason"] == route_policy.HELIUM_PROBE_ONLY
+                   and s["candidate"].startswith("agy/gemini-helium@low") for s in skipped)
+    assert [(c["model_id"], c["effort"]) for c in built if h.is_hydrogen(c)] == [("gemini-4-hydrogen", effort)]
 
 
 def test_an_xl_task_builds_no_helium_executor_and_a_sized_one_does(home):
@@ -233,9 +252,13 @@ def test_exact_user_allow_with_a_probe_pass_selects_helium_and_books_nothing(tmp
 def test_a_users_exact_allow_for_a_reviewer_role_does_not_select_helium(tmp_path, role):
     cand = _spec_cand(ROUTE, "high")
     decision = _route(tmp_path, cand, _policy(f"{ROUTE}@high", role=role), role=role)
-    assert decision["selected"] is None
-    assert [(r["category"], r["reason"]) for r in decision["rejected"]] == [
-        ("hydrogen-safety", "Helium is an executor only (never a worker, planner or reviewer)")]
+    if role in ("code_reviewer", "plan_reviewer"):
+        assert decision["status"] == "selected" and decision["selected"] == routing.candidate_id(cand)
+        assert decision["candidate"]["hydrogen_user_allow"] is True
+    else:
+        assert decision["selected"] is None
+        assert [(r["category"], r["reason"]) for r in decision["rejected"]] == [
+            ("hydrogen-safety", f"Helium reviews only as the exact agy/{h.HELIUM}@low route")]
 
 
 def test_a_users_exact_allow_does_not_select_an_xl_helium_executor(tmp_path):
@@ -320,8 +343,25 @@ def test_refusal_codes_and_messages_name_the_model_that_was_refused():
                               descriptor=DESC)[0] == "helium-canary-disabled"
     assert h.executor_refusal(_spec_cand(ROUTE, "medium"), size="S", manual=False, config=PINNED_ON, risk={},
                               descriptor={})[0] == "helium-task-not-safe"
-    assert h.route_refusal(_spec_cand(ROUTE, "high"), role="code_reviewer", size="M", manual=False,
-                           user_allowed=True) == "Helium is an executor only (never a worker, planner or reviewer)"
+    assert h.route_refusal(_spec_cand(ROUTE, "high"), role="integration_reviewer", size="M", manual=False,
+                           user_allowed=True) == (
+        "Helium is an executor, a code, plan or visual reviewer only (never a worker, planner or other reviewer)")
+    assert h.route_refusal(_spec_cand(ROUTE, "high"), role="code_reviewer", size=None, manual=False,
+                           user_allowed=True) is None
+    assert h.route_refusal(_spec_cand(ROUTE, "high"), role="code_reviewer", size=None, manual=False,
+                           user_allowed=False) == (
+        f"Helium review needs the user's exact allow of {ROUTE}@high for code_reviewer")
+    assert h.route_refusal(_spec_cand(ROUTE, "medium"), role="code_reviewer", size=None, manual=False,
+                           user_allowed=True) == f"Helium reviews only as the exact {ROUTE}@high route"
+    # Hydrogen texts stay byte-identical to before.
+    assert h.route_refusal(_spec_cand(HYDROGEN, "medium"), role="code_reviewer", size=None, manual=False,
+                           user_allowed=True) == f"Hydrogen reviews only as the exact {HYDROGEN}@high route"
+    assert h.route_refusal(_spec_cand(HYDROGEN, "high"), role="code_reviewer", size=None, manual=False,
+                           user_allowed=False) == (
+        f"Hydrogen review needs the user's exact allow of {HYDROGEN}@high for code_reviewer")
+    assert h.route_refusal(_spec_cand(HYDROGEN, "high"), role="integration_reviewer", size=None, manual=False,
+                           user_allowed=True) == (
+        "Hydrogen is an executor, a code, plan or visual reviewer only (never a worker, planner or other reviewer)")
 
 
 def test_manual_denial_names_the_model_and_asks_for_an_exact_probe(home):
@@ -331,8 +371,12 @@ def test_manual_denial_names_the_model_and_asks_for_an_exact_probe(home):
         assert next_step == "run office doctor --probe-route agy/gemini-helium@medium, then retry"
         _seed_pass(con, _spec_cand(ROUTE, "medium"))
         assert h.manual_denial(con, _spec_cand(ROUTE, "medium"), role="executor", size="S") is None
-        code, _, _ = h.manual_denial(con, _spec_cand(ROUTE, "medium"), role="code_reviewer", size="S", user_allowed=True)
-        assert code == "helium-role-refused"
+        code, _, next_step = h.manual_denial(con, _spec_cand(ROUTE, "medium"), role="code_reviewer", size="S", user_allowed=True)
+        assert code == "helium-role-refused" and "exact allow" not in next_step
+        code, _, next_step = h.manual_denial(con, _spec_cand(ROUTE, "high"), role="code_reviewer", size="S", user_allowed=False)
+        assert code == "helium-role-refused" and next_step.endswith("or add the user's exact allow")
+        code, _, next_step = h.manual_denial(con, _spec_cand(ROUTE, "high"), role="integration_reviewer", size="S", user_allowed=True)
+        assert code == "helium-role-refused" and "exact allow" not in next_step
         code, _, next_step = h.manual_denial(con, _spec_cand(HYDROGEN, "medium"), role="executor", size="S")
         assert code == "hydrogen-no-probe" and next_step.startswith("run office doctor --probe-route agy/gemini-4-hydrogen@medium")
         code, _, next_step = h.manual_denial(None, _spec_cand(HYDROGEN, "medium"), role="plan_reviewer", size="S")
@@ -399,9 +443,14 @@ def test_a_helium_pin_for_xhigh_or_a_reviewer_stays_refused_and_hydrogens_does_n
     _size(monkeypatch, "S")
     with pytest.raises(Refused, match="probe-only"):
         candidates.declared_decision(f"{ROUTE}@xhigh", role="executor", config={}, run_id="r1", scope="T1")
-    for role in ("code_reviewer", "plan_reviewer", "visual_reviewer"):
-        with pytest.raises(Refused, match="probe-only"):
+    for role in ("code_reviewer", "plan_reviewer"):
+        with pytest.raises(Refused) as no_allow:
             candidates.declared_decision(f"{ROUTE}@high", role=role, config={}, run_id="r1", scope="T1")
+        assert no_allow.value.category == "helium-role-refused"
+    with pytest.raises(Refused, match="probe-only"):
+        candidates.declared_decision(f"{ROUTE}@high", role="visual_reviewer", config={}, run_id="r1", scope="T1")
+    with pytest.raises(Refused, match="probe-only"):
+        candidates.declared_decision(f"{ROUTE}@high", role="integration_reviewer", config={}, run_id="r1", scope="T1")
     _pass_for("gemini-4-hydrogen", "xhigh")
     assert _decide(f"{HYDROGEN}@xhigh")["candidate"]["effort"] == "xhigh"  # Hydrogen's pin takes any effort, as before
 
@@ -422,14 +471,28 @@ def test_manual_doctor_can_gather_evidence_and_dispatch_probes_serve_only_the_ex
 
     for effort in ("low", "medium", "high", "xhigh"):
         assert refusal(effort, "manual") is None
+    for review_role, review_effort in REVIEW_SPECS.items():
+        assert refusal(review_effort, "manual", review_role) is None
     for effort in EXECUTOR_EFFORTS:
         assert refusal(effort, "dispatch") is None
         assert refusal(effort, "dispatch", "executor") is None
-        assert refusal(effort, "dispatch", "code_reviewer") == ("route-denied", route_policy.HELIUM_PROBE_ONLY)
+        for review_role, review_effort in REVIEW_SPECS.items():
+            refused = refusal(effort, "dispatch", review_role)
+            assert refused is not None and refused[0] == "route-denied"
+            if effort == review_effort:
+                assert "no automatic reviewer discovery" in refused[1]
+            else:
+                assert refused[1] == route_policy.HELIUM_PROBE_ONLY
+            assert refusal(effort, "preflight", review_role)[0] == "route-denied"
     assert refusal("xhigh", "dispatch") == ("route-denied", route_policy.HELIUM_PROBE_ONLY)
+    assert refusal("xhigh", "dispatch", "code_reviewer") == ("route-denied", route_policy.HELIUM_PROBE_ONLY)
+    assert refusal("high", "dispatch", "integration_reviewer") == ("route-denied", route_policy.HELIUM_PROBE_ONLY)
     deny = {"role_rules": [{"role": "executor", "route": f"{ROUTE}@medium", "state": "deny"}]}
     monkeypatch.setattr(candidates, "live_user_policies", lambda *_: [deny])
     assert refusal("medium", "manual")[0] == "route-denied"
+    deny_high = {"role_rules": [{"role": "executor", "route": f"{ROUTE}@high", "state": "deny"}]}
+    monkeypatch.setattr(candidates, "live_user_policies", lambda *_: [deny_high])
+    assert refusal("high", "manual")[0] == "route-denied"
 
 
 # ------------------------------------------------------------------ the ledger counts each model on its own
@@ -736,8 +799,11 @@ def test_route_policy_shows_heliums_own_rules_and_leaves_hydrogens_text_alone(ho
     helium = rows[f"{ROUTE}@medium"]
     assert helium["dispatches"] is False and helium["technical_dispatchable"] is False
     assert helium["dispatch_reason"].startswith("automatic Helium canary is disabled pending exact qualification; "
-                                                "Helium executes XS-L tasks as an executor only")
-    assert "never XL, a reviewer, a planner or a worker" in helium["dispatch_reason"]
+                                                "Helium executes XS-L tasks (low, medium and high, never xhigh or XL) "
+                                                "and reviews code and plans (@high) and visuals (@low) only as the "
+                                                "exact user-allowed agy/gemini-helium route for that role; "
+                                                "never a planner, worker or other reviewer; ")
+    assert "executor only" not in helium["dispatch_reason"]
     assert "(counted per model)" in helium["dispatch_reason"] and "Hydrogen" not in helium["dispatch_reason"]
     assert rows[f"{ROUTE}@xhigh"]["dispatches"] is False
     hydrogen = rows[f"{HYDROGEN}@medium"]["dispatch_reason"]
@@ -746,7 +812,9 @@ def test_route_policy_shows_heliums_own_rules_and_leaves_hydrogens_text_alone(ho
                                "user-allowed agy/gemini-4-hydrogen route for that role; never XL; ")
     assert "Helium" not in hydrogen
     reviewer = {r["route"]: r for r in routecmd.policy(role="code_reviewer", effective=True).data["effective"]}
-    assert reviewer[f"{ROUTE}@high"]["state"] == "deny" and reviewer[f"{ROUTE}@high"]["dispatches"] is False
+    assert reviewer[f"{ROUTE}@high"]["state"] == "neutral" and reviewer[f"{ROUTE}@high"]["dispatches"] is False
+    assert "executor only" not in reviewer[f"{ROUTE}@high"]["dispatch_reason"]
+    assert reviewer[f"{ROUTE}@low"]["state"] == "deny" and reviewer[f"{ROUTE}@low"]["dispatches"] is False
 
 
 @pytest.mark.parametrize("cand", [
@@ -769,3 +837,355 @@ def test_the_model_column_is_part_of_the_schema_and_its_version_moved(tmp_path):
     assert db.SCHEMA_VERSION >= 22  # the version records the added column (the additive pass still migrates old files)
     with db.connect(tmp_path / "runs.db") as con:
         assert "model" in db.column_names(con, "hydrogen_trial_opportunities")
+
+
+# ------------------------------------------------------------------ Helium reviewer roles (#1774)
+
+def _write_user_rules(tmp_path, *rules):
+    lines = ["routing:", "  user_policy:", "    role_rules:"]
+    for rule in rules:
+        lines.append(f"    - role: {rule['role']}")
+        lines.append(f"      route: {rule['route']}")
+        lines.append(f"      state: {rule.get('state', 'allow')}")
+        if rule.get("wildcard"):
+            lines.append("      wildcard: true")
+        if "sizes" in rule:
+            lines.append(f"      sizes: [{', '.join(rule['sizes'])}]")
+    (tmp_path / "user-config.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _seed_versioned_pass(con, spec: str, version: str) -> None:
+    cand = {**route_probe.candidate_from_spec(spec), "harness_version": version}
+    adapter = route_probe._adapter(cand)
+    fp = route_probe.fingerprint(cand, adapter)
+    con.execute(
+        "INSERT INTO route_probes(key, harness, harness_version, adapter_hash, profile, "
+        "invocation_model_id, effort, result, reason_class, detail, probed_at, run_id, dispatch_id, attempt_id) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET harness=excluded.harness, "
+        "harness_version=excluded.harness_version, adapter_hash=excluded.adapter_hash, profile=excluded.profile, "
+        "invocation_model_id=excluded.invocation_model_id, effort=excluded.effort, result=excluded.result, "
+        "reason_class=excluded.reason_class, detail=excluded.detail, probed_at=excluded.probed_at, "
+        "run_id=excluded.run_id, dispatch_id=excluded.dispatch_id, attempt_id=excluded.attempt_id",
+        (route_probe.key(cand, adapter), fp["harness"], fp["harness_version"], fp["adapter_hash"], fp["profile"],
+         fp["invocation_model_id"], fp["effort"], "pass", None, "seeded pass", now_iso(), "run-1774", None, "att-1774"))
+    con.commit()
+
+
+@pytest.mark.parametrize("role,effort", list(REVIEW_SPECS.items()))
+def test_helium_reviewer_hard_model_block_ignores_size_including_xl(role, effort):
+    for size in (None, "XS", "S", "M", "L", "XL"):
+        cand = {"harness": "agy", "model_id": "gemini-helium", "invocation_model_id": f"gemini-helium-{effort}", "effort": effort}
+        assert route_policy.hard_model_block(cand, role, size) is None
+    for wrong in ALL_EFFORTS:
+        if wrong == effort:
+            continue
+        cand = {"harness": "agy", "model_id": "gemini-helium", "invocation_model_id": f"gemini-helium-{wrong}", "effort": wrong}
+        assert route_policy.hard_model_block(cand, role, None) == route_policy.HELIUM_PROBE_ONLY
+    assert "code and plans at high" in route_policy.HELIUM_PROBE_ONLY
+    assert "visuals at low" in route_policy.HELIUM_PROBE_ONLY
+    assert "integration review" in route_policy.HELIUM_PROBE_ONLY
+
+
+@pytest.mark.parametrize("role,effort", list(REVIEW_SPECS.items()))
+def test_helium_reviewer_real_pipeline_admits_exact_allow_with_fresh_probe(home, monkeypatch, role, effort):
+    spec = f"{ROUTE}@{effort}"
+    pol = _policy(spec, role=role)
+    monkeypatch.setattr(candidates, "required_user_policies", lambda *_: [pol])
+    _write_user_rules(home, {"role": role, "route": spec})
+    with db.connect() as con:
+        _seed_versioned_pass(con, spec, INSTALLED)
+        built, _ = candidates.build_candidates(con, role, probe=False, user_policies=[], allow_policies=[pol])
+        he = [c for c in built if h.gated_model(c) == h.HELIUM]
+        assert [(c["model_id"], c["effort"]) for c in he] == [("gemini-helium", effort)]
+        assert "user_allow_sizes" not in he[0]  # unsized: review carries no task size
+        seeded = {"roles": {role: {"preferred_seed": [{"model_id": "gemini-helium", "harness": "agy", "effort": effort}]}}}
+        for risk in ({"size_class": "S"}, {}):
+            decision = candidates.route_role(con, seeded, {"gear": "S", "risk": risk},
+                                             role, probe=False, observe=True)
+            assert decision["selected"] == routing.candidate_id(he[0]), (risk, decision)
+            assert decision["candidate"]["hydrogen_user_allow"] is True
+    # declared_decision (manual --review-as) with run_id and no scope succeeds with exact allow + fresh probe
+    declared = candidates.declared_decision(spec, flag="--review-as", role=role, config={}, run_id="r1")
+    assert declared["candidate"]["model_id"] == "gemini-helium" and declared["candidate"]["effort"] == effort
+
+
+@pytest.mark.parametrize("role,effort", list(REVIEW_SPECS.items()))
+@pytest.mark.parametrize("wrong", ALL_EFFORTS)
+def test_helium_reviewer_refuses_every_wrong_effort_end_to_end(home, monkeypatch, role, effort, wrong):
+    if wrong == effort:
+        pytest.skip("tested as admitted effort")
+    spec = f"{ROUTE}@{wrong}"
+    pol = _policy(spec, role=role)
+    monkeypatch.setattr(candidates, "required_user_policies", lambda *_: [pol])
+    with db.connect() as con:
+        _seed_versioned_pass(con, spec, INSTALLED)
+        built, skipped = candidates.build_candidates(con, role, probe=False, user_policies=[], allow_policies=[pol])
+        assert not [c for c in built if h.gated_model(c) == h.HELIUM]
+        assert any(s["candidate"] == spec and s["category"] == "role-deny" for s in skipped)
+    with pytest.raises(Refused) as exc:
+        candidates.declared_decision(spec, flag="--review-as", role=role, config={}, run_id="r1")
+    assert exc.value.category == "route-denied"
+
+
+@pytest.mark.parametrize("role,effort", list(REVIEW_SPECS.items()))
+@pytest.mark.parametrize("kind", ["no-allow", "wildcard-allow", "all-role-allow", "other-role-allow"])
+def test_helium_reviewer_refuses_missing_broad_all_role_or_other_role_allow(home, monkeypatch, role, effort, kind):
+    spec = f"{ROUTE}@{effort}"
+    other_role = "plan_reviewer" if role == "code_reviewer" else "code_reviewer"
+    if kind == "no-allow":
+        pols = []
+    elif kind == "wildcard-allow":
+        pols = [_policy(ROUTE, role=role, wildcard=True)]
+    elif kind == "all-role-allow":
+        pols = [_policy(spec, role="*", wildcard=True)]
+    else:
+        pols = [_policy(spec, role=other_role)]
+    monkeypatch.setattr(candidates, "required_user_policies", lambda *_: pols)
+    with db.connect() as con:
+        _seed_versioned_pass(con, spec, INSTALLED)
+        built, _ = candidates.build_candidates(con, role, probe=False, user_policies=[], allow_policies=pols)
+        assert not [c for c in built if h.gated_model(c) == h.HELIUM], (role, kind, built)
+        seeded = {"roles": {role: {"preferred_seed": [{"model_id": "gemini-helium", "harness": "agy", "effort": effort}]}}}
+        decision = candidates.route_role(con, seeded, {"gear": "S", "risk": {"size_class": "S"}},
+                                         role, probe=False, observe=True)
+        assert "gemini-helium" not in (decision.get("selected") or ""), (role, kind, decision)
+    with pytest.raises(Refused) as exc:
+        candidates.declared_decision(spec, flag="--review-as", role=role, config={}, run_id="r1")
+    assert exc.value.category == "helium-role-refused"
+
+
+@pytest.mark.parametrize("role,effort", list(REVIEW_SPECS.items()))
+@pytest.mark.parametrize("probe_state", ["missing", "stale"])
+def test_helium_reviewer_refuses_missing_or_stale_probe_end_to_end(home, monkeypatch, role, effort, probe_state):
+    spec = f"{ROUTE}@{effort}"
+    pol = _policy(spec, role=role)
+    monkeypatch.setattr(candidates, "required_user_policies", lambda *_: [pol])
+    _write_user_rules(home, {"role": role, "route": spec})
+    with db.connect() as con:
+        if probe_state == "stale":
+            _seed_versioned_pass(con, spec, "1.0.0")
+        seeded = {"roles": {role: {"preferred_seed": [{"model_id": "gemini-helium", "harness": "agy", "effort": effort}]}}}
+        decision = candidates.route_role(con, seeded, {"gear": "S", "risk": {"size_class": "S"}},
+                                         role, probe=False, observe=True)
+        assert "gemini-helium" not in (decision.get("selected") or ""), decision
+        assert any(
+            r.get("candidate") == f"agy@1/gemini-helium@{effort}"
+            and r.get("category") == "hydrogen-safety"
+            and "fresh exact harness/model/effort conformance receipt" in str(r.get("reason"))
+            for r in decision.get("rejected", [])
+        ), (probe_state, decision.get("rejected"))
+    with pytest.raises(Refused) as exc:
+        candidates.declared_decision(spec, flag="--review-as", role=role, config={}, run_id="r1")
+    assert exc.value.category == "helium-no-probe"
+    assert f"office doctor --probe-route {spec}" in exc.value.next_step
+
+
+@pytest.mark.parametrize("role", BLOCKED_ROLES)
+def test_blocked_roles_stay_refused_for_helium_under_exact_allow_and_probe(home, monkeypatch, role):
+    spec = f"{ROUTE}@high"
+    pol = _policy(spec, role=role)
+    monkeypatch.setattr(candidates, "required_user_policies", lambda *_: [pol])
+    with db.connect() as con:
+        _seed_versioned_pass(con, spec, INSTALLED)
+        built, skipped = candidates.build_candidates(con, role, probe=False, user_policies=[], allow_policies=[pol])
+        assert not [c for c in built if h.gated_model(c) == h.HELIUM]
+        assert any(s["category"] == "role-deny" and s["reason"] == route_policy.HELIUM_PROBE_ONLY
+                   and s["candidate"].startswith(ROUTE) for s in skipped)
+    with pytest.raises(Refused) as exc:
+        candidates.declared_decision(spec, role=role, config={}, run_id="r1", scope="T1")
+    assert exc.value.category == "route-denied"
+
+
+def test_both_hydrogen_and_helium_allowed_at_once_behave_identically(home, monkeypatch):
+    for role, effort in REVIEW_SPECS.items():
+        he_spec, hy_spec = f"{ROUTE}@{effort}", f"{HYDROGEN}@{effort}"
+        pol = {"denied": [], "role_rules": [
+            {"role": role, "route": he_spec, "state": "allow"},
+            {"role": role, "route": hy_spec, "state": "allow"},
+        ], "strict_roles": [], "ceilings": {}, "ceiling_sources": {}, "overkill": [], "sources": {"role_rules": "user"}}
+        monkeypatch.setattr(candidates, "required_user_policies", lambda *_, p=pol: [p])
+        with db.connect() as con:
+            _seed_versioned_pass(con, he_spec, INSTALLED)
+            _seed_versioned_pass(con, hy_spec, INSTALLED)
+            built, _ = candidates.build_candidates(con, role, probe=False, user_policies=[], allow_policies=[pol])
+            found = {(c["model_id"], c["effort"]) for c in built if h.gated_model(c)}
+            assert found == {("gemini-helium", effort), ("gemini-4-hydrogen", effort)}
+            he_decl = candidates.declared_decision(he_spec, flag="--review-as", role=role, config={}, run_id="r1")
+            hy_decl = candidates.declared_decision(hy_spec, flag="--review-as", role=role, config={}, run_id="r1")
+            assert he_decl["candidate"]["model_id"] == "gemini-helium"
+            assert hy_decl["candidate"]["model_id"] == "gemini-4-hydrogen"
+
+
+def test_vision_probe_lists_helium_low_beside_hydrogen_low_and_never_without_flag(home, monkeypatch):
+    with db.connect() as con:
+        built, _ = candidates.build_candidates(con, "visual_reviewer", probe=False, vision_probe=True)
+        gated = {routing.candidate_id(c): c for c in built if h.gated_model(c)}
+        assert set(gated) == {"agy@1/gemini-4-hydrogen@low", "agy@1/gemini-helium@low"}
+        assert all(c.get("vision_probe") is True and c.get("user_allowed") is None for c in gated.values())
+        assert all(c.get("vision_probe") is None for c in built if not h.gated_model(c))
+        for cid, cand in gated.items():
+            decision = routing.route(
+                {"role": "visual_reviewer", "run_gear": "S", "size_class": "S",
+                 "candidates": [cand], "user_policies": []},
+                connection=con,
+            )
+            assert decision["selected"] is None, (cid, decision)
+            assert any(
+                r["category"] == "hydrogen-safety" and "needs the user's exact allow" in r["reason"]
+                for r in decision["rejected"]
+            ), (cid, decision)
+        bare, _ = candidates.build_candidates(con, "visual_reviewer", probe=False)
+        assert not [c for c in bare if h.gated_model(c)]
+        for other_role in ("code_reviewer", "plan_reviewer", "integration_reviewer"):
+            other, _ = candidates.build_candidates(con, other_role, probe=False, vision_probe=True)
+            assert not [c for c in other if h.gated_model(c)], other_role
+    # Non-agy rows matching a gated model name are never listed for vision_probe or lifted by hard_model_block.
+    orig_rows = candidates.catalog_rows
+    non_agy = [
+        {"invocation_harness": "codex", "model_id": "gemini-helium", "invocation_model_id": "gemini-helium-low",
+         "effort": "low", "dispatchable": False},
+        {"invocation_harness": "claude", "model_id": "gemini-4-hydrogen", "invocation_model_id": "gemini-4-hydrogen-low",
+         "effort": "low", "dispatchable": False},
+    ]
+    assert route_policy.hard_model_block(non_agy[0], "visual_reviewer") == route_policy.HELIUM_PROBE_ONLY
+    monkeypatch.setattr(candidates, "catalog_rows", lambda: [*orig_rows(), *non_agy])
+    with db.connect() as con:
+        built_extra, _ = candidates.build_candidates(con, "visual_reviewer", probe=False, vision_probe=True)
+    assert {routing.candidate_id(c) for c in built_extra if h.gated_model(c)} == {
+        "agy@1/gemini-4-hydrogen@low", "agy@1/gemini-helium@low"
+    }
+    vision = adapters.profile(adapters.load_all()["agy"], "vision")
+    assert vision["max_images"] == 120
+
+
+def test_doctor_probe_all_probes_helium_low_even_outside_top_six(home, monkeypatch):
+    from office import config as office_config, conformance
+    orig_build = candidates.build_candidates
+    orig_resolve = office_config.resolve
+    probed = []
+    info = {}
+    seed = [
+        {"harness": "codex", "model_id": "gpt-6.1-terra", "effort": "low"},
+        {"harness": "claude", "model_id": "claude-opus-5-6", "effort": "low"},
+        {"harness": "claude", "model_id": "sonnet", "effort": "high"},
+        {"harness": "claude", "model_id": "haiku", "effort": "high"},
+        {"harness": "claude", "model_id": "opus", "effort": "low"},
+        {"harness": "claude", "model_id": "opus", "effort": "high"},
+    ]
+    monkeypatch.setattr(conformance, "proof_status", lambda *_a, **_k: None)
+
+    def ranked_six_ahead(*args, **kwargs):
+        cfg, src = orig_resolve(*args, **kwargs)
+        cfg = dict(cfg)
+        roles = dict(cfg.get("roles") or {})
+        vis = dict(roles.get("visual_reviewer") or {})
+        vis["preferred_seed"] = list(seed)
+        roles["visual_reviewer"] = vis
+        cfg["roles"] = roles
+        return cfg, src
+
+    def build_with_overwritten_reason(*args, **kwargs):
+        built, skipped = orig_build(*args, **kwargs)
+        for cand in built:
+            # Simulate status_reason being overwritten (e.g. by discovery refinement or catalog text).
+            if h.gated_model(cand):
+                cand["status_reason"] = "catalog invocation available"
+        rank = {id(c): routing.preferred_rank(c, seed) for c in built}
+        ordered = sorted(built, key=lambda c: rank[id(c)] if rank[id(c)] is not None else len(seed))
+        info["top_six"] = [routing.candidate_id(c) for c in ordered[:6]]
+        info["hydrogen_index"] = next(i for i, c in enumerate(ordered) if h.gated_model(c) == h.MODEL)
+        info["helium_index"] = next(i for i, c in enumerate(ordered) if h.gated_model(c) == h.HELIUM)
+        info["extra"] = [routing.candidate_id(c) for c in ordered[6:] if c.get("vision_probe") is True]
+        decoy = next(c for c in ordered[6:] if not c.get("vision_probe") and not h.gated_model(c))
+        decoy["status_reason"] = "dispatchable (vision-probe: decoy)"
+        info["decoy_id"] = routing.candidate_id(decoy)
+        return built, skipped
+
+    def fake_probe(_con, _run, cand, _adapter):
+        triple = routing.candidate_id(cand)
+        probed.append(triple)
+        return {"triple": triple, "result": "pass", "detail": "ok"}
+
+    monkeypatch.setattr(office_config, "resolve", ranked_six_ahead)
+    monkeypatch.setattr(candidates, "build_candidates", build_with_overwritten_reason)
+    monkeypatch.setattr(conformance, "probe_vision", fake_probe)
+    with db.connect() as con:
+        lines = doctor._probe_all(con)
+    assert info["hydrogen_index"] >= 6 and info["helium_index"] >= 6, info
+    assert probed[:6] == info["top_six"], (probed, info["top_six"])
+    assert set(probed[6:]) == {"agy@1/gemini-4-hydrogen@low", "agy@1/gemini-helium@low"}, (probed, lines)
+    assert len(probed) == 6 + len(info["extra"]), (probed, info["extra"])
+    assert info["decoy_id"] not in probed, (probed, info["decoy_id"])
+
+
+def test_slate_entry_prints_exact_allow_for_helium_reviewers():
+    from office import routecmd
+    for role, effort in REVIEW_SPECS.items():
+        text = routecmd._slate_entry({"harness": "agy", "model_id": "gemini-helium", "effort": effort,
+                                      "conditional": True}, role)
+        assert f"the user's exact allow: office route allow agy/gemini-helium@{effort} --role {role}" in text
+    exec_text = routecmd._slate_entry({"harness": "agy", "model_id": "gemini-helium", "effort": "medium",
+                                       "conditional": True}, "executor")
+    assert "the Helium gate (hydrogen_trials)" in exec_text
+
+
+@pytest.mark.parametrize("role,effort", list(REVIEW_SPECS.items()))
+@pytest.mark.parametrize("missing", [None, "", "none"])
+def test_helium_declared_review_without_effort_names_effort_missing(home, role, effort, missing):
+    with pytest.raises(Refused) as exc:
+        candidates.declared_candidate("agy", "gemini-helium", missing, role=role)
+    assert exc.value.category == "helium-effort-missing"
+    assert f"@{effort}" in exc.value.next_step
+
+
+@pytest.mark.parametrize("role,effort,kind", [
+    ("code_reviewer", "high", "code"),
+    ("plan_reviewer", "high", "plan"),
+    ("visual_reviewer", "low", "visual"),
+])
+def test_route_policy_shows_helium_reviewer_voting_missing_and_stale(home, role, effort, kind):
+    from office import routecmd
+    spec = f"{ROUTE}@{effort}"
+    _write_user_rules(home, {"role": role, "route": spec})
+
+    def row():
+        rows = routecmd.policy(role=role, effective=True).data["effective"]
+        return next(r for r in rows if r["route"] == spec)
+
+    missing = row()
+    assert missing["dispatches"] is False and f"user allow as a {kind} reviewer" in missing["dispatch_reason"]
+    assert "executor only" not in missing["dispatch_reason"]
+    with db.connect() as con:
+        _seed_versioned_pass(con, spec, "1.0.0")
+    stale = row()
+    assert stale["dispatches"] is False and "stale for agy 1.0.0 vs 1.2.3" in stale["dispatch_reason"]
+    with db.connect() as con:
+        _seed_versioned_pass(con, spec, INSTALLED)
+    fresh = row()
+    assert fresh["dispatches"] is True and fresh["dispatch_reason"].startswith(
+        f"user allow; exact probe passed; a voting {kind} reviewer")
+    assert "executor only" not in fresh["dispatch_reason"]
+
+
+@pytest.mark.parametrize("role,effort", list(REVIEW_SPECS.items()))
+def test_validate_seed_accepts_helium_reviewer_only_with_exact_allow(home, role, effort):
+    from office import configcmd
+    entry = {"model_id": "gemini-helium", "harness": "agy", "effort": effort}
+
+    def cfg(*rules):
+        return {"routing": {"user_policy": {"role_rules": list(rules)}}}
+
+    exact = {"role": role, "route": f"{ROUTE}@{effort}", "state": "allow"}
+    assert configcmd.validate_seed([entry], role=role, config=cfg(exact)) == []
+    other_role = "plan_reviewer" if role != "plan_reviewer" else "code_reviewer"
+    wrong_effort = "medium"
+    for bad_cfg, bad_entry, bad_role in (
+        (cfg(), entry, role),
+        (cfg({"role": other_role, "route": f"{ROUTE}@{effort}", "state": "allow"}), entry, role),
+        (cfg({"role": role, "route": ROUTE, "state": "allow", "wildcard": True}), entry, role),
+        (cfg({"role": role, "route": f"{ROUTE}@{wrong_effort}", "state": "allow"}), entry, role),
+        (cfg(exact), {k: v for k, v in entry.items() if k != "effort"}, role),
+        (cfg(exact), entry, None),
+    ):
+        problems = configcmd.validate_seed([bad_entry], role=bad_role, config=bad_cfg)
+        assert any("not dispatchable" in p for p in problems), (role, bad_cfg, bad_entry, problems)

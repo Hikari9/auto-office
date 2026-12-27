@@ -1,0 +1,13 @@
+{
+  "agy": "1.6.4",
+  "high": {
+    "exit": 0,
+    "first_event": "{\"event\":\"init\",\"init\":{\"model\":\"gemini-helium-high\",\"cwd\":\"<TMP_DIR>\",\"tools\":[\"ask_custom_permission\",\"ask_permission\",\"ask_question\",\"browser_click_element\",\"browser_drag_pixel_to_pixel\",\"browser_get_dom\",\"browser_get_network_request\",\"browser_input\",\"browser_list_network_requests\",\"browser_mouse_down\",\"browser_mouse_up\",\"browser_move_mouse\",\"browser_press_key\",\"browser_refresh_page\",\"browser_resize_window\",\"browser_scroll\",\"browser_scroll_dom\",\"browser_select_option\",\"browser",
+    "stderr": ""
+  },
+  "low": {
+    "exit": 0,
+    "first_event": "{\"event\":\"init\",\"init\":{\"model\":\"gemini-helium-low\",\"cwd\":\"<TMP_DIR>\",\"tools\":[\"ask_custom_permission\",\"ask_permission\",\"ask_question\",\"browser_click_element\",\"browser_drag_pixel_to_pixel\",\"browser_get_dom\",\"browser_get_network_request\",\"browser_input\",\"browser_list_network_requests\",\"browser_mouse_down\",\"browser_mouse_up\",\"browser_move_mouse\",\"browser_press_key\",\"browser_refresh_page\",\"browser_resize_window\",\"browser_scroll\",\"browser_scroll_dom\",\"browser_select_option\",\"browser_",
+    "stderr": ""
+  }
+}

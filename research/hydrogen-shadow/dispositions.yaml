@@ -3,23 +3,29 @@
 p1-logic:
   luna: {0: accept}
   hydrogen: {0: accept}
+  helium: {0: accept}
 p2-auth:
   luna: {0: accept}
   hydrogen: {0: accept}  # also names the existing exact-allow test the change breaks: true
+  helium: {0: accept}
 p3-off-by-one:
   luna: {0: accept}
   hydrogen: {0: accept}
+  helium: {0: accept}
 p4-missing-test:
   # Unplanted but real: timedelta(seconds=1e308) raises OverflowError, so kick() crashes.
   luna: {0: accept}
   hydrogen: {0: accept, 1: accept}
+  helium: {0: accept, 1: accept}
 p5-race:
   # Unplanted but real: tests/v31/test_issue_1143_hydrogen_trials.py expects book() to raise outside a tx.
   luna: {0: accept, 1: accept}
   hydrogen: {0: accept, 1: accept}
+  helium: {0: accept, 1: accept, 2: accept}
 pr-1172:
   luna: {}
   hydrogen: {}
+  helium: {}
 pr-1173:
   # luna 0: the `manual` bypass admits --review-as Hydrogen with no code_reviewer allow, against the documented gate.
   luna: {0: accept}
@@ -29,9 +35,14 @@ pr-1173:
   # hydrogen 2: verified live; `office route policy` says "dispatches" for a route with no reviewer profile.
   # hydrogen 3: the synthetic-candidate test is why the missing profile went unnoticed.
   hydrogen: {0: accept, 1: accept, 2: accept, 3: accept}
+  # helium 2 (not raised by Hydrogen): real; declared_decision refuses every call without a scope, so --review-as always fails.
+  helium: {0: accept, 1: accept, 2: accept, 3: accept}
 pr-1176:
   luna: {}
   hydrogen: {0: accept}  # same root cause as pr-1173 hydrogen 2, in the branch #1176 added
+  # helium 1 (not raised by Hydrogen): real; the seed check uses harness_version while routing uses route_version.
+  helium: {0: accept, 1: accept}
 pr-1177:
   luna: {}
   hydrogen: {}
+  helium: {}
