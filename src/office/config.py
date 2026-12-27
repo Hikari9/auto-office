@@ -206,6 +206,11 @@ def resolve(repo_root: Path | None, sets: list[str] | None = None,
             problems = _canary_problems(review["canary"], check_bounds=False)
             if problems:
                 raise ValueError("; ".join(problems))
+        if isinstance(review, dict) and review.get("repair_mode") is not None:
+            # Checked per layer: the merge below would drop a wrong type with only a warning.
+            from office import contract
+            if review["repair_mode"] not in contract.REPAIR_MODES:
+                raise ValueError(f"review.repair_mode must be lane or task (got {review['repair_mode']!r})")
         kept = {}
         for k, v in (data or {}).items():
             if k == "schema_version":
@@ -568,6 +573,9 @@ def resolve_gates(gear: str, risk, config: dict, fastlane: dict | None = None) -
             raise ValueError(f"review.rebase_carry must be true or false (got {carry!r})")
         if carry:
             gates["rebase_carry"] = contract.REBASE_CARRY
+        # #1719: how a lane RECHECK is repaired, pinned at start; a started run keeps repairing task by task.
+        if (config.get("review") or {}).get("repair_mode") == "lane":
+            gates["lane_repair"] = contract.LANE_REPAIR
     return gates
 
 

@@ -47,7 +47,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from office import closeout, contract, db, gates, integration, paths, portable, prs, state, storage_rules, verification_coverage
+from office import (closeout, contract, db, gates, integration, lane_repair, paths, portable, prs, state, storage_rules,
+                    verification_coverage)
 from office.result import Result
 from office.state import Refused, Usage
 from office.util import now_iso, short
@@ -237,6 +238,8 @@ def _land_merge(con, run: dict, mode: str, snap: dict, deploy: dict, *, redeploy
     # merge any task PR based on a partial selection (#563).
     _require_run_coverage(run, commit, con=con)
     _require_head_approvals(con, run)
+    if lane_repair.repairs(con, run) and (s := prs.settings(con, run)).get("enabled"):
+        prove_lane_prs(con, run, method=s["merge_method"], base=s["base_branch"], integrated=commit)
     before = _merge_all(con, run, res)
     before = landing.get("rollback") or before  # a rerun's `before` already holds the merges
     _record(con, run, rollback=before)
@@ -279,8 +282,14 @@ def _landed_tree(repo: Path, merged: dict) -> str:
     return _tree(repo, merged.get("integration_commit") or merged["commit"])
 
 
+def _landing_tasks(con, run: dict) -> list[dict]:
+    """The accepted tasks that land through their own PR: every one except a repaired lane's members (#1719)."""
+    covered = lane_repair.covered(con, run)
+    return [t for t in integration.accepted_set(con, run) or [] if t["id"] not in covered]
+
+
 def _open_prs(con, run: dict) -> list[str]:
-    return [t["id"] for t in integration.accepted_set(con, run) or []
+    return [t["id"] for t in _landing_tasks(con, run)
             if not (state.get_task(con, run["id"], t["id"]).get("pr") or {}).get("merged")]
 
 
@@ -587,18 +596,21 @@ def _ask(con, run: dict) -> Result:
         lines.append("SCOPED PR TESTS VERIFIED; full suite not run (see #854).")
     if coverage and coverage[0] == verification_coverage.PARTIAL:
         lines.append(f"FULL SUITE NOT VERIFIED: {coverage[1]}. Office will refuse merge until full-tier integration checks pass.")
+    covered = lane_repair.covered(con, run)
     for t in integration._topo(integration.accepted_set(con, run) or []):
-        if not prs.has_pr(t):
+        if not prs.has_pr(t) or t["id"] in covered:
             continue
         pr = t.get("pr") or {}
-        lines.append(f"  {t['id']} {pr.get('url') or '(no PR: ' + _pr_reason(run) + ')'}")
+        members = [m for m, repair in covered.items() if repair == t["id"]]
+        lines.append(f"  {t['id']} {pr.get('url') or '(no PR: ' + _pr_reason(run) + ')'}"
+                     + (f" (lane PR: lands {', '.join(members)})" if members else ""))
     return Result(lines=lines, next=_push_refusal_next(con, run) or
                   'ask the user (native question tool): merge | preview deploy | merge + prod | stop; '
                   'then office land --merge|--preview|--e2e --quote "<words>", or office close --handoff <pr-url>')
 
 
 def _push_refusal_next(con, run: dict) -> str | None:
-    for task in integration.accepted_set(con, run) or []:
+    for task in _landing_tasks(con, run):
         recovery = prs.push_refusal_next(task)
         if recovery:
             return recovery
@@ -753,7 +765,7 @@ def _no_review_refusal(task_id: str, scope_id: str, number=None) -> Refused:
 
 def _require_head_approvals(con, run: dict) -> None:
     """Before the first merge: every unmerged task PR must have a review Office can post as its head approval."""
-    for t in integration.accepted_set(con, run) or []:
+    for t in _landing_tasks(con, run):
         t = state.get_task(con, run["id"], t["id"]) or t
         if not prs.has_pr(t) or (t.get("pr") or {}).get("merged"):
             continue
@@ -851,6 +863,9 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
                 f"landing on {base} through office land, merge pinned to this head. "
                 "This is the PR's independent review; no separate /review is needed.")
     body += newer
+    if members := [m for m, repair in lane_repair.covered(con, run).items() if repair == task["id"]]:
+        body += (f"\n\nLane PR: {gate['scope']} {kind} {gate['verdict']} (gate {gate['id']}, round {gate['round']}). It "
+                 f"lands {', '.join(members)}; their own PRs are closed once it merges.")
     unwaived = "" if moved and moved["waiver"] else " The code review above is not waived."
     for w in {w["id"]: w for w in [*(dict(gate).get("waivers") or []), *moved_waivers]}.values():
         target = (w.get("target") or "").split("@", 1)[0]
@@ -904,8 +919,24 @@ def _merge_pinned(con, run: dict, task: dict, pr: dict, base: str, method: str, 
             _wait_checks(run, pr["number"])
             head = _required_head(run, task, pr["number"])
         carried = rebase_carry.prove_head(con, run, {**task, "pr": pr}, head, base)
+    if lane_repair.is_repair(task) and carried is None:
+        _require_lane_head(con, run, {**task, "pr": pr}, head, base)
     _post_approval(con, run, task, pr, head, base, res, carried=carried)
     return _gh(run, "pr", "merge", str(pr["number"]), prs.MERGE_FLAGS[method], "--match-head-commit", head)
+
+
+def _merge_order(con, run: dict, covered: dict[str, str]) -> list[dict]:
+    """Bottom-up, except that a task cut from a repaired lane's member waits for the lane PR: merged first, its
+    own PR would carry that member onto the default branch."""
+    order = integration._topo(integration.accepted_set(con, run) or [])
+    if not covered:
+        return order
+
+    def waits(task: dict) -> bool:
+        up = prs.parent(con, run, state.get_task(con, run["id"], task["id"]))
+        return up is not None and task["id"] not in covered and (up["id"] in covered or waits(up))
+
+    return sorted(order, key=waits)  # stable: every other task keeps its place
 
 
 def _merge_all(con, run: dict, res: Result) -> str:
@@ -921,8 +952,11 @@ def _merge_all(con, run: dict, res: Result) -> str:
     _git(repo, "fetch", "-q", "origin", base)
     before = paths.git(repo, "rev-parse", f"origin/{base}")
     merged: list[str] = []
-    for t in integration._topo(integration.accepted_set(con, run) or []):
+    covered = lane_repair.covered(con, run)
+    for t in _merge_order(con, run, covered):
         t = state.get_task(con, run["id"], t["id"])
+        if t["id"] in covered:
+            continue  # lands through its lane PR; recorded once that PR has merged
         if not prs.has_pr(t):
             res.add(f"{t['id']} has no file scope and no PR; skipped")
             continue
@@ -936,6 +970,7 @@ def _merge_all(con, run: dict, res: Result) -> str:
             raise Refused("no-pr", f"{t['id']} has no PR",
                           next_step="office status (a pr.error notice names why)")
         if pr.get("merged"):
+            cover_members(con, run, t["id"], base, res)  # a land stopped before it recorded them
             continue
         # A user may already have merged this task PR outside Office. Read
         # GitHub state before restacking the accepted revision: a squash
@@ -964,6 +999,7 @@ def _merge_all(con, run: dict, res: Result) -> str:
                                task_id=t["id"])
                 res.add(f"{t['id']} #{pr['number']} already merged externally; adopted")
                 merged.append(t["id"])
+                cover_members(con, run, t["id"], base, res)
                 continue
         up = prs.parent(con, run, t)
         if up is not None and pr.get("base") != base:
@@ -1006,7 +1042,171 @@ def _merge_all(con, run: dict, res: Result) -> str:
                        task_id=t["id"])
         res.add(f"{t['id']} #{pr['number']} merged ({method})")
         merged.append(t["id"])
+        cover_members(con, run, t["id"], base, res)
     return before
+
+
+# ------------------------------------------------------------------ lane PR (#1719)
+
+def prove_lane_prs(con, run: dict, *, method: str, base: str, integrated: str | None) -> None:
+    """Before any merge: every repaired lane can land as its one PR, carrying what the lane review approved.
+
+    `integrated` is the reviewed integration commit that a default branch holding a member merged by hand is
+    compared against; a batch passes None, because its suite validates its own composition. A refusal merges
+    nothing."""
+    for repair in lane_repair.repairs(con, run):
+        rid, pr = repair["id"], repair.get("pr") or {}
+        members = [state.get_task(con, run["id"], m) for m in lane_repair.members(con, run, repair)]
+        head = _accepted_commit(con, repair)
+        for task in members:
+            commit = _accepted_commit(con, task)
+            if not gates._is_ancestor(run, commit, head):
+                raise Refused("repair-misses-member", f"{task['id']}'s accepted commit {commit[:12]} is not in "
+                              f"{rid}'s accepted commit {head[:12]}, so the lane PR would drop it; nothing merged",
+                              preserved="no merge by this step", next_step="office status")
+        if pr.get("merged"):
+            continue
+        _require_lane_review(con, run, rid, head)
+        if not pr.get("number"):
+            raise Refused("no-pr", f"{rid} has no PR; nothing merged", preserved="no merge by this step",
+                          next_step="office status (a pr.error notice names why)")
+        remote = _view_pr(run, pr["number"])
+        if remote is None:
+            raise Refused("pr-head-unknown", f"could not read #{pr['number']} ({rid}); nothing merged",
+                          preserved="no merge by this step", next_step="office land again once gh pr view works")
+        if remote["state"] == "MERGED":
+            continue  # adopted by the merge loop, never merged again
+        if method == "rebase":
+            raise Refused("lane-pr-rebase", f"#{pr['number']} ({rid}) lands a repaired lane as one PR whose branch "
+                          "holds merge commits, which a rebase merge cannot replay, and rebase is the run's only "
+                          "merge method; nothing merged", preserved="no merge by this step",
+                          next_step="allow merge commits or squash merging on the repository, merge "
+                                    f"#{pr['number']} that way, then office land (it adopts the merge)")
+        _require_lane_head(con, run, repair, remote["head"], base)
+        by_hand = []
+        for task in members:
+            number = (task.get("pr") or {}).get("number")
+            seen = _view_pr(run, number) if number and not task["pr"].get("merged") else None
+            if not seen or seen["state"] != "MERGED" or seen["base"] != base:
+                continue
+            if not _reviewed_head(con, run, task, seen["head"], base):
+                raise Refused("member-merged-unreviewed", f"#{number} ({task['id']}) was merged into {base} at head "
+                              f"{seen['head'][:12]}, which is not the accepted revision; {base} holds unreviewed work, "
+                              "so nothing more is merged", preserved="no merge by this step",
+                              next_step=f"revert #{number} on {base}, then office land again")
+            by_hand.append(f"{task['id']} #{number}")
+        if by_hand and integrated:
+            _require_reviewed_tree(con, run, base, integrated, by_hand)
+
+
+def _require_lane_review(con, run: dict, rid: str, head: str) -> None:
+    """The lane's own review approved a composition that holds the repair's accepted commit."""
+    from office import convergence
+    lane = next(s["id"] for s in convergence.lanes(con, run) if rid in s["tasks"])
+    gate = _approving_review(con, run, rid)
+    commit = convergence.scope_state(state.get_run(con, run["id"]), lane).get("commit")
+    if gate is not None and gate["scope"] == lane and commit and gates._is_ancestor(run, head, commit):
+        return
+    if scope_id := _waived_without_review(con, run, rid):
+        raise _no_review_refusal(rid, scope_id)
+    raise Refused("lane-review-missing", f"lane {lane} has no approving review of a composition that holds {rid}'s "
+                  f"accepted commit {head[:12]}; nothing merged", preserved="no merge by this step",
+                  next_step="office status (the lane review must approve it), then office land again")
+
+
+def _view_pr(run: dict, number: int) -> dict | None:
+    """The PR's state, base branch and head as GitHub reports them, or None when it does not answer."""
+    try:
+        proc = _gh(run, "pr", "view", str(number), "--json", "state,baseRefName,headRefOid")
+        info = json.loads(proc.stdout or "{}") if proc.returncode == 0 else None
+        return {"state": (info.get("state") or "").upper(), "base": info.get("baseRefName"),
+                "head": info.get("headRefOid") or ""} if info else None
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return None
+
+
+def _reviewed_head(con, run: dict, task: dict, head: str, base: str) -> bool:
+    """`head` is a commit Office reviewed or pushed for this task, or update-branch's clean merge of `base` into one."""
+    reviewed = _office_heads(con, task, task.get("pr") or {})
+    if head in reviewed:
+        return True
+    repo = Path(run["repo_root"])
+    branch = state.get_dispatch(con, task["current_dispatch_id"])["branch"]
+    _git(repo, "fetch", "-q", "origin", base, branch)
+    while head not in reviewed:
+        parents = _git(repo, "rev-list", "--parents", "-n", "1", head).stdout.split()[1:]
+        if len(parents) != 2 or not paths.is_ancestor(repo, parents[1], f"origin/{base}"):
+            return False
+        try:
+            tree, conflicts = _merge_tree(repo, *parents)
+        except Refused:
+            return False
+        if conflicts is not None or tree != _tree(repo, head):
+            return False
+        head = parents[0]
+    return True
+
+
+def _require_lane_head(con, run: dict, repair: dict, head: str, base: str) -> None:
+    if not _reviewed_head(con, run, repair, head, base):
+        number = repair["pr"]["number"]
+        raise Refused("lane-pr-head", f"#{number} ({repair['id']}) is at {head[:12]}, not the reviewed repair commit "
+                      f"{_accepted_commit(con, repair)[:12]}; not merging", preserved="no merge by this step",
+                      next_step=f"find out who pushed to the branch of #{number}, restore the reviewed commit, then "
+                                "office land again")
+
+
+def _require_reviewed_tree(con, run: dict, base: str, integrated: str, by_hand: list[str]) -> None:
+    """A member merged by hand moved the default branch outside this land: merging the open PRs onto it must
+    still give the reviewed integration tree."""
+    repo = Path(run["repo_root"])
+    _git(repo, "fetch", "-q", "origin", base)
+    default = paths.git(repo, "rev-parse", f"origin/{base}")
+    covered = lane_repair.covered(con, run)
+    heads = [(t["id"], _accepted_commit(con, t)) for t in integration._topo(integration.accepted_set(con, run) or [])
+             if t["id"] not in covered and prs.has_pr(t) and not (t.get("pr") or {}).get("merged")]
+    trees, conflict = _fold(repo, run, default, heads)
+    if conflict is None and trees[-1] == _tree(repo, integrated):
+        return
+    why = (f"{conflict[0]} conflicts with it on {', '.join(conflict[1]) or 'files'}" if conflict
+           else f"merging the open PRs onto it gives tree {trees[-1][:12]}, not the reviewed integration tree "
+                f"{_tree(repo, integrated)[:12]}")
+    raise Refused("lane-pr-tree", f"{', '.join(by_hand)} was merged by hand into {base} {default[:12]} and {why}; "
+                  "nothing was merged by this land", preserved="no merge by this step",
+                  next_step=COMPOSE_BY_HAND.format(base=base))
+
+
+def cover_members(con, run: dict, repair_id: str, base: str, res: Result) -> None:
+    """Record the members of a merged lane PR as landed through it and close their open PRs. Does nothing for
+    any other task, and nothing twice. A PR that does not close is a notice, never a failed land."""
+    repair = state.get_task(con, run["id"], repair_id) if contract.has_lane_repair(run) else None
+    if not lane_repair.is_repair(repair):
+        return
+    number = (repair.get("pr") or {}).get("number")
+    for tid in lane_repair.members(con, run, repair):
+        pr = state.get_task(con, run["id"], tid).get("pr") or {}
+        if not pr.get("number") or pr.get("landed_by") == repair_id:
+            continue
+        seen = _view_pr(run, pr["number"])
+        how, failed = "closed", ""
+        if seen and seen["state"] == "MERGED":
+            how = "already merged; adopted"
+        elif not (seen and seen["state"] == "CLOSED"):
+            try:
+                proc = _gh(run, "pr", "close", str(pr["number"]), "--comment",
+                           f"office: {tid} landed through lane PR #{number} ({repair_id}) into {base}; closing this PR.")
+                failed = "" if proc.returncode == 0 else (proc.stderr or proc.stdout).strip()[:160]
+            except (OSError, subprocess.SubprocessError) as exc:
+                failed = str(exc)[:160]
+        if failed:
+            how = "left open"
+            res.notices.append(f"{tid} #{pr['number']} was not closed ({failed}); close it by hand: its work is in "
+                               f"#{number}")
+        with db.transaction(con, run["id"]):
+            state.update_task(con, run["id"], tid, pr={**pr, "merged": True, "base": base, "landed_by": repair_id})
+            state.emit(con, run, "pr.merged", f"{tid} #{pr['number']} landed through lane PR #{number} ({repair_id})"
+                       + (f"; not closed: {failed}" if failed else ""), task_id=tid)
+        res.add(f"{tid} #{pr['number']} landed through #{number} ({how})")
 
 
 def _update_branch(con, run: dict, task: dict, pr: dict, tries: int = 10) -> dict:
@@ -1138,6 +1338,29 @@ def _merge_bases(repo: Path, default: str, head: str) -> list[str]:
     return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
 
 
+def _commit_tree(repo: Path, run: dict, tree: str, parents: tuple[str, str], message: str) -> str:
+    env = dict(os.environ, **paths.commit_identity_env(repo))
+    proc = _git(repo, "-c", "commit.gpgsign=false", "commit-tree", tree, "-p", parents[0], "-p", parents[1], "-m",
+                message, env=env)
+    if proc.returncode != 0:
+        raise Refused("recovery-failed", f"git commit-tree failed: {proc.stderr.strip()[:160]}",
+                      preserved="nothing was pushed or merged")
+    return proc.stdout.strip()
+
+
+def _fold(repo: Path, run: dict, onto: str, heads: list[tuple[str, str]]) -> tuple[list[str], tuple[str, list[str]] | None]:
+    """Each (task, commit) merged onto `onto` in turn, as scratch commits that are never pushed: the tree after
+    each one, and (task, files) of the first conflict."""
+    cur, trees = onto, []
+    for uid, commit in heads:
+        tree, files = _merge_tree(repo, cur, commit)
+        if files is not None:
+            return trees, (uid, files)
+        cur = _commit_tree(repo, run, tree, (cur, commit), f"office land: fold {uid}")
+        trees.append(tree)
+    return trees, None
+
+
 def _recover_conflicting(con, run: dict, task: dict, pr: dict, base: str, res: Result, merged_so_far: str) -> dict:
     """GitHub says the PR cannot be merged, though the reviewed work may still
     compose cleanly (a squash or rebase of the parent leaves the child's
@@ -1175,27 +1398,16 @@ def _recover_conflicting(con, run: dict, task: dict, pr: dict, base: str, res: R
         raise Refused("not-mergeable", f"#{number} ({tid}) already contains {base} {default[:12]} from an earlier "
                       "recovery, yet GitHub reports it unmergeable", preserved=untouched,
                       next_step="wait for GitHub to recompute the PR, then office land again; if it stays, " + by_hand)
-    open_ids = [u["id"] for u in integration._topo(integration.accepted_set(con, run) or [])
+    open_ids = [u["id"] for u in integration._topo(_landing_tasks(con, run))
                 if u["id"] != tid and prs.has_pr(u)
                 and not (state.get_task(con, run["id"], u["id"]).get("pr") or {}).get("merged")]
     heads = [(tid, head)] + [(uid, _accepted_commit(con, state.get_task(con, run["id"], uid))) for uid in open_ids]
-    genv = dict(os.environ, **paths.commit_identity_env(repo))
-
-    def commit_tree(tree: str, parents: tuple[str, str], message: str) -> str:
-        proc = _git(repo, "-c", "commit.gpgsign=false", "commit-tree", tree, "-p", parents[0], "-p", parents[1], "-m", message, env=genv)
-        if proc.returncode != 0:
-            raise Refused("recovery-failed", f"git commit-tree failed: {proc.stderr.strip()[:160]}", preserved=untouched)
-        return proc.stdout.strip()
-
-    cur, trees = default, []
-    for uid, commit in heads:
-        tree, files = _merge_tree(repo, cur, commit)
-        if files is not None:
-            reason = f"; {ancestry}" if ancestry else ""
-            raise Refused("merge-conflict", f"{uid} conflicts with {base} {default[:12]} on {', '.join(files) or 'files'}{reason}",
-                          preserved=untouched, next_step=by_hand)
-        cur = commit_tree(tree, (cur, commit), f"office land: fold {uid} onto {base}")  # scratch: never pushed
-        trees.append(tree)
+    trees, conflict = _fold(repo, run, default, heads)
+    if conflict:
+        uid, files = conflict
+        reason = f"; {ancestry}" if ancestry else ""
+        raise Refused("merge-conflict", f"{uid} conflicts with {base} {default[:12]} on {', '.join(files) or 'files'}{reason}",
+                      preserved=untouched, next_step=by_hand)
     integrated = integration.final_commit(con, run)
     if not integrated:
         raise Refused("recovery-failed", "there is no accepted integration to compare the merge against",
@@ -1213,8 +1425,8 @@ def _recover_conflicting(con, run: dict, task: dict, pr: dict, base: str, res: R
                       f"not the reviewed integration tree {reviewed[:12]}{reason}{files}", preserved=untouched,
                       next_step=(f"inspect the mismatching files and remove unreviewed duplicates; " + by_hand)
                       if ancestry else by_hand)
-    new = commit_tree(trees[0], (head, default), f"Merge {base} into {branch}\n\nOffice land recovery: GitHub reported "
-                      f"#{number} not mergeable.\n\n{paths.office_trailer(run['id'])}")
+    new = _commit_tree(repo, run, trees[0], (head, default), f"Merge {base} into {branch}\n\nOffice land recovery: "
+                       f"GitHub reported #{number} not mergeable.\n\n{paths.office_trailer(run['id'])}")
     with db.transaction(con, run["id"]):  # before the push: a land killed after it still knows the head is Office's
         state.update_task(con, run["id"], tid, pr={**pr, "recovering": {"from": head, "commit": new}})
     wt = Path((state.get_dispatch(con, task["current_dispatch_id"]) or {}).get("worktree") or repo)

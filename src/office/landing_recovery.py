@@ -13,7 +13,8 @@ import subprocess
 import uuid
 from pathlib import Path
 
-from office import db, gates, integration, jobs, land, paths, prs, state, storage_rules, verification_coverage
+from office import (db, gates, integration, jobs, land, lane_repair, paths, prs, state, storage_rules,
+                    verification_coverage)
 from office.state import Refused
 from office.util import now_iso, sha256_obj
 
@@ -52,8 +53,10 @@ def _ancestor(run: dict, older: str, newer: str) -> bool:
 
 def _task_prs(con, run: dict, selected: dict, tasks: list[dict], *, equal_tree: bool) -> dict | None:
     from office.lifecycle import _merged_pr
-    owned = [t for t in tasks if prs.has_pr(t)]
-    if len(owned) != len(tasks) or not owned or not any((t.get("pr") or {}).get("url") == selected["url"] for t in owned):
+    covered = lane_repair.covered(con, run)  # members of a repaired lane land through its PR: prove that one only
+    standalone = [t for t in tasks if t["id"] not in covered]
+    owned = [t for t in standalone if prs.has_pr(t)]
+    if len(owned) != len(standalone) or not owned or not any((t.get("pr") or {}).get("url") == selected["url"] for t in owned):
         return None
     proven = {}
     for task in owned:
@@ -81,6 +84,13 @@ def _task_prs(con, run: dict, selected: dict, tasks: list[dict], *, equal_tree: 
             return None
         proven[task["id"]] = {"revision": task["accepted_revision_id"], "accepted_commit": accepted,
                               "head_source": source, "pr": remote}
+    for task in tasks:
+        if repair := covered.get(task["id"]):
+            accepted = land._accepted_commit(con, task)
+            if repair not in proven or not _ancestor(run, accepted, proven[repair]["accepted_commit"]):
+                return None
+            proven[task["id"]] = {"revision": task["accepted_revision_id"], "accepted_commit": accepted,
+                                  "head_source": "lane-pr", "covered_by": repair, "pr": proven[repair]["pr"]}
     return proven
 
 

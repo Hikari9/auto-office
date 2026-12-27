@@ -106,6 +106,16 @@ def has_rebase_carry(run: dict | None) -> bool:
     return is_convergence(run) and ((run or {}).get("gates") or {}).get("rebase_carry") == REBASE_CARRY
 
 
+# #1719: a lane RECHECK is repaired on the composed lane branch and the lane lands as one PR (office.lane_repair).
+REPAIR_MODES = ("task", "lane")
+LANE_REPAIR = "v1"
+
+
+def has_lane_repair(run: dict | None) -> bool:
+    """Only convergence-v1 runs started with `review.repair_mode: lane`; every other run repairs task by task."""
+    return is_convergence(run) and ((run or {}).get("gates") or {}).get("lane_repair") == LANE_REPAIR
+
+
 def has_integrated_review(run: dict | None) -> bool:
     """Only convergence-v1 runs started with the #422 triggers pinned get the
     acceptance/risk triggers and the covered-result skip; older runs keep the
