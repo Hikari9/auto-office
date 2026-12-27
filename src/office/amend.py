@@ -281,10 +281,10 @@ def _scope_ids(con, run: dict, scope: str) -> list[str]:
         raise Usage("unknown-task", f"unknown task(s) {', '.join(unknown)}", next_step="scope is plan, or task ids like T2,T3")
     for repair in lane_repair.repairs(con, run):  # its contract is its members' (#1719)
         if repair["id"] in ids:
-            members = ",".join(lane_repair.members(con, run, repair))
+            first, scope = lane_repair.amend_step(con, run, repair)  # without --contract its members only block
             raise Refused("lane-repair-amend", f"{lane_repair.label(con, run, repair)}; its contract follows its members",
                           scope=repair["id"], preserved="plan and contracts unchanged",
-                          next_step=f'office amend {members} -- "<delta>"')
+                          next_step=f'{first}office amend {scope} --contract -- "<delta>"')
     return ids
 
 

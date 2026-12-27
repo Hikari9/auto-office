@@ -560,8 +560,10 @@ def _signal_next(task_id: str, dispatch_id: str, reason: str, amend_ids: str | N
         return (f'{first}office amend {target} --contract -- "<change the ACCEPT line>", or office prompt {dispatch_id} -- '
                 '"<decision>" if the finding is wrong')
     if reason.startswith("findings:"):  # a fix round with nothing to fix: a prompt records neither findings nor a delta
-        return (f'office amend {amend} -- "<what to fix>" (delivered to the session), or office revoke {task_id} '
-                f"then office rerun {task_id} --fresh once findings are recorded")
+        rerun = f"office revoke {task_id} then office rerun {task_id} --fresh once findings are recorded"
+        if amend != task_id:  # a lane repair: an amendment of its members never reaches it (#1719)
+            return rerun
+        return f'office amend {amend} -- "<what to fix>" (delivered to the session), or {rerun}'
     if reason.startswith("superseded"):  # a stale session ended itself; the current holder continues
         return f"none: {task_id} has a newer session; office status shows it"
     if reason.startswith(_CAP_REPAIR):
