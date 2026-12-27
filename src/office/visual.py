@@ -434,53 +434,85 @@ def auth_wall(final_url: str, requested_url: str, password_visible: bool) -> str
     return None
 
 
-def png_dominant_ratio(path: Path) -> float | None:
-    """Share of a PNG's pixels that have its most common colour, or None when it cannot be read (not an 8-bit,
-    non-interlaced PNG). Stdlib only: a screenshot with one colour is near 1.0, any real page well below."""
-    import struct
-    import zlib
-    try:
-        return _png_dominant_ratio(Path(path).read_bytes())
-    except (OSError, ValueError, IndexError, struct.error, zlib.error):
-        return None  # an unreadable screenshot is not evidence of a blank page
+def _png_chunks_in_order(tags: list[bytes]) -> bool:
+    """The chunks that make up an image, in their one legal order, and no other (#1719). The list is closed because
+    gAMA, cHRM, sRGB, iCCP, cICP, sBIT, bKGD, acTL, text, time or an unknown chunk can change what a viewer shows. How
+    IDAT chunks split the stream changes nothing."""
+    # Every tag and every term is four bytes, so a match cannot straddle two tags.
+    return re.fullmatch(rb"IHDR(PLTE)?(tRNS)?(IDAT)+IEND", b"".join(tags)) is not None
 
 
-def _png_dominant_ratio(data: bytes) -> float | None:
-    import collections
+def _png_colour_chunks_sound(ctype: int, chunks: list[bytes]) -> bool:
+    """Whether PLTE and tRNS hold what the colour type allows (#1719). Indexed entries are decoded as colours and
+    alphas, and an entry no pixel uses shows nothing. On RGB and RGBA, PLTE only suggests a palette and changes no
+    pixel."""
+    found = {chunk[:4]: chunk[4:] for chunk in chunks}
+    plte, trns = found.get(b"PLTE"), found.get(b"tRNS")
+    if plte is None:
+        if ctype == 3:
+            return False
+    elif ctype in (0, 4) or len(plte) % 3 or not 0 < len(plte) <= 768:
+        return False
+    if trns is None:
+        return True
+    if ctype == 3:
+        return 0 < len(trns) <= len(plte) // 3
+    # Grey and RGB name one colour in 16-bit samples, zero above the image's 8 bits. A type with alpha has none.
+    return len(trns) == {0: 2, 2: 6}.get(ctype) and not any(trns[::2])
+
+
+def _png_scanlines(data: bytes, *, strict: bool = False) -> tuple[tuple, list[bytes], int, int, bytes] | None:
+    """(IHDR fields, palette chunks, channels, compressed size, filtered scanlines) of an 8-bit, non-interlaced PNG,
+    else None. `strict` also returns None for a file that is not whole, well formed and limited to what draws the
+    image (#1719): a cut or damaged chunk, any chunk but IHDR, PLTE, tRNS, IDAT and IEND, one of those out of order or
+    repeated, a malformed IHDR, PLTE or tRNS, a missing or non-empty IEND, bytes after it, or an IDAT stream that is
+    not exactly this image."""
     import struct
     import zlib
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         return None
-    pos, idat, header = 8, [], None
+    pos, idat, header, palette, tags = 8, [], None, [], []
     while pos + 8 <= len(data):
         size, tag = struct.unpack(">I4s", data[pos:pos + 8])
         body = data[pos + 8:pos + 8 + size]
+        if strict and data[pos + 8 + size:pos + 12 + size] != struct.pack(">I", zlib.crc32(tag + body)):
+            return None  # also a chunk cut short: its checksum is missing
+        tags.append(tag)
         if tag == b"IHDR":
+            if strict and len(body) != 13:
+                return None
             header = struct.unpack(">IIBBBBB", body[:13])
+        elif tag == b"IEND" and strict and body:
+            return None
         elif tag == b"IDAT":
             idat.append(body)
+        elif tag in (b"PLTE", b"tRNS"):
+            palette.append(tag + body)
         pos += 12 + size
-    if header is None or not idat:
+    if header is None or not idat or strict and (pos != len(data) or not _png_chunks_in_order(tags)):
         return None
-    width, height, depth, ctype, _comp, _filt, interlace = header
+    width, height, depth, ctype, comp, filt, interlace = header
+    if strict and (comp or filt or not _png_colour_chunks_sound(ctype, palette)):
+        return None
     channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(ctype)
     if depth != 8 or channels is None or interlace or not width or not height:
         return None
-    stride = width * channels
-    compressed = sum(len(c) for c in idat)
-    expected = (stride + 1) * height
+    expected = (width * channels + 1) * height
     if expected > _MAX_PNG_BYTES:
         return None
-    raw = zlib.decompressobj().decompress(b"".join(idat), expected)  # bounded: a crafted PNG cannot balloon
-    if len(raw) < expected:
+    inflate = zlib.decompressobj()
+    # Bounded: a crafted PNG cannot balloon. The one extra byte lets a whole stream reach its checksum (eof) and
+    # shows an overlong one.
+    raw = inflate.decompress(b"".join(idat), expected + 1 if strict else expected)
+    if len(raw) != expected or strict and (not inflate.eof or inflate.unused_data):
         return None
-    if compressed > 0.05 * len(raw):
-        return 0.0  # a near-uniform image deflates to almost nothing
-    counts: collections.Counter = collections.Counter()
+    return header, palette, channels, sum(len(c) for c in idat), raw
+
+
+def _png_rows(raw: bytes, stride: int, channels: int):
+    """Each scanline unfiltered, top down. ValueError on an unknown filter type."""
     prev = bytearray(stride)
-    total = width * height
-    for row in range(height):
-        base = row * (stride + 1)
+    for base in range(0, len(raw), stride + 1):
         kind, line = raw[base], bytearray(raw[base + 1:base + 1 + stride])
         if kind == 1:
             for i in range(channels, stride):
@@ -499,8 +531,85 @@ def _png_dominant_ratio(data: bytes) -> float | None:
                 pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
                 line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
         elif kind != 0:
-            return None
+            raise ValueError(f"unknown PNG filter {kind}")
         prev = line
+        yield line
+
+
+def _png_rgba_rows(scan: tuple):
+    """Each row of a parsed PNG as 8-bit RGBA, whatever its colour type. ValueError when a pixel cannot be decoded."""
+    header, chunks, channels, _compressed, raw = scan
+    width, ctype = header[0], header[3]
+    extra = {c[:4]: c[4:] for c in chunks}
+    trns = extra.get(b"tRNS", b"")
+    colours = extra.get(b"PLTE", b"")
+    entries = len(colours) // 3
+    if ctype == 3:
+        tables = [colours[c::3].ljust(256, b"\0") for c in range(3)] + [trns.ljust(256, b"\xff")]
+    # A grey or RGB tRNS names the one transparent colour, as 16-bit samples.
+    clear = trns[1::2] if ctype in (0, 2) and trns else None
+    for line in _png_rows(raw, width * channels, channels):
+        out = bytearray(b"\xff") * (4 * width)
+        if ctype == 3:
+            if max(line) >= entries:
+                raise ValueError("PNG pixel outside the palette")
+            for c, table in enumerate(tables):
+                out[c::4] = line.translate(table)
+        elif ctype in (0, 4):
+            out[0::4] = out[1::4] = out[2::4] = line[0::channels]
+            if ctype == 4:
+                out[3::4] = line[1::2]
+        else:
+            for c in range(channels):
+                out[c::4] = line[c::channels]
+        if clear is not None:
+            for i in range(width):
+                if line[i * channels:(i + 1) * channels] == clear:
+                    out[4 * i + 3] = 0
+        yield out
+
+
+def png_same_pixels(a: Path, b: Path) -> bool:
+    """Whether two screenshots have the same size and decoded pixels, however each is encoded (#1719). A file that
+    cannot be read, is incomplete or corrupt, or cannot be decoded matches nothing, not even a copy of itself."""
+    import struct
+    import zlib
+    try:
+        x, y = (_png_scanlines(Path(p).read_bytes(), strict=True) for p in (a, b))
+        if x is None or y is None or x[0][:2] != y[0][:2]:
+            return False
+        header, raw = x[0], x[4]
+        # Identical scanlines need no unfiltering: valid filter types are all it takes to decode them, palettes aside.
+        if x == y and header[3] != 3 and max(raw[::header[0] * x[2] + 1]) <= 4:
+            return True
+        return all(p == q for p, q in zip(_png_rgba_rows(x), _png_rgba_rows(y)))
+    except (OSError, ValueError, IndexError, struct.error, zlib.error):
+        return False
+
+
+def png_dominant_ratio(path: Path) -> float | None:
+    """Share of a PNG's pixels that have its most common colour, or None when it cannot be read (not an 8-bit,
+    non-interlaced PNG). Stdlib only: a screenshot with one colour is near 1.0, any real page well below."""
+    import struct
+    import zlib
+    try:
+        return _png_dominant_ratio(Path(path).read_bytes())
+    except (OSError, ValueError, IndexError, struct.error, zlib.error):
+        return None  # an unreadable screenshot is not evidence of a blank page
+
+
+def _png_dominant_ratio(data: bytes) -> float | None:
+    import collections
+    scan = _png_scanlines(data)
+    if scan is None:
+        return None
+    header, _palette, channels, compressed, raw = scan
+    width, height = header[:2]
+    if compressed > 0.05 * len(raw):
+        return 0.0  # a near-uniform image deflates to almost nothing
+    counts: collections.Counter = collections.Counter()
+    total = width * height
+    for row, line in enumerate(_png_rows(raw, width * channels, channels)):
         first = bytes(line[:channels])
         if line == bytearray(first * width):
             counts[tuple(first)] += width

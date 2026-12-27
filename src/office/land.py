@@ -795,32 +795,68 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
         return
     line = APPROVAL_PREFIX + head
     kind = _REVIEW_KINDS.get(gate["kind"], gate["kind"])
-    difference = None
-    if carried is None and contract.has_rebase_carry(run):
+    difference, moved, moved_waivers, newer = None, None, [], ""
+    if contract.has_rebase_carry(run):
         from office import rebase_carry
-        carried = rebase_carry.carried_for(con, run, task["id"])
-        difference = None if carried else rebase_carry.difference_for(con, run, task["id"])
+        moved_waivers = rebase_carry.visual_waivers(con, run, task["id"])
+        proof, reviewed_base = carried, integration.compose_base(run)
+        # #1719: a proven update-branch head states what ran on the reviewed base as any head does, and adds that
+        # it sits on a newer one. An unmoved composition had no review of its own: the proof is all there is.
+        if proof is None or reviewed_base != run["base_sha"]:
+            carried = rebase_carry.carried_for(con, run, task["id"])
+            difference = None if carried else rebase_carry.difference_for(con, run, task["id"])
+            moved = None if carried or difference else rebase_carry.moved_for(con, run, task["id"])
+            if proof and proof["new_base"] != reviewed_base:
+                newer = (f"\n\nThe default branch moved again after base {reviewed_base}: this head is on new base "
+                         f"{proof['new_base']}, patch identity {proof['identity']}. No new review ran on it, only "
+                         "Office's proof of the patch and its checks; it stands on the approval named above.")
+        if moved and moved["waiver"]:
+            moved_waivers = [moved["waiver"], *moved_waivers]
     if difference:
-        body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} convergence review APPROVED (gate "
-                f"{difference['gate']}, round {difference['round']}) of only the difference after the default branch "
-                f"moved, building on {difference['built_on']}. The rest of the change was approved earlier and is "
+        body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} convergence review APPROVED (S-rebase gate "
+                f"{difference['gate']}, round {difference['round']}{difference['degraded']}) of only the difference after "
+                f"the default branch moved, building on {difference['built_on']}; new base {difference['new_base']}, patch identity "
+                f"{difference['identity']}. The rest of the change was approved earlier and is "
                 f"unchanged; landing on {base} through office land, merge pinned to this head.")
     elif carried:
+        screens = carried.get("screens")
+        ran = "No new review ran;"
+        if screens:
+            from office import visual_carry
+            left, judge = len(screens["differing"]), screens["judged_by"]
+            judged = "" if not left else (f", and visual gate {judge} approved the other {left}" if judge
+                                          else f", and no reviewer approved the other {left}")
+            ran = f"No new code review ran. Screens on the new tree: {visual_carry.counted(screens)}{judged};"
         body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} carries the earlier approval over an identical "
                 f"patch: approved commit {carried['commit']} (convergence review gate {carried['gate']}), new base "
-                f"{carried['new_base']}, patch identity {carried['identity']}. No new review ran; landing on {base} "
+                f"{carried['new_base']}, patch identity {carried['identity']}. {ran} landing on {base} "
                 "through office land, merge pinned to this head.")
+    elif moved:
+        if moved["gate"]:
+            review, label = (f"lane {moved['covering']} convergence review", "gate") if moved["covering"] \
+                else ("convergence review", "S-rebase gate")
+            ran = (f"the whole change was reviewed again there: {review} APPROVED ({label} "
+                   f"{moved['gate']}, round {moved['round']}{moved['degraded']})")
+            if moved["covering"]:
+                ran += ", which judged this exact tree, so no separate S-rebase review ran"
+        else:
+            ran = "no review approved the change there" if moved["waiver"] else "no new review ran there"
+        body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} earlier approval: "
+                f"{moved['earlier'] or 'none recorded'}. The default branch moved: new base {moved['new_base']}, "
+                f"patch identity {moved['identity']}; {ran}. Landing on {base} through office land, merge pinned to "
+                "this head.")
     else:
         body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} {kind} {gate['verdict']} "
                 f"(gate {gate['id']}, round {gate['round']}) on revision {gate['revision_id'] or '-'}; "
                 f"landing on {base} through office land, merge pinned to this head. "
                 "This is the PR's independent review; no separate /review is needed.")
-    for w in dict(gate).get("waivers") or []:
+    body += newer
+    unwaived = "" if moved and moved["waiver"] else " The code review above is not waived."
+    for w in {w["id"]: w for w in [*(dict(gate).get("waivers") or []), *moved_waivers]}.values():
         target = (w.get("target") or "").split("@", 1)[0]
         quote = " ".join((w.get("quote") or "").replace("`", "'").split())[:200]  # one inline line, no markup
         body += (f"\n\nWaived on this composition: {target} by {w.get('authorized_by') or 'unknown'} "
-                 f"(waiver {w.get('id')}): `{quote}`. "
-                 "The code review above is not waived.")
+                 f"(waiver {w.get('id')}): `{quote}`.{unwaived}")
     # Skip only an identical comment: an older approval of this head that names a different review or none of
     # these waivers does not stand in for this one.
     view = gh("pr", "view", str(pr["number"]), "--json", "comments")

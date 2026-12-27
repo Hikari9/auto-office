@@ -34,6 +34,8 @@ Where the earlier [CLI architecture](office-cli-architecture.md) disagrees, the 
 | Integration of the composed result | `integration.py` |
 | Amendments, delivery, `ack` | `amend.py` |
 | Visual applicability, capture, judgment | `visual.py` |
+| Approval carried over a moved default branch: patch, difference review, conflict (#1719) | `rebase_carry.py` |
+| Screens captured again and compared by decoded pixels on a moved default branch (#1719) | `visual_carry.py` |
 | Image-capability conformance | `conformance.py` |
 | User authority (`approve`) | `authority.py` |
 | Durable jobs without a daemon | `jobs.py` |
