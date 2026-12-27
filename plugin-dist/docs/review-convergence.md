@@ -483,14 +483,14 @@ only merge method is rebase cannot merge a lane PR, so each owner repairs its ow
 RECHECK event and `office status` say why.
 
 **The repair task.** `X1` (`X2`, ... for further lanes) is an ordinary executor task, made at the lane's
-first RECHECK and reused by every later one.
+first RECHECK (or its first `disposition ... fix`, if it had none) and reused by every later one.
 
 - It depends on the lane's tasks. Its scope and checks are theirs together, its size is the largest of
   theirs, and its acceptance is the open findings followed by their criteria.
 - It starts from the composed commit the reviewer judged, or from a new composition of the lane when the
   finding came from a shared scope or the base or a task moved since. A missing commit refuses the launch; the
   run base is never used in its place.
-- `next:` names `office dispatch X1`, then `office rerun X1 --resume|--fresh` for later rounds. Its checks and
+- Its first launch is `office dispatch X1`; later rounds are `office rerun X1 --resume|--fresh`. Its checks and
   self-review run as for any task.
 - The lane then recomposes to the repair's tree and the round counts against the lane's cap. The lane's tasks
   are not restacked, and each finding stays recorded against the task that owns it.
@@ -526,16 +526,18 @@ several tasks is refused until `PLAN.md` holds an edit for each one.
   safe, else by the repair's executor, whose brief names it. Nothing lands while the repair holds removed
   work. Removing every task cancels the repair.
 
-**Dispositions and waivers.** `disposition ... fix` on an APPROVED finding goes to the repair. Dismissing a
+**Dispositions and waivers.** `disposition ... fix` on an APPROVED finding goes to the repair, and dismissing
+that finding afterwards does not recall it, as in task mode. A user's dismissal (`--quote`) of a blocking
 finding drops it from the repair's acceptance; dismissing all of them before the repair starts cancels it and
-reviews the lane again. A waiver recalls the repair: with no accepted revision it is cancelled and the lane is
-its tasks again, else it returns to that revision. A repair that is running, or has submitted a revision that
-is not yet accepted, refuses the waiver. Landing on a waiver keeps its rules: a lane with no approving code
-review refuses.
+reviews the lane again. A waiver recalls a repair that holds only that scope's findings: with no accepted
+revision it is cancelled and the lane is its tasks again, else it returns to that revision. A repair that is
+running, or has submitted a revision that is not yet accepted, refuses the waiver. Landing on a waiver keeps
+its rules: a lane with no approving code review refuses.
 
 **Landing.** The lane lands as one PR, from the repair's branch into the default branch, merged with the run's
-merge method and pinned to its head with `--match-head-commit`. Once the repair exists, the tasks' PRs are not
-marked ready and their bodies say they land through the lane PR. Before any merge Office requires:
+merge method and pinned to its head with `--match-head-commit`. The tasks' PRs are usually marked ready
+already, from their acceptance: do not merge them by hand. Once the repair exists Office marks no further one
+ready, and their bodies say they land through the lane PR. Before any merge Office requires:
 
 - every task's accepted commit to be an ancestor of the repair's accepted commit;
 - an approving lane review of a composition that holds that commit (a waiver alone refuses);
@@ -601,7 +603,7 @@ office decide <scope> escalate|continue|waive|stop|review --quote "<user's words
 
 | Choice | Effect |
 |---|---|
-| `escalate` | A new bounded cycle that excludes the earlier reviewer routes. For a stronger producer, also `office rerun <task> --fresh --reroute` (a lane repair: `office rerun X1`, or `office dispatch X1 --as <route>` before it has run). |
+| `escalate` | A new bounded cycle that excludes the earlier reviewer routes. For a stronger producer, also `office rerun <task> --fresh --reroute` (a lane repair: `office rerun X1 --fresh --reroute`, or `office dispatch X1 --as <route>` before it has run). |
 | `continue` | A new bounded cycle on the same routes. The open blocking findings are routed to their owners, which reopen as `changes_required`, and the command prints which tasks it reopens. In lane repair mode they go to the lane's repair task. |
 | `review` | A new bounded cycle that reviews the composed lane again and reopens no accepted producer. The open findings go to the reviewer, which resolves or restates them. On a stalled lane (section on lane review recovery: queued or reviewing with nothing composing or reviewing it), it recomposes the lane in the same round and cycle, because no verdict was recorded. |
 | `waive` | Land despite the unmet gate. Needs landing authority (section 11); it records a user waiver of each unmet gate. Every kind is checked before any is waived, so a gate that cannot be waived stops the whole command. |
@@ -666,7 +668,7 @@ dismissed only with the user's `--quote` (section 9, Dismissing a blocking findi
 - `follow-up`: tracked elsewhere; the note names the issue.
 - `fix`: routes an APPROVED cleanup repair. The owning tasks reopen as `changes_required` (in lane repair
   mode, the lane's repair task takes it instead); run
-  `office rerun <task> --resume|--fresh`. Their checks and self-review run and the lane recomposes, but
+  `office rerun <task> --resume|--fresh` (`office dispatch X1` for a repair that has not run). Their checks and self-review run and the lane recomposes, but
   it is not re-reviewed, unless the repair changes a task's contract or acceptance version (a hard
   seam), which triggers a new convergence review.
 

@@ -3,15 +3,18 @@
 The same script runs every mode: a three-task stack (calc.py <- mul.py <- sub.py) is judged, the reviewer's finding
 is T1's, the command `office status` names does the repair, round 2 approves and `office land` merges. Harnesses and
 GitHub are fakes, so the counts are Office's own: they are not GitHub's branch protection, merge queue or how it marks
-a member PR, and not the builder time a real restack takes.
+a member PR, and not the builder time a real restack takes. The last tests check two statements of
+docs/review-convergence.md against the CLI.
 """
 from __future__ import annotations
+
+from pathlib import Path
 
 import pytest
 
 from conftest import start_inline
 from office import config
-from test_convergence_contract import _events, _gates, _q, _scope
+from test_convergence_contract import _events, _gates, _q, _scope, finding
 from test_land import _integration_tree, _main_tree
 from test_lane_repair_landing import MEMBERS, MERGE, REPAIRED_ADD, _merges, _plan, _prs, _run, _task
 from test_lane_repair_routing import F1, FIX, OK, STACK, _reply, _status
@@ -91,4 +94,47 @@ def test_a_default_branch_moved_after_approval_still_lands_one_pr(env, monkeypat
     assert [c[2] for c in _merges(env)] == [str(lane["number"])] and lane["merged_head"] == repair["commit_sha"]
     assert env.git("--git-dir", str(bare), "show", "main:NOTES.md") == "unrelated\n"
     assert "return b + a" in env.git("--git-dir", str(bare), "show", "main:calc.py")
+
+
+# ------------------------------------------------------------------ what the reference says to do
+
+def _reference_says(*sentences: str) -> None:
+    text = " ".join((Path(__file__).parents[2] / "docs" / "review-convergence.md").read_text().split())
+    for sentence in sentences:
+        assert sentence in text, sentence
+
+
+def test_dismissing_a_cleanup_after_fix_leaves_the_repair_as_the_reference_says(env):
+    cleanup = finding("F1", owner="T1", blocking=False, what="the sum should commute")
+    env.trust()
+    env.script(executor=[*STACK], convergence_reviewer=[{"reply": f"VERDICT: APPROVED\n{cleanup}\nNEXT proceed"}])
+    start_inline(env, plan=_plan(), extra=("--set", "review.repair_mode=lane"))
+    env.office("approve", "plan", "--quote", "go", check=0)
+    env.office("dispatch", *MEMBERS, check=0)
+    env.office("disposition", "L-T1:F1", "fix", check=0)
+    assert _task(env, "X1")["status"] == "planned" and "office dispatch X1" in _status(env)["next"]
+
+    env.office("disposition", "L-T1:F1", "dismissed", "--", "not a problem", check=0)
+
+    assert _task(env, "X1")["status"] == "planned"
+    assert any("sum should commute" in line for line in _task(env, "X1")["accept"])
+    _reference_says("dismissing that finding afterwards does not recall it, as in task mode",
+                    "(`office dispatch X1` for a repair that has not run)")
+
+
+def test_the_reference_command_for_a_stronger_repair_producer_is_accepted(env):
+    env.trust()
+    again = {"write": {"calc.py": REPAIRED_ADD + "# again\n"}, "submit": True}
+    env.script(executor=[*STACK, FIX, again], convergence_reviewer=[_reply(F1), _reply(F1), OK])
+    start_inline(env, plan=_plan(), extra=("--set", "review.repair_mode=lane", "--review-rounds", "2"))
+    env.office("approve", "plan", "--quote", "go", check=0)
+    env.office("dispatch", *MEMBERS, check=0)
+    env.office("dispatch", "X1", check=0)
+    env.office("decide", "L-T1", "escalate", "--quote", "try a stronger producer", check=0)
+
+    env.office("rerun", "X1", "--fresh", "--reroute", check=0)
+
+    assert len(_q(env, "SELECT 1 FROM dispatches WHERE task_id='X1' AND role='executor'")) == 2
+    assert _scope(env, "L-T1")["status"] == "approved", _status(env)
+    _reference_says("a lane repair: `office rerun X1 --fresh --reroute`")
 
