@@ -111,9 +111,9 @@ def test_reviewer_and_executor_routes_follow_role_policy_not_historical_trust(h)
     reviewer = h.question("reviewer")
     # #837: an unapproved but technically capable neutral reviewer is eligible.
     assert "codex/gpt-6-luna@high" in reviewer["eligible"]
-    assert "claude/opus@low" in reviewer["eligible"]
+    assert "claude/claude-opus-5-5@low" in reviewer["eligible"]
     why = {u["route"]: u["reason"] for u in reviewer["unavailable"]}
-    assert "claude/opus@low" not in why
+    assert "claude/claude-opus-5-5@low" not in why
     executor = h.question("executor")
     assert "agy/claude-sonnet-5-5@medium" in executor["eligible"]
     assert not [o for o in executor["options"] if o.get("seeded")]  # executor ships no seed: adaptive routing decides
@@ -314,9 +314,9 @@ def test_invalid_reviewer_answers_are_rejected_and_nothing_is_written(h, answer,
 
 
 def test_user_may_onboard_a_neutral_reviewer_without_a_trust_approval(h):
-    code, out = h.office("onboard", "--planner", "claude/opus@medium", "--reviewer", "claude/opus@low")
+    code, out = h.office("onboard", "--planner", "claude/opus@medium", "--reviewer", "claude/claude-opus-5-5@low")
     assert code == 0 and "onboarding complete" in out
-    assert "claude/opus@low" in out
+    assert "claude/claude-opus-5-5@low" in out
     assert "approve trust" not in out
 
 

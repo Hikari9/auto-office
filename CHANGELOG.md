@@ -6,6 +6,10 @@ One line or short list per version, newest first. The version itself lives only 
 
 - Gemini Helium is admitted to Hydrogen's three reviewer roles (`code_reviewer` and `plan_reviewer` at `high`, `visual_reviewer` at `low`) behind the same exact-allow and fresh-probe gate, with no automatic reviewer discovery (#1774). `integration_reviewer`, `worker`, `planner`, `xhigh` and XL execution remain hard denies. Hydrogen stays unchanged as the way back. Because `adapters/seed/agy.yaml`'s `reviewer.routes` gains `gemini-helium-high@high`, the `agy` adapter hash changes and every `agy` exact probe and vision proof must be rerun after installing.
 
+## 3.55.2
+
+- Test-only updates align outdated tests with current behavior (#1776, #1777, #1705).
+
 ## 3.55.1
 
 - A plan revision with its own review ends the reviews of the revisions before it (#1764). An XL run used to start every remaining audit of every older revision, so five quick revisions could launch thirty reviewers. An older review whose lead has not launched now goes stale at once, a running reviewer is left to finish, and a failed one gets no other route. An older lead that answers while a newer revision's audits run can no longer make one of those audits the plan verdict. `office status` names the audit that is running instead of "no reviewer running yet".
