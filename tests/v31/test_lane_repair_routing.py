@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from conftest import GOOD_ADD, GOOD_MUL, PLAN_ONE, start_inline
-from office import db, paths, route_learning, state
+from office import db, paths, planpath, route_learning, state
 from test_convergence_contract import APPROVED, _events, _gates, _q, _scope, finding, recheck
 from test_land import _main_tree
 from test_lane_repair_landing import (GOOD_NEG, GOOD_SUB, MEMBERS, MERGE, REBASE_ONLY, REPAIRED_ADD, _commit_of,
@@ -249,7 +249,11 @@ def test_a_repair_that_edits_outside_the_union_is_refused_at_submit(env):
     out = _by_hand(env, "X1", {"calc.py": REPAIRED_ADD, "README.md": "changed\n"}, check=4)
     assert "outside-scope" in out and "README.md" in out, out
     (event,) = _events(env, "task.blocked")
-    assert "office amend T1,T2,T3" in event["summary"], event["summary"]
+    run = _run(env)  # inline planning: the step edits the members' entries in PLAN.md, then amends the plan
+    plan_md = planpath.draft(Path(run["repo_root"]), run)
+    step = f"edit the T1, T2, T3 task entries that change in {plan_md}, then office amend plan --contract -- ..."
+    assert f"amend the scope ({step}) or tell the worker to revert" in event["summary"], event["summary"]
+    assert "office amend X1" not in event["summary"], event["summary"]
 
 
 # ------------------------------------------------------------------ who may review
