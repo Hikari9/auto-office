@@ -72,7 +72,7 @@ No blocking finding; the work advances now. Remaining findings are fixed or disp
 _Avoid_: PASS (the v3.1 word)
 
 **RECHECK**:
-At least one blocking finding. The owning producers repair it and the same reviewer, when available, reviews again.
+At least one blocking finding. The owning producers repair it (in lane repair mode, the lane's one repair task) and the same reviewer, when available, reviews again.
 _Avoid_: CHANGES_REQUIRED (the v3.1 word)
 
 **INTAKE_GAP**:
@@ -96,6 +96,10 @@ _Avoid_: re-review, plan rereview
 **Lane**:
 An ownership/composition lane: tasks joined by `depends` or sharing a `lane:` name, composed together once all are accepted. The unit of convergence review. Id `L-<lane name or first task>`.
 _Avoid_: wave, Herdr lane (a takeover worker lane)
+
+**Lane repair**:
+The repair mode a run pins with `review.repair_mode: lane`: a lane RECHECK goes to one repair task (`X1`) on the composed lane branch, the lane's tasks stay accepted, and the lane lands as one pull request (the lane PR). The default mode, `task`, reopens the owning tasks.
+_Avoid_: lane fix, branch repair
 
 **Shared scope**:
 Lanes that share a `converge:` name, an interface, a `shared:` registry, or changed files, reviewed once more together after the member lanes converge. Id `S-<lanes>`; `S-rebase` after `office land --rebase`.

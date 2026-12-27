@@ -83,6 +83,9 @@ def test_rebase_recomposes_onto_moved_main_then_merge_matches(env, monkeypatch):
 
 
 def test_rebase_conflict_refuses_with_the_by_hand_steps(env, monkeypatch):
+    # #1719: with the carry on (the default) a conflict reopens the conflicting task instead of refusing.
+    (env.repo / ".auto-office").mkdir(exist_ok=True)
+    (env.repo / ".auto-office" / "config.yaml").write_text("review:\n  rebase_carry: false\n")
     bare, _, _ = _run(env, monkeypatch, PLAN_STACKED)
     _advance_main(env, bare, "calc.py", "def add(a, b):\n    return b + a  # main\n")
     code, out = env.office("land", "--rebase")

@@ -60,6 +60,7 @@ office start ──> plan ──> initial plan review ────────�
                                │ APPROVED: lane converged; findings -> disposition
                                │ RECHECK: all blocking findings -> owning tasks at once
                                │          -> office rerun each (parallel) -> recompose -> same reviewer
+                               │          (lane repair mode: one repair task per lane, section 8)
                                │ INTAKE_GAP: ask the user -> office decide <lane> continue
                                │ (round cap, then office waive <lane> --reason ... or office decide <lane> ...)
                                │
@@ -376,7 +377,7 @@ approval can carry only when recomposition proves the same tree. Conflicts,
 ambiguous patches and tasks without checks stay on the manual restack path;
 new check failures require a producer fix.
 
-On `RECHECK`:
+`review.repair_mode` decides what a `RECHECK` repairs. In task mode (`task`, the default):
 
 1. Office routes the whole batch of open blocking findings at once to every task named in their
    `owner:` fields; those tasks become `changes_required`.
@@ -389,6 +390,10 @@ On `RECHECK`:
    orchestrator is told first: the RECHECK line names it, and a `review.resume_fallback` notice
    ("Reviewer D… cannot be resumed: …; the recheck continues in a fresh session on its route …")
    is recorded before the fresh reviewer starts (#406).
+
+A run pinned to `review.repair_mode: lane` replaces steps 1 to 3 for a lane of two or more tasks
+([Lane repair](#lane-repair-reviewrepair_mode-lane-1719), at the end of this section). Step 4 and the round
+accounting below are the same in both modes.
 
 A substantive round is a completed review (`COMPLETED`, with a verdict) in the current cycle. Each
 RECHECK sequence (plan, each lane or shared scope convergence review, each visual review) is capped at
@@ -461,6 +466,107 @@ Reviewer dispatch (what runs between a gate opening and its verdict):
   reviewed commit and the worktree guard covers only their own writes.
 - `scripts/review_no_verdict_rate.py --db runs.db [--since D] [--until D]` reports, read-only, the done review gates in
   a window and the share with no verdict, split by revoked, launch failure, invalid, evidence blocked and other.
+### Lane repair (`review.repair_mode: lane`, #1719)
+
+`task` reopens the tasks that own the findings. `lane` keeps every task of the lane accepted and gives the
+findings to one repair task on the composed lane branch. The repaired lane then lands as one pull request.
+
+**On and off.** `office start ... --set review.repair_mode=lane` turns it on for that run. The same key in a
+config file turns it on for runs started from then on. To turn it off, start with
+`--set review.repair_mode=task` or remove the key; `task` is the default. The mode is pinned at start
+(`gates_json.lane_repair`), on `convergence-v1` runs only. A started run keeps the mode it started with:
+editing config, `office config --apply-routing` and `office upgrade` neither add nor remove it. A value other
+than `lane` or `task` refuses the start.
+
+**When a lane still repairs task by task.** A lane with one live task repairs in that task. A repository whose
+only merge method is rebase cannot merge a lane PR, so each owner repairs its own findings there, and the
+RECHECK event and `office status` say why.
+
+**The repair task.** `X1` (`X2`, ... for further lanes) is an ordinary executor task, made at the lane's
+first RECHECK and reused by every later one.
+
+- It depends on the lane's tasks. Its scope and checks are theirs together, its size is the largest of
+  theirs, and its acceptance is the open findings followed by their criteria.
+- It starts from the composed commit the reviewer judged, or from a new composition of the lane when the
+  finding came from a shared scope or the base or a task moved since. A missing commit refuses the launch; the
+  run base is never used in its place.
+- `next:` names `office dispatch X1`, then `office rerun X1 --resume|--fresh` for later rounds. Its checks and
+  self-review run as for any task.
+- The lane then recomposes to the repair's tree and the round counts against the lane's cap. The lane's tasks
+  are not restacked, and each finding stays recorded against the task that owns it.
+- A shared-scope finding goes to the owning lane's repair, and that lane is not reviewed again.
+- A visual RECHECK goes to the same repair task. The tasks' `visual:` blocks are captured again on the new
+  composition; the repair has no visual gate of its own.
+
+**Change review.** When the same reviewer session is really resumed after a repair, its brief holds the diff
+from the commit it last judged to the new composed commit and the open findings, the whole lane stays readable
+in its checkout, and its verdict covers the whole lane. A different or fresh reviewer, an earlier round with no
+completed independent verdict, or a changed task contract or requirements version gets the lane's whole diff.
+Evidence and the land comment name a change review only when the session was resumed.
+
+**Who can review.** No session that produced any of the lane's work may review it: not a task's executor, not
+the repair's (a cancelled repair included), and not the orchestrator when it made the repair inline. The fixer
+never reviews its own lane.
+
+**Scope gap.** A finding in a file outside every task's scope stays a scope gap: it holds the lane and is not
+given to the repair, while the findings that have an owner are. Widen a task's scope
+(`office amend T1 --contract --set scope=... -- "<why>"`) and the finding moves into the repair's scope and
+acceptance. A repair that edits outside its tasks' scopes is refused at submit.
+
+**Amending, adding and removing tasks.** The repair's contract follows its tasks, so `office amend X1` is
+refused; amend the tasks. The refusals name `office amend T1,T2,T3`, and under inline planning a command for
+several tasks is refused until `PLAN.md` holds an edit for each one.
+
+- A change to checks only updates the repair's checks and starts nothing.
+- A task whose contract changed is redone by its own executor. Office then restacks the repair without an
+  executor when that is clean, keeping the earlier fix; a conflict reopens the repair (`office rerun X1`).
+- A repair that is running is told of the change.
+- A task added to the lane joins the repair.
+- A removed task leaves the repair, and its work is taken out of the repair: by Office where it can prove that
+  safe, else by the repair's executor, whose brief names it. Nothing lands while the repair holds removed
+  work. Removing every task cancels the repair.
+
+**Dispositions and waivers.** `disposition ... fix` on an APPROVED finding goes to the repair. Dismissing a
+finding drops it from the repair's acceptance; dismissing all of them before the repair starts cancels it and
+reviews the lane again. A waiver recalls the repair: with no accepted revision it is cancelled and the lane is
+its tasks again, else it returns to that revision. A repair that is running, or has submitted a revision that
+is not yet accepted, refuses the waiver. Landing on a waiver keeps its rules: a lane with no approving code
+review refuses.
+
+**Landing.** The lane lands as one PR, from the repair's branch into the default branch, merged with the run's
+merge method and pinned to its head with `--match-head-commit`. Once the repair exists, the tasks' PRs are not
+marked ready and their bodies say they land through the lane PR. Before any merge Office requires:
+
+- every task's accepted commit to be an ancestor of the repair's accepted commit;
+- an approving lane review of a composition that holds that commit (a waiver alone refuses);
+- the lane PR head to be that commit, or a clean merge of the default branch into it;
+- any task PR merged by hand to be at a reviewed head, and the landing still to give the reviewed tree.
+
+A refusal merges nothing. The approval comment goes on the lane PR and lists its tasks. After that PR has
+merged, Office records the tasks as landed through it and closes their open PRs; a close that fails is a
+notice. A task cut from one of the lane's tasks merges after the lane PR. `office land --batch`,
+`office close --landed-externally`, conflict recovery and the `ask` listing count the lane PR once. On a moved
+default branch the approval carries as in section 13, and a conflict in the repair's work reopens the repair.
+
+**Merge method limit.** The lane branch holds merge commits, which a rebase merge cannot replay. Lane repair
+needs merge commits or squash merging. If a repaired run can only rebase when it lands, land refuses before
+merging (`lane-pr-rebase`): allow one of the other methods, merge the lane PR, then run `office land`, which
+adopts the merge.
+
+**What only a real run shows.** The tests use scripted harnesses and a stand-in for GitHub. They do not show:
+
+- GitHub's branch protection, merge queue or enforcement of the head pin;
+- how GitHub marks the tasks' PRs once their commits are on the default branch;
+- closing and adopting the tasks' PRs, their draft state and bodies, and the approval comment, as GitHub
+  answers them;
+- `gh pr update-branch` on a lane PR with `review.rebase_carry` on.
+
+Rebase-only repositories are unsupported by design: they repair task by task, and a repaired lane refuses
+before any merge.
+
+**What to compare in a trial.** Against a similar task-mode run: builder time spent only on restacks, repeat
+reviews (rounds, and lanes reviewed again), and defects found after landing.
+
 ## 9. The round cap and operator decisions
 
 This section is about lanes and shared scopes. Plan review has no operator decision: at its cap the
@@ -495,8 +601,8 @@ office decide <scope> escalate|continue|waive|stop|review --quote "<user's words
 
 | Choice | Effect |
 |---|---|
-| `escalate` | A new bounded cycle that excludes the earlier reviewer routes. For a stronger producer, also `office rerun <task> --fresh --reroute`. |
-| `continue` | A new bounded cycle on the same routes. The open blocking findings are routed to their owners, which reopen as `changes_required`, and the command prints which tasks it reopens. |
+| `escalate` | A new bounded cycle that excludes the earlier reviewer routes. For a stronger producer, also `office rerun <task> --fresh --reroute` (a lane repair: `office rerun X1`, or `office dispatch X1 --as <route>` before it has run). |
+| `continue` | A new bounded cycle on the same routes. The open blocking findings are routed to their owners, which reopen as `changes_required`, and the command prints which tasks it reopens. In lane repair mode they go to the lane's repair task. |
 | `review` | A new bounded cycle that reviews the composed lane again and reopens no accepted producer. The open findings go to the reviewer, which resolves or restates them. On a stalled lane (section on lane review recovery: queued or reviewing with nothing composing or reviewing it), it recomposes the lane in the same round and cycle, because no verdict was recorded. |
 | `waive` | Land despite the unmet gate. Needs landing authority (section 11); it records a user waiver of each unmet gate. Every kind is checked before any is waived, so a gate that cannot be waived stops the whole command. |
 | `stop` | Pause the lane: its tasks are paused and nothing from it lands. |
@@ -558,7 +664,8 @@ dismissed only with the user's `--quote` (section 9, Dismissing a blocking findi
 - `fixed`: already repaired; the note says how.
 - `dismissed`: not a problem; the note says why.
 - `follow-up`: tracked elsewhere; the note names the issue.
-- `fix`: routes an APPROVED cleanup repair. The owning tasks reopen as `changes_required`; run
+- `fix`: routes an APPROVED cleanup repair. The owning tasks reopen as `changes_required` (in lane repair
+  mode, the lane's repair task takes it instead); run
   `office rerun <task> --resume|--fresh`. Their checks and self-review run and the lane recomposes, but
   it is not re-reviewed, unless the repair changes a task's contract or acceptance version (a hard
   seam), which triggers a new convergence review.
@@ -643,6 +750,7 @@ fallback reviewer grants no waiver or landing authority.
   carries the earlier approval, or reviews only the difference; every other run reviews `S-rebase` once
   in full.
 - Landing and close are blocked by an unconverged scope or an undispositioned APPROVED finding.
+- A lane with a repair task lands as one PR (section 8, Lane repair).
 - The archive receipt (`archive-receipt.json`) names `review_contract`. For convergence runs it has a
   `convergence` section: scopes, reviews (verdict, runtime status, evidence status, independence,
   route, commit), waivers (target, actor, quote, reason, underlying verdict, authority basis) and

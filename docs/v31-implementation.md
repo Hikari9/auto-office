@@ -36,6 +36,8 @@ Where the earlier [CLI architecture](office-cli-architecture.md) disagrees, the 
 | Visual applicability, capture, judgment | `visual.py` |
 | Approval carried over a moved default branch: patch, difference review, conflict (#1719) | `rebase_carry.py` |
 | Screens captured again and compared by decoded pixels on a moved default branch (#1719) | `visual_carry.py` |
+| One repair task for a lane RECHECK, under `review.repair_mode: lane` (#1719) | `lane_repair.py` |
+| The resumed lane reviewer's brief of only the change since its last reviewed commit (#1719) | `lane_delta.py` |
 | Image-capability conformance | `conformance.py` |
 | User authority (`approve`) | `authority.py` |
 | Durable jobs without a daemon | `jobs.py` |
