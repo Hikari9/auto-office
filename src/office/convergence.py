@@ -828,6 +828,7 @@ def _compose(con, run: dict, scope: dict, *, base: str | None = None, detached: 
     """The scope's accepted revisions merged onto `base` (the compose base). `detached` names a scratch checkout for
     a composition that is only compared, so no branch moves."""
     repo = Path(run["repo_root"])
+    base = base or _base(run)
     slug = detached or re.sub(r"[^A-Za-z0-9_.-]", "_", scope["id"])
     branch = None if detached else f"office/{run['id'][:8]}/converge-{slug}"
     wt = paths.worktrees_dir() / run["id"][:8] / f"_converge-{slug}"
@@ -837,7 +838,7 @@ def _compose(con, run: dict, scope: dict, *, base: str | None = None, detached: 
     spotlight.ensure()  # macOS: a convergence checkout is never Spotlight-indexed (#1523)
     wt.parent.mkdir(parents=True, exist_ok=True)
     try:
-        paths.git(repo, "worktree", "add", *(["-B", branch] if branch else ["--detach"]), str(wt), base or _base(run))
+        paths.git(repo, "worktree", "add", *(["-B", branch] if branch else ["--detach"]), str(wt), base)
     except paths.GitError as exc:
         return {"status": "blocked", "detail": f"could not create the {scope['id']} worktree: {exc.stderr[:200]}"}
     genv = dict(os.environ, **paths.commit_identity_env(repo))
@@ -876,7 +877,7 @@ def _compose(con, run: dict, scope: dict, *, base: str | None = None, detached: 
         tree = paths.git(wt, "rev-parse", "HEAD^{tree}")
     finally:
         subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
-    return {"status": "composed", "commit": commit, "tree": tree, "branch": branch}
+    return {"status": "composed", "commit": commit, "tree": tree, "branch": branch, "base": base}
 
 
 def _rev(scope_id: str, commit: str) -> dict:
@@ -1083,7 +1084,7 @@ def job_converge(con, run: dict, job: dict) -> dict:
             if pinned_move and composed.get("task"):
                 rebase_carry.reopen_conflict(con, run, composed)
             return composed
-        _set_scope(con, run, scope["id"], base=_base(run), reviewed_requirements=run["requirements_version"])
+        _set_scope(con, run, scope["id"], base=composed["base"], reviewed_requirements=run["requirements_version"])
         if receipt:
             _set_scope(con, run, scope["id"], production_build=receipt)
             state.emit(con, run, "convergence.build_passed",

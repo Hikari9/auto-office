@@ -410,7 +410,10 @@ def test_a_running_repair_refuses_a_waiver_and_a_revoked_one_restarts_from_the_j
     code, out = env.office("waive", "L-T1", "--reason", REASON)
     assert code == 4 and "repair-in-progress" in out, out
     code, out = env.office("amend", "X1", "--", "do less")
-    assert code == 4 and "lane-repair-amend" in out and "office amend T1,T2,T3" in out, out
+    assert code == 4 and "lane-repair-amend" in out, out
+    assert "edit the T1, T2, T3 task entries that change in " in out, out
+    assert "PLAN.md, then office amend plan --contract -- " in out, out
+    assert "office amend X1" not in out and "office amend T1,T2,T3" not in out, out
     env.office("revoke", "X1", check=0)
     env.office("dispatch", "X1", env=EXTERNAL, check=0)
     assert [d["base_commit"] for d in _dispatches(env, "X1")] == [judged, judged]

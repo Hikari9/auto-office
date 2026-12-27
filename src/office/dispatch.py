@@ -6501,7 +6501,8 @@ def _after_worker_exit(con, run: dict, dispatch_id: str) -> None:
             # hit again; the orchestrator must amend the scope or the brief.
             state.update_task(con, run["id"], task["id"], status="blocked", pause_reason=f"submit refused: {refused[0]}")
             first, scope = lane_repair.amend_step(con, run, task)
-            amend = f'{first}office amend {scope} --contract -- "<delta>"' if first else f"office amend {scope} -- ..."
+            amend = (f'{first}office amend {scope} --contract -- "<delta>"' if lane_repair.is_repair(task)
+                     else f"office amend {scope} -- ...")
             state.emit(con, run, "task.blocked", f"{task['id']} submit refused ({refused[0]}); amend the scope "
                        f"({amend}) or the brief; work is preserved in its worktree",
                        task_id=task["id"])

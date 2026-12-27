@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from conftest import GOOD_ADD, GOOD_MUL, start_inline
-from office import db, dispatch as office_dispatch, paths, state
+from office import db, dispatch as office_dispatch, guide, lane_repair, paths, preflight, state, submit
 from test_convergence_contract import _events, _q, _scope
 from test_lane_repair_landing import (GOOD_NEG, GOOD_SUB, MEMBERS, MERGE, REPAIRED_ADD, REPAIRED_SUB,
                                       _commit_of, _hand_merge, _merges, _plan, _prs, _run, _task, _task_block)
@@ -720,6 +720,125 @@ def _follow(env, text: str, old: str, new: str) -> None:
     assert code == 0, out
 
 
+SEPARATE = pytest.mark.parametrize("separate", [False, True], ids=["inline", "separate-planner"])
+
+
+def _planner(monkeypatch, separate: bool) -> None:
+    """With `separate`, a planner of its own revises the plan, so no next step asks for a PLAN.md edit."""
+    if separate:
+        monkeypatch.setattr(guide, "_planner_revises", lambda *a: True)
+
+
+def _names_no_blocking_form(text: str) -> None:
+    """Neither the repair, which Office refuses, nor its members without --contract, which only blocks them."""
+    assert "office amend X1" not in text, text
+    assert not re.search(r"amend T1,T2,T3(?! --contract)", text), text
+
+
+def _refused_step(env, tid: str) -> str:
+    """The next step recorded for a refused submit of `tid`."""
+    con, run = env.con(), _run(env)
+    with db.transaction(con, run["id"]):
+        submit.signal_refused(con, run, _dispatches(env, tid)[-1], "merge-conflict: calc.py")
+    con.close()
+    return _signal_step(env, f"office rerun {tid} --resume|--fresh")
+
+
+def _no_findings_step(env, tid: str) -> str:
+    """The next step recorded for preflight's "findings:" stop of `tid`."""
+    con, run = env.con(), _run(env)
+    preflight._signal(con, run, tid, _dispatches(env, tid)[-1], "stop", ["findings: fix round with nothing to fix"])
+    con.close()
+    return _signal_step(env, f"office rerun {tid} --fresh")
+
+
+def test_an_ordinary_amendment_of_the_members_blocks_them_and_never_reaches_the_repair(env):
+    """Why no next step of a repair names that form (defect 229069)."""
+    _lane(env, [_reply(F1)], FIX)
+    _as_worker(env)
+
+    env.office("amend", "T1,T2,T3", "--", "the readme too", check=0)
+
+    tasks = _status(env)["tasks"]
+    assert all(tasks[t] != "accepted" for t in MEMBERS), tasks
+    assert not _q(env, "SELECT 1 FROM deliveries WHERE task_id='X1'")
+    _end(env, "X1")
+    code, out = env.office("rerun", "X1", "--fresh", env=EXTERNAL)
+    assert code != 0 and "dependency-not-ready" in out, out
+
+
+@SEPARATE
+def test_the_amend_refusal_of_a_repair_names_a_step_amend_accepts(env, monkeypatch, separate):
+    _lane(env, [_reply(F1)], FIX)
+    _planner(monkeypatch, separate)
+
+    code, refused = env.office("amend", "X1", "--", "the readme too")
+
+    assert code == 4 and "lane-repair-amend" in refused, refused
+    _names_no_blocking_form(refused)
+    if separate:
+        assert 'office amend T1,T2,T3 --contract -- "<delta>"' in refused, refused
+        return
+    _follow(env, refused, "scope: calc.py\n", "scope: calc.py, README.md\n")
+    assert "README.md" in _task(env, "X1")["scope"]
+
+
+@SEPARATE
+def test_the_refused_submit_signal_of_a_repair_names_a_step_amend_accepts(env, monkeypatch, separate):
+    _lane(env, [_reply(F1)], FIX)
+    _as_worker(env)
+    _planner(monkeypatch, separate)
+
+    step = _refused_step(env, "X1")
+
+    _names_no_blocking_form(step)
+    if separate:
+        assert step.endswith('office revoke X1, or office amend T1,T2,T3 --contract -- "<change>"'), step
+        return
+    _follow(env, step, "scope: calc.py\n", "scope: calc.py, README.md\n")
+    assert "README.md" in _task(env, "X1")["scope"]
+
+
+@SEPARATE
+def test_the_no_findings_step_of_a_repair_is_revoke_and_rerun(env, monkeypatch, separate):
+    _lane(env, [_reply(F1), _reply(F1)], FIX)
+    env.office("dispatch", "X1", env=EXTERNAL, check=0)
+    _by_hand(env, "X1", {"calc.py": REPAIRED_ADD})  # the lane is rechecked, so the next session is a fix round
+    _end(env, "X1")
+    env.office("rerun", "X1", "--fresh", env=EXTERNAL, check=0)
+    _planner(monkeypatch, separate)
+
+    step = _no_findings_step(env, "X1")
+
+    assert step == "office revoke X1 then office rerun X1 --fresh once findings are recorded"
+    env.office("revoke", "X1", check=0)
+    env.office("rerun", "X1", "--fresh", env=EXTERNAL, check=0)
+    _, stopped, again = _dispatches(env, "X1")
+    assert again["predecessor_dispatch_id"] == stopped["id"], again
+
+
+@pytest.mark.parametrize("mode", ["task", "lane"])
+def test_an_ordinary_tasks_next_steps_keep_their_text(env, mode):
+    env.trust()
+    start_inline(env, plan=_plan(), extra=("--set", f"review.repair_mode={mode}"))
+    env.office("approve", "plan", "--quote", "go", check=0)
+    env.office("dispatch", "T1", env=EXTERNAL, check=0)
+    d = _dispatches(env, "T1")[0]
+
+    assert _refused_step(env, "T1") == ('office status; then office rerun T1 --resume|--fresh, office revoke T1, '
+                                        'or office amend T1 -- "<change>"')
+    assert _no_findings_step(env, "T1") == ('office amend T1 -- "<what to fix>" (delivered to the session), or office '
+                                            'revoke T1 then office rerun T1 --fresh once findings are recorded')
+    _by_hand(env, "T1", {"README.md": "read me\n"}, check=4)
+    con, run = env.con(), _run(env)
+    with db.transaction(con, run["id"]):
+        state.update_task(con, run["id"], "T1", status="running", pause_reason=None)
+        office_dispatch.after_worker_exit(con, run, d["id"])
+    con.close()
+    (blocked,) = [e["summary"] for e in _events(env, "task.blocked") if "or the brief" in e["summary"]]
+    assert blocked.endswith("amend the scope (office amend T1 -- ...) or the brief; work is preserved in its worktree")
+
+
 def _as_worker(env) -> tuple[Path, dict]:
     env.office("dispatch", "X1", env=EXTERNAL, check=0)
     d = _dispatches(env, "X1")[0]
@@ -733,7 +852,7 @@ def test_the_scope_request_and_its_answer_name_commands_amend_accepts(env):
     env.office("raise", "--kind", "scope-request", "--path", "README.md", "--", "the readme too", cwd=wt, env=worker,
                check=0)
     refused = env.office("amend", "X1", "--", "the readme too")[1]
-    assert "office amend T1,T2,T3 --" in refused, refused
+    assert "office amend plan --contract" in refused and "office amend T1,T2,T3" not in refused, refused
     status = env.office("status")[1]
     assert "office amend X1" not in status, status
     code, answered = env.office("answer", "X1", "--", "wait for the amendment")
@@ -743,7 +862,6 @@ def test_the_scope_request_and_its_answer_name_commands_amend_accepts(env):
     assert "README.md" in _task(env, "X1")["scope"]
     _follow(env, answered, "scope: mul.py\n", "scope: mul.py, NOTES.md\n")
     assert "NOTES.md" in _task(env, "X1")["scope"]
-    env.office("amend", "T1,T2,T3", "--", "the readme too", check=0)  # what the refusal names needs no edit
 
 
 def test_an_oversized_repair_names_its_members_in_the_amend_command(env, monkeypatch):
@@ -767,8 +885,10 @@ def test_an_oversized_repair_names_its_members_in_the_amend_command(env, monkeyp
     assert "README.md" in _task(env, "X1")["scope"]
 
 
-def test_the_blocker_of_a_repair_that_ended_on_a_refused_submit_names_a_step_amend_accepts(env):
+@SEPARATE
+def test_the_blocker_of_a_repair_that_ended_on_a_refused_submit_names_a_step_amend_accepts(env, monkeypatch, separate):
     _lane(env, [_reply(F1)], FIX)
+    _planner(monkeypatch, separate)
     wt, worker = _as_worker(env)
     _by_hand(env, "X1", {"README.md": "read me\n"}, check=4)
     con, run = env.con(), _run(env)
@@ -778,20 +898,30 @@ def test_the_blocker_of_a_repair_that_ended_on_a_refused_submit_names_a_step_ame
     con.close()
     (blocked,) = [e["summary"] for e in _events(env, "task.blocked") if "or the brief" in e["summary"]]
 
+    _names_no_blocking_form(blocked)
+    if separate:  # its planner revises the plan: nothing to edit by hand
+        assert 'amend the scope (office amend T1,T2,T3 --contract -- "<delta>") or the brief' in blocked, blocked
+        return
     _follow(env, blocked, "scope: calc.py\n", "scope: calc.py, README.md\n")
     assert "README.md" in _task(env, "X1")["scope"]
 
 
-def test_a_repair_whose_checks_reach_the_cap_names_a_step_amend_accepts(env):
+@SEPARATE
+def test_a_repair_whose_checks_reach_the_cap_names_a_step_amend_accepts(env, monkeypatch, separate):
     from office import contract
 
     _lane(env, [_reply(F1)], FIX)
+    _planner(monkeypatch, separate)
     env.office("dispatch", "X1", env=EXTERNAL, check=0)
     for i in range(contract.MAX_ROUNDS):
         _by_hand(env, "X1", {"calc.py": f"def add(a, b):\n    return {i}\n"})
     reason = _task(env, "X1")["pause_reason"]
     assert "checks still failing" in reason, reason
 
+    _names_no_blocking_form(reason)
+    if separate:
+        assert 'amend its contract (office amend T1,T2,T3 --contract -- "<delta>")' in reason, reason
+        return
     _follow(env, reason, "scope: calc.py\n", "scope: calc.py, README.md\n")
     assert "README.md" in _task(env, "X1")["scope"]
 
@@ -843,3 +973,46 @@ def test_the_contract_conflict_step_of_a_repair_is_accepted(env):
     assert code != 0 and "contract-conflict" in out, out
     _follow(env, _signal_step(env, "ACCEPT line"), "scope: calc.py\n", "scope: calc.py, README.md\n")
     assert "README.md" in _task(env, "X1")["scope"]
+
+
+# ------------------------------------------------------------------ a wait and a start commit that do not go on
+
+def test_a_waiting_repair_whose_session_is_revoked_is_told_nothing(env):
+    _held_repair(env)
+
+    env.office("revoke", "X1", check=0)
+    env.office("revoke", "T4", check=0)
+
+    assert not _told_to_take_out(env) and "sub.py" not in _task(env, "X1")["scope"], _status(env)
+    assert "removed work waits" not in env.office("status")[1]
+
+
+def test_a_start_commit_an_untracked_file_is_in_the_way_of_is_not_a_conflict(env):
+    who = ("-c", "user.email=a@b", "-c", "user.name=w")
+    base = env.git("rev-parse", "HEAD").strip()
+    env.git("checkout", "-qb", "start")
+    (env.repo / "extra.py").write_text("theirs\n")
+    env.git("add", "extra.py")
+    env.git(*who, "commit", "-qm", "start commit")
+    start = env.git("rev-parse", "HEAD").strip()
+    env.git("checkout", "-q", "--detach", base)
+    (env.repo / "extra.py").write_text("mine\n")
+
+    with pytest.raises(state.Refused) as refused:
+        lane_repair.advance(env.repo, "X1", start)
+
+    assert refused.value.category == "repair-start-blocked", refused.value
+    assert (env.repo / "extra.py").read_text() == "mine\n" and env.git("rev-parse", "HEAD").strip() == base
+
+
+def test_a_rerun_refuses_a_start_commit_that_is_blocked(env, monkeypatch):
+    _lane(env, [_reply(F1), _reply(F1)], FIX)
+    env.office("dispatch", "X1", check=0)
+
+    def blocked(*args):
+        raise state.Refused("repair-start-blocked", "a file is in the way")
+
+    monkeypatch.setattr(lane_repair, "advance", blocked)
+    code, out = env.office("rerun", "X1", "--fresh", env=EXTERNAL)
+
+    assert code == 4 and "repair-start-blocked" in out and len(_dispatches(env, "X1")) == 1, out
