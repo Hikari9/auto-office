@@ -233,8 +233,11 @@ def advance(wt: Path, repair_id: str, commit: str) -> None:
                              f"office: bring {repair_id} to its start commit", commit], capture_output=True, text=True,
                             encoding="utf-8", env={**os.environ, **paths.commit_identity_env(wt)})
     if merged.returncode:
+        unmerged = paths.git(wt, "diff", "--name-only", "--diff-filter=U", check=False)
         subprocess.run(["git", "-C", str(wt), "merge", "--abort"], capture_output=True)
-        raise Refused("repair-start-conflict", f"{repair_id}'s worktree cannot take its start commit {commit[:12]}: "
+        # Only a content conflict is one the repair's executor can resolve; anything else git names stays a refusal.
+        raise Refused("repair-start-conflict" if unmerged else "repair-start-blocked",
+                      f"{repair_id}'s worktree cannot take its start commit {commit[:12]}: "
                       f"{(merged.stderr or merged.stdout).strip()[:200]}", scope=repair_id,
                       preserved="the repair worktree", next_step=f"merge {commit[:12]} into it by hand and commit, then "
                                                                  f"office rerun {repair_id} --fresh")

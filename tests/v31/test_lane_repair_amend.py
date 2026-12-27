@@ -134,6 +134,8 @@ def test_a_redone_member_that_conflicts_gives_the_repair_the_conflict(env, monke
 
     brief = _brief(env, "X1")
     assert "RESTACK FIRST" in brief and "mul.py" in brief and _commit_of(env, "T3") in brief, brief
+    merged = _dispatches(env, "X1")[-1]["base_commit"]
+    assert merged == _commit_of(env, "T3")  # measured against the members it has to merge
     _merge(env, _commit_of(env, "T3"))
     _by_hand(env, "X1", {"mul.py": MERGED_MUL})
     _converged(env)
@@ -160,9 +162,10 @@ def _lands_without(env, gone: str, kept: dict[str, str]) -> None:
     _merge_lands(env)
 
 
-def test_removing_the_last_member_takes_its_work_out_of_the_repair(env, monkeypatch):
+@pytest.mark.parametrize("carry", ["true", "false"], ids=["carry", "no-carry"])
+def test_removing_the_last_member_takes_its_work_out_of_the_repair(env, monkeypatch, carry):
     redo = {"write": {"calc.py": REPAIRED_ADD + "# kept\n"}, "submit": True}
-    _repaired(env, redo, github_env=monkeypatch)
+    _repaired(env, redo, github_env=monkeypatch, extra=("--set", f"review.rebase_carry={carry}"))
 
     _amend_plan(env, _chain("T1", "T2"), "drop sub")
 
@@ -296,12 +299,119 @@ def test_a_member_added_to_a_repaired_lane_joins_the_repair_and_lands_with_it(en
     assert _task(env, "T4")["pr"]["landed_by"] == "X1"
 
 
+def test_removing_a_middle_member_while_the_repair_runs_lets_the_live_worker_take_it_out(env, monkeypatch):
+    github(env, monkeypatch)
+    _lane(env, [_reply(F1), OK, OK], _redo("sub.py", GOOD_SUB + "# without mul\n"))
+    env.office("dispatch", "X1", env=EXTERNAL, check=0)
+    wt = Path(_dispatches(env, "X1")[0]["worktree"])
+
+    _amend_plan(env, _chain("T1", "T3"), "drop mul")
+
+    (told,) = _q(env, "SELECT * FROM deliveries WHERE task_id='X1'")
+    worker = {"OFFICE_RUN_ID": _run(env)["id"], "OFFICE_DISPATCH_ID": told["dispatch_id"], "OFFICE_TASK_ID": "X1",
+              "OFFICE_ROLE": "executor"}
+    env.office("ack", told["amendment_id"].split(":")[-1], cwd=wt, env=worker, check=0)
+    _by_hand(env, "X1", {"calc.py": REPAIRED_ADD})
+    assert _status(env)["tasks"]["X1"] == "changes_required", _status(env)  # it still holds mul.py
+    env.git("rm", "-q", "mul.py", cwd=wt)
+    _by_hand(env, "X1", {"calc.py": REPAIRED_ADD + "# kept\n"})  # refused as outside scope before
+    (held,) = _q(env, "SELECT r.tree_sha FROM tasks t JOIN revisions r ON r.id=t.current_revision_id WHERE t.id='X1'")
+    assert "mul.py" not in env.git("ls-tree", "--name-only", held["tree_sha"]).split()
+    _end(env, "X1")
+
+    assert "office rerun T3" in _status(env)["next"], _status(env)["next"]
+    env.office("rerun", "T3", "--fresh", check=0)
+    if _status(env)["tasks"]["X1"] != "accepted":  # its submitted revision predates the redone member
+        assert "office rerun X1" in _status(env)["next"], _status(env)["next"]
+        env.office("rerun", "X1", "--fresh", env=EXTERNAL, check=0)
+        _merge(env, _commit_of(env, "T3"))
+        _by_hand(env, "X1", {"calc.py": REPAIRED_ADD + "# done\n"})
+    assert _status(env)["tasks"]["X1"] == "accepted", _status(env)
+    assert _at(env, "X1", "mul.py") is None and _at(env, "X1", "sub.py") == GOOD_SUB + "# without mul\n"
+
+
+def test_a_relaunched_repair_takes_removed_work_out_before_its_executor_starts(env):
+    _lane(env, [_reply(F1), OK, OK], FIX)
+    env.office("dispatch", "X1", env=EXTERNAL, check=0)
+    wt = Path(_dispatches(env, "X1")[0]["worktree"])
+    _amend_plan(env, _chain("T1", "T2"), "drop sub")
+    env.office("revoke", "X1", check=0)
+    assert (wt / "sub.py").exists()
+
+    env.office("dispatch", "X1", env=EXTERNAL, check=0)
+
+    assert len(_dispatches(env, "X1")) == 2 and not (wt / "sub.py").exists(), _brief(env, "X1")
+    assert "REMOVED WORK" in _brief(env, "X1")
+
+
+def test_a_planner_revision_tells_the_running_repair(env):
+    from office import amend, db
+
+    _lane(env, [_reply(F1)], FIX)
+    env.office("dispatch", "X1", env=EXTERNAL, check=0)
+    con, run = env.con(), _run(env)
+    with db.transaction(con, run["id"]):
+        amend.contract_from_planner(con, run, None, {"contract": [], "acceptance": [], "cancelled": [],
+                                                     "repairs": {"X1": ["T2"]}}, run["plan_version"])
+    con.close()
+    (told,) = _q(env, "SELECT * FROM deliveries WHERE task_id='X1'")
+    assert "T2 changed its contract" in told["content"], dict(told)
+
+
+def test_removing_a_member_after_the_repair_resolved_a_moved_base_still_finishes(env, monkeypatch):
+    bare, new_base = _conflicting_move(env, monkeypatch, "true")
+    env.script(executor=[{"write": {"calc.py": "def add(a, b):\n    return sum((b, a))\n# kept\n"}, "submit": True}],
+               convergence_reviewer=[OK, OK, OK, OK])
+    env.office("land", "--rebase", check=0)
+    _resolve(env, new_base)
+    _end(env, "X1")
+
+    _drop(env, "T3")
+
+    assert _status(env)["tasks"]["X1"] == "changes_required", _status(env)
+    assert not _events(env, "task.removal_unchecked")
+    env.office("rerun", "X1", "--fresh", check=0)
+    assert _status(env)["tasks"]["X1"] == "accepted", _status(env)
+    assert _at(env, "X1", "sub.py") is None and "sum((b, a))" in _at(env, "X1", "calc.py")
+
+
+def test_a_finding_in_two_merged_lanes_goes_to_the_repair_that_covers_its_owner(env):
+    from office import db, lane_repair, state
+
+    _lane(env, [_reply(F1)], FIX, plan=_chain(*MEMBERS, alone=("T4",)))
+    env.script(executor=[{"write": {"neg.py": GOOD_NEG}, "submit": True}], convergence_reviewer=[OK])
+    env.office("dispatch", "T4", check=0)
+    con, run = env.con(), _run(env)
+    with db.transaction(con, run["id"]):
+        # A second repaired lane, merged into the first by giving T4 a dependency on it.
+        state.update_task(con, run["id"], "T4", depends=["T3"])
+        state.update_task(con, run["id"], "X1", depends=["T1", "T2"])
+        con.execute("INSERT INTO tasks(run_id, id, title, role, scope_json, depends_json, interfaces_json, "
+                    "accept_json, checks_json, status, introduced_plan_version, contract_version, acceptance_version, "
+                    "created_at, updated_at) SELECT run_id, 'X2', title, role, scope_json, depends_json, "
+                    "interfaces_json, accept_json, checks_json, 'planned', introduced_plan_version, contract_version, "
+                    "acceptance_version, created_at, updated_at FROM tasks WHERE id='X1'")
+        state.update_task(con, run["id"], "X2", depends=["T3", "T4"],
+                          descriptor={**state.get_task(con, run["id"], "X1")["descriptor"],
+                                      lane_repair.MARKER: {"lane": "L-T3"}})
+    from office import convergence
+    with db.transaction(con, run["id"]):
+        routed = convergence.route_repairs(con, run, {"id": "L-T1", "shared": False},
+                                           [{"task_id": "T4", "code": "F9", "location": "neg.py:1", "summary": "x"}])
+    con.close()
+    assert routed == ["X2"], routed
+
+
 # ------------------------------------------------------------------ an amendment while the repair runs
 
 def test_amending_a_member_while_the_repair_runs_tells_it_and_holds_the_member(env):
-    _lane(env, [_reply(F1), OK, OK], _redo("mul.py", ZERO_MUL))  # X1 is driven by hand: it takes no script step
+    # X1 is driven by hand: it takes no script step. The second amendment is A2.
+    _lane(env, [_reply(F1), OK, OK], {"ack": "A2", "write": {"mul.py": ZERO_MUL}, "submit": True})
     env.office("dispatch", "X1", env=EXTERNAL, check=0)
     did = _dispatches(env, "X1")[0]["id"]
+
+    env.office("amend", "T2", "--add-check", "test -f mul.py", "--", "a check only", check=0)
+    assert not _q(env, "SELECT 1 FROM deliveries WHERE task_id='X1'")  # nothing about its contract changed
 
     env.office("amend", "T2", "--add-accept", "mul handles zero", "--", "zero", check=0)
 

@@ -436,9 +436,14 @@ def _restack_dependencies(con, run: dict, task: dict, worktree: str | None) -> d
     note = ", ".join(f"{r['task']} is {r['status']} and was not restacked" for r in reopened)
 
     def combine_accepted() -> str:
-        return integration.combine(run, accepted, shared={
-            dep: integration.shared_paths(state.get_task(con, run["id"], dep)) for dep, _ in accepted
-            if dep in task["depends"]})
+        try:
+            return integration.combine(run, accepted, shared={
+                dep: integration.shared_paths(state.get_task(con, run["id"], dep)) for dep, _ in accepted
+                if dep in task["depends"]})
+        except integration.CombineConflict:
+            if not lane_repair.is_repair(task):
+                raise
+            return onto  # the repair holds the resolution, and its members' changes are inside its scope
 
     tips = {sha for _, sha in integration.dependency_tips(run, [(dep, sha) for dep, _, sha in pending])}
     pending = [item for item in pending if item[2] in tips]
@@ -832,7 +837,7 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
         try:
             start = lane_repair.start_commit(con, run, task)
         except Refused as exc:
-            if exc.category != "repair-start-conflict" or not parent.get("worktree"):
+            if exc.category != "repair-start-conflict" or not (Path(parent.get("worktree") or "") / ".git").exists():
                 raise
             # A redone member or a moved base conflicts with the repair's own work: its executor merges it, below.
     if resume:

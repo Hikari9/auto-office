@@ -26,7 +26,7 @@ from pathlib import Path
 from office import (contract, convergence, db, gates, integration, lane_repair, paths, state, storage_rules,
                     verification_coverage, visual_carry)
 from office.state import Refused
-from office.util import now_iso, sha256_obj
+from office.util import dumps, now_iso, sha256_obj
 
 SCOPE = "S-rebase"
 WAITING = "carry waiting for checks"
@@ -855,7 +855,7 @@ def check_removed(con, run: dict) -> dict:
     if not removed:
         return {"removed": []}
     live, recorded = _live_commits(con, run), _removal_record(con, run)
-    gone, judged, failed, bases = None, [], {}, {}
+    gone, judged, failed = None, [], {}
     for task in state.tasks(con, run["id"]):
         if task["status"] == "cancelled":
             continue
@@ -869,9 +869,7 @@ def check_removed(con, run: dict) -> dict:
                     tid: _removed_work(run, commit, {c: t for c, t in gone.items() if t == tid}, live,
                                        recorded["taken"])
                     for tid in found["tasks"]}
-                if held and lane_repair.is_repair(task):
-                    bases[task["id"]] = _members_base(con, run, task)
-            except (paths.GitError, OSError, UnicodeError, integration.CombineConflict) as exc:
+            except (paths.GitError, OSError, UnicodeError) as exc:
                 failed[task["id"]] = str(exc)[:160]  # no verdict: it is not accepted or composed
                 continue
             judged.append((task["id"], rid, commit, found, held, taken))
@@ -888,7 +886,7 @@ def check_removed(con, run: dict) -> dict:
             # Only the latest revision decides: an older accepted one is replaced when the latest is accepted.
             if held and rid == task["current_revision_id"] and tid not in reopened:
                 reopened.append(tid)
-                _reopen_holder(con, run, task, found, bases.get(tid))
+                _reopen_holder(con, run, task, found)
         _save_removal(con, run, record)
         for tid, why in failed.items():
             state.emit(con, run, "task.removal_unchecked", f"{tid}: Office could not check its commit for removed work "
@@ -904,18 +902,7 @@ def check_removed(con, run: dict) -> dict:
     return {"removed": removed, "reopened": reopened}
 
 
-def _members_base(con, run: dict, repair: dict) -> str:
-    """The accepted work of a lane repair's members on the compose base: what the repair's own changes are measured
-    against once a removed member's work has to leave it. Runs git, so call it outside a transaction."""
-    commits = [("base", integration.compose_base(run))]
-    for tid in lane_repair.members(con, run, repair):
-        rev = (state.get_task(con, run["id"], tid) or {}).get("accepted_revision_id")
-        if rev:
-            commits.append((tid, con.execute("SELECT commit_sha FROM revisions WHERE id=?", (rev,)).fetchone()[0]))
-    return integration.combine(run, commits)
-
-
-def _reopen_holder(con, run: dict, task: dict, found: dict, base: str | None = None) -> None:
+def _reopen_holder(con, run: dict, task: dict, found: dict) -> None:
     """Say that `task` needs the removed work taken out. A task with a session in progress keeps its status: its
     launch takes the work out, and acceptance refuses a commit that still holds it."""
     tid, names = task["id"], ", ".join(found["tasks"])
@@ -927,8 +914,13 @@ def _reopen_holder(con, run: dict, task: dict, found: dict, base: str | None = N
     if gates.worker_live(con, did) and state.get_dispatch(con, did)["status"] == "running":
         from office import dispatch
         dispatch.relet_released_lease(con, run, task)
-        if base:  # else taking the removed files out would read as a change outside the repair's scope
-            con.execute("UPDATE dispatches SET base_commit=? WHERE id=?", (base, did))
+        if lane_repair.is_repair(task):
+            # A member's accepted revision may still hold these files, so deleting them would read as a change outside
+            # the repair's scope. The plan's next sync takes them out of the scope again.
+            scope = list(dict.fromkeys([*task["scope"], *(p for p in found["paths"] if p != UNSEPARATED)]))
+            state.update_task(con, run["id"], tid, scope=scope)
+            con.execute("UPDATE leases SET scope=? WHERE run_id=? AND task_id=? AND released_at IS NULL "
+                        "AND revoked_at IS NULL", (dumps(scope), run["id"], tid))
         state.enqueue(con, run, "notify_worker", {"dispatch_id": did, "task_id": tid, "text":
                       f"{reason} ({', '.join(found['tips'])}; files {', '.join(found['paths'])}). Take that work out in "
                       "a new commit, keep your own, run your checks, then office submit."},
