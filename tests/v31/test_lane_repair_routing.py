@@ -7,6 +7,7 @@ test_lane_repair_landing.
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -140,7 +141,8 @@ def test_a_lane_recheck_keeps_the_members_accepted_and_launches_one_repair(env, 
 
 def test_later_rechecks_rerun_the_same_repair_within_the_lanes_round_cap(env):
     again = [{"write": {"calc.py": REPAIRED_ADD + f"# round {n}\n"}, "submit": True} for n in (1, 2)]
-    _lane(env, [_reply(F1)], *again)
+    unowned = "FINDING F3 | medium | blocking | calc.py:2 | no owner named | fix it"
+    _lane(env, [_reply(F1), _reply(F1, unowned)], *again)
     env.office("dispatch", "X1", check=0)
     assert _scope(env, "L-T1")["status"] == "recheck" and _scope(env, "L-T1")["round"] == 3
     assert _status(env)["tasks"]["X1"] == "changes_required"
@@ -162,6 +164,7 @@ def test_later_rechecks_rerun_the_same_repair_within_the_lanes_round_cap(env):
     assert {(r["task_id"], r["attributed_task"]) for r in rows} == {("T1", "T1")}
     assert rows[0]["dispatch_id"] == _dispatches(env, "T1")[0]["id"] and rows[-1]["dispatch_id"] == second["id"]
 
+    assert not _q(env, "SELECT 1 FROM findings WHERE task_id='X1' AND gate_kind='convergence_review'")
     env.office("decide", "L-T1", "continue", "--quote", "one more", check=0)
     assert _status(env)["tasks"] == {**dict.fromkeys(MEMBERS, "accepted"), "X1": "changes_required"}
 
@@ -343,6 +346,8 @@ def test_a_shared_recheck_goes_to_the_owning_lanes_repair_without_reviewing_that
 def test_waiving_before_the_repair_starts_restores_the_lane_and_it_lands_task_by_task(env, monkeypatch):
     bare = _shared(env, monkeypatch, FIX)
     before = _scope(env, "L-T1")
+    env.office("decide", "L-T1", "waive", "--quote", "waive the arithmetic lane")
+    assert _task(env, "X1")["status"] == "planned"  # the shared scope's repair is not that lane's to drop
     env.office("waive", "S-T1+T3", "--reason", REASON, check=0)
     assert _task(env, "X1")["status"] == "cancelled" and _launches(env) == 3
     after = _scope(env, "L-T1")
@@ -467,7 +472,7 @@ def test_every_view_names_the_repair_its_lane_and_members(env):
     label = "X1 repairs lane L-T1 (T1, T2, T3)"
     for args in (("status",), ("context",), ("inspect", "task", "X1"), ("inspect", "convergence"), ("inspect", "run")):
         code, out = env.office(*args)
-        assert code == 0 and label in out.replace("Repair lane L-T1 (T1, T2, T3)", label), (args, out)
+        assert code == 0 and label in out, (args, out)
     code, data = env.ojson("wait", "--timeout", "1")
     assert label in json.dumps(data), data
     assert "lands through the lane PR of X1" in env.office("inspect", "task", "T2")[1]
@@ -497,3 +502,108 @@ def test_task_mode_and_unpinned_runs_route_a_recheck_alike(env):
     assert unpinned == pinned
     assert not [k for k, _ in pinned[0] if k.startswith("lane_repair")] and "X1" not in pinned[2]
     assert ("gate.recheck", "T1") in pinned[0]
+
+
+def test_a_finding_that_reads_as_ui_work_adds_no_visual_review_of_the_repair(env):
+    ui = finding("F1", owner="T1", where="calc.py:1", what="the add button shows the wrong sum on screen")
+    _lane(env, [_reply(ui), OK], FIX)
+    env.office("dispatch", "X1", check=0)
+    assert _scope(env, "L-T1")["status"] == "approved" and not _gates(env, "visual")
+
+
+def test_a_member_amendment_waits_for_the_running_or_reopened_side(env):
+    _lane(env, [_reply(F1), OK], FIX)
+    env.office("amend", "T2", "--add-accept", "mul handles zero", "--", "zero", env=EXTERNAL, check=0)
+    code, out = env.office("dispatch", "X1")
+    assert code == 4 and "dependency-not-ready" in out and "T2" in out and not _dispatches(env, "X1"), out
+
+
+def test_amending_a_member_while_the_repair_runs_is_refused_and_leaves_its_contract(env):
+    _lane(env, [_reply(F1), OK], FIX)
+    env.office("dispatch", "X1", env=EXTERNAL, check=0)
+    accept = _task(env, "X1")["accept"]
+    code, out = env.office("amend", "T2", "--add-accept", "mul handles zero", "--", "zero")
+    assert code == 4 and "scope-held" in out and "X1" in out, out
+    assert _task(env, "X1")["accept"] == accept
+
+
+def test_a_task_added_to_the_lane_joins_the_repair_that_takes_its_finding(env):
+    fourth = _task_block("T4", "neg.py", "import neg; assert neg.neg(1) == -1", "T3")
+    f4 = finding("F4", owner="T4", where="neg.py:1", what="neg of zero is wrong")
+    _lane(env, [_reply(F1), OK, _reply(f4), OK], FIX, {"write": {"neg.py": GOOD_NEG}, "submit": True},
+          {"write": {"neg.py": GOOD_NEG + "# fixed\n"}, "submit": True})
+    env.office("dispatch", "X1", check=0)
+    env.write_plan(_plan("merge", fourth))
+    env.office("amend", "plan", "--contract", "--", "add neg on top of the stack", check=0)
+    env.office("dispatch", "T4", check=0)
+    repair = _task(env, "X1")
+    assert repair["depends"] == [*MEMBERS, "T4"] and "neg.py" in repair["scope"], repair
+    assert any("neg of zero is wrong" in a for a in repair["accept"]), repair["accept"]
+    env.office("rerun", "X1", "--fresh", check=0)
+    assert _scope(env, "L-T1")["status"] == "approved"
+    assert "neg.py" in env.git("ls-tree", "--name-only", _revision(env, "X1")["tree_sha"])
+
+
+@pytest.mark.parametrize("path,refused", [("other.txt", False), ("moved.txt", True)])
+def test_a_restarted_repair_merges_its_start_commit_over_the_work_it_holds(env, path, refused):
+    _lane(env, [_reply(F1), OK], FIX)
+    env.office("dispatch", "X1", env=EXTERNAL, check=0)
+    wt = Path(_dispatches(env, "X1")[0]["worktree"])
+    (wt / path).write_text("the repair's own work\n")
+    env.git("add", path, cwd=wt)
+    env.git("-c", "user.email=a@b", "-c", "user.name=w", "commit", "-qm", "unsubmitted", cwd=wt)
+    held = env.git("rev-parse", "HEAD", cwd=wt).strip()
+    env.office("revoke", "X1", check=0)
+    (env.repo / "moved.txt").write_text("main moved\n")
+    env.git("add", "moved.txt")
+    env.git("commit", "-qm", "main moved")
+    moved = env.git("rev-parse", "HEAD").strip()
+    con = env.con()
+    row = con.execute("SELECT id, landing_json FROM runs").fetchone()
+    landing = json.loads(row["landing_json"])
+    landing["rebase"] = {"onto": moved}
+    con.execute("UPDATE runs SET landing_json=? WHERE id=?", (json.dumps(landing), row["id"]))
+    con.commit()
+    con.close()
+    code, out = env.office("rerun", "X1", "--fresh", env=EXTERNAL)
+    if refused:
+        assert code == 4 and "repair-start-conflict" in out and len(_dispatches(env, "X1")) == 1, out
+        assert env.git("rev-parse", "HEAD", cwd=wt).strip() == held
+        return
+    assert code == 0, out
+    for commit in (held, moved):
+        env.git("merge-base", "--is-ancestor", commit, "HEAD", cwd=wt)
+
+
+def test_advancing_a_repair_worktree_keeps_an_unfinished_merge(tmp_path):
+    from office import lane_repair
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.email=a@b", "-c", "user.name=w", *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    commits = {}
+    for branch, text in (("base", "base\n"), ("start", "theirs\n"), ("main", "ours\n")):
+        if branch != "base":
+            git("checkout", "-q", "-B", branch, commits["base"])
+        (tmp_path / "a.txt").write_text(text)
+        git("add", "a.txt")
+        git("commit", "-qm", branch)
+        commits[branch] = git("rev-parse", "HEAD")
+    git("config", "merge.ff", "only")  # a common global setting: the merge must not depend on it
+    subprocess.run(["git", "-C", str(tmp_path), "merge", "--no-ff", "start"], capture_output=True)
+    (tmp_path / "a.txt").write_text("resolved by hand\n")
+    with pytest.raises(state.Refused) as refused:
+        lane_repair.advance(tmp_path, "X1", commits["start"])
+    assert refused.value.category == "repair-worktree-dirty"
+    assert (tmp_path / "a.txt").read_text() == "resolved by hand\n" and git("rev-parse", "MERGE_HEAD")
+    git("merge", "--abort")
+    git("checkout", "-q", "-B", "other", commits["base"])
+    (tmp_path / "b.txt").write_text("mine\n")
+    git("add", "b.txt")
+    git("commit", "-qm", "diverged")
+    mine = git("rev-parse", "HEAD")
+    lane_repair.advance(tmp_path, "X1", commits["start"])
+    for commit in (mine, commits["start"]):
+        git("merge-base", "--is-ancestor", commit, "HEAD")

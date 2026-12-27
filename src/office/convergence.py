@@ -2289,6 +2289,9 @@ def _lane_repair(con, run: dict, lane: dict) -> dict:
     run = state.get_run(con, run["id"])
     repair = lane_repair.repair_in(con, run, lane) or lane_repair.create(
         con, run, lane["id"], lane_repair.lane_members(con, run, lane))
+    if joined := [tid for tid in lane_repair.lane_members(con, run, lane) if tid not in repair["depends"]]:
+        state.update_task(con, run["id"], repair["id"], depends=[*repair["depends"], *joined])  # tasks added since
+        repair = state.get_task(con, run["id"], repair["id"])
     return lane_repair.refresh(con, run, repair)
 
 
@@ -2945,7 +2948,9 @@ def _recall_repairs(con, run: dict, scope: dict, *, lane_only: bool = False) -> 
             continue
         reason = t.get("pause_reason") or ""
         if lane_repair.is_repair(t):
-            if t["status"] in ("accepted", "cancelled") or reason.startswith("APPROVED cleanup"):
+            # Only a repair whose findings are all this scope's: a lane waiver never drops a shared scope's repair.
+            if t["status"] in ("accepted", "cancelled") or reason.startswith("APPROVED cleanup") \
+                    or {f["scope"] for f in lane_repair.work_findings(con, run, t) if f["scope"]} != {scope["id"]}:
                 continue
         elif lane_only or t["status"] != "changes_required" or not reason.startswith(f"{scope['id']} RECHECK"):
             continue

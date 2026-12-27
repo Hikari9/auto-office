@@ -210,9 +210,15 @@ def cancel(con: sqlite3.Connection, run: dict, repair: dict, why: str) -> None:
 def advance(wt: Path, repair_id: str, commit: str) -> None:
     """Bring a repair's worktree up to its start commit, keeping the work it holds that `commit` lacks. A merge is
     never a rebase, so the pushed branch needs no force-push."""
-    if not (wt / ".git").exists():
+    if not (wt / ".git").exists() or paths.is_ancestor(wt, commit, "HEAD"):
         return
-    merged = subprocess.run(["git", "-C", str(wt), "merge", "-q", "--no-edit", "-m",
+    # A merge of its own over someone's unfinished one would end in an abort that discards their resolutions.
+    if (paths.git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False)
+            or paths.git(wt, "status", "--porcelain", "--untracked-files=no").strip()):
+        raise Refused("repair-worktree-dirty", f"{repair_id}'s worktree has uncommitted changes or an unfinished merge",
+                      scope=repair_id, preserved="the repair worktree", next_step=f"commit them in {wt}, or office rerun "
+                                                                                f"{repair_id} --fresh --stash-wip")
+    merged = subprocess.run(["git", "-C", str(wt), "merge", "-q", "--ff", "--no-edit", "-m",
                              f"office: bring {repair_id} to its start commit", commit], capture_output=True, text=True,
                             encoding="utf-8", env={**os.environ, **paths.commit_identity_env(wt)})
     if merged.returncode:
@@ -267,8 +273,11 @@ def start_commit(con: sqlite3.Connection, run: dict, repair: dict) -> str:
         return judged
     composed = convergence._compose(con, run, {"id": lane["id"], "tasks": list(held)}, detached=f"repair-{rid}")
     if composed["status"] != "composed":
-        raise Refused("repair-start-conflict", f"{rid} cannot start: {composed['detail']}", scope=rid,
-                      preserved="every accepted revision", next_step=f"resolve the conflict, then office dispatch {rid}; "
-                      f"or {waive}")
+        conflict = composed["status"] == "conflict"
+        again = f"office {'rerun' if repair.get('current_dispatch_id') else 'dispatch'} {rid}"
+        raise Refused("repair-start-conflict" if conflict else "repair-start-blocked",
+                      f"{rid} cannot start: {composed['detail']}", scope=rid, preserved="every accepted revision",
+                      next_step=("amend the member whose work conflicts" if conflict else
+                                 f"fix the git error (git worktree prune), then {again}") + f"; or {waive}")
     paths.git(repo, "update-ref", f"refs/office/{run['id'][:8]}/{rid}/start", composed["commit"])
     return composed["commit"]
