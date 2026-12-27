@@ -199,7 +199,8 @@ def test_the_short_brief_of_a_sensitive_lane_keeps_the_security_instruction(env,
 # ------------------------------------------------------------------ a moved base
 
 def test_a_difference_review_after_a_base_move_keeps_the_difference_brief(env, monkeypatch):
-    """The S-rebase scope is shared, so it never gets the short brief."""
+    """The S-rebase scope is shared, so it never gets the short brief. This guards that brief; the base comparison is
+    proven by the moved case of test_only_a_repair_composed_on_the_reviewed_base_gets_the_change."""
     (env.repo / "calc.py").write_text(PADDING)
     env.git("add", "calc.py")
     env.git("commit", "-qm", "calc exists")
@@ -271,8 +272,8 @@ def test_only_a_repair_composed_on_the_reviewed_base_gets_the_change(env, monkey
     assert (said in approval) is (base == "same"), approval
 
 
-@pytest.mark.parametrize("error", [UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"), OSError("no git")],
-                         ids=["not-utf-8", "git-does-not-run"])
+@pytest.mark.parametrize("error", [UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"), OSError("no git"),
+                                   None], ids=["not-utf-8", "git-does-not-run", "git-fails"])
 def test_a_change_diff_that_cannot_be_read_gets_the_whole_diff(env, monkeypatch, error):
     resumed = _resumable(monkeypatch)
     offer, raised = lane_delta.offer, []
@@ -280,6 +281,8 @@ def test_a_change_diff_that_cannot_be_read_gets_the_whole_diff(env, monkeypatch,
     def unreadable(*args):
         def git(*a, **kw):
             raised.append(a)
+            if error is None:
+                return ""  # what `paths.git(check=False)` gives for a failed command
             raise error
 
         with monkeypatch.context() as patch:
