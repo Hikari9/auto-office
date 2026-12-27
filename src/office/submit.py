@@ -247,7 +247,8 @@ def request_scope_change(con, run: dict, *, cwd: Path, files: list[str], reason:
     hunk = _scope_hunk(wt, files, d.get("base_commit") or "HEAD")
     # Executor-controlled text reaches a command the orchestrator copies: one quoted argument.
     amend_ids = lane_repair.amend_scope(con, run, task)  # a repair's scope grows by amending a member
-    amend_cmd = ("office amend " + shlex.quote(amend_ids) + " --contract -- "
+    first, target = lane_repair.amend_step(con, run, task)
+    amend_cmd = (first + "office amend " + shlex.quote(target) + " --contract -- "
                  + shlex.quote(f'add {", ".join(files)} to {amend_ids} scope: {reason.strip()[:80]}'))
     summary = f"{task['id']} requests scope {', '.join(files)}: {reason.strip()}"
     with db.transaction(con, run["id"]):
@@ -635,12 +636,13 @@ def submit_revision(con, run: dict, d: dict, cwd: Path, *, exempt: str | None = 
             _record_block(con, run, task, d, f"submit refused: {msg}", "submit_refused", {"files": outside[:20]})
             state.emit(con, run, "submit.refused", msg,
                        audience="runtime", task_id=task["id"], dispatch_id=d["id"], payload={"code": "outside-scope"})
-            amend_ids = lane_repair.amend_scope(con, run, task)
+            first, target = lane_repair.amend_step(con, run, task)
+            amend = f"{first}office amend {target} --contract"
             state.emit(con, run, "task.blocked", f"{task['id']} submit refused ({msg}); amend the scope "
-                       f"(office amend {amend_ids} --contract -- ...) or tell the worker to revert; work is preserved "
+                       f"({amend} -- ...) or tell the worker to revert; work is preserved "
                        "in its worktree", task_id=task["id"], dispatch_id=d["id"])
             state.signal_orchestrator(con, run, source="submit refused", task_id=task["id"], dispatch_id=d["id"],
-                                      reason=f"outside-scope: {msg}", next_step=f'office amend {amend_ids} --contract -- '
+                                      reason=f"outside-scope: {msg}", next_step=f'{amend} -- '
                                       f'"<add the file to SCOPE>", or office prompt {d["id"]} -- "revert <file>"')
         raise Refused("outside-scope", f"{task['id']} changed files outside its scope: {', '.join(outside[:6])}",
                       scope=task["id"], preserved="your worktree (nothing was submitted)",

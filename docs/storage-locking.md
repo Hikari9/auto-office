@@ -404,6 +404,7 @@ The move and `verify` times grow with the database: they read every row. A move 
 | `rebase_carry` | `attempt` | `run['id']` | `run` | 1 |
 | `rebase_carry` | `attempt` | `run['id']` | `run + session-binding` | 1 |
 | `rebase_carry` | `check_removed` | `run['id']` | `run + DISPATCHING` | 1 |
+| `rebase_carry` | `resume_removal_waits` | `run['id']` | `run + DISPATCHING` | 1 |
 | `raising` | `_report_defect` | `run['id']` | `run` | 1 |
 | `raising` | `answer` | `run['id']` | `run` | 1 |
 | `raising` | `close_stale` | `run['id']` | `run` | 1 |
