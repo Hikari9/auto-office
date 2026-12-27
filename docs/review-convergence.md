@@ -502,8 +502,8 @@ first RECHECK (or its first `disposition ... fix`, if it had none) and reused by
 from the commit it last judged to the new composed commit and the open findings, the whole lane stays readable
 in its checkout, and its verdict covers the whole lane. A different or fresh reviewer, an earlier round with no
 completed independent verdict, a changed task contract or requirements version, or a change diff that is empty
-or cannot be read gets the lane's whole diff. So does a moved default branch, or an earlier round with no
-recorded base: that review gets the whole brief, or the moved-base difference brief of section 13 where that
+or cannot be read gets the lane's whole diff. So does a default branch that moved between the two
+compositions, or an earlier base that is unknown: that review gets the whole brief, or the moved-base difference brief of section 13 where that
 applies, never the change brief. Evidence and the land comment name a change review only when the session was
 resumed on the change brief.
 
@@ -524,6 +524,10 @@ plans. When a separate planner revises the plan, they name the tasks (`office am
 Under inline planning, they say to edit the member entries that change in `PLAN.md` first, then run
 `office amend plan --contract`: a contract amendment that names a task `PLAN.md` leaves unchanged is refused
 (`contract-not-edited`).
+
+An ordinary amendment of the tasks that is only a delta (`office amend T1,T2,T3 -- "<delta>"`) reopens the
+accepted tasks it names and does not reach the repair: nothing is delivered to it, and it cannot be rerun until
+they are accepted again.
 
 A fix round of the repair with no open finding and no amendment to apply is not resolved by amending its tasks,
 which never reaches it: run `office revoke X1`, then `office rerun X1 --fresh` once findings are recorded.
