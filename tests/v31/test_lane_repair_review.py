@@ -202,7 +202,7 @@ def test_a_reviewer_whose_agent_still_runs_gets_the_whole_diff(env, monkeypatch)
     _assert_whole(env, second)
 
 
-def test_a_review_on_another_route_gets_the_whole_diff(env, monkeypatch):
+def _another_route(env, monkeypatch):
     resumed = _resumable(monkeypatch)
     route, lost = candidates.route_role, set()
 
@@ -233,14 +233,14 @@ def test_a_fresh_start_after_a_failed_pane_is_told_to_read_the_whole_lane_and_re
 WRONG = {"reply": "REVIEWED_COMMIT deadbeefdeadbeef\nVERDICT: APPROVED\nNEXT proceed", "stamp": False}
 
 
-def test_a_correction_that_resumes_a_fresh_start_gets_the_whole_diff(env, monkeypatch):
+def _correction_of_a_fresh_start(env, monkeypatch):
     resumed = _resumable(monkeypatch, failed_pane=True)
     first, second = _repaired(env, reviews=(WRONG, OK))
     assert len(resumed) == 2 and resumed[1][1] == resumed[0][0]
     _assert_whole(env, second)
 
 
-def test_a_pane_that_never_takes_a_resume_gets_the_whole_diff(env, monkeypatch):
+def _pane_that_takes_no_resume(env, monkeypatch):
     resumed = _resumable(monkeypatch)
     monkeypatch.setattr(adapters, "pane_hosts_supervisor", lambda adapter, kind: kind == "reviewer")
     first, second = _repaired(env)
@@ -248,7 +248,7 @@ def test_a_pane_that_never_takes_a_resume_gets_the_whole_diff(env, monkeypatch):
     _assert_whole(env, second)
 
 
-def test_a_pinned_reviewer_gets_the_whole_diff_even_on_its_own_route(env, monkeypatch):
+def _pin_on_the_same_route(env, monkeypatch):
     resumed = _resumable(monkeypatch)
     _lane(env, [_reply(F1), OK], FIX)
     (first,) = _lane_reviews(env)
@@ -261,7 +261,7 @@ def test_a_pinned_reviewer_gets_the_whole_diff_even_on_its_own_route(env, monkey
     _assert_whole(env, second)
 
 
-def test_a_lane_that_was_never_repaired_gets_the_whole_diff(env, monkeypatch):
+def _never_repaired(env, monkeypatch):
     """A lane-pinned run whose repository only merges by rebase repairs task by task."""
     resumed = _resumable(monkeypatch)
     github(env, monkeypatch, repo=REBASE_ONLY)
@@ -279,7 +279,7 @@ def test_a_reply_that_is_never_ingested_claims_no_change_review(env, monkeypatch
     assert SAID not in second["summary"] and SAID not in env.office("inspect", "convergence")[1]
 
 
-def test_an_error_writing_the_short_brief_itself_leaves_no_full_brief_behind(env, monkeypatch):
+def _short_brief_write_fails(env, monkeypatch):
     resumed = _resumable(monkeypatch)
     canary = gates.canary_brief
 
@@ -292,6 +292,14 @@ def test_an_error_writing_the_short_brief_itself_leaves_no_full_brief_behind(env
     first, second = _repaired(env)
     assert resumed and second["verdict"] == "APPROVED"
     _assert_whole(env, second)
+
+
+@pytest.mark.parametrize("case", [_another_route, _correction_of_a_fresh_start, _pane_that_takes_no_resume,
+                                  _pin_on_the_same_route, _never_repaired, _short_brief_write_fails],
+                         ids=["other-route", "correction-of-a-fresh-start", "pane-takes-no-resume", "pinned", "never-repaired",
+                              "short-brief-write-fails"])
+def test_a_doubtful_resume_gets_the_whole_diff(env, monkeypatch, case):
+    case(env, monkeypatch)
 
 
 @pytest.mark.parametrize("fields", [{}, {"independence": "degraded"}, {"verdict": None},
