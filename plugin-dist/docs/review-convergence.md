@@ -483,7 +483,8 @@ only merge method is rebase cannot merge a lane PR, so each owner repairs its ow
 RECHECK event and `office status` say why.
 
 **The repair task.** `X1` (`X2`, ... for further lanes) is an ordinary executor task, made at the lane's
-first RECHECK (or its first `disposition ... fix`, if it had none) and reused by every later one.
+first RECHECK (or its first `disposition ... fix`, if it had none) and reused by every later one. A cancelled
+repair is not reused: the lane's next one takes a new number, so run what `next:` names.
 
 - It depends on the lane's tasks. Its scope and checks are theirs together, its size is the largest of
   theirs, and its acceptance is the open findings followed by their criteria.
@@ -502,9 +503,10 @@ first RECHECK (or its first `disposition ... fix`, if it had none) and reused by
 from the commit it last judged to the new composed commit and the open findings, the whole lane stays readable
 in its checkout, and its verdict covers the whole lane. A different or fresh reviewer, an earlier round with no
 completed independent verdict, a changed task contract or requirements version, or a change diff that is empty
-or cannot be read gets the lane's whole diff. So does a default branch that moved between the two
-compositions, or an earlier base that is unknown: that review gets the whole brief, or the moved-base
-difference brief of section 13 where that applies, never the change brief. Evidence and the land comment name
+or cannot be read gets the lane's whole diff. So does a run moved onto a newer default
+branch between the two compositions (`office land --rebase`, or Office's own rebase), or an earlier base that
+is unknown: the lane review gets the whole brief, never the change brief (the `S-rebase` review of section 13
+keeps its moved-base difference brief). Evidence and the land comment name
 a change review only when the session was resumed on the change brief.
 
 **Who can review.** No session that produced any of the lane's work may review it: not a task's executor, not
@@ -529,8 +531,8 @@ An ordinary amendment of the tasks that is only a delta (`office amend T1,T2,T3 
 accepted tasks it names and does not reach the repair: nothing is delivered to it, and it cannot be rerun until
 they are accepted again.
 
-A fix round of the repair with no open finding and no amendment to apply is not resolved by amending its tasks,
-which never reaches it: run `office revoke X1`, then `office rerun X1 --fresh` once findings are recorded.
+The no-findings step of a repair is `office revoke X1`, then `office rerun X1 --fresh` once findings are
+recorded. Preflight does not itself stop a repair for a round with no findings.
 
 - An ordinary amendment that changes only checks updates the repair's checks and starts nothing. Under
   `--contract` the same edit redoes that task, as any contract change does.
