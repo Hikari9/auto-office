@@ -97,13 +97,15 @@ def text(found: dict, commit: str) -> str:
         found["diff"]])
 
 
-def reviewed_since(con, run: dict, gate: dict, dispatch_id: str | None = None) -> dict | None:
-    """{since, full} when the review of `gate` read only the change: the earlier session was really resumed on the
-    short brief. A resume that started a fresh session was told to read the whole lane, so it is a full review."""
-    if not gate.get("scope"):
+def reviewed_since(con, run: dict, gate: dict) -> dict | None:
+    """{since, full} when the review of `gate` read only the change: it is a completed independent review whose earlier
+    session was really resumed on the short brief. A resume that started a fresh session was told to read the whole
+    lane, so it is a full review."""
+    if not (gate.get("scope") and gate.get("review_status") == contract.COMPLETED
+            and gate.get("independence") == contract.INDEPENDENT):
         return None
     entry = _reviews(con, run, gate["scope"]).get(gate["id"]) or {}
-    dispatch_id = dispatch_id or gate.get("reviewer_dispatch_id")
+    dispatch_id = gate.get("reviewer_dispatch_id")
     if not (entry.get("since") and dispatch_id and gates.read_short_brief(con, run, dispatch_id)):
         return None
     return {"since": entry["since"], "full": entry["full"]}

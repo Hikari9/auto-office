@@ -13,10 +13,11 @@ from pathlib import Path
 import pytest
 
 from conftest import start_inline
-from office import candidates, convergence, dispatch, gates, paths, rerun, visual
+from office import adapters, candidates, convergence, dispatch, gates, paths, rerun, visual
 from test_convergence_contract import (APPROVED, _events, _fake_capture, _gates, _q, _scope, finding,
                                        recheck)
-from test_lane_repair_landing import MEMBERS, MERGE, REPAIRED_ADD, _plan, _run, _task, _task_block
+from test_lane_repair_landing import (MEMBERS, MERGE, REBASE_ONLY, REPAIRED_ADD, _plan, _run, _task,
+                                      _task_block)
 from test_lane_repair_routing import F1, FIX, OK, STACK, _lane, _lane_reviews, _reply, _status
 from test_task_prs import gh, github
 
@@ -31,19 +32,20 @@ CLAUDE = ("--as", "claude/claude-opus-5-5@medium")  # the capture fakes only rea
 
 def _resumable(monkeypatch, *, failed_pane: bool = False) -> list[tuple[str, str]]:
     """Make every earlier reviewer session resumable; returns (dispatch, parent) of each launch given a resume. With
-    `failed_pane` that launch then takes the real path of a pane that never came up with no headless resume form."""
+    `failed_pane` the first such launch then takes the real path of a pane that never came up with no headless resume
+    form."""
     resumed: list[tuple[str, str]] = []
     launch = dispatch.launch
 
     def headless(run, d, kind, ddir, *, resume=None, **kw):
         out = launch(run, d, kind, ddir, **kw)
-        if kind == "reviewer" and not (dispatch.state_dispatch(d["id"]) or {}).get("session_id"):
-            dispatch._set_dispatch(d["id"], session_id=f"session-{d['id']}")  # the fake harness reports none
         if resume:
             resumed.append((d["id"], resume["parent"]))
-            if failed_pane:
+            if failed_pane and len(resumed) == 1:
                 spec = json.loads((ddir / "launch.json").read_text())
                 dispatch._headless_resume(run, dict(d), kind, spec, {**resume, "session_id": None})
+        if kind == "reviewer" and not (dispatch.state_dispatch(d["id"]) or {}).get("session_id"):
+            dispatch._set_dispatch(d["id"], session_id=f"session-{d['id']}")  # the fake harness reports none
         return out
 
     monkeypatch.setattr(dispatch, "launch", headless)
@@ -127,6 +129,15 @@ def test_the_resumed_reviewer_gets_the_change_since_the_commit_it_judged(env, mo
         con.close()
     assert [(r.get("since"), r.get("full")) for r in reviews] == [(None, None), (old, first["id"])]
     assert SAID not in first["summary"]
+    # Both briefs name the same checkout, the isolated one when the reviewer reads a snapshot.
+    assert [x for x in lines if x.startswith("REVISION ")] == [x for x in full.splitlines() if x.startswith("REVISION ")]
+
+    # A reviewer left for a person to start, or a review that was not independent, claims no change review.
+    for sql in (f"UPDATE dispatches SET launcher='external' WHERE id='{second['reviewer_dispatch_id']}'",
+                f"UPDATE dispatches SET launcher='sync' WHERE id='{second['reviewer_dispatch_id']}'",
+                f"UPDATE gates SET independence='degraded' WHERE id='{second['id']}'"):
+        _sql(env, sql)
+        assert (said in env.office("inspect", "convergence")[1]) is ("launcher='sync'" in sql), sql
 
 
 def test_a_later_round_reads_from_the_last_reviewed_commit_and_still_names_the_full_review(env, monkeypatch):
@@ -193,16 +204,19 @@ def test_a_reviewer_whose_agent_still_runs_gets_the_whole_diff(env, monkeypatch)
 
 def test_a_review_on_another_route_gets_the_whole_diff(env, monkeypatch):
     resumed = _resumable(monkeypatch)
-    route = candidates.route_role
+    route, lost = candidates.route_role, set()
 
     def gone(con, config, run, role, **kw):
-        if role == "code_reviewer" and kw.get("exact"):
-            return {"status": "no_qualifying_candidate"}
+        if role == "code_reviewer":
+            if exact := kw.get("exact"):
+                lost.add(exact)
+                return {"status": "no_qualifying_candidate"}
+            kw["exclude"] = set(kw.get("exclude") or ()) | lost
         return route(con, config, run, role, **kw)
 
     monkeypatch.setattr(candidates, "route_role", gone)
     first, second = _repaired(env)
-    assert not resumed and second["verdict"] == "APPROVED"
+    assert not resumed and second["verdict"] == "APPROVED" and second["route"] != first["route"]
     _assert_whole(env, second)
 
 
@@ -216,8 +230,73 @@ def test_a_fresh_start_after_a_failed_pane_is_told_to_read_the_whole_lane_and_re
     assert SAID not in env.office("inspect", "convergence")[1]
 
 
-@pytest.mark.parametrize("fields", [{"independence": "degraded"}, {"review_status": "UNAVAILABLE", "verdict": None}],
-                         ids=["not-independent", "no-verdict"])
+WRONG = {"reply": "REVIEWED_COMMIT deadbeefdeadbeef\nVERDICT: APPROVED\nNEXT proceed", "stamp": False}
+
+
+def test_a_correction_that_resumes_a_fresh_start_gets_the_whole_diff(env, monkeypatch):
+    resumed = _resumable(monkeypatch, failed_pane=True)
+    first, second = _repaired(env, reviews=(WRONG, OK))
+    assert len(resumed) == 2 and resumed[1][1] == resumed[0][0]
+    _assert_whole(env, second)
+
+
+def test_a_pane_that_never_takes_a_resume_gets_the_whole_diff(env, monkeypatch):
+    resumed = _resumable(monkeypatch)
+    monkeypatch.setattr(adapters, "pane_hosts_supervisor", lambda adapter, kind: kind == "reviewer")
+    first, second = _repaired(env)
+    assert resumed
+    _assert_whole(env, second)
+
+
+def test_a_pinned_reviewer_gets_the_whole_diff_even_on_its_own_route(env, monkeypatch):
+    resumed = _resumable(monkeypatch)
+    _lane(env, [_reply(F1), OK], FIX)
+    (first,) = _lane_reviews(env)
+    harness, _, model = first["route"].partition("/")
+    monkeypatch.setattr(gates, "reviewer_pin",
+                        lambda con, run, role, gate: {"as": f"{harness.split('@')[0]}/{model}"})
+    env.office("dispatch", "X1", check=0)
+    second = _lane_reviews(env)[-1]
+    assert resumed and second["route"] == first["route"], (first["route"], second["route"], resumed)
+    _assert_whole(env, second)
+
+
+def test_a_lane_that_was_never_repaired_gets_the_whole_diff(env, monkeypatch):
+    """A lane-pinned run whose repository only merges by rebase repairs task by task."""
+    resumed = _resumable(monkeypatch)
+    github(env, monkeypatch, repo=REBASE_ONLY)
+    _lane(env, [_reply(F1), OK], FIX)
+    env.office("rerun", "T1", "--fresh", check=0)
+    first, second = _lane_reviews(env)
+    assert resumed and _sha(first) != _sha(second)
+    _assert_whole(env, second)
+
+
+def test_a_reply_that_is_never_ingested_claims_no_change_review(env, monkeypatch):
+    _resumable(monkeypatch)
+    first, second = _repaired(env, reviews=(WRONG,))
+    assert second["review_status"] != "COMPLETED" and CHANGE in _brief_of(env, second)
+    assert SAID not in second["summary"] and SAID not in env.office("inspect", "convergence")[1]
+
+
+def test_an_error_writing_the_short_brief_itself_leaves_no_full_brief_behind(env, monkeypatch):
+    resumed = _resumable(monkeypatch)
+    canary = gates.canary_brief
+
+    def failing(ddir, brief):
+        if CHANGE in brief:
+            raise OSError("disk full")
+        return canary(ddir, brief)
+
+    monkeypatch.setattr(gates, "canary_brief", failing)
+    first, second = _repaired(env)
+    assert resumed and second["verdict"] == "APPROVED"
+    _assert_whole(env, second)
+
+
+@pytest.mark.parametrize("fields", [{}, {"independence": "degraded"}, {"verdict": None},
+                                    {"review_status": "UNAVAILABLE"}, {"status": "stale"}],
+                         ids=["control", "not-independent", "no-verdict", "not-completed", "stale"])
 def test_a_last_review_without_an_independent_verdict_gets_the_whole_diff(env, monkeypatch, fields):
     """A later review of the lane than the one whose session is resumed, so the reviewer choice alone would resume."""
     resumed = _resumable(monkeypatch)
@@ -227,12 +306,19 @@ def test_a_last_review_without_an_independent_verdict_gets_the_whole_diff(env, m
     row = dict(con.execute("SELECT * FROM gates WHERE id=?", (first["id"],)).fetchone())
     row.update({"id": "Glater001", "created_at": "2099-01-01T00:00:00+00:00", "finished_at": None, **fields})
     con.execute(f"INSERT INTO gates({', '.join(row)}) VALUES({', '.join('?' * len(row))})", tuple(row.values()))
+    landing = json.loads(con.execute("SELECT landing_json FROM runs").fetchone()[0])
+    reviews = landing["convergence"]["L-T1"]["reviews"]
+    reviews["Glater001"] = dict(reviews[first["id"]])  # it judged the same contracts, so only `fields` differ
+    con.execute("UPDATE runs SET landing_json=?", (json.dumps(landing),))
     con.commit()
     con.close()
     env.office("dispatch", "X1", check=0)
-    second = _lane_reviews(env)[1] if _lane_reviews(env)[1]["id"] != "Glater001" else _lane_reviews(env)[2]
+    (second,) = [g for g in _lane_reviews(env) if g["id"] not in (first["id"], "Glater001")]
     assert resumed and second["verdict"] == "APPROVED"
-    _assert_whole(env, second)
+    if fields:
+        _assert_whole(env, second)
+    else:
+        assert f"{CHANGE}{_sha(first)} of this lane (gate Glater001)" in _brief_of(env, second)
 
 
 def _sql(env, sql: str) -> None:
@@ -350,6 +436,7 @@ SCREEN = finding("U1", owner="T1", where="page @ desktop", what="the add button 
 
 
 def test_a_visual_recheck_goes_to_the_same_repair_and_captures_the_members_again(env, monkeypatch, tmp_path):
+    _resumable(monkeypatch)
     captured = _visual_lane(env, monkeypatch, tmp_path, [_reply(F1), OK, OK],
                             [APPROVED, recheck(SCREEN), APPROVED])
     assert captured == ["T1"] and _status(env)["tasks"]["X1"] == "planned"
@@ -365,6 +452,9 @@ def test_a_visual_recheck_goes_to_the_same_repair_and_captures_the_members_again
     assert [g["scope"] for g in visuals] == ["L-T1"] * 3 and not any(g["task_id"] == "X1" for g in visuals)
     assert visuals[-1]["input_key"] == f"L-T1:{_scope(env, 'L-T1')['commit']}"
     assert _scope(env, "L-T1")["status"] == "approved", _status(env)
+    # A visual gate between two code reviews is not the review the next one builds on.
+    codes = _lane_reviews(env)
+    assert f"{CHANGE}{_sha(codes[1])} of this lane (gate {codes[1]['id']})" in _brief_of(env, codes[2])
 
 
 def test_code_and_visual_rechecks_give_one_repair_both_sets_of_findings(env, monkeypatch, tmp_path):

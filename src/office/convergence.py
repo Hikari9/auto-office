@@ -1124,7 +1124,6 @@ def job_converge(con, run: dict, job: dict) -> dict:
         made = []
         if review_required(run) or sensitive_lane(con, run, scope):
             made.append(_new_gate(con, run, scope, rev, "convergence_review", round_no, cycle))
-            lane_delta.composed(con, run, scope, made[-1][0])
         if visual_tasks(con, run, scope):
             made.append(_new_gate(con, run, scope, rev, "visual", round_no, cycle))
         if not made:
@@ -1254,6 +1253,8 @@ def _new_gate(con, run: dict, scope: dict, rev: dict, kind: str, round_no: int, 
                  dumps(visual_carry.gate_tasks(con, run, scope, kind))))
     if kind == "visual":
         _set_scope(con, run, scope["id"], reviewed_visual=_visual_digest(con, run, scope))
+    else:
+        lane_delta.composed(con, run, scope, gid)
     return gid, kind
 
 
@@ -1622,7 +1623,7 @@ def job_convergence_review(con, run: dict, job: dict) -> dict:
                 return text
 
             options = _lane_review_options(con, run, job, gate, scope, st, "convergence_review")
-            if options["resume_from"] and (change := None if only else lane_delta.offer(con, run, scope, gate, commit)):
+            if options["resume_from"] and (change := lane_delta.offer(con, run, scope, gate, commit)):
                 # #1719: written only if that reviewer's session is really resumed; every other attempt gets `brief`.
                 options["resumed_brief"] = (change["parent"], finish(build_brief(
                     difference=lane_delta.text(change, commit))))
@@ -2093,8 +2094,9 @@ def ingest(con, run: dict, gate_id: str, outcome: dict, *, independence: str = c
         from office import rebase_carry
         difference = f"{rebase_carry.DIFFERENCE} building on {rebase_carry.built_on(found)}"
         outcome = {**outcome, "summary": f"{difference}: {outcome.get('summary') or ''}"}
-    elif current and gate["kind"] == "convergence_review" \
-            and (change := lane_delta.reviewed_since(con, run, gate, outcome.get("dispatch_id"))):
+    elif current and gate["kind"] == "convergence_review" and (change := lane_delta.reviewed_since(con, run, {
+            **gate, "review_status": outcome.get("status"), "independence": independence,
+            "reviewer_dispatch_id": outcome.get("dispatch_id")})):
         difference = lane_delta.note(change)
         outcome = {**outcome, "summary": f"{difference}: {outcome.get('summary') or ''}"}
     con.execute("UPDATE gates SET status=?, verdict=?, review_status=?, evidence_status=COALESCE(?, evidence_status), "

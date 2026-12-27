@@ -350,6 +350,7 @@ The move and `verify` times grow with the database: they read every row. A move 
 | `jobs` | `kick` | `run_id` | `run + DISPATCHING` | 1 |
 | `jobs` | `run_pending` | `rid` | `run + DISPATCHING` | 1 |
 | `jobs` | `stop_cancelled_jobs` | `row['run_id']` | `run` | 1 |
+| `lane_delta` | `offer` | `run['id']` | `run` | 1 |
 | `land` | `_authorize` | `run['id']` | `run` | 1 |
 | `land` | `_deploy` | `run['id']` | `run` | 2 |
 | `land` | `_merge_all` | `run['id']` | `run` | 3 |

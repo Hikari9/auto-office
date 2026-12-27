@@ -1581,7 +1581,7 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
     snapshot = (_review_snapshot(cwd, ddir / "snapshot") or _evidence_copy(cwd, ddir / "snapshot")) if guard else None
     short = None
     if resume and resumed_brief and not (pinned or cooled_pin or reserved_pin or dropped_pin or capped or role_dropped) \
-            and triple == same_route and _continues(con, run, resume, resumed_brief[0], profile_kind):
+            and _continues(con, run, resume, resumed_brief[0], profile_kind):
         short = resumed_brief[1]
     if snapshot:
         # The reviewer reads only the snapshot: a path in its brief, its include dirs or its images that names the
