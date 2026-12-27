@@ -300,6 +300,8 @@ def test_a_member_added_to_a_repaired_lane_joins_the_repair_and_lands_with_it(en
 
 
 def test_removing_a_middle_member_while_the_repair_runs_lets_the_live_worker_take_it_out(env, monkeypatch):
+    from office import amend, db
+
     github(env, monkeypatch)
     _lane(env, [_reply(F1), OK, OK], _redo("sub.py", GOOD_SUB + "# without mul\n"))
     env.office("dispatch", "X1", env=EXTERNAL, check=0)
@@ -307,7 +309,17 @@ def test_removing_a_middle_member_while_the_repair_runs_lets_the_live_worker_tak
 
     _amend_plan(env, _chain("T1", "T3"), "drop mul")
 
-    (told,) = _q(env, "SELECT * FROM deliveries WHERE task_id='X1'")
+    deliveries = "SELECT * FROM deliveries WHERE task_id='X1' AND status='queued'"
+    (first,) = _q(env, deliveries)
+    env.office("amend", "T1", "--add-check", "test -f calc.py", "--", "a check only", check=0)
+    assert _q(env, deliveries) == [first]  # nothing about the repair's contract changed
+    con, run = env.con(), _run(env)
+    with db.transaction(con, run["id"]):  # a dedicated planner's revision reaches it the same way
+        amend.contract_from_planner(con, run, None, {"contract": [], "acceptance": [], "cancelled": [],
+                                                     "repairs": {"X1": ["T3"]}}, run["plan_version"])
+    con.close()
+    (told,) = _q(env, deliveries)
+    assert told["id"] != first["id"] and "T3 changed its contract" in told["content"], dict(told)
     worker = {"OFFICE_RUN_ID": _run(env)["id"], "OFFICE_DISPATCH_ID": told["dispatch_id"], "OFFICE_TASK_ID": "X1",
               "OFFICE_ROLE": "executor"}
     env.office("ack", told["amendment_id"].split(":")[-1], cwd=wt, env=worker, check=0)
@@ -331,7 +343,8 @@ def test_removing_a_middle_member_while_the_repair_runs_lets_the_live_worker_tak
 
 
 def test_a_relaunched_repair_takes_removed_work_out_before_its_executor_starts(env):
-    _lane(env, [_reply(F1), OK, OK], FIX)
+    """With the carry off: a lane repair judges removed work by itself."""
+    _lane(env, [_reply(F1), OK, OK], FIX, extra=("--set", "review.rebase_carry=false"))
     env.office("dispatch", "X1", env=EXTERNAL, check=0)
     wt = Path(_dispatches(env, "X1")[0]["worktree"])
     _amend_plan(env, _chain("T1", "T2"), "drop sub")
@@ -342,20 +355,6 @@ def test_a_relaunched_repair_takes_removed_work_out_before_its_executor_starts(e
 
     assert len(_dispatches(env, "X1")) == 2 and not (wt / "sub.py").exists(), _brief(env, "X1")
     assert "REMOVED WORK" in _brief(env, "X1")
-
-
-def test_a_planner_revision_tells_the_running_repair(env):
-    from office import amend, db
-
-    _lane(env, [_reply(F1)], FIX)
-    env.office("dispatch", "X1", env=EXTERNAL, check=0)
-    con, run = env.con(), _run(env)
-    with db.transaction(con, run["id"]):
-        amend.contract_from_planner(con, run, None, {"contract": [], "acceptance": [], "cancelled": [],
-                                                     "repairs": {"X1": ["T2"]}}, run["plan_version"])
-    con.close()
-    (told,) = _q(env, "SELECT * FROM deliveries WHERE task_id='X1'")
-    assert "T2 changed its contract" in told["content"], dict(told)
 
 
 def test_removing_a_member_after_the_repair_resolved_a_moved_base_still_finishes(env, monkeypatch):
