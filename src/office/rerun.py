@@ -881,14 +881,12 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
             from office import rebase_carry
             try:
                 lane_repair.advance(Path(worktree), tid, start)
+                if not rebase_carry.holds_removals(con, run):
+                    return None
             except Refused as exc:
                 if exc.category != "repair-start-conflict":
                     raise
-                start = None  # the work the worktree holds conflicts with it
-            else:
-                if not rebase_carry.holds_removals(con, run):
-                    return None
-                start = None  # its own commits may hold a removed task's work
+            start = None  # its own commits conflict with it, or may hold a removed task's work
         return None if start else _restack(con, run, task, worktree)
 
     with _barrier_restack_guard():

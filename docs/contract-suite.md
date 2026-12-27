@@ -559,5 +559,6 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_json_statements.py` | keep |
 | `tests/test_pg_exclusions.py` | keep |
 | `tests/test_storage_bench.py` | keep |
+| `tests/v31/test_lane_repair_amend.py` | keep |
 | `tests/v31/test_lane_repair_landing.py` | keep |
 | `tests/v31/test_lane_repair_routing.py` | keep |

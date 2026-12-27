@@ -458,12 +458,21 @@ def test_a_stop_after_the_plan_sync_resumes_with_the_work_queued(env):
     _converged(env)
 
 
-def test_a_stop_after_the_repair_is_reopened_leaves_a_command_that_finishes_it(env):
-    _lane(env, [_reply(F1), OK], FIX)
-    env.office("dispatch", "X1", env={"OFFICE_JOBS": "manual"}, check=0)
+def test_a_stop_after_the_repair_is_reopened_leaves_a_command_that_finishes_it(env, monkeypatch):
+    manual = {"OFFICE_JOBS": "manual"}
+    _repaired(env, {"write": {"calc.py": REPAIRED_ADD + "# kept\n"}, "submit": True}, github_env=monkeypatch)
+    env.write_plan(_chain("T1", "T2"))
+    env.office("amend", "plan", "--contract", "--", "drop sub", env=manual, check=0)
+    # The plan is synced and nothing has run yet: the removed-work check is still queued.
+    assert _task(env, "X1")["status"] == "accepted" and _task(env, "T3")["status"] == "cancelled"
+    assert _q(env, "SELECT 1 FROM outbox WHERE status='queued'")
     env.office("resume", check=0)
-    assert _status(env)["tasks"]["X1"] == "accepted", _status(env)
-    _converged(env)
+    assert _status(env)["tasks"]["X1"] == "changes_required" and "office rerun X1" in _status(env)["next"]
+
+    env.office("rerun", "X1", "--fresh", env=manual, check=0)  # reopened and its launch queued
+    env.office("resume", check=0)
+
+    _lands_without(env, "sub.py", {"calc.py": REPAIRED_ADD + "# kept\n"})
 
 
 # ------------------------------------------------------------------ printed next steps
