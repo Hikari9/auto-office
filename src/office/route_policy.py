@@ -418,7 +418,9 @@ def hard_model_block(cand: dict, role: str, size: str | None = None) -> str | No
         if role == "executor" and size != "XL" and cand.get("effort") in HELIUM_EXECUTOR_EFFORTS:
             return None
         from office import hydrogen_trials
-        if role in hydrogen_trials.REVIEW_ROLES and cand.get("effort") == hydrogen_trials.REVIEW_EFFORTS[role]:
+        if (role in hydrogen_trials.REVIEW_ROLES
+                and (cand.get("harness") or cand.get("invocation_harness")) == "agy"
+                and cand.get("effort") == hydrogen_trials.REVIEW_EFFORTS[role]):
             return None
         return HELIUM_PROBE_ONLY
     return fable_role_block(cand, role)

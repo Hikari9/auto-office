@@ -1016,35 +1016,106 @@ def test_both_hydrogen_and_helium_allowed_at_once_behave_identically(home, monke
             assert hy_decl["candidate"]["model_id"] == "gemini-4-hydrogen"
 
 
-def test_vision_probe_lists_helium_low_beside_hydrogen_low_and_never_without_flag(home):
+def test_vision_probe_lists_helium_low_beside_hydrogen_low_and_never_without_flag(home, monkeypatch):
     with db.connect() as con:
         built, _ = candidates.build_candidates(con, "visual_reviewer", probe=False, vision_probe=True)
-        ids = {routing.candidate_id(c) for c in built if h.gated_model(c)}
-        assert ids == {"agy@1/gemini-4-hydrogen@low", "agy@1/gemini-helium@low"}
+        gated = {routing.candidate_id(c): c for c in built if h.gated_model(c)}
+        assert set(gated) == {"agy@1/gemini-4-hydrogen@low", "agy@1/gemini-helium@low"}
+        assert all(c.get("vision_probe") is True and c.get("user_allowed") is None for c in gated.values())
+        assert all(c.get("vision_probe") is None for c in built if not h.gated_model(c))
+        for cid, cand in gated.items():
+            decision = routing.route(
+                {"role": "visual_reviewer", "run_gear": "S", "size_class": "S",
+                 "candidates": [cand], "user_policies": []},
+                connection=con,
+            )
+            assert decision["selected"] is None, (cid, decision)
+            assert any(
+                r["category"] == "hydrogen-safety" and "needs the user's exact allow" in r["reason"]
+                for r in decision["rejected"]
+            ), (cid, decision)
         bare, _ = candidates.build_candidates(con, "visual_reviewer", probe=False)
         assert not [c for c in bare if h.gated_model(c)]
-        for other_role in ("code_reviewer", "plan_reviewer"):
+        for other_role in ("code_reviewer", "plan_reviewer", "integration_reviewer"):
             other, _ = candidates.build_candidates(con, other_role, probe=False, vision_probe=True)
-            assert not [c for c in other if h.gated_model(c) == h.HELIUM]
+            assert not [c for c in other if h.gated_model(c)], other_role
+    # Non-agy rows matching a gated model name are never listed for vision_probe or lifted by hard_model_block.
+    orig_rows = candidates.catalog_rows
+    non_agy = [
+        {"invocation_harness": "codex", "model_id": "gemini-helium", "invocation_model_id": "gemini-helium-low",
+         "effort": "low", "dispatchable": False},
+        {"invocation_harness": "claude", "model_id": "gemini-4-hydrogen", "invocation_model_id": "gemini-4-hydrogen-low",
+         "effort": "low", "dispatchable": False},
+    ]
+    assert route_policy.hard_model_block(non_agy[0], "visual_reviewer") == route_policy.HELIUM_PROBE_ONLY
+    monkeypatch.setattr(candidates, "catalog_rows", lambda: [*orig_rows(), *non_agy])
+    with db.connect() as con:
+        built_extra, _ = candidates.build_candidates(con, "visual_reviewer", probe=False, vision_probe=True)
+    assert {routing.candidate_id(c) for c in built_extra if h.gated_model(c)} == {
+        "agy@1/gemini-4-hydrogen@low", "agy@1/gemini-helium@low"
+    }
     vision = adapters.profile(adapters.load_all()["agy"], "vision")
     assert vision["max_images"] == 120
 
 
 def test_doctor_probe_all_probes_helium_low_even_outside_top_six(home, monkeypatch):
-    from office import conformance
+    from office import config as office_config, conformance
+    orig_build = candidates.build_candidates
+    orig_resolve = office_config.resolve
     probed = []
+    info = {}
+    seed = [
+        {"harness": "codex", "model_id": "gpt-6.1-terra", "effort": "low"},
+        {"harness": "claude", "model_id": "claude-opus-5-6", "effort": "low"},
+        {"harness": "claude", "model_id": "sonnet", "effort": "high"},
+        {"harness": "claude", "model_id": "haiku", "effort": "high"},
+        {"harness": "claude", "model_id": "opus", "effort": "low"},
+        {"harness": "claude", "model_id": "opus", "effort": "high"},
+    ]
     monkeypatch.setattr(conformance, "proof_status", lambda *_a, **_k: None)
+
+    def ranked_six_ahead(*args, **kwargs):
+        cfg, src = orig_resolve(*args, **kwargs)
+        cfg = dict(cfg)
+        roles = dict(cfg.get("roles") or {})
+        vis = dict(roles.get("visual_reviewer") or {})
+        vis["preferred_seed"] = list(seed)
+        roles["visual_reviewer"] = vis
+        cfg["roles"] = roles
+        return cfg, src
+
+    def build_with_overwritten_reason(*args, **kwargs):
+        built, skipped = orig_build(*args, **kwargs)
+        for cand in built:
+            # Simulate status_reason being overwritten (e.g. by discovery refinement or catalog text).
+            if h.gated_model(cand):
+                cand["status_reason"] = "catalog invocation available"
+        rank = {id(c): routing.preferred_rank(c, seed) for c in built}
+        ordered = sorted(built, key=lambda c: rank[id(c)] if rank[id(c)] is not None else len(seed))
+        info["top_six"] = [routing.candidate_id(c) for c in ordered[:6]]
+        info["hydrogen_index"] = next(i for i, c in enumerate(ordered) if h.gated_model(c) == h.MODEL)
+        info["helium_index"] = next(i for i, c in enumerate(ordered) if h.gated_model(c) == h.HELIUM)
+        info["extra"] = [routing.candidate_id(c) for c in ordered[6:] if c.get("vision_probe") is True]
+        decoy = next(c for c in ordered[6:] if not c.get("vision_probe") and not h.gated_model(c))
+        decoy["status_reason"] = "dispatchable (vision-probe: decoy)"
+        info["decoy_id"] = routing.candidate_id(decoy)
+        return built, skipped
 
     def fake_probe(_con, _run, cand, _adapter):
         triple = routing.candidate_id(cand)
         probed.append(triple)
         return {"triple": triple, "result": "pass", "detail": "ok"}
 
+    monkeypatch.setattr(office_config, "resolve", ranked_six_ahead)
+    monkeypatch.setattr(candidates, "build_candidates", build_with_overwritten_reason)
     monkeypatch.setattr(conformance, "probe_vision", fake_probe)
     with db.connect() as con:
         lines = doctor._probe_all(con)
-    assert "agy@1/gemini-helium@low" in probed, (probed, lines)
-    assert "agy@1/gemini-4-hydrogen@low" in probed, (probed, lines)
+    assert info["hydrogen_index"] >= 6 and info["helium_index"] >= 6, info
+    assert probed[:6] == info["top_six"], (probed, info["top_six"])
+    assert set(probed[6:]) == {"agy@1/gemini-4-hydrogen@low", "agy@1/gemini-helium@low"}, (probed, lines)
+    assert len(probed) == 6 + len(info["extra"]), (probed, info["extra"])
+    assert info["decoy_id"] not in probed, (probed, info["decoy_id"])
 
 
 def test_slate_entry_prints_exact_allow_for_helium_reviewers():
@@ -1058,11 +1129,13 @@ def test_slate_entry_prints_exact_allow_for_helium_reviewers():
     assert "the Helium gate (hydrogen_trials)" in exec_text
 
 
-def test_helium_declared_review_without_effort_names_effort_missing(home):
+@pytest.mark.parametrize("role,effort", list(REVIEW_SPECS.items()))
+@pytest.mark.parametrize("missing", [None, "", "none"])
+def test_helium_declared_review_without_effort_names_effort_missing(home, role, effort, missing):
     with pytest.raises(Refused) as exc:
-        candidates.declared_candidate("agy", "gemini-helium", None, role="code_reviewer")
+        candidates.declared_candidate("agy", "gemini-helium", missing, role=role)
     assert exc.value.category == "helium-effort-missing"
-    assert "@high" in exc.value.next_step
+    assert f"@{effort}" in exc.value.next_step
 
 
 @pytest.mark.parametrize("role,effort,kind", [

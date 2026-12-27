@@ -727,13 +727,14 @@ def build_candidates(con: sqlite3.Connection, role: str, *, probe: bool = True,
         if (row.get("dispatchable") is False or floor) and allow_pols and adapter and adapters.installed(adapter):
             identity["harness_version"] = adapters.route_version(harness, adapter, sources)
             allowed = route_policy.user_allows(identity, role, allow_pols)
+        is_vision_probe = False
         if gated := hydrogen_trials.gated_model(row):
             if role == "executor" and gated in manual_models:
                 allowed = {"source": "hydrogen-manual", "rule": label}
-            elif (vision_probe and role == "visual_reviewer"
-                  and row.get("effort") == hydrogen_trials.REVIEW_EFFORTS["visual_reviewer"]):
-                allowed = {"source": "vision-probe", "rule": label}
             else:
+                if (vision_probe and role == "visual_reviewer" and harness == "agy"
+                        and row.get("effort") == hydrogen_trials.REVIEW_EFFORTS["visual_reviewer"]):
+                    is_vision_probe = True
                 sizes = [size for size in route_policy.SIZES
                          if hydrogen_trials.user_allowed(route_policy.effective_role_state(identity, role, allow_pols, size))
                          and hydrogen_trials.route_refusal(identity, role=role, size=size, manual=False,
@@ -744,12 +745,13 @@ def build_candidates(con: sqlite3.Connection, role: str, *, probe: bool = True,
                     # Every size covered is an unsized allow: no user_allow_sizes, so a role that routes with
                     # no task size (a code reviewer, H4 #1178) is not refused as "an unknown size".
                     allowed = {**allowed, "sizes": None if len(sizes) == len(route_policy.SIZES) else sizes}
-        if allowed and row.get("dispatchable") is False:
+        if (allowed or is_vision_probe) and row.get("dispatchable") is False:
             # The user's allow outranks the catalog or an overlay: no proof, qualification or trust gate (#845).
             why = "a user catalog overlay disabled it" if row.get("user_disabled") else (
                 row.get("invocation_source") or "the catalog row is not dispatchable")
-            state = {"status": "available", "discovery_eligible": False,
-                     "reason": f"dispatchable by role {role} allow ({allowed['source']}: {allowed.get('rule')}); {why}"}
+            prefix = (f"dispatchable by role {role} allow ({allowed['source']}: {allowed.get('rule')})"
+                      if allowed else f"listed for {role} vision probe (vision-probe: {label})")
+            state = {"status": "available", "discovery_eligible": False, "reason": f"{prefix}; {why}"}
         elif row.get("dispatchable") is False and not (discovery and state["discovery_eligible"]):
             if state["discovery_eligible"]:
                 not_routable.append({"candidate": label, "category": "untried",
@@ -759,7 +761,7 @@ def build_candidates(con: sqlite3.Connection, role: str, *, probe: bool = True,
                 not_routable.append({"candidate": label, "category": "not-eligible",
                                      "reason": f"not a candidate: {state['reason']}"})
             continue
-        if floor and not allowed:
+        if floor and not (allowed or is_vision_probe):
             skipped.append({"candidate": label, "category": "floor", "reason": f"below model family floor {floor}"})
             continue
         if not adapter or not adapters.profile_for(adapter, kind, row.get("invocation_model_id") or row.get("model_id"),
@@ -797,6 +799,9 @@ def build_candidates(con: sqlite3.Connection, role: str, *, probe: bool = True,
             if row.get("dispatchable") is False and allowed.get("sizes") is not None:
                 # Admitted over a catalog or overlay disable by an allow scoped to these sizes only (#850).
                 cand["user_allow_sizes"] = allowed["sizes"]
+        if is_vision_probe:
+            # Dedicated marker for doctor --probe-vision; never read by routing/dispatch decisions (#1774).
+            cand["vision_probe"] = True
         if row.get("alias_resolved_to"):
             cand["alias_resolved_to"] = row["alias_resolved_to"]
         # Role-aware (#837): a role allow outranks a legacy global deny, a role deny stays role-scoped.

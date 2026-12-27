@@ -513,11 +513,7 @@ def _probe_all(con) -> list[str]:
     rank = {id(c): routing.preferred_rank(c, seed) for c in cands}
     cands.sort(key=lambda c: rank[id(c)] if rank[id(c)] is not None else len(seed or []))
     selected = list(cands[:6])
-    seen = {id(c) for c in selected}
-    for cand in cands[6:]:
-        if "(vision-probe:" in str(cand.get("status_reason") or "") and id(cand) not in seen:
-            selected.append(cand)
-            seen.add(id(cand))
+    selected.extend(cand for cand in cands[6:] if cand.get("vision_probe") is True)
     for cand in selected:
         adapter = all_adapters[cand["adapter_id"]]
         cached = conformance.proof_status(con, cand, adapter, "vision")
