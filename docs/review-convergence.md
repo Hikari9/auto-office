@@ -237,6 +237,12 @@ on `APPROVED`, at its round cap, or on a waiver. A closed cycle stays closed: no
 result reopens it. A round still queued when the cycle closes is cancelled; if its reviewer answers
 later, the result is kept as audit evidence (`plan.late_result`) and applied to nothing.
 
+**A newer revision ends the older review.** When a revision gets its own review, every older review whose lead
+has not launched becomes `stale` (`plan.review_superseded`): it launches no further reviewer, and an XL run's
+remaining audits of that revision never start. An audit or a lead that is already running is left to finish. The
+lead's verdict is archived and applied to nothing, and a failed one gets no other route. A revision submitted
+with `--no-review` supersedes nothing.
+
 **The round cap.** 3 substantive rounds by default. The user may choose another cap (1 to 10) for a
 run at intake: `office start ... --plan-review-rounds N`. It is pinned in the run's gate policy
 (`gates_json.plan_review_max_rounds`, with `plan_review_rounds_by: user`) and a `plan.review_rounds`

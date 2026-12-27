@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.55.1
+
+- A plan revision with its own review ends the reviews of the revisions before it (#1764). An XL run used to start every remaining audit of every older revision, so five quick revisions could launch thirty reviewers. An older review whose lead has not launched now goes stale at once, a running reviewer is left to finish, and a failed one gets no other route. An older lead that answers while a newer revision's audits run can no longer make one of those audits the plan verdict. `office status` names the audit that is running instead of "no reviewer running yet".
+
 ## 3.55.0
 
 - A moved default branch no longer costs a full second review (#1719). A new `convergence-v1` run (`review.rebase_carry`, default `true`) carries its approval when the patch is identical on the new base and the checks pass (never over a file name that is not valid UTF-8, which gets the full review), reviews only the difference while it is small, and reopens the first conflicting task for its executor. Approved screens are captured again, and only those whose pixels or design reference differ are reviewed. The land comment on a moved run names the earlier approval, the new base, the patch identity and what ran there. Runs already started are unchanged.
