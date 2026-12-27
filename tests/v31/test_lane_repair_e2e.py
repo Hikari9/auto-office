@@ -3,8 +3,9 @@
 The same script runs every mode: a three-task stack (calc.py <- mul.py <- sub.py) is judged, the reviewer's finding
 is T1's, the command `office status` names does the repair, round 2 approves and `office land` merges. Harnesses and
 GitHub are fakes, so the counts are Office's own: they are not GitHub's branch protection, merge queue or how it marks
-a member PR, and not the builder time a real restack takes. The last tests check two statements of
-docs/review-convergence.md against the CLI.
+a member PR, and not the builder time a real restack takes. Two tests check statements of
+docs/review-convergence.md against the CLI. The last one reads the briefs of a resumed reviewer that works from a
+snapshot.
 """
 from __future__ import annotations
 
@@ -13,10 +14,11 @@ from pathlib import Path
 import pytest
 
 from conftest import start_inline
-from office import config
+from office import adapters, config, gates
 from test_convergence_contract import _events, _gates, _q, _scope, finding
 from test_land import _integration_tree, _main_tree
 from test_lane_repair_landing import MEMBERS, MERGE, REPAIRED_ADD, _merges, _plan, _prs, _run, _task
+from test_lane_repair_review import CHANGE, NOTICE, _brief_of, _ddir, _full_of, _repaired, _resumable
 from test_lane_repair_routing import F1, FIX, OK, STACK, _reply, _status
 from test_rebase_carry import _move_main, _s_rebase
 from test_task_prs import github
@@ -138,3 +140,30 @@ def test_the_reference_command_for_a_stronger_repair_producer_is_accepted(env):
     assert _scope(env, "L-T1")["status"] == "approved", _status(env)
     _reference_says("a lane repair: `office rerun X1 --fresh --reroute`")
 
+
+# ------------------------------------------------------------------ a resumed reviewer on a snapshot
+
+def test_a_resumed_reviewer_on_a_snapshot_is_never_told_the_shared_checkout(env, monkeypatch):
+    """A reviewer with no read-only sandbox reads a snapshot, so neither of its briefs may name the shared checkout."""
+    resumed = _resumable(monkeypatch)
+    profile, review, checkouts = adapters.profile, gates.run_reviewer, []
+
+    def guarded(adapter, kind):
+        found = profile(adapter, kind)
+        return found and {**found, "verify_worktree_unchanged": True}
+
+    def recording(con, run, gate, role, brief, **kw):
+        checkouts.append(str(kw["cwd"]))
+        return review(con, run, gate, role, brief, **kw)
+
+    monkeypatch.setattr(adapters, "profile", guarded)
+    monkeypatch.setattr(gates, "run_reviewer", recording)
+
+    first, second = _repaired(env)
+
+    assert resumed == [(second["reviewer_dispatch_id"], first["reviewer_dispatch_id"])]
+    brief, full = _brief_of(env, second), _full_of(env, second).read_text()
+    assert CHANGE in brief and NOTICE in brief, brief
+    snapshot = str(_ddir(env, second) / "snapshot")
+    for text in (brief, full):
+        assert snapshot in text and checkouts[-1] not in text, text

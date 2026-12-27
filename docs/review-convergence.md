@@ -514,8 +514,12 @@ given to the repair, while the findings that have an owner are. Widen a task's s
 acceptance. A repair that edits outside its tasks' scopes is refused at submit.
 
 **Amending, adding and removing tasks.** The repair's contract follows its tasks, so `office amend X1` is
-refused; amend the tasks. The refusals name `office amend T1,T2,T3`, and under inline planning a command for
-several tasks is refused until `PLAN.md` holds an edit for each one.
+refused (`lane-repair-amend`); amend the tasks. That refusal names them all, as an ordinary amendment
+(`office amend T1,T2,T3 -- "<delta>"`), which cannot change scope, interfaces or authority. A printed next step
+that changes the repair's contract depends on who plans. When a separate planner revises the plan, it names the
+tasks (`office amend T1,T2,T3 --contract`). Under inline planning, it says to edit the member entries that
+change in `PLAN.md` first, then run `office amend plan --contract`: a contract amendment that names a task
+`PLAN.md` leaves unchanged is refused (`contract-not-edited`).
 
 - A change to checks only updates the repair's checks and starts nothing.
 - A task whose contract changed is redone by its own executor. Office then restacks the repair without an
@@ -525,6 +529,10 @@ several tasks is refused until `PLAN.md` holds an edit for each one.
 - A removed task leaves the repair, and its work is taken out of the repair: by Office where it can prove that
   safe, else by the repair's executor, whose brief names it. Nothing lands while the repair holds removed
   work. Removing every task cancels the repair.
+- A repair with a live session is given the removed task's files so that it can delete them. While another
+  task's live lease holds one of them, the repair waits and its scope is not widened. `office status` names that
+  task, and Office tells the repair on its own once the lease ends, so the repair goes on by itself.
+  `office revoke <task>` ends the lease at once.
 
 **Dispositions and waivers.** `disposition ... fix` on an APPROVED finding goes to the repair, and dismissing
 that finding afterwards does not recall it, as in task mode. A user's dismissal (`--quote`) of a blocking
