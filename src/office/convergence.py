@@ -291,6 +291,10 @@ def _key(con, run: dict, scope: dict) -> str | None:
     return sha256_obj(rows + extra)
 
 
+def _revisions(con, run: dict, scope: dict) -> dict:
+    return {tid: (state.get_task(con, run["id"], tid) or {}).get("accepted_revision_id") for tid in scope["tasks"]}
+
+
 def _contract_versions(con, run: dict, scope: dict) -> dict:
     out = {}
     for tid in scope["tasks"]:
@@ -425,11 +429,16 @@ def _consider(con, run: dict, scope: dict) -> None:
     if st.get("status") in HELD:
         # A new review of a held scope requires an operator decision.
         return
+    if st.get("status") == "pending" and st.get("key") == key and st.get("carry_waiting") \
+            and _lane_jobs(con, run, scope["id"], kinds=("converge",)):
+        return  # the compose job that is running the carry checks owns the scope
     if st.get("key") == key and st.get("status") not in (None, "pending") \
             and not dropped_gates(con, run, scope["id"]):
         return
     approved = st.get("approved") or {}
-    if (st.get("status") == "approved" and approved and approved.get("tasks") == scope["tasks"]
+    # #1719: a pinned run decides S-rebase again on each new base: carried over an identical patch, else reviewed.
+    new_base = scope["id"] == "S-rebase" and contract.has_rebase_carry(run) and approved.get("base") != _base(run)
+    if (st.get("status") == "approved" and approved and not new_base and approved.get("tasks") == scope["tasks"]
             and approved.get("versions") == _contract_versions(con, run, scope)
             and not _has_unreviewed_clean_restack(con, run, scope, approved.get("commit"))
             and not _visual_redone(con, run, scope, st, _latest(con, run, scope["id"], st.get("commit")),
@@ -449,7 +458,7 @@ def _consider(con, run: dict, scope: dict) -> None:
     carry = st.get("status") if st.get("status") in (*CONVERGED, "reviewing", *CARRY_BLOCKED) else (
         st.get("carry_from") if st.get("status") == "pending" else None)
     _set_scope(con, run, scope["id"], status="pending", key=key, detail="composition queued", carry_from=carry,
-               fallback_available=False, fallback_kind=None)
+               carry_waiting=None, fallback_available=False, fallback_kind=None)
     # The cycle is part of the key: an operator decision may review the same composition again.
     dedup = f"converge:{run['id']}:{scope['id']}:{key}:c{int(st.get('cycle') or 1)}"
     if state.enqueue(con, run, "converge", {"scope": scope["id"], "key": key}, dedup_key=dedup, max_attempts=2) is None \
@@ -775,10 +784,12 @@ def requeue_all(con, run: dict) -> None:
 
 # ------------------------------------------------------------------ compose
 
-def _compose(con, run: dict, scope: dict) -> dict:
+def _compose(con, run: dict, scope: dict, *, base: str | None = None, detached: str | None = None) -> dict:
+    """The scope's accepted revisions merged onto `base` (the compose base). `detached` names a scratch checkout for
+    a composition that is only compared, so no branch moves."""
     repo = Path(run["repo_root"])
-    slug = re.sub(r"[^A-Za-z0-9_.-]", "_", scope["id"])
-    branch = f"office/{run['id'][:8]}/converge-{slug}"
+    slug = detached or re.sub(r"[^A-Za-z0-9_.-]", "_", scope["id"])
+    branch = None if detached else f"office/{run['id'][:8]}/converge-{slug}"
     wt = paths.worktrees_dir() / run["id"][:8] / f"_converge-{slug}"
     if (wt / ".git").exists():
         subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
@@ -786,7 +797,7 @@ def _compose(con, run: dict, scope: dict) -> dict:
     spotlight.ensure()  # macOS: a convergence checkout is never Spotlight-indexed (#1523)
     wt.parent.mkdir(parents=True, exist_ok=True)
     try:
-        paths.git(repo, "worktree", "add", "-B", branch, str(wt), _base(run))
+        paths.git(repo, "worktree", "add", *(["-B", branch] if branch else ["--detach"]), str(wt), base or _base(run))
     except paths.GitError as exc:
         return {"status": "blocked", "detail": f"could not create the {scope['id']} worktree: {exc.stderr[:200]}"}
     genv = dict(os.environ, **paths.commit_identity_env(repo))
@@ -995,6 +1006,12 @@ def job_converge(con, run: dict, job: dict) -> dict:
     composed = _compose(con, run, scope)
     if composed["status"] == "composed":
         composed = _check_production_build(con, run, scope, composed, job["id"])
+    no_carry = None
+    if composed["status"] == "composed" and scope["id"] == "S-rebase" and contract.has_rebase_carry(run):
+        from office import rebase_carry
+        done, no_carry = rebase_carry.attempt(con, run, scope, composed, job["payload"]["key"])
+        if done is not None:
+            return done
     with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
         run = state.get_run(con, run["id"])
         scope = find_scope(con, run, job["payload"]["scope"])
@@ -1012,6 +1029,7 @@ def job_converge(con, run: dict, job: dict) -> dict:
             state.emit(con, run, f"convergence.{composed['status']}", f"{scope['id']} {composed['status'].upper()}: "
                        f"{composed['detail']}")
             return composed
+        _set_scope(con, run, scope["id"], base=_base(run), reviewed_requirements=run["requirements_version"])
         if receipt:
             _set_scope(con, run, scope["id"], production_build=receipt)
             state.emit(con, run, "convergence.build_passed",
@@ -1036,10 +1054,14 @@ def job_converge(con, run: dict, job: dict) -> dict:
         round_no = int(st.get("round") or 1)
         rev = _rev(scope["id"], composed["commit"])
         _set_scope(con, run, scope["id"], status="reviewing", commit=composed["commit"], tree=composed["tree"],
-                   branch=composed["branch"], cycle=cycle, round=round_no, detail=f"round {round_no} review queued",
+                   branch=composed["branch"], cycle=cycle, round=round_no,
+                   detail=f"round {round_no} review queued" + (f"; no carry: {no_carry}" if no_carry else ""),
                    hold_key=None, carry_from=None, fallback_available=False, fallback_kind=None,
+                   carry=None, carry_waiting=None,
                    # #1036: the contract the reviewer is shown, not whatever it is when the verdict lands.
                    reviewed_versions=_contract_versions(con, run, scope))
+        if no_carry:
+            state.emit(con, run, "convergence.carry_stopped", f"{scope['id']}: no carry: {no_carry}")
         made = []
         if review_required(run) or sensitive_lane(con, run, scope):
             made.append(_new_gate(con, run, scope, rev, "convergence_review", round_no, cycle))
@@ -1067,8 +1089,8 @@ def _carry_over(con, run: dict, scope: dict, st: dict, composed: dict) -> bool:
     runs again on the recomposition while the code review's verdict stays (`_carry_code_review`); a scope that
     was blocked or in RECHECK carries only that way. Caller holds tx."""
     prior, old = st.get("carry_from"), st.get("commit")
-    if not prior or not old or st.get("tree") != composed["tree"]:
-        return False
+    if not prior or not old or st.get("tree") != composed["tree"] or st.get("carry"):
+        return False  # a carried composition has no gates of its own: the rebase carry decides it again
     new = composed["commit"]
     latest = _latest(con, run, scope["id"], old)
     if any(gate_members(g) is not None and gate_members(g) != scope["tasks"] for g in latest.values()):
@@ -2173,13 +2195,15 @@ def _escalation(con, run: dict, scope: dict, blocking: list[dict], latest: dict)
     }
 
 
-def _converge_scope(con, run: dict, scope: dict, *, basis: str) -> None:
+def _converge_scope(con, run: dict, scope: dict, *, basis: str, detail: str | None = None) -> None:
     st = scope_state(state.get_run(con, run["id"]), scope["id"])
-    status = "approved" if basis == "approved" else ("waived" if basis == "waived" else "not_required")
-    _set_scope(con, run, scope["id"], status=status, basis=basis, detail=basis, escalation=None, intake_gap=None,
-               fallback_available=False,
+    status = "approved" if basis in ("approved", "carried") else ("waived" if basis == "waived" else "not_required")
+    _set_scope(con, run, scope["id"], status=status, basis=basis, detail=detail or basis, escalation=None,
+               intake_gap=None, fallback_available=False,
                approved={"key": st.get("key"), "commit": st.get("commit"), "tasks": scope["tasks"],
-                         "versions": st.get("reviewed_versions") or _contract_versions(con, run, scope)})
+                         "versions": st.get("reviewed_versions") or _contract_versions(con, run, scope),
+                         "revisions": _revisions(con, run, scope), "base": st.get("base"),
+                         "requirements": st.get("reviewed_requirements")})
     open_nb = con.execute("SELECT COUNT(DISTINCT code) FROM findings WHERE run_id=? AND scope=? AND state='nonblocking' "
                           "AND disposition IS NULL", (run["id"], scope["id"])).fetchone()[0]
     state.emit(con, run, "convergence.approved" if status == "approved" else f"convergence.{status}",
@@ -3581,6 +3605,11 @@ def inspect_lines(con, run: dict, scope_id: str | None = None) -> list[str]:
             continue
         lines.append(f"{s['id']} [{s['status']}] tasks {', '.join(s['tasks'])} round {s['round']} cycle {s['cycle']}"
                      + (f" | shared: {s['why']}" if s["shared"] else "") + (f" | {s['detail']}" if s.get("detail") else ""))
+        record = scope_state(run, s["id"]).get("carry")
+        if record:
+            approvals = ", ".join(f"{a['commit'][:10]} (gate {a['gate']})" for a in record["approved"])
+            lines.append(f"  carried approval of {approvals} onto {record['new_base'][:12]}: composed "
+                         f"{record['commit'][:10]}, old base {record['old_base'][:12]}, patch identity {record['identity']}")
         for g in scope_gates(con, run, s["id"]):
             if g["status"] == "cancelled":
                 continue

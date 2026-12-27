@@ -80,8 +80,10 @@ def status(con, run: dict) -> dict:
                     "detail": "await disposition of " + ", ".join(f"defect:{r['seq']}" for r in defects)}
         open_scopes = [s for s in convergence.summary(con, run) if s["status"] not in convergence.CONVERGED]
         if open_scopes:
+            from office import rebase_carry
             return {"required": True, "status": "converging",
-                    "detail": "; ".join(f"{s['id']} {s['status']}" for s in open_scopes[:4])}
+                    "detail": "; ".join(f"{s['id']} {s['status']}" + (f": {s['detail']}" if (s.get("detail") or "")
+                                        .startswith(rebase_carry.WAITING) else "") for s in open_scopes[:4])}
     key = _set_key(con, tasks)
     if not integ or integ.get("key") != key:
         return {"required": True, "status": "pending", "detail": "composition queued"}

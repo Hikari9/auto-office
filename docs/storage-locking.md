@@ -359,6 +359,7 @@ The move and `verify` times grow with the database: they read every row. A move 
 | `land` | `_record_deployed` | `run['id']` | `run + repository` | 1 |
 | `land` | `_recover_conflicting` | `run['id']` | `run` | 2 |
 | `land` | `_restack` | `run['id']` | `run` | 2 |
+| `land` | `_update_branch` | `run['id']` | `run` | 1 |
 | `land` | `job_auto_rebase.block` | `run['id']` | `run` | 1 |
 | `landing_recovery` | `_checks` | `run['id']` | `run` | 1 |
 | `landing_recovery` | `_reclaim_checks` | `run['id']` | `run + DISPATCHING` | 1 |
@@ -396,6 +397,8 @@ The move and `verify` times grow with the database: they read every row. A move 
 | `queuecmd` | `_item_transaction` | `run_id` | `run + queue` | 1 |
 | `queuecmd` | `add` | `-` | `queue` | 1 |
 | `queuecmd` | `auto` | `run_id` | `run + queue` | 1 |
+| `rebase_carry` | `attempt` | `run['id']` | `run` | 1 |
+| `rebase_carry` | `attempt` | `run['id']` | `run + session-binding` | 1 |
 | `raising` | `_report_defect` | `run['id']` | `run` | 1 |
 | `raising` | `answer` | `run['id']` | `run` | 1 |
 | `raising` | `close_stale` | `run['id']` | `run` | 1 |

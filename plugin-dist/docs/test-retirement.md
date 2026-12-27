@@ -505,6 +505,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_quota_routing.py` | keep |  |
 | `tests/v31/test_raise.py` | keep |  |
 | `tests/v31/test_read_first_lock.py` | keep | added by #1699: status, wait, the reaper, reconcile and kick take the write lock only to write |
+| `tests/v31/test_rebase_carry.py` | keep | added by #1719: an approval carries over a moved default branch only on an identical patch with passing checks |
 | `tests/v31/test_refused_submit_scope.py` | keep |  |
 | `tests/v31/test_request_scope_paths.py` | keep |  |
 | `tests/v31/test_rerun.py` | keep |  |
@@ -690,7 +691,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_pg_exclusions.py` | keep | added for the Postgres backend: the list of tests the Postgres run leaves out: what it lets through and what fails |
 | `tests/test_storage_bench.py` | keep | added for the Postgres backend: scripts/storage_bench.py puts each wait down to its cause |
 
-Totals: {'keep': 444, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 445, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 
