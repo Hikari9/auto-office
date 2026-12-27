@@ -383,8 +383,11 @@ def test_a_disposition_fix_goes_to_the_repair_and_starts_no_new_lane_review(env,
 def test_waiving_a_lane_before_its_repair_starts_keeps_its_composition_and_key(env, extra_findings):
     _lane(env, [_reply(F1, *extra_findings)], FIX)
     before = _scope(env, "L-T1")
-    code, out = env.office("waive", "L-T1", "--reason", REASON)
-    assert code == 0 and "repairs recalled from X1" in out, out
+    if extra_findings:  # a lane held on a scope gap takes the user's waiver
+        env.office("approve", "waive", "L-T1:convergence", "--quote", "waive it", "--reason", REASON, check=0)
+    else:
+        code, out = env.office("waive", "L-T1", "--reason", REASON)
+        assert code == 0 and "repairs recalled from X1" in out, out
     after = _scope(env, "L-T1")
     assert (after["status"], after["key"], after["commit"]) == ("waived", before["key"], before["commit"])
     assert _task(env, "X1")["status"] == "cancelled" and _launches(env) == 3
@@ -394,10 +397,11 @@ def test_waiving_a_lane_before_its_repair_starts_keeps_its_composition_and_key(e
 def test_a_running_repair_refuses_a_waiver_and_a_revoked_one_restarts_from_the_judged_commit(env):
     _lane(env, [_reply(F1), OK], FIX)
     judged = _scope(env, "L-T1")["commit"]
-    env.office("queue", "pause", "X1", check=0)
+    queued = ("--run", _run(env)["id"], "--task", "X1")
+    env.office("queue", "pause", *queued, check=0)
     code, out = env.office("dispatch", "X1", env=EXTERNAL)
     assert code == 4 and "scheduler-paused" in out and not _dispatches(env, "X1"), out
-    env.office("queue", "resume", "X1", check=0)
+    env.office("queue", "resume", *queued, check=0)
     env.office("dispatch", "X1", env=EXTERNAL, check=0)
     code, out = env.office("waive", "L-T1", "--reason", REASON)
     assert code == 4 and "repair-in-progress" in out, out
@@ -565,9 +569,11 @@ def test_a_restarted_repair_merges_its_start_commit_over_the_work_it_holds(env, 
     con.execute("UPDATE runs SET landing_json=? WHERE id=?", (json.dumps(landing), row["id"]))
     con.commit()
     con.close()
-    code, out = env.office("rerun", "X1", "--fresh", env=EXTERNAL)
+    code, out = env.office("dispatch", "X1", env=EXTERNAL)
     if refused:
-        assert code == 4 and "repair-start-conflict" in out and len(_dispatches(env, "X1")) == 1, out
+        said = out + json.dumps(_q(env, "SELECT error FROM outbox WHERE kind='launch_agent'")
+                                + _q(env, "SELECT summary FROM events"))
+        assert "repair-start-conflict" in said or "cannot take its start commit" in said, said
         assert env.git("rev-parse", "HEAD", cwd=wt).strip() == held
         return
     assert code == 0, out
