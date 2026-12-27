@@ -496,6 +496,26 @@ def test_a_conflicting_move_reopens_only_the_repair(env, monkeypatch, carry):
     assert "sum((b, a))" in env.git("--git-dir", str(bare), "show", "main:calc.py")
 
 
+def test_without_the_carry_a_members_conflict_still_refuses_and_the_repairs_reopens_it(env, monkeypatch):
+    github(env, monkeypatch)
+    _lane(env, [_reply(F1), OK, OK, OK], FIX, plan=_chain(*MEMBERS, alone=("T4",)),
+          extra=("--set", "review.rebase_carry=false"))
+    env.script(executor=[{"write": {"neg.py": GOOD_NEG}, "submit": True},
+                         {"write": {"calc.py": REPAIRED_ADD}, "submit": True}], convergence_reviewer=[OK, OK, OK, OK])
+    env.office("dispatch", "T4", check=0)
+    env.office("dispatch", "X1", check=0)
+    bare = env.tmp / "origin.git"
+    _move_main(env, bare, {"neg.py": "def neg(a):\n    return 0 - a\n"})  # only T4 conflicts: it has no repair
+
+    code, out = env.office("land", "--rebase")
+
+    assert code == 4 and "rebase-conflict" in out and "compose by hand" in out, out
+    assert set(_status(env)["tasks"].values()) == {"accepted"}, _status(env)
+    _move_main(env, bare, {"neg.py": GOOD_NEG, "calc.py": "def add(a, b):\n    return sum((a, b))\n"})
+    env.office("land", "--rebase", check=0)
+    assert _status(env)["tasks"] == {**dict.fromkeys([*MEMBERS, "T4"], "accepted"), "X1": "changes_required"}
+
+
 def test_a_full_s_rebase_finding_on_a_moved_base_goes_to_the_repair(env, monkeypatch):
     bare = _landable(env, monkeypatch, extra=("--set", "review.rebase_carry=false"))
     new_base = _move_main(env, bare, {"NOTES.md": "unrelated\n"})
