@@ -54,6 +54,8 @@ def members(con: sqlite3.Connection, run: dict, repair: dict) -> list[str]:
 
 def producers(con: sqlite3.Connection, run: dict, task_ids: list[str]) -> list[str]:
     """`task_ids` without the repair rows: the tasks whose contracts and findings they are."""
+    if not contract.has_lane_repair(run):
+        return list(task_ids)
     return [tid for tid in task_ids if not is_repair(state.get_task(con, run["id"], tid))]
 
 
