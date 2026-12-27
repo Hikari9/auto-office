@@ -4,8 +4,8 @@ The same script runs every mode: a three-task stack (calc.py <- mul.py <- sub.py
 is T1's, the command `office status` names does the repair, round 2 approves and `office land` merges. Harnesses and
 GitHub are fakes, so the counts are Office's own: they are not GitHub's branch protection, merge queue or how it marks
 a member PR, and not the builder time a real restack takes. Two tests check statements of
-docs/review-convergence.md against the CLI. The last one reads the briefs of a resumed reviewer that works from a
-snapshot.
+docs/review-convergence.md against the CLI. Then come the briefs of a resumed reviewer that works from a snapshot,
+and the commands Office prints when a repair's session ended on a question.
 """
 from __future__ import annotations
 
@@ -14,12 +14,14 @@ from pathlib import Path
 import pytest
 
 from conftest import start_inline
-from office import adapters, config, gates
+from office import adapters, config, db, gates, guide, questions
+from test_agent_questions import ENDED_ON_QUESTION
 from test_convergence_contract import _events, _gates, _q, _scope, finding
+from test_lane_repair_amend import _follow
 from test_land import _integration_tree, _main_tree
 from test_lane_repair_landing import MEMBERS, MERGE, REPAIRED_ADD, _merges, _plan, _prs, _run, _task
 from test_lane_repair_review import CHANGE, NOTICE, _brief_of, _ddir, _full_of, _repaired, _resumable
-from test_lane_repair_routing import F1, FIX, OK, STACK, _reply, _status
+from test_lane_repair_routing import F1, FIX, OK, STACK, _brief, _lane, _reply, _status
 from test_rebase_carry import _move_main, _s_rebase
 from test_task_prs import github
 
@@ -167,3 +169,108 @@ def test_a_resumed_reviewer_on_a_snapshot_is_never_told_the_shared_checkout(env,
     snapshot = str(_ddir(env, second) / "snapshot")
     for text in (brief, full):
         assert snapshot in text and checkouts[-1] not in text, text
+
+
+# ------------------------------------------------------------------ a repair that ended on a question
+
+# The commands Office printed for any task before lane repair knew about them, and still prints for every other one.
+ENDED = ('office answer T1 -- "<answer>"; if the answer changes scope or acceptance: office amend T1 --contract -- '
+         '"<delta>" instead (else office amend T1 --no-review --reason "answer" -- "<answer>"); then office rerun T1 '
+         '--resume|--fresh')
+ANSWERED = ("office rerun T1 --resume|--fresh (the new session's brief carries the answer); a scope or acceptance "
+            'change needs office amend T1 --contract -- "<delta>"')
+ASKED = {"raw": ENDED_ON_QUESTION}
+
+
+def _blocked_on_the_question(env) -> str:
+    (summary,) = [e["summary"] for e in _events(env, "task.blocked") if "ended on a question" in e["summary"]]
+    return summary
+
+
+def _repair_asks(env, monkeypatch) -> list[str | None]:
+    """X1's session ends on a question. Returns the write transaction open at each hint Office built meanwhile."""
+    _lane(env, [_reply(F1)], ASKED)
+    held, hint = [], questions.answer_command
+
+    def recording(d, q):
+        held.append(db.in_write_transaction())
+        return hint(d, q)
+
+    monkeypatch.setattr(questions, "answer_command", recording)
+    env.office("dispatch", "X1")
+    assert _task(env, "X1")["status"] == "blocked", _task(env, "X1")
+    return held
+
+
+def _printed(env) -> dict[str, str]:
+    """The three places the question's commands are read: the event, `office status` and the answer result."""
+    blocked = _blocked_on_the_question(env)
+    code, status = env.office("status")
+    assert code == 0 and "question: X1" in status, status
+    code, answered = env.office("answer", "X1", "--", "keep the public names")
+    assert code == 0, answered
+    return {"blocked": blocked, "status": next(line for line in status.splitlines() if "question: X1" in line),
+            "answered": answered}
+
+
+def test_a_repair_that_ended_on_a_question_names_amend_commands_office_accepts(env, monkeypatch):
+    held = _repair_asks(env, monkeypatch)
+    assert any(held), held  # `dispatch` asks for the hint inside its write transaction
+
+    printed = _printed(env)
+
+    for where, text in printed.items():
+        assert "office amend X1" not in text, (where, text)
+        assert "edit the T1, T2, T3 task entries that change in " in text, (where, text)
+        assert "office amend plan --contract -- " in text, (where, text)
+    for where, text in printed.items():
+        assert "--no-review" not in text, (where, text)
+
+
+@pytest.mark.parametrize("where", ["blocked", "status", "answered"])
+def test_the_printed_contract_step_of_a_repairs_question_is_followed(env, monkeypatch, where):
+    _repair_asks(env, monkeypatch)
+
+    _follow(env, _printed(env)[where], "scope: calc.py\n", "scope: calc.py, README.md\n")
+
+    assert "README.md" in _task(env, "X1")["scope"]
+
+
+def test_an_answered_repair_reruns_with_the_answer_and_keeps_its_members_accepted(env, monkeypatch):
+    _repair_asks(env, monkeypatch)
+    assert "office answer X1 -- " in _printed(env)["blocked"]  # `_printed` has run that command
+
+    code, out = env.office("rerun", "X1", "--fresh")
+
+    assert code == 0, out
+    assert [_status(env)["tasks"][t] for t in MEMBERS] == ["accepted"] * 3, _status(env)
+    assert "keep the public names" in _brief(env, "X1")
+
+
+def test_a_separate_planner_is_told_to_amend_a_repairs_members(env, monkeypatch):
+    monkeypatch.setattr(guide, "_planner_revises", lambda *a: True)
+    _repair_asks(env, monkeypatch)
+
+    for where, text in _printed(env).items():
+        assert "office amend T1,T2,T3 --contract -- " in text, (where, text)
+        assert "office amend X1" not in text and "edit the" not in text and "--no-review" not in text, (where, text)
+
+
+@pytest.mark.parametrize("mode", ["task", "lane"])
+def test_every_other_tasks_question_names_the_same_commands_as_before(env, mode):
+    _lane(env, [OK], mode=mode, dispatch=("T1",), executors=[ASKED])
+
+    assert f"{ENDED}; work is preserved" in _blocked_on_the_question(env)
+    status = env.office("status")[1]
+    assert f"answer: {ENDED}; " in status, status
+    code, out = env.office("answer", "T1", "--", "keep the public names")
+    assert code == 0 and ANSWERED in out, out
+
+
+@pytest.mark.parametrize("task", ["T1", "X1"])
+def test_a_live_question_names_the_same_command_as_before(task):
+    d = {"id": "D1", "task_id": task, "run_id": "no-such-run"}  # nothing is read for a session that still listens
+    widget = {"kind": "select", "options": [{"n": 1, "label": "yes"}, {"n": 2, "label": "no"}]}
+
+    assert questions.answer_command(d, widget) == 'office answer D1 <1-2> (or office answer D1 -- "<text>")'
+    assert questions.answer_command(d, {"kind": "text", "options": []}) == 'office answer D1 -- "<text>"'

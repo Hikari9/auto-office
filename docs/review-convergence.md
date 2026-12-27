@@ -515,13 +515,15 @@ acceptance. A repair that edits outside its tasks' scopes is refused at submit.
 
 **Amending, adding and removing tasks.** The repair's contract follows its tasks, so `office amend X1` is
 refused (`lane-repair-amend`); amend the tasks. That refusal names them all, as an ordinary amendment
-(`office amend T1,T2,T3 -- "<delta>"`), which cannot change scope, interfaces or authority. A printed next step
-that changes the repair's contract depends on who plans. When a separate planner revises the plan, it names the
-tasks (`office amend T1,T2,T3 --contract`). Under inline planning, it says to edit the member entries that
-change in `PLAN.md` first, then run `office amend plan --contract`: a contract amendment that names a task
-`PLAN.md` leaves unchanged is refused (`contract-not-edited`).
+(`office amend T1,T2,T3 -- "<delta>"`), which cannot change scope, interfaces or authority. The next steps
+Office prints for a scope request, an edit outside scope, a contract conflict, checks at their round cap, an
+oversize repair and a question the repair ended on depend on who plans. When a separate planner revises the plan, they name the tasks
+(`office amend T1,T2,T3 --contract`). Under inline planning, they say to edit the member entries that change in
+`PLAN.md` first, then run `office amend plan --contract`: a contract amendment that names a task `PLAN.md`
+leaves unchanged is refused (`contract-not-edited`).
 
-- A change to checks only updates the repair's checks and starts nothing.
+- An ordinary amendment that changes only checks updates the repair's checks and starts nothing. Under
+  `--contract` the same edit redoes that task, as any contract change does.
 - A task whose contract changed is redone by its own executor. Office then restacks the repair without an
   executor when that is clean, keeping the earlier fix; a conflict reopens the repair (`office rerun X1`).
 - A repair that is running is told of the change.
@@ -531,8 +533,9 @@ change in `PLAN.md` first, then run `office amend plan --contract`: a contract a
   work. Removing every task cancels the repair.
 - A repair with a live session is given the removed task's files so that it can delete them. While another
   task's live lease holds one of them, the repair waits and its scope is not widened. `office status` names that
-  task, and Office tells the repair on its own once the lease ends, so the repair goes on by itself.
-  `office revoke <task>` ends the lease at once.
+  task, and Office tells the repair on its own once the lease ends, so a repair whose session is still live goes
+  on by itself. If its session ends first, run what `next:` names. `office revoke <task>` ends the other task's
+  lease at once.
 
 **Dispositions and waivers.** `disposition ... fix` on an APPROVED finding goes to the repair, and dismissing
 that finding afterwards does not recall it, as in task mode. A user's dismissal (`--quote`) of a blocking
