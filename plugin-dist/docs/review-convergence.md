@@ -515,7 +515,8 @@ acceptance. A repair that edits outside its tasks' scopes is refused at submit.
 
 **Amending, adding and removing tasks.** The repair's contract follows its tasks, so `office amend X1` is
 refused (`lane-repair-amend`); amend the tasks. That refusal names them all, as an ordinary amendment
-(`office amend T1,T2,T3 -- "<delta>"`), which cannot change scope, interfaces or authority. The next steps
+(`office amend T1,T2,T3 -- "<delta>"`), which cannot change scope, interfaces or authority and reopens each
+accepted task it names. The next steps
 Office prints for a scope request, an edit outside scope, a contract conflict, checks at their round cap, an
 oversize repair and a question the repair ended on depend on who plans. When a separate planner revises the plan, they name the tasks
 (`office amend T1,T2,T3 --contract`). Under inline planning, they say to edit the member entries that change in

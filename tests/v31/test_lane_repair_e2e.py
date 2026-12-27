@@ -224,14 +224,17 @@ def test_a_repair_that_ended_on_a_question_names_amend_commands_office_accepts(e
         assert "edit the T1, T2, T3 task entries that change in " in text, (where, text)
         assert "office amend plan --contract -- " in text, (where, text)
     for where, text in printed.items():
-        assert "--no-review" not in text, (where, text)
+        assert "--no-review" not in text and "office rerun X1 --resume|--fresh" in text, (where, text)
 
 
 @pytest.mark.parametrize("where", ["blocked", "status", "answered"])
 def test_the_printed_contract_step_of_a_repairs_question_is_followed(env, monkeypatch, where):
     _repair_asks(env, monkeypatch)
+    # The first two offer the amendment instead of an answer, so they are followed with the question still open.
+    read = {"blocked": lambda: _blocked_on_the_question(env), "status": lambda: env.office("status")[1],
+            "answered": lambda: _printed(env)["answered"]}
 
-    _follow(env, _printed(env)[where], "scope: calc.py\n", "scope: calc.py, README.md\n")
+    _follow(env, read[where](), "scope: calc.py\n", "scope: calc.py, README.md\n")
 
     assert "README.md" in _task(env, "X1")["scope"]
 
@@ -254,6 +257,7 @@ def test_a_separate_planner_is_told_to_amend_a_repairs_members(env, monkeypatch)
     for where, text in _printed(env).items():
         assert "office amend T1,T2,T3 --contract -- " in text, (where, text)
         assert "office amend X1" not in text and "edit the" not in text and "--no-review" not in text, (where, text)
+        assert "office rerun X1 --resume|--fresh" in text, (where, text)
 
 
 @pytest.mark.parametrize("mode", ["task", "lane"])
@@ -264,7 +268,7 @@ def test_every_other_tasks_question_names_the_same_commands_as_before(env, mode)
     status = env.office("status")[1]
     assert f"answer: {ENDED}; " in status, status
     code, out = env.office("answer", "T1", "--", "keep the public names")
-    assert code == 0 and ANSWERED in out, out
+    assert code == 0 and f"next: {ANSWERED}" in out.splitlines(), out
 
 
 @pytest.mark.parametrize("task", ["T1", "X1"])

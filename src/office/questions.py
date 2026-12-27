@@ -279,20 +279,18 @@ def answer_command(d: dict, q: dict) -> str:
     if q.get("ended"):
         # The session has ended: the answer is recorded for the next session's brief, or travels as an amendment.
         t = d.get("task_id") or target
-        first, contract_scope, repair = "", t, False
-        if d.get("task_id"):
-            # A lane repair's contract is its members' (#1719). `dispatch` passes no connection and calls this inside
-            # its write transaction, so this reads on a second one that cannot write and takes no write lock.
+        amend = f"office amend {t} --contract"
+        ordinary = f' (else office amend {t} --no-review --reason "answer" -- "<answer>")'
+        if t.startswith("X"):  # a lane repair (plan tasks are T<n>): its contract is its members' (#1719)
+            # `dispatch` passes no connection and calls this inside its write transaction, so this reads on a second
+            # one that cannot write and takes no write lock.
             with contextlib.closing(db.connect_readonly()) as con:
                 run = state.get_run(con, d["run_id"])
-                task = state.get_task(con, run["id"], t)
-                first, contract_scope = lane_repair.amend_step(con, run, task)
-                repair = lane_repair.is_repair(task)
-        # A repair has no ordinary amendment: `X1` is refused, and naming its members reopens them.
-        ordinary = "" if repair else f' (else office amend {t} --no-review --reason "answer" -- "<answer>")'
+                first, scope = lane_repair.amend_step(con, run, state.get_task(con, run["id"], t))
+            amend = f"{first}office amend {scope} --contract"
+            ordinary = ""  # `X1` is refused, and naming its members reopens them
         return (f'office answer {t} -- "<answer>"; if the answer changes scope or acceptance: '
-                f'{first}office amend {contract_scope} --contract -- "<delta>" instead{ordinary}; '
-                f'then office rerun {t} --resume|--fresh')
+                f'{amend} -- "<delta>" instead{ordinary}; then office rerun {t} --resume|--fresh')
     if q["kind"] == "select" and q["options"]:
         return f'office answer {target} <1-{len(q["options"])}> (or office answer {target} -- "<text>")'
     return f'office answer {target} -- "<text>"'
