@@ -132,10 +132,14 @@ def _changed(con, run: dict, task: dict) -> set[str]:
                       (task.get("accepted_revision_id"),)).fetchone()
     if rev is None:
         return set()
-    files = set(json.loads(rev["changed_json"] or "[]"))
     # Task ownership is relative to *its* recorded base, not the run's old
     # default base or the newer base used for composed review (#580).
-    return files | paths.changed_files(run["repo_root"], rev["base_commit"] or run["base_sha"], rev["commit_sha"])
+    own = paths.changed_files(run["repo_root"], rev["base_commit"] or run["base_sha"], rev["commit_sha"])
+    if contract.has_rebase_carry(run) and _rebased(run):
+        # A conflict repair merges the moved base, so what changed since the previous revision is mostly the default
+        # branch's work, which makes no two lanes share a file (#1719).
+        return own
+    return own | set(json.loads(rev["changed_json"] or "[]"))
 
 
 def shared_scopes(con, run: dict, lane_list: list[dict] | None = None) -> list[dict]:
@@ -408,11 +412,15 @@ def on_task_accepted(con, run: dict, task_id: str) -> None:
 
 def _has_unreviewed_clean_restack(con, run: dict, scope: dict, approved_commit: str | None) -> bool:
     """Mechanical restacks certify only the task patch, not new dependency content."""
+    # #1719: on a rebased pinned run, S-rebase reviews what was restacked onto the new base, so no lane does.
+    moved = _base(run) if scope["id"] != "S-rebase" and contract.has_rebase_carry(run) and _rebased(run) else None
     for tid in scope["tasks"]:
         row = con.execute(
             "SELECT r.commit_sha, r.refs_json FROM tasks t JOIN revisions r ON r.id=t.accepted_revision_id "
             "WHERE t.run_id=? AND t.id=?", (run["id"], tid)).fetchone()
         if row and json.loads(row["refs_json"] or "{}").get("clean_restack_from"):
+            if moved and gates._is_ancestor(run, moved, row["commit_sha"]):
+                continue
             if not approved_commit or not gates._is_ancestor(run, row["commit_sha"], approved_commit):
                 # Recompose first. _carry_over can still prove that the new tree
                 # is identical to the one reviewed, without rerunning a reviewer.
@@ -820,7 +828,9 @@ def _compose(con, run: dict, scope: dict, *, base: str | None = None, detached: 
                 conflicted = paths.git(wt, "diff", "--name-only", "--diff-filter=U", check=False)
                 subprocess.run(["git", "-C", str(wt), "merge", "--abort"], capture_output=True)
                 return {"status": "conflict", "detail": f"{t['id']} conflicts with the rest of {scope['id']} on "
-                                                       f"{conflicted.replace(chr(10), ', ') or 'files'}"}
+                                                       f"{conflicted.replace(chr(10), ', ') or 'files'}",
+                        "task": t["id"], "files": conflicted.splitlines(),
+                        "before": paths.git(wt, "rev-parse", "HEAD")}
             try:
                 integration.preserve_shared_append_multiplicity(
                     wt, {**t, "base_commit": task_base or run["base_sha"]}, previous, env=genv)
@@ -999,19 +1009,27 @@ def _check_production_build(con, run: dict, scope: dict, composed: dict, job_id:
 
 
 def job_converge(con, run: dict, job: dict) -> dict:
+    from office import rebase_carry
     run = state.get_run(con, run["id"])
+    if "removal" in job["payload"]:
+        return rebase_carry.check_removed(con, run)
+    if rebase_carry.removal_pending(con, run):
+        rebase_carry.check_removed(con, run)
+        run = state.get_run(con, run["id"])
     scope = find_scope(con, run, job["payload"]["scope"])
     if scope is None or _key(con, run, scope) != job["payload"]["key"]:
         return {"skipped": "scope changed"}
     composed = _compose(con, run, scope)
     if composed["status"] == "composed":
         composed = _check_production_build(con, run, scope, composed, job["id"])
-    no_carry = None
-    if composed["status"] == "composed" and scope["id"] == "S-rebase" and contract.has_rebase_carry(run):
-        from office import rebase_carry
-        done, no_carry = rebase_carry.attempt(con, run, scope, composed, job["payload"]["key"])
+    no_carry = found = None
+    pinned_move = contract.has_rebase_carry(run) and _rebased(run)
+    if composed["status"] == "composed" and pinned_move and scope["id"] == "S-rebase":
+        done, no_carry, found = rebase_carry.attempt(con, run, scope, composed, job["payload"]["key"])
         if done is not None:
             return done
+    if pinned_move and composed.get("task"):
+        composed = rebase_carry.conflict_on(con, run, composed, _base(run))
     with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
         run = state.get_run(con, run["id"])
         scope = find_scope(con, run, job["payload"]["scope"])
@@ -1028,6 +1046,8 @@ def job_converge(con, run: dict, job: dict) -> dict:
             _set_scope(con, run, scope["id"], status=composed["status"], detail=composed["detail"])
             state.emit(con, run, f"convergence.{composed['status']}", f"{scope['id']} {composed['status'].upper()}: "
                        f"{composed['detail']}")
+            if pinned_move and composed.get("task"):
+                rebase_carry.reopen_conflict(con, run, composed)
             return composed
         _set_scope(con, run, scope["id"], base=_base(run), reviewed_requirements=run["requirements_version"])
         if receipt:
@@ -1053,11 +1073,17 @@ def job_converge(con, run: dict, job: dict) -> dict:
         cycle = int(st.get("cycle") or 1)
         round_no = int(st.get("round") or 1)
         rev = _rev(scope["id"], composed["commit"])
+        queued = f"round {round_no} review queued"
+        if pinned_move and scope["id"] == "S-rebase":
+            found = found or rebase_carry.kept_difference(con, run, scope, st, composed)
+            if found:
+                queued = (f"{rebase_carry.DIFFERENCE}: round {round_no} review queued of {len(found['paths'])} path(s), "
+                          f"{found['lines']} line(s), building on {rebase_carry.built_on(found)}")
         _set_scope(con, run, scope["id"], status="reviewing", commit=composed["commit"], tree=composed["tree"],
                    branch=composed["branch"], cycle=cycle, round=round_no,
-                   detail=f"round {round_no} review queued" + (f"; no carry: {no_carry}" if no_carry else ""),
+                   detail=queued + (f"; no carry: {no_carry}" if no_carry else ""),
                    hold_key=None, carry_from=None, fallback_available=False, fallback_kind=None,
-                   carry=None, carry_waiting=None,
+                   carry=None, carry_waiting=None, difference=found,
                    # #1036: the contract the reviewer is shown, not whatever it is when the verdict lands.
                    reviewed_versions=_contract_versions(con, run, scope))
         if no_carry:
@@ -1251,12 +1277,23 @@ def _same_reviewer(con, run: dict, scope_id: str, kind: str, cycle: int) -> str 
     return row["reviewer_dispatch_id"] if row else None
 
 
+def _difference_of(st: dict) -> dict | None:
+    """The difference the scope's current composition is reviewed as, else None: a full review."""
+    found = st.get("difference")
+    return found if found and found["tree"] == st.get("tree") else None
+
+
 def _lane_review_options(con, run: dict, job: dict, gate: dict, scope: dict, st: dict,
                          kind: str) -> dict:
     """One source for code/visual reviewer continuation and retry exclusions."""
     excluded = list(st.get("exclude_routes") or [])
     fallback = job["payload"].get("review_fallback")
     resume = _same_reviewer(con, run, scope["id"], kind, int(gate.get("cycle") or 1))
+    if resume is None and kind == "convergence_review" and (difference := _difference_of(st)):
+        # A first difference review continues the reviewer of the approval it builds on.
+        row = con.execute("SELECT reviewer_dispatch_id FROM gates WHERE id=?",
+                          (difference["approved"][0]["gate"],)).fetchone()
+        resume = row and row["reviewer_dispatch_id"]
     if excluded or job["payload"].get("review_only"):
         resume = None
     if fallback and fallback.get("epoch"):
@@ -1454,7 +1491,12 @@ def job_convergence_review(con, run: dict, job: dict) -> dict:
     checkout = _checkout(run, commit, f"converge-{gate['id']}")
     outcome, waiting = None, False
     try:
-        diff = gates.cap_diff(paths.git(Path(run["repo_root"]), "diff", _base(run), commit))
+        diff, only = "", None
+        if found := _difference_of(st):
+            from office import rebase_carry
+            only = rebase_carry.difference_text(run, {**found, "commit": commit})
+        else:
+            diff = gates.cap_diff(paths.git(Path(run["repo_root"]), "diff", _base(run), commit))
         build = st.get("production_build") or {}
         checks = ([f"{build['command']} PASS on composed tree"]
                   if build.get("command") and build.get("tree") == st.get("tree") else [])
@@ -1501,7 +1543,8 @@ def job_convergence_review(con, run: dict, job: dict) -> dict:
             requirements_quote=requirements.get("quote"),
             dismissed=_dismissed(con, run, scope["id"]),
             earlier_requirements_quotes=_earlier_requirements_quotes(con, run, requirements["version"]),
-            used_codes=gates.finding_codes(con, "run_id=? AND scope=?", (run["id"], scope["id"])))
+            used_codes=gates.finding_codes(con, "run_id=? AND scope=?", (run["id"], scope["id"])),
+            difference=only)
         if sensitive_lane(con, run, scope):
             brief += ("\nSECURITY: this lane changes a security-sensitive path and the executors did not review security. "
                       "Cover it in your one verdict: secrets and token exposure, auth and permission bypass, missing "
@@ -1979,6 +2022,11 @@ def ingest(con, run: dict, gate_id: str, outcome: dict, *, independence: str = c
     parsed = outcome.get("parsed")
     st = scope_state(run, gate["scope"])
     current = gate["input_key"] == f"{gate['scope']}:{st.get('commit')}" and gate["status"] != "cancelled"
+    difference = ""  # a review of only the difference says so, and names what it builds on
+    if current and gate["kind"] == "convergence_review" and (found := _difference_of(st)):
+        from office import rebase_carry
+        difference = f"{rebase_carry.DIFFERENCE} building on {rebase_carry.built_on(found)}"
+        outcome = {**outcome, "summary": f"{difference}: {outcome.get('summary') or ''}"}
     con.execute("UPDATE gates SET status=?, verdict=?, review_status=?, evidence_status=COALESCE(?, evidence_status), "
                 "summary=?, finished_at=?, route=COALESCE(?, route), reviewer_dispatch_id=COALESCE(?, reviewer_dispatch_id), "
                 "independence=?, next_action=?, stale_reason=? WHERE id=?",
@@ -2031,7 +2079,8 @@ def ingest(con, run: dict, gate_id: str, outcome: dict, *, independence: str = c
         for tid in scope["tasks"]:
             prs.queue(con, run, tid, "verdict", gate_id)
         state.emit(con, run, "convergence.verdict", f"{scope['id']} {label} {verdict} (round {gate['round']}"
-                   + (", degraded orchestrator fallback" if independence == contract.DEGRADED else "") + ")",
+                   + (", degraded orchestrator fallback" if independence == contract.DEGRADED else "") + ")"
+                   + (f", {difference}" if difference else ""),
                    audience="runtime")
     settle(con, run, scope)
 
@@ -3610,6 +3659,10 @@ def inspect_lines(con, run: dict, scope_id: str | None = None) -> list[str]:
             approvals = ", ".join(f"{a['commit'][:10]} (gate {a['gate']})" for a in record["approved"])
             lines.append(f"  carried approval of {approvals} onto {record['new_base'][:12]}: composed "
                          f"{record['commit'][:10]}, old base {record['old_base'][:12]}, patch identity {record['identity']}")
+        if found := _difference_of(scope_state(run, s["id"])):
+            from office import rebase_carry
+            lines.append(f"  {rebase_carry.DIFFERENCE} of {', '.join(found['paths'])} ({found['lines']} line(s)), "
+                         f"building on {rebase_carry.built_on(found)}")
         for g in scope_gates(con, run, s["id"]):
             if g["status"] == "cancelled":
                 continue

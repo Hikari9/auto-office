@@ -32,8 +32,9 @@ new head, integration re-composes there and re-runs the run checks plus an
 independent integration review. A conflict refuses with the by-hand steps.
 
 A run that pinned `rebase_carry` (#1719) carries its earlier approval onto the new base when the patch is identical
-there and the checks pass (office.rebase_carry), and the land comment says so. A PR head made by update-branch gets
-an approval only after the same proof.
+there and the checks pass (office.rebase_carry), and the land comment says so. A patch that differs a little gets one
+review of only the difference. A conflict moves such a run onto the new base and reopens the first task that
+conflicts, for its executor to resolve. A PR head made by update-branch gets an approval only after the carry proof.
 """
 from __future__ import annotations
 
@@ -505,33 +506,62 @@ def _rebase_locked(con, run: dict, tasks: list[dict]) -> Result:
     if _git(repo, "merge-base", "--is-ancestor", old, new).returncode != 0:
         raise Refused("base-diverged", f"origin/{base} {new[:12]} does not contain the run base {old[:12]}",
                       next_step=COMPOSE_BY_HAND.format(base=base))
-    checkout = gates.detached_checkout(run, new, "rebase-trial", purpose="rebase-trial")
-    try:
-        genv = dict(os.environ, **paths.commit_identity_env(repo))
-        for t in tasks:
-            commit = con.execute("SELECT commit_sha FROM revisions WHERE id=?", (t["accepted_revision_id"],)).fetchone()[0]
-            proc = subprocess.run(["git", "-C", str(checkout), "merge", "--no-ff", "--no-edit", commit],
-                                  capture_output=True, text=True, encoding="utf-8", env=genv)
-            if proc.returncode != 0:
-                files = paths.git(checkout, "diff", "--name-only", "--diff-filter=U", check=False).replace("\n", ", ")
-                raise Refused("rebase-conflict", f"{t['id']} conflicts with origin/{base} {new[:12]} on {files or 'files'}",
-                              preserved="the run, its PRs, and its accepted integration",
-                              next_step=COMPOSE_BY_HAND.format(base=base))
-    finally:
-        gates.remove_checkout(run, checkout)
+    conflict = None
+    revisions = {t["id"]: t["accepted_revision_id"] for t in tasks}
+    if contract.has_rebase_carry(run):
+        from office import convergence
+        trial = convergence._compose(con, run, {"id": "rebase-trial", "tasks": list(revisions)}, base=new,
+                                     detached="rebase-trial")
+        if trial.get("task"):
+            from office import rebase_carry
+            conflict = rebase_carry.conflict_on(con, run, trial, new)
+        elif trial["status"] != "composed":
+            raise Refused("rebase-conflict", f"cannot compose onto origin/{base} {new[:12]}: {trial['detail']}",
+                          preserved="the run, its PRs, and its accepted integration",
+                          next_step=COMPOSE_BY_HAND.format(base=base))
+    else:
+        checkout = gates.detached_checkout(run, new, "rebase-trial", purpose="rebase-trial")
+        try:
+            genv = dict(os.environ, **paths.commit_identity_env(repo))
+            for t in tasks:
+                commit = con.execute("SELECT commit_sha FROM revisions WHERE id=?",
+                                     (t["accepted_revision_id"],)).fetchone()[0]
+                proc = subprocess.run(["git", "-C", str(checkout), "merge", "--no-ff", "--no-edit", commit],
+                                      capture_output=True, text=True, encoding="utf-8", env=genv)
+                if proc.returncode != 0:
+                    files = paths.git(checkout, "diff", "--name-only", "--diff-filter=U", check=False).replace("\n", ", ")
+                    raise Refused("rebase-conflict",
+                                  f"{t['id']} conflicts with origin/{base} {new[:12]} on {files or 'files'}",
+                                  preserved="the run, its PRs, and its accepted integration",
+                                  next_step=COMPOSE_BY_HAND.format(base=base))
+        finally:
+            gates.remove_checkout(run, checkout)
+    # One transaction: the new base is never recorded without the work it needs, queued or reopened.
     with db.transaction(con, run["id"], rules=(storage_rules.REPOSITORY,)):
         _record(con, run, rebase={"from": old, "onto": new, "at": now_iso()})
         run = state.get_run(con, run["id"])
         integration._set_integration(con, run, status="pending", detail=f"rebasing onto {new[:12]}")
-        state.emit(con, run, "integration.rebase", f"rebased onto origin/{base} {new[:12]}; integration re-check queued")
-        if contract.is_convergence(run):
+        state.emit(con, run, "integration.rebase", f"rebased onto origin/{base} {new[:12]}; "
+                   + (f"{conflict['task']} reopened for its conflict" if conflict else "integration re-check queued"))
+        if conflict:
+            if {t["id"]: t["accepted_revision_id"] for t in integration.accepted_set(con, run) or []} != revisions:
+                raise Refused("state-changed", "the accepted tasks changed during the rebase", next_step="office status")
+            rebase_carry.reopen_conflict(con, run, conflict)
+        elif contract.is_convergence(run):
             # The rebase is a shared composition boundary (S-rebase): reviewed once, then integration.
             from office import convergence
             convergence.requeue_all(con, run)
         else:
             integration.retrigger(con, run)
+    if conflict:
+        from office import rerun
+        tid = conflict["task"]
+        return Result(lines=[f"{tid} conflicts with origin/{base} {new[:12]} on {', '.join(conflict['files']) or 'files'}",
+                             f"the run moved onto that base and {tid} is reopened to resolve it; another accepted task "
+                             "reopens only when its new revision makes it stale"],
+                      next=rerun.recovery_hint(con, run, tid))
     review = ("an identical patch carries the earlier approval once the checks pass, else one review of the rebase "
-              "scope (S-rebase)" if contract.has_rebase_carry(run)
+              "scope (S-rebase), of only the difference while it is small" if contract.has_rebase_carry(run)
               else "one review of the rebase scope (S-rebase)" if contract.is_convergence(run)
               else "an integration review")
     return Result(lines=[f"every accepted task merges cleanly onto origin/{base} {new[:12]}",
@@ -765,10 +795,17 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
         return
     line = APPROVAL_PREFIX + head
     kind = _REVIEW_KINDS.get(gate["kind"], gate["kind"])
+    difference = None
     if carried is None and contract.has_rebase_carry(run):
         from office import rebase_carry
         carried = rebase_carry.carried_for(con, run, task["id"])
-    if carried:
+        difference = None if carried else rebase_carry.difference_for(con, run, task["id"])
+    if difference:
+        body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} convergence review APPROVED (gate "
+                f"{difference['gate']}, round {difference['round']}) of only the difference after the default branch "
+                f"moved, building on {difference['built_on']}. The rest of the change was approved earlier and is "
+                f"unchanged; landing on {base} through office land, merge pinned to this head.")
+    elif carried:
         body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} carries the earlier approval over an identical "
                 f"patch: approved commit {carried['commit']} (convergence review gate {carried['gate']}), new base "
                 f"{carried['new_base']}, patch identity {carried['identity']}. No new review ran; landing on {base} "

@@ -457,6 +457,9 @@ def executor_brief(con, run: dict, packet: dict, setup: dict | None = None, carr
         out.append(f"SETUP Office ran the repo's worktree setup (`{setup['command']}`) in this worktree; dependencies are installed")
     out.append("DEPENDENCIES never symlink or copy node_modules (or any dependency directory) from another checkout; "
                "install inside this worktree with the repo's own command")
+    from office import rebase_carry
+    if removed := rebase_carry.removed_note(con, run, packet["task_id"]):
+        out.append(removed)
     restack = packet.get("restack") or {}
     if restack.get("merged"):
         out.append("RESTACKED Office merged " + ", ".join(f"{m['task']} {m['revision']}" for m in restack["merged"])
@@ -468,8 +471,15 @@ def executor_brief(con, run: dict, packet: dict, setup: dict | None = None, carr
         missing = restack.get("unmerged") or [restack["conflict"]]
         out += ["", "RESTACK FIRST: Office's attempted merge conflicted and was aborted; your task HEAD is unchanged."]
         for c in missing:
-            out.append(f"{c['task']} was accepted on {c['revision']}, which this worktree lacks. Run "
-                       f"`git merge {c['commit']}`, resolve the conflicts inside your scope, and commit the merge.")
+            if c["revision"] == "base":
+                to = c.get("base") or c["commit"]
+                what = (f"The default branch moved to {to}, and your task conflicts with it on "
+                        f"{', '.join(c.get('files') or []) or 'files to be found by the merge'}."
+                        + (f" {c['commit']} is that base with the earlier tasks' accepted work." if to != c["commit"] else ""))
+            else:
+                what = f"{c['task']} was accepted on {c['revision']}, which this worktree lacks."
+            out.append(f"{what} Run `git merge {c['commit']}`, resolve the conflicts inside your scope, and commit "
+                       "the merge.")
         out.append("Complete every listed merge and run the checks before submitting. Never rebase or force-push. "
                    "If a conflict needs edits outside your scope, ask the orchestrator to amend ownership first.")
     fix = packet.get("fix_of")
@@ -868,11 +878,13 @@ def convergence_review_brief(run: dict, scope: dict, tasks: list[dict], revision
                              self_reviews: dict | None = None, plan: dict | None = None,
                              dismissed: list[dict] | None = None, requirements_quote: str | None = None,
                              task_commits: dict | None = None, artifacts: dict | None = None,
-                             earlier_requirements_quotes: list[dict] | None = None) -> str:
+                             earlier_requirements_quotes: list[dict] | None = None,
+                             difference: str | None = None) -> str:
     """One independent convergence review of a composed lane or shared scope (#337).
 
     task_commits maps a task id to {"sha", "message"} of its accepted revision (#360).
-    artifacts maps a task id to the executor-captured evidence files of its accepted revision (#1544)."""
+    artifacts maps a task id to the executor-captured evidence files of its accepted revision (#1544).
+    difference, when given, replaces the full diff: only it is under review (#1719)."""
     kind = "shared-scope" if scope.get("shared") else "lane"
     out = [
         "ROLE independent convergence reviewer. Change nothing except your reply file. You did not write this change.",
@@ -937,7 +949,8 @@ def convergence_review_brief(run: dict, scope: dict, tasks: list[dict], revision
     for tid, ledger in (self_reviews or {}).items():
         out += ["", f"EXECUTOR SELF-REVIEW LEDGER for {tid} (untrusted producer evidence, not an independent verdict; "
                 "verify mutation/test assertions against code):", ledger]
-    out += ["", CONVERGENCE_REVIEW_FORMAT, "", "DIFF (base -> composed revision):", diff]
+    out += ["", CONVERGENCE_REVIEW_FORMAT, "",
+            *([difference] if difference else ["DIFF (base -> composed revision):", diff])]
     return "\n".join(out) + "\n"
 
 
