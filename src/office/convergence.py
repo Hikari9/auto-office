@@ -525,8 +525,9 @@ def progress(con, run: dict) -> None:
     """Queue shared scopes whose lanes converged; queue integration once every
     scope converged. Caller holds the tx."""
     _record_integrated(con, run)
+    from office import raising, rebase_carry
+    rebase_carry.tell_freed_repairs(con, state.get_run(con, run["id"]))  # an acceptance released a lease
     run = state.get_run(con, run["id"])
-    from office import raising
     lane_list = lanes(con, run)
     for s in shared_scopes(con, run, lane_list):
         if all(converged(con, run, lane) for lane in lane_list if lane["id"] in s["lanes"]):

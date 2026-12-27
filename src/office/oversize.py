@@ -72,6 +72,8 @@ def lines(con, run: dict, tasks: list[dict]) -> tuple[list[str], str | None]:
     if not ids:
         return [], None
     first = ids[0]
-    amend = lane_repair.amend_scope(con, run, next(t for t in tasks if t["id"] == first))
-    return out, (f"oversize {', '.join(ids)}: split (office amend {amend} --contract), resize, or "
+    task = next(t for t in tasks if t["id"] == first)
+    before, scope = lane_repair.amend_step(con, run, task)
+    delta = ' -- "<summary>"' if lane_repair.is_repair(task) else ""  # Office refuses the command without one
+    return out, (f"oversize {', '.join(ids)}: split ({before}office amend {scope} --contract{delta}), resize, or "
                  f"office rerun {first} --fresh --as <route>; no automatic action")
