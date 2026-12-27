@@ -2818,7 +2818,7 @@ def waive_kinds(con, run: dict, scope_id: str, kinds: list[str] | None, *, actor
         if scope is None:
             raise Usage("unknown-scope", f"no lane or shared scope {scope_id}", next_step="office inspect convergence")
         st = scope_state(run, scope["id"])
-        if st.get("status") == "recheck" and _recall_repairs(con, run, scope, lane_only=True):
+        if _recall_repairs(con, run, scope, lane_only=True):  # a waived finding is not repaired
             run = state.get_run(con, run["id"])
             scope = find_scope(con, run, scope_id)  # its lane is the members again
         _require_current_waiver_target(con, run, scope, st)
@@ -2972,6 +2972,13 @@ def producer_sessions(con, run: dict, scope: dict) -> tuple[set[str], bool]:
                          (run["id"], *sorted(tasks, key=_tid_key))):
         if r["session_id"]:
             ids.add(r["session_id"])
+        else:
+            complete = False
+    for r in con.execute("SELECT payload_json FROM events WHERE run_id=? AND kind='submit.inline' AND task_id IN (%s)"
+                         % ",".join("?" * len(tasks)), (run["id"], *sorted(tasks, key=_tid_key))):
+        session = (json.loads(r["payload_json"] or "{}") or {}).get("session")
+        if session:
+            ids.add(session)
         else:
             complete = False
     return ids, complete
@@ -3674,6 +3681,8 @@ def _settle_dismissed(con, run: dict, scope_id: str, codes: list[str], *, note: 
                 _release(con, run, t)  # nothing left for the lane repair to do
             else:
                 state.update_task(con, run["id"], tid, status=gates.derive_status(con, run, t), pause_reason=None)
+        elif lane_repair.is_repair(t) and t["status"] not in ("accepted", "cancelled"):
+            lane_repair.refresh(con, run, t)  # its ACCEPT lines drop what the user dismissed
     run = state.get_run(con, run["id"])
     scope = find_scope(con, run, scope_id)
     latest = _latest(con, run, scope_id, commit)

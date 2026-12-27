@@ -672,11 +672,12 @@ def submit_revision(con, run: dict, d: dict, cwd: Path, *, exempt: str | None = 
                           scope=task["id"], preserved="your worktree", next_step="stop and wait; the orchestrator is resolving it")
         if evidence and evidence[2] in _ingested_digests(con, run, task["id"]):
             raise _stale_evidence(task)  # a concurrent submit ingested the same file first
-        # An orchestrator that does a task inline is its producer: record its session so it can never review the
-        # lane its repair belongs to (#1719). Routed executors record their own.
-        own = next((s for h, s in discovery.fast_session_keys() if h != "herdr"), None)
-        if own and contract.has_lane_repair(run) and dispatch_mod.is_inline(d):
-            con.execute("UPDATE dispatches SET session_id=COALESCE(session_id, ?) WHERE id=?", (own, d["id"]))
+        if contract.has_lane_repair(run) and dispatch_mod.is_inline(d):
+            # #1719: the orchestrator is this revision's producer, so it can never review the lane. The dispatch's
+            # own session id is only the one Office assigned before a launch that never happened.
+            own = next((s for h, s in discovery.fast_session_keys() if h != "herdr"), None)
+            state.emit(con, run, "submit.inline", f"{task['id']} submitted inline by the orchestrator",
+                       audience="runtime", task_id=task["id"], dispatch_id=d["id"], payload={"session": own})
         seq = con.execute("SELECT COUNT(*) FROM revisions WHERE run_id=?", (run["id"],)).fetchone()[0] + 1
         # revisions.id is a GLOBAL primary key shared by every run in runs.db; a bare
         # per-run "R{seq}" collides with the first revision of any earlier run.

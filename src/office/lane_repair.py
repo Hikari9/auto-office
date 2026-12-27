@@ -12,6 +12,7 @@ caller's transaction.
 """
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 import subprocess
@@ -206,10 +207,20 @@ def cancel(con: sqlite3.Connection, run: dict, repair: dict, why: str) -> None:
         prs.queue(con, run, member, "covered", f"cancelled:{repair['id']}")
 
 
-def advance(wt: Path, commit: str) -> None:
-    """Fast-forward a repair's worktree to its start commit. Work it holds that `commit` lacks stays in place."""
-    if (wt / ".git").exists():
-        subprocess.run(["git", "-C", str(wt), "merge", "--ff-only", "-q", commit], capture_output=True)
+def advance(wt: Path, repair_id: str, commit: str) -> None:
+    """Bring a repair's worktree up to its start commit, keeping the work it holds that `commit` lacks. A merge is
+    never a rebase, so the pushed branch needs no force-push."""
+    if not (wt / ".git").exists():
+        return
+    merged = subprocess.run(["git", "-C", str(wt), "merge", "-q", "--no-edit", "-m",
+                             f"office: bring {repair_id} to its start commit", commit], capture_output=True, text=True,
+                            encoding="utf-8", env={**os.environ, **paths.commit_identity_env(wt)})
+    if merged.returncode:
+        subprocess.run(["git", "-C", str(wt), "merge", "--abort"], capture_output=True)
+        raise Refused("repair-start-conflict", f"{repair_id}'s worktree cannot take its start commit {commit[:12]}: "
+                      f"{(merged.stderr or merged.stdout).strip()[:200]}", scope=repair_id,
+                      preserved="the repair worktree", next_step=f"merge {commit[:12]} into it by hand and commit, then "
+                                                                 f"office rerun {repair_id} --fresh")
 
 
 def _has_commit(repo: Path, commit: str) -> bool:

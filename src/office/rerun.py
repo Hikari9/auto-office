@@ -869,9 +869,11 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
     if launch and launch_prefs:
         launch = {**launch, "launch": launch_prefs}
     def bring_up_to_date(worktree: str | None) -> dict | None:
-        if start and worktree:
-            lane_repair.advance(Path(worktree), start)
-        return _restack(con, run, task, worktree)
+        if not start:
+            return _restack(con, run, task, worktree)
+        if worktree:  # a repair takes its start commit instead of a dependency restack
+            lane_repair.advance(Path(worktree), tid, start)
+        return None
 
     with _barrier_restack_guard():
         if stash_wip and parent.get("worktree"):
@@ -914,7 +916,7 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
             if lane:  # the lane reviewer reads this pin: say which of its tasks it does not cover
                 pin_lines = gates.pin_notices(con, run, lane["tasks"], pin, [])
         did = dispatch.request_launch(con, run, tid, role="executor", fix_of=task.get("current_revision_id"),
-                                      extra=extra, base=(restack or {}).get("base") or start, decision=launch)
+                                      extra=extra, base=start or (restack or {}).get("base"), decision=launch)
         if restack and (restack["merged"] or restack["conflict"]):
             state.emit(con, run, "task.restacked", f"{tid} {restack['line']}", task_id=tid, dispatch_id=did)
         if resume:

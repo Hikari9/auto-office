@@ -2693,9 +2693,11 @@ def job_launch_agent(con, run: dict, job: dict) -> dict:
     predecessor = role == "executor" and dispatch.get("predecessor_dispatch_id")
     created = not (Path(dispatch["worktree"]) / ".git").exists()
     wt = ensure_worktree(run, dispatch, restack_existing=bool(predecessor))
+    repair = lane_repair.is_repair(state.get_task(con, run["id"], dispatch["task_id"]))
     if predecessor and payload.get("repair_start"):  # a repair's next round starts from what the reviewer judged
-        lane_repair.advance(wt, payload["repair_start"])
-    if predecessor and not payload.get("context_handoff"):
+        lane_repair.advance(wt, dispatch["task_id"], payload["repair_start"])
+    # A lane repair is never restacked: its start commit already composes its members on the current base.
+    if predecessor and not repair and not payload.get("context_handoff"):
         # An amendment or manual dispatch reuses the old task branch. Its recorded base
         # can be stale after depends changes / dependency re-acceptance (#696).
         # Restack in this launch job (outside the amendment DB transaction), before
