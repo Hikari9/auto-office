@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from conftest import start_inline
-from office import adapters, candidates, convergence, dispatch, gates, paths, rerun, visual
+from office import adapters, candidates, convergence, db, dispatch, gates, paths, rerun, visual
 from test_convergence_contract import (APPROVED, _events, _fake_capture, _gates, _q, _scope, finding,
                                        recheck)
 from test_lane_repair_landing import (MEMBERS, MERGE, REBASE_ONLY, REPAIRED_ADD, _plan, _run, _task,
@@ -403,6 +403,23 @@ def test_only_a_resume_that_continues_the_earlier_reviewer_counts(env, change, k
         assert gates._continues(con, _run(env), resume, first["reviewer_dispatch_id"], "reviewer") is kept
     finally:
         con.close()
+
+
+def test_every_lane_code_review_gate_records_what_it_judged(env):
+    """A retry or a review-only run makes its gate outside the composition: the next review still builds on it."""
+    _lane(env, [OK], FIX)
+    (first,) = _lane_reviews(env)
+    con = env.con()
+    try:
+        run = _run(env)
+        scope = convergence.find_scope(con, run, "L-T1")
+        with db.transaction(con, run["id"]):
+            gid, _ = convergence._new_gate(con, run, scope, convergence._rev("L-T1", _sha(first)),
+                                           "convergence_review", 1, 1)
+    finally:
+        con.close()
+    reviews = _scope(env, "L-T1")["reviews"]
+    assert reviews[gid] == reviews[first["id"]]
 
 
 # ------------------------------------------------------------------ the visual review
