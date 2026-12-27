@@ -226,7 +226,7 @@ def test_prune_offer_skips_recent_runs_and_live_panes(env, monkeypatch):
 def test_office_update_and_upgrade_print_the_recommendation(env, monkeypatch):
     rid, wt = _old_leftover(env, monkeypatch)
     from office import self_update, upgrade
-    monkeypatch.setattr(self_update, "update", lambda: Result(lines=["updated"]))
+    monkeypatch.setattr(self_update, "update", lambda pull=True: Result(lines=["updated"]))
     code, out = env.office("update")
     assert code == 0 and "updated" in out and "recommended: prune 1 old worktree(s)" in out, out
     monkeypatch.setattr(upgrade, "upgrade", lambda con, run, to=None, apply=False: Result(lines=["upgraded"]))
