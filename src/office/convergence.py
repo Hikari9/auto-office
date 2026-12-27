@@ -43,6 +43,7 @@ tree (a byte-identical resubmit) starts no new review and keeps the waiver.
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -52,8 +53,8 @@ import time
 import uuid
 from pathlib import Path
 
-from office import (briefs, candidates, contract, db, gates, jobs, lane_repair, paths, planfile, review_parse, state,
-                    storage_rules)
+from office import (briefs, candidates, contract, db, gates, jobs, lane_delta, lane_repair, paths, planfile, review_parse,
+                    state, storage_rules)
 from office import risk as risk_mod
 from office.result import Result
 from office.state import Refused, Usage
@@ -1123,6 +1124,7 @@ def job_converge(con, run: dict, job: dict) -> dict:
         made = []
         if review_required(run) or sensitive_lane(con, run, scope):
             made.append(_new_gate(con, run, scope, rev, "convergence_review", round_no, cycle))
+            lane_delta.composed(con, run, scope, made[-1][0])
         if visual_tasks(con, run, scope):
             made.append(_new_gate(con, run, scope, rev, "visual", round_no, cycle))
         if not made:
@@ -1568,7 +1570,8 @@ def job_convergence_review(con, run: dict, job: dict) -> dict:
                     Path(run["repo_root"]), "log", "-1", "--format=%B", row[0], check=False)}
         requirements = state.current_requirements(con, run["id"])
         artifacts = _executor_artifacts(con, run, tasks)
-        brief = briefs.convergence_review_brief(
+        build_brief = functools.partial(
+            briefs.convergence_review_brief,
             {**run, "requirements_version": requirements["version"]}, scope, tasks, _rev(scope["id"], commit), diff,
             "; ".join(checks), _carried(con, run, scope["id"],
                                                                                          "convergence_review"),
@@ -1578,13 +1581,13 @@ def job_convergence_review(con, run: dict, job: dict) -> dict:
             requirements_quote=requirements.get("quote"),
             dismissed=_dismissed(con, run, scope["id"]),
             earlier_requirements_quotes=_earlier_requirements_quotes(con, run, requirements["version"]),
-            used_codes=gates.finding_codes(con, "run_id=? AND scope=?", (run["id"], scope["id"])),
-            difference=only)
+            used_codes=gates.finding_codes(con, "run_id=? AND scope=?", (run["id"], scope["id"])))
+        brief, security = build_brief(difference=only), ""
         if sensitive_lane(con, run, scope):
-            brief += ("\nSECURITY: this lane changes a security-sensitive path and the executors did not review security. "
-                      "Cover it in your one verdict: secrets and token exposure, auth and permission bypass, missing "
-                      "server-side revalidation, path or symlink escapes, unsafe input parsing, repeated or unauthorized "
-                      "production writes.\n")
+            security = ("\nSECURITY: this lane changes a security-sensitive path and the executors did not review security. "
+                        "Cover it in your one verdict: secrets and token exposure, auth and permission bypass, missing "
+                        "server-side revalidation, path or symlink escapes, unsafe input parsing, repeated or unauthorized "
+                        "production writes.\n")
         # #809: funded self-review subagents precede the ONE independent convergence verdict. A missing,
         # invalid or wrong-commit subagent report is a runtime evidence failure: no verdict, no round spent.
         fallback = job["payload"].get("review_fallback") or {}
@@ -1604,18 +1607,28 @@ def job_convergence_review(con, run: dict, job: dict) -> dict:
         if precheck["status"] != contract.COMPLETED:
             outcome = {"status": precheck["status"], "verdict": None, "parsed": None, "summary": precheck["reason"]}
         else:
+            tail = security
             if precheck["reports"]:
-                brief += "\nPRE-CONVERGENCE SUBAGENT AUDITS (advisory; verify and deduplicate in your one verdict):\n"
-                brief += "\n".join(str(r) for r in precheck["reports"])
-            if fallback.get("correction"):
-                # The same reviewer is asked again, in its own session when the harness can resume it: a stale
-                # checkout path or commit from an earlier round is the usual cause (#706).
-                role_line, _, rest = brief.partition("\n")
-                brief = f"{role_line}\nCORRECTION: {fallback['correction']}\n{rest}"
+                tail += "\nPRE-CONVERGENCE SUBAGENT AUDITS (advisory; verify and deduplicate in your one verdict):\n"
+                tail += "\n".join(str(r) for r in precheck["reports"])
+
+            def finish(text: str) -> str:
+                text += tail
+                if fallback.get("correction"):
+                    # The same reviewer is asked again, in its own session when the harness can resume it: a stale
+                    # checkout path or commit from an earlier round is the usual cause (#706).
+                    role_line, _, rest = text.partition("\n")
+                    text = f"{role_line}\nCORRECTION: {fallback['correction']}\n{rest}"
+                return text
+
+            options = _lane_review_options(con, run, job, gate, scope, st, "convergence_review")
+            if options["resume_from"] and (change := None if only else lane_delta.offer(con, run, scope, gate, commit)):
+                # #1719: written only if that reviewer's session is really resumed; every other attempt gets `brief`.
+                options["resumed_brief"] = (change["parent"], finish(build_brief(
+                    difference=lane_delta.text(change, commit))))
             artifact_dirs = sorted({p.parent for files in artifacts.values() for p in files})
-            outcome = gates.run_reviewer(con, run, gate, "code_reviewer", brief, cwd=checkout,
-                                         include_dirs=[checkout] + artifact_dirs,
-                                         **_lane_review_options(con, run, job, gate, scope, st, "convergence_review"))
+            outcome = gates.run_reviewer(con, run, gate, "code_reviewer", finish(brief), cwd=checkout,
+                                         include_dirs=[checkout] + artifact_dirs, **options)
             done = _lane_review_result(con, run, gate, job, commit, checkout, outcome)
             if done is not None:
                 return done
@@ -2079,6 +2092,10 @@ def ingest(con, run: dict, gate_id: str, outcome: dict, *, independence: str = c
     if current and gate["kind"] == "convergence_review" and (found := _difference_of(st)):
         from office import rebase_carry
         difference = f"{rebase_carry.DIFFERENCE} building on {rebase_carry.built_on(found)}"
+        outcome = {**outcome, "summary": f"{difference}: {outcome.get('summary') or ''}"}
+    elif current and gate["kind"] == "convergence_review" \
+            and (change := lane_delta.reviewed_since(con, run, gate, outcome.get("dispatch_id"))):
+        difference = lane_delta.note(change)
         outcome = {**outcome, "summary": f"{difference}: {outcome.get('summary') or ''}"}
     con.execute("UPDATE gates SET status=?, verdict=?, review_status=?, evidence_status=COALESCE(?, evidence_status), "
                 "summary=?, finished_at=?, route=COALESCE(?, route), reviewer_dispatch_id=COALESCE(?, reviewer_dispatch_id), "
@@ -3783,7 +3800,8 @@ def receipt(con, run: dict) -> dict:
     for s in summary(con, run):
         reviews = [{"gate": g["id"], "kind": g["kind"], "round": g["round"], "cycle": g.get("cycle"),
                     "verdict": g["verdict"], "status": g.get("review_status"), "evidence": g.get("evidence_status"),
-                    "independence": g.get("independence"), "route": g.get("route"), "commit": g["input_key"].split(":")[-1]}
+                    "independence": g.get("independence"), "route": g.get("route"), "commit": g["input_key"].split(":")[-1],
+                    **(lane_delta.reviewed_since(con, run, g) or {})}  # since, full: it read only the change
                    for g in scope_gates(con, run, s["id"]) if g["status"] == "done"]
         scopes.append({**{k: s[k] for k in ("id", "tasks", "shared", "why", "status", "commit")}, "reviews": reviews})
     waivers = []
@@ -3849,8 +3867,10 @@ def inspect_lines(con, run: dict, scope_id: str | None = None) -> list[str]:
         for g in scope_gates(con, run, s["id"]):
             if g["status"] == "cancelled":
                 continue
+            change = lane_delta.reviewed_since(con, run, g)
             lines.append(f"  {g['id']} {g['kind']} r{g['round']} {g['status']} {g['verdict'] or '-'} "
-                         f"status={g.get('review_status') or '-'} {g.get('independence') or ''} {g.get('route') or ''}")
+                         f"status={g.get('review_status') or '-'} {g.get('independence') or ''} {g.get('route') or ''}"
+                         + (f" | {lane_delta.note(change)}" if change else ""))
         for f in con.execute("SELECT code, MIN(level) AS level, MIN(blocking) AS blocking, MIN(state) AS state, "
                              "GROUP_CONCAT(task_id) AS owners, MIN(summary) AS summary, MIN(action) AS action, MIN(disposition) AS disposition "
                              "FROM findings WHERE run_id=? AND scope=? AND state IN ('open','nonblocking') GROUP BY code",

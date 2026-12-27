@@ -1,0 +1,114 @@
+"""#1719: the review after a lane repair reads the change since the last reviewed commit.
+
+The same reviewer continues, so it gets the diff from the commit it judged to the new composed commit instead of the
+lane's whole diff. Its verdict still covers the whole lane at the new commit. Any doubt means the lane's whole diff:
+`offer` makes nothing when the earlier review cannot be built on, and `gates.run_reviewer` writes the short brief only
+for a session it really resumes. Only a lane of a run that pinned `review.repair_mode: lane` records or offers anything.
+
+The scope state keeps one entry per lane code-review gate in `reviews`: the members' contract versions and the
+requirements version it judged, and `since` and `full` when a short brief was offered to it.
+
+`offer` runs git, so it is never called with a database transaction open. The others only read, or run in the
+caller's transaction.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from office import contract, db, gates, lane_repair, paths, state
+
+
+def _tracked(run: dict, scope: dict) -> bool:
+    return contract.has_lane_repair(run) and not scope.get("shared")
+
+
+def _reviews(con, run: dict, scope_id: str) -> dict:
+    from office import convergence
+    return dict(convergence.scope_state(state.get_run(con, run["id"]), scope_id).get("reviews") or {})
+
+
+def _record(con, run: dict, scope_id: str, gate_id: str, entry: dict) -> None:
+    from office import convergence
+    convergence._set_scope(con, run, scope_id, reviews={**_reviews(con, run, scope_id), gate_id: entry})
+
+
+def _judged(con, run: dict, scope: dict) -> dict:
+    """The contract a review of `scope` judges now: its members', never the repair's own, which follows theirs."""
+    from office import convergence
+    run = state.get_run(con, run["id"])
+    versions = convergence._contract_versions(con, run, scope)
+    return {"versions": {t: versions[t] for t in lane_repair.producers(con, run, scope["tasks"])},
+            "requirements": run["requirements_version"]}
+
+
+def composed(con, run: dict, scope: dict, gate_id: str) -> None:
+    """Keep what the review of a new lane composition judges. Caller holds tx."""
+    if _tracked(run, scope):
+        _record(con, run, scope["id"], gate_id, _judged(con, run, scope))
+
+
+def _last_review(con, run: dict, scope_id: str, gate_id: str) -> dict | None:
+    """The lane's latest code review before `gate_id` that a reviewer or a result ever reached."""
+    from office import convergence
+    found = [g for g in convergence.scope_gates(con, run, scope_id)
+             if g["kind"] == "convergence_review" and g["id"] != gate_id and g["status"] != "cancelled"
+             and (g["review_status"] or g["reviewer_dispatch_id"])]
+    return found[-1] if found else None
+
+
+def offer(con, run: dict, scope: dict, gate: dict, commit: str) -> dict | None:
+    """What a short brief of `gate` builds on: {parent, since, gate, full, diff}, else None and the reviewer reads the
+    lane's whole diff. The earlier review must be a completed independent verdict on another commit, of the same
+    member contracts and requirements, and the lane must have been repaired."""
+    run = state.get_run(con, run["id"])
+    if not _tracked(run, scope):
+        return None
+    repair = lane_repair.repair_in(con, run, scope)
+    last = _last_review(con, run, scope["id"], gate["id"])
+    if not (repair and repair["accepted_revision_id"] and last and last["status"] == "done" and last["verdict"]
+            and last["review_status"] == contract.COMPLETED and last["independence"] == contract.INDEPENDENT
+            and last["reviewer_dispatch_id"]):
+        return None
+    since = last["input_key"].partition(":")[2]
+    judged, now = _reviews(con, run, scope["id"]).get(last["id"]) or {}, _judged(con, run, scope)
+    if since == commit or {k: judged.get(k) for k in now} != now:
+        return None
+    # A commit git no longer holds gives no output, so no short brief.
+    diff = paths.git(Path(run["repo_root"]), "diff", since, commit, check=False)
+    if not diff.strip():
+        return None
+    earlier = reviewed_since(con, run, last)
+    full = earlier["full"] if earlier else last["id"]
+    with db.transaction(con, run["id"]):
+        _record(con, run, scope["id"], gate["id"], {**(_reviews(con, run, scope["id"]).get(gate["id"]) or now),
+                                                    "since": since, "full": full})
+    return {"parent": last["reviewer_dispatch_id"], "since": since, "gate": last["id"], "full": full,
+            "diff": gates.cap_diff(diff)}
+
+
+def text(found: dict, commit: str) -> str:
+    """The part of the lane review brief that replaces the lane's whole diff."""
+    return "\n".join([
+        f"CHANGE REVIEW: you reviewed commit {found['since']} of this lane (gate {found['gate']}). A lane repair made "
+        f"commit {commit}. Only the change between those two commits is shown below.",
+        f"Your verdict covers the whole lane at {commit}, not only the change: the whole lane stays readable in the "
+        "checkout, and a regression the repair causes anywhere in the lane counts. Recheck each OPEN FINDING.",
+        f"DIFF (last reviewed {found['since']} -> composed revision {commit}):",
+        found["diff"]])
+
+
+def reviewed_since(con, run: dict, gate: dict, dispatch_id: str | None = None) -> dict | None:
+    """{since, full} when the review of `gate` read only the change: the earlier session was really resumed on the
+    short brief. A resume that started a fresh session was told to read the whole lane, so it is a full review."""
+    if not gate.get("scope"):
+        return None
+    entry = _reviews(con, run, gate["scope"]).get(gate["id"]) or {}
+    dispatch_id = dispatch_id or gate.get("reviewer_dispatch_id")
+    if not (entry.get("since") and dispatch_id and gates.read_short_brief(con, run, dispatch_id)):
+        return None
+    return {"since": entry["since"], "full": entry["full"]}
+
+
+def note(found: dict) -> str:
+    """How evidence and the land comment name a change review."""
+    return f"reviewed the change since {found['since']}, after the full lane review at gate {found['full']}"

@@ -47,8 +47,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from office import (closeout, contract, db, gates, integration, lane_repair, paths, portable, prs, state, storage_rules,
-                    verification_coverage)
+from office import (closeout, contract, db, gates, integration, lane_delta, lane_repair, paths, portable, prs, state,
+                    storage_rules, verification_coverage)
 from office.result import Result
 from office.state import Refused, Usage
 from office.util import now_iso, short
@@ -865,6 +865,8 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
                 f"landing on {base} through office land, merge pinned to this head. "
                 "This is the PR's independent review; no separate /review is needed.")
     body += newer
+    if change := lane_delta.reviewed_since(con, run, dict(gate)):
+        body += f"\n\nThe last review round (gate {gate['id']}) {lane_delta.note(change)}."
     if members := [m for m, repair in lane_repair.covered(con, run).items() if repair == task["id"]]:
         body += (f"\n\nLane PR: {gate['scope']} {kind} {gate['verdict']} (gate {gate['id']}, round {gate['round']}). It "
                  f"lands {', '.join(members)}; their own PRs are closed once it merges.")

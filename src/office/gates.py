@@ -49,6 +49,7 @@ CANARY_ACK = "ack.txt"  # where the reviewer writes the nonce
 CANARY_FAILED = "canary-failed.txt"  # why the canary failed, for the settle that follows
 CANARY_TAIL = "canary-tail.txt"  # the last pane/log lines of a reviewer that failed its canary, saved before its pane closes
 CANARY_TAIL_LINES, CANARY_TAIL_BYTES = 40, 8192
+FULL_BRIEF_FILE = "brief-full.md"  # the full brief, beside the short one a resumed reviewer is given (#1719)
 MAX_DIFF_CHARS = 120_000
 
 
@@ -1149,7 +1150,8 @@ def _record_failure(con, gate: dict, dispatch_id: str, cls: str, reason: str, *,
 def run_reviewer(con, run: dict, gate: dict, role: str, brief: str, *, cwd: Path, plan_review: bool = False,
                  visual: bool = False, images: list[Path] | None = None, include_dirs: list[Path] | None = None,
                  exclude: list[str] | None = None, kind: str | None = None, resume_from: str | None = None,
-                 prefer_not: list[str] | None = None, job: dict | None = None) -> dict:
+                 prefer_not: list[str] | None = None, job: dict | None = None,
+                 resumed_brief: tuple[str, str] | None = None) -> dict:
     """Route, launch, and parse one independent review. One call is one attempt: one dispatch on one route, chosen
     once and recorded on the dispatch row. When that attempt fails to settle the review, the next route runs:
 
@@ -1173,7 +1175,10 @@ def run_reviewer(con, run: dict, gate: dict, role: str, brief: str, *, cwd: Path
     `resume_from` names an earlier reviewer dispatch to continue (a plan-defect redirect with --reviewer same): its
     session is resumed on the chain's first attempt when the harness can, else a fresh session runs on the same
     route. `prefer_not` lists routes a review-only re-run starts away from: they are used again only when no other
-    route qualifies."""
+    route qualifies.
+
+    `resumed_brief` is (reviewer dispatch id, brief): a shorter brief written only for an attempt that really resumes
+    that reviewer's session, with `brief` saved beside it (#1719). Every other attempt gets `brief`."""
     fb = _fallback_state(job)
     settling = ((job or {}).get("payload") or {}).get(SETTLE_KEY)
     # A job carries its chain's epochs. A caller outside the job flow starts a fresh chain on each call, so what an
@@ -1195,7 +1200,8 @@ def run_reviewer(con, run: dict, gate: dict, role: str, brief: str, *, cwd: Path
             outcome, step = _review_attempt(con, run, gate, role, brief, cwd=cwd, plan_review=plan_review, visual=visual,
                                             images=images, include_dirs=include_dirs, exclude=exclude, kind=kind,
                                             resume_from=resume_from, prefer_not=prefer_not, epoch=epoch,
-                                            chain_epoch=chain_epoch, supervise=job is not None)
+                                            chain_epoch=chain_epoch, supervise=job is not None,
+                                            resumed_brief=resumed_brief)
         concluded = _conclude_attempt(con, run, gate, job, outcome, step)
         if concluded is not None:
             return concluded
@@ -1361,7 +1367,8 @@ def _unavailable(con, convergence: bool, gate: dict, failures: list[str], cooled
 def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: Path, plan_review: bool, visual: bool,
                     images: list[Path] | None, include_dirs: list[Path] | None, exclude: list[str] | None,
                     kind: str | None, resume_from: str | None, prefer_not: list[str] | None,
-                    epoch: int, chain_epoch: int = 0, supervise: bool = False) -> tuple[dict | None, dict | None]:
+                    epoch: int, chain_epoch: int = 0, supervise: bool = False,
+                    resumed_brief: tuple[str, str] | None = None) -> tuple[dict | None, dict | None]:
     """One reviewer attempt. Returns (outcome, step): step None is a settled result to ingest; a step with no outcome
     is a failed attempt whose next route runs; a step with `redispatch` carries the exhausted or unreadable outcome,
     which a job may re-dispatch before ingesting it. With `supervise` the reviewer is launched without waiting and the
@@ -1539,7 +1546,8 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
     if full:  # other dispatches took the route's last room since it was selected: select again
         return _review_attempt(con, run, gate, role, brief, cwd=cwd, plan_review=plan_review, visual=visual, images=images,
                                include_dirs=include_dirs, exclude=exclude, kind=kind, resume_from=resume_from,
-                               prefer_not=prefer_not, epoch=epoch, chain_epoch=chain_epoch, supervise=supervise)
+                               prefer_not=prefer_not, epoch=epoch, chain_epoch=chain_epoch, supervise=supervise,
+                               resumed_brief=resumed_brief)
     with db.transaction(con, run["id"], rules=(storage_rules.ROUTE_CONCURRENCY,)):
         from office import dispatch as dispatch_budget
         dispatch_budget.note_daily_budget(con, run, cand, task_id=gate.get("task_id"))
@@ -1571,14 +1579,19 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
     # to the shared task worktree meanwhile is not the reviewer's write. The snapshot is removed once the review is
     # settled.
     snapshot = (_review_snapshot(cwd, ddir / "snapshot") or _evidence_copy(cwd, ddir / "snapshot")) if guard else None
+    short = None
+    if resume and resumed_brief and not (pinned or cooled_pin or reserved_pin or dropped_pin or capped or role_dropped) \
+            and triple == same_route and _continues(con, run, resume, resumed_brief[0], profile_kind):
+        short = resumed_brief[1]
     if snapshot:
         # The reviewer reads only the snapshot: a path in its brief, its include dirs or its images that names the
         # shared checkout would let a concurrent edit there reach the review.
         brief = _retarget_text(brief, cwd, snapshot)
+        short = short and _retarget_text(short, cwd, snapshot)
         include_dirs = [_retarget_path(p, cwd, snapshot) for p in include_dirs] if include_dirs else include_dirs
         images = [_retarget_path(p, cwd, snapshot) for p in images] if images else images
     # What the reviewer is shown, after any retargeting, with its startup canary first (#1516).
-    (ddir / "brief.md").write_text(canary_brief(ddir, brief), encoding="utf-8")
+    _write_brief(ddir, brief, short)
     if guard and not snapshot:
         # This harness has no read-only sandbox: the snapshot is its only isolation, so it never runs in the shared
         # checkout (an edit another process makes there would pass for the reviewer's write). The attempt fails and
@@ -1618,6 +1631,58 @@ def _review_attempt(con, run: dict, gate: dict, role: str, brief: str, *, cwd: P
     if detach:
         return None, {"launched": dispatch_id}
     return _settle_review(con, attempt, guard=guard, before=before, snapshot=snapshot)
+
+
+def _continues(con, run: dict, resume: dict, prior: str, profile_kind: str) -> bool:
+    """Whether `resume` really continues the session of reviewer `prior`: a recorded session, resumed directly or
+    through resumes that each did continue theirs, on a harness whose pane takes a resume (#1719)."""
+    from office import adapters
+    if not resume.get("session_id"):
+        return False
+    dispatch_id = resume["parent"]
+    parent = state.get_dispatch(con, dispatch_id) or {}
+    adapter = adapters.load_all().get(parent.get("adapter_id") or parent.get("harness") or "")
+    if adapters.pane_hosts_supervisor(adapter, profile_kind):  # such a pane runs the headless form, never the resume
+        return False
+    while dispatch_id and dispatch_id != prior:
+        if started_fresh(run, dispatch_id):
+            return False
+        dispatch_id = (state.get_dispatch(con, dispatch_id) or {}).get("resumed_from")
+    return bool(dispatch_id)
+
+
+def _write_brief(ddir: Path, brief: str, short: str | None) -> None:
+    """Write the reviewer's brief.md: `brief`, or `short` with `brief` saved beside it and named right after the
+    ROLE line. Any error on the way to the short one leaves the full one (#1719)."""
+    if short:
+        full = ddir / FULL_BRIEF_FILE
+        try:
+            full.write_text(brief, encoding="utf-8")
+            role, _, rest = short.partition("\n")
+            (ddir / "brief.md").write_text(canary_brief(ddir, (
+                f"{role}\nIf this session does not already hold your review of an earlier commit of this work, read "
+                f"{full} in full before anything else and review from it: you are not the reviewer the text below is "
+                f"written for.\n{rest}")), encoding="utf-8")
+            return
+        except Exception:
+            with contextlib.suppress(OSError):
+                full.unlink()
+    (ddir / "brief.md").write_text(canary_brief(ddir, brief), encoding="utf-8")
+
+
+def started_fresh(run: dict, dispatch_id: str) -> bool:
+    """Whether a dispatch meant to resume a session started a new one (its pane never came up)."""
+    return bool(_launch_spec_file(paths.run_dir(run["id"]) / "dispatches" / dispatch_id / "launch.json")
+                .get("headless_fresh"))
+
+
+def read_short_brief(con, run: dict, dispatch_id: str) -> bool:
+    """Whether reviewer `dispatch_id` really continued the session its short brief was written for (#1719). One left
+    for a person to start cannot be told from a fresh session."""
+    if not (paths.run_dir(run["id"]) / "dispatches" / dispatch_id / FULL_BRIEF_FILE).is_file():
+        return False
+    d = state.get_dispatch(con, dispatch_id) or {}
+    return d.get("launcher") != "external" and not started_fresh(run, dispatch_id)
 
 
 @dataclass

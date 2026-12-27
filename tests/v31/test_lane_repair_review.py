@@ -1,0 +1,416 @@
+"""#1719: the review after a lane repair reads the change since the last reviewed commit.
+
+Every run is the three-task stack of test_lane_repair_routing (calc.py <- mul.py <- sub.py), driven through the real CLI
+with scripted fake executors and reviewers. No test runs a live model or a real capture. A "resumable" run is one where
+the previous reviewer's session can be continued: herdr looks usable and its agent is gone. The launch itself then
+runs the fake reviewer headless, as every launch in this suite does.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from conftest import start_inline
+from office import candidates, convergence, dispatch, gates, paths, rerun, visual
+from test_convergence_contract import (APPROVED, _events, _fake_capture, _gates, _q, _scope, finding,
+                                       recheck)
+from test_lane_repair_landing import MEMBERS, MERGE, REPAIRED_ADD, _plan, _run, _task, _task_block
+from test_lane_repair_routing import F1, FIX, OK, STACK, _lane, _lane_reviews, _reply, _status
+from test_task_prs import gh, github
+
+CHANGE = "CHANGE REVIEW: you reviewed commit "
+WHOLE = "DIFF (base -> composed revision):"
+NOTICE = "If this session does not already hold your review"
+SAID = "reviewed the change since"
+CLAUDE = ("--as", "claude/claude-opus-5-5@medium")  # the capture fakes only reach the in-process claude supervisor
+
+
+# ------------------------------------------------------------------ helpers
+
+def _resumable(monkeypatch, *, failed_pane: bool = False) -> list[tuple[str, str]]:
+    """Make every earlier reviewer session resumable; returns (dispatch, parent) of each launch given a resume. With
+    `failed_pane` that launch then takes the real path of a pane that never came up with no headless resume form."""
+    resumed: list[tuple[str, str]] = []
+    launch = dispatch.launch
+
+    def headless(run, d, kind, ddir, *, resume=None, **kw):
+        out = launch(run, d, kind, ddir, **kw)
+        if kind == "reviewer" and not (dispatch.state_dispatch(d["id"]) or {}).get("session_id"):
+            dispatch._set_dispatch(d["id"], session_id=f"session-{d['id']}")  # the fake harness reports none
+        if resume:
+            resumed.append((d["id"], resume["parent"]))
+            if failed_pane:
+                spec = json.loads((ddir / "launch.json").read_text())
+                dispatch._headless_resume(run, dict(d), kind, spec, {**resume, "session_id": None})
+        return out
+
+    monkeypatch.setattr(dispatch, "launch", headless)
+    monkeypatch.setattr(dispatch, "herdr_usable", lambda: True)
+    monkeypatch.setattr(rerun, "agent_alive", lambda d: False)
+    return resumed
+
+
+def _ddir(env, gate: dict) -> Path:
+    return paths.run_dir(_run(env)["id"]) / "dispatches" / gate["reviewer_dispatch_id"]
+
+
+def _brief_of(env, gate: dict) -> str:
+    return (_ddir(env, gate) / "brief.md").read_text()
+
+
+def _full_of(env, gate: dict) -> Path:
+    return _ddir(env, gate) / gates.FULL_BRIEF_FILE
+
+
+def _sha(gate: dict) -> str:
+    return gate["input_key"].partition(":")[2]
+
+
+def _assert_whole(env, gate: dict) -> None:
+    """The review of `gate` got the lane's whole diff and nothing about a change."""
+    brief = _brief_of(env, gate)
+    assert WHOLE in brief and CHANGE not in brief and NOTICE not in brief and not _full_of(env, gate).exists(), brief
+    assert SAID not in gate["summary"], gate["summary"]
+
+
+def _repaired(env, *later, reviews=(OK,), fix=FIX, extra=()):
+    """RECHECK on the composed lane, then the repair X1 runs and the lane is reviewed again."""
+    _lane(env, [_reply(F1), *reviews], fix, *later, extra=extra)
+    env.office("dispatch", "X1", check=0)
+    return _lane_reviews(env)
+
+
+def _set_gate(env, gate_id: str, **fields) -> None:
+    con = env.con()
+    con.execute(f"UPDATE gates SET {', '.join(f'{k}=?' for k in fields)} WHERE id=?", (*fields.values(), gate_id))
+    con.commit()
+    con.close()
+
+
+# ------------------------------------------------------------------ the short brief
+
+def test_the_resumed_reviewer_gets_the_change_since_the_commit_it_judged(env, monkeypatch):
+    resumed = _resumable(monkeypatch)
+    first, second = _repaired(env)
+    assert resumed == [(second["reviewer_dispatch_id"], first["reviewer_dispatch_id"])]
+    old, new = _sha(first), _sha(second)
+    assert old != new and second["verdict"] == "APPROVED"
+
+    brief = _brief_of(env, second)
+    lines = brief.splitlines()
+    assert lines[0].startswith("ROLE independent convergence reviewer.")
+    notice = next(line for line in lines if line.startswith(NOTICE))
+    assert str(_full_of(env, second)) in notice and lines.index(notice) < lines.index("ROUND 2 of 3 substantive rounds")
+    assert f"{CHANGE}{old} of this lane (gate {first['id']})" in brief and f"commit {new}" in brief
+    assert f"DIFF (last reviewed {old} -> composed revision {new}):" in brief and WHOLE not in brief
+    assert "a regression the repair causes anywhere in the lane counts" in brief
+    assert "OPEN FINDINGS from the previous round" in brief and "the sum must commute" in brief
+    assert f"REVIEWED_COMMIT {new} is the commit under review" in brief
+    # The repair changed one line of calc.py; mul.py did not change, so it is only in the full brief.
+    change = brief.split(f"-> composed revision {new}):")[1]
+    assert "calc.py" in change and "mul.py" not in change and "return b + a" in change
+
+    full = _full_of(env, second).read_text()
+    assert WHOLE in full and CHANGE not in full and NOTICE not in full and "STARTUP CHECK" not in full
+    assert f"REVIEWED_COMMIT {new} is the commit under review" in full and "mul.py" in full.split(WHOLE)[1]
+
+    said = f"{SAID} {old}, after the full lane review at gate {first['id']}"
+    assert second["summary"].startswith(said), second["summary"]
+    assert any(said in e["summary"] for e in _events(env, "convergence.verdict"))
+    assert said in env.office("inspect", "convergence")[1]
+    con = env.con()
+    try:
+        reviews = next(s for s in convergence.receipt(con, _run(env))["scopes"] if s["id"] == "L-T1")["reviews"]
+    finally:
+        con.close()
+    assert [(r.get("since"), r.get("full")) for r in reviews] == [(None, None), (old, first["id"])]
+    assert SAID not in first["summary"]
+
+
+def test_a_later_round_reads_from_the_last_reviewed_commit_and_still_names_the_full_review(env, monkeypatch):
+    _resumable(monkeypatch)
+    again = {"write": {"calc.py": REPAIRED_ADD + "# again\n"}, "submit": True}
+    _lane(env, [_reply(F1), _reply(F1), OK], FIX, again)
+    env.office("dispatch", "X1", check=0)
+    env.office("rerun", "X1", "--fresh", check=0)
+    first, second, third = _lane_reviews(env)
+    brief = _brief_of(env, third)
+    assert f"{CHANGE}{_sha(second)} of this lane (gate {second['id']})" in brief, brief
+    assert third["summary"].startswith(f"{SAID} {_sha(second)}, after the full lane review at gate {first['id']}")
+
+
+def test_the_land_comment_says_the_last_round_read_only_the_change(env, monkeypatch):
+    _resumable(monkeypatch)
+    github(env, monkeypatch)
+    first, second = _repaired(env)
+    code, out = env.office(*MERGE)
+    assert code == 0, out
+    said = (f"The last review round (gate {second['id']}) {SAID} {_sha(first)}, after the full lane review at gate "
+            f"{first['id']}.")
+    comments = [c for pr in gh(env)["prs"] for c in pr["comments"]]
+    (approval,) = [c for c in comments if c.startswith("REVIEW: APPROVED head ")]
+    assert said in approval, approval
+
+
+def test_a_repair_diff_past_the_brief_cap_is_cut_and_says_so(env, monkeypatch):
+    """The moved-base difference review's 150-line and 8-path limits do not apply: only the brief's own cap does."""
+    _resumable(monkeypatch)
+    big = REPAIRED_ADD + "".join(f"# line {n:04}\n" for n in range(400))
+    monkeypatch.setattr(gates, "MAX_DIFF_CHARS", 3000)
+    first, second = _repaired(env, fix={"write": {"calc.py": big}, "submit": True})
+    change = _brief_of(env, second).split(f"-> composed revision {_sha(second)}):")[1]
+    assert "# line 0150" in change and "[diff truncated; inspect the checkout for the rest]" in change
+    assert "# line 0399" not in change and second["summary"].startswith(SAID)
+
+
+def test_a_wrong_reviewed_commit_is_asked_again_on_the_short_brief(env, monkeypatch):
+    resumed = _resumable(monkeypatch)
+    wrong = {"reply": "REVIEWED_COMMIT deadbeefdeadbeef\nVERDICT: APPROVED\nNEXT proceed", "stamp": False}
+    first, second = _repaired(env, reviews=(wrong, OK))
+    assert [parent for _, parent in resumed] == [first["reviewer_dispatch_id"], resumed[0][0]]
+    brief = _brief_of(env, second)
+    assert "CORRECTION:" in brief and CHANGE in brief and second["summary"].startswith(SAID), brief
+    assert "CORRECTION:" in _full_of(env, second).read_text()
+
+
+# ------------------------------------------------------------------ the whole diff instead
+
+def test_a_session_that_cannot_be_resumed_gets_the_whole_diff(env):
+    first, second = _repaired(env)  # no herdr here, so the real resume check refuses
+    assert any("cannot be resumed" in e["summary"] for e in _events(env, "review.resume_fallback"))
+    _assert_whole(env, second)
+
+
+def test_a_reviewer_whose_agent_still_runs_gets_the_whole_diff(env, monkeypatch):
+    resumed = _resumable(monkeypatch)
+    monkeypatch.setattr(rerun, "agent_alive", lambda d: True)
+    first, second = _repaired(env)
+    assert not resumed
+    _assert_whole(env, second)
+
+
+def test_a_review_on_another_route_gets_the_whole_diff(env, monkeypatch):
+    resumed = _resumable(monkeypatch)
+    route = candidates.route_role
+
+    def gone(con, config, run, role, **kw):
+        if role == "code_reviewer" and kw.get("exact"):
+            return {"status": "no_qualifying_candidate"}
+        return route(con, config, run, role, **kw)
+
+    monkeypatch.setattr(candidates, "route_role", gone)
+    first, second = _repaired(env)
+    assert not resumed and second["verdict"] == "APPROVED"
+    _assert_whole(env, second)
+
+
+def test_a_fresh_start_after_a_failed_pane_is_told_to_read_the_whole_lane_and_reported_as_full(env, monkeypatch):
+    resumed = _resumable(monkeypatch, failed_pane=True)
+    first, second = _repaired(env)
+    assert resumed and gates.started_fresh(_run(env), second["reviewer_dispatch_id"])
+    brief = _brief_of(env, second)
+    assert CHANGE in brief and str(_full_of(env, second)) in brief and WHOLE in _full_of(env, second).read_text()
+    assert second["verdict"] == "APPROVED" and SAID not in second["summary"], second["summary"]
+    assert SAID not in env.office("inspect", "convergence")[1]
+
+
+@pytest.mark.parametrize("fields", [{"independence": "degraded"}, {"review_status": "UNAVAILABLE", "verdict": None}],
+                         ids=["not-independent", "no-verdict"])
+def test_a_last_review_without_an_independent_verdict_gets_the_whole_diff(env, monkeypatch, fields):
+    """A later review of the lane than the one whose session is resumed, so the reviewer choice alone would resume."""
+    resumed = _resumable(monkeypatch)
+    _lane(env, [_reply(F1), OK], FIX)
+    (first,) = _lane_reviews(env)
+    con = env.con()
+    row = dict(con.execute("SELECT * FROM gates WHERE id=?", (first["id"],)).fetchone())
+    row.update({"id": "Glater001", "created_at": "2099-01-01T00:00:00+00:00", "finished_at": None, **fields})
+    con.execute(f"INSERT INTO gates({', '.join(row)}) VALUES({', '.join('?' * len(row))})", tuple(row.values()))
+    con.commit()
+    con.close()
+    env.office("dispatch", "X1", check=0)
+    second = _lane_reviews(env)[1] if _lane_reviews(env)[1]["id"] != "Glater001" else _lane_reviews(env)[2]
+    assert resumed and second["verdict"] == "APPROVED"
+    _assert_whole(env, second)
+
+
+def _sql(env, sql: str) -> None:
+    con = env.con()
+    con.execute(sql)
+    con.commit()
+    con.close()
+
+
+def _judged_older_requirements(env) -> None:
+    """The first review recorded an older requirements version. A real bump stops the dispatch until the user
+    approves it, so the record is rewritten instead."""
+    con = env.con()
+    landing = json.loads(con.execute("SELECT landing_json FROM runs").fetchone()[0])
+    (entry,) = landing["convergence"]["L-T1"]["reviews"].values()
+    entry["requirements"] -= 1
+    con.execute("UPDATE runs SET landing_json=?", (json.dumps(landing),))
+    con.commit()
+    con.close()
+
+
+@pytest.mark.parametrize("change", [
+    lambda env: _sql(env, "UPDATE tasks SET contract_version=contract_version+1 WHERE id='T2'"),
+    lambda env: _sql(env, "UPDATE tasks SET acceptance_version=acceptance_version+1 WHERE id='T2'"),
+    _judged_older_requirements,
+], ids=["contract", "acceptance", "requirements"])
+def test_a_changed_version_since_the_reviewed_commit_gets_the_whole_diff(env, monkeypatch, change):
+    resumed = _resumable(monkeypatch)
+    _lane(env, [_reply(F1), OK], FIX)
+    change(env)
+    env.office("dispatch", "X1", check=0)
+    first, second = _lane_reviews(env)
+    assert resumed  # the same reviewer continues; only the brief is the whole one
+    _assert_whole(env, second)
+
+
+def test_an_added_member_gets_the_whole_diff(env, monkeypatch):
+    resumed = _resumable(monkeypatch)
+    fourth = _task_block("T4", "neg.py", "import neg; assert neg.neg(1) == -1", "T3")
+    _repaired(env, {"write": {"neg.py": "def neg(a):\n    return -a\n"}, "submit": True}, reviews=(OK, OK))
+    env.write_plan(_plan("merge", fourth))
+    env.office("amend", "plan", "--contract", "--", "add neg on top of the stack", check=0)
+    env.office("dispatch", "T4", check=0)
+    reviews = _lane_reviews(env)
+    assert len(reviews) == 3 and len(resumed) == 2, (_status(env), resumed)
+    _assert_whole(env, reviews[-1])
+
+
+def test_a_removed_member_gets_the_whole_diff(env, monkeypatch):
+    resumed = _resumable(monkeypatch)
+    github(env, monkeypatch)
+    redo = {"write": {"calc.py": REPAIRED_ADD + "# kept\n"}, "submit": True}
+    _repaired(env, redo, reviews=(OK, OK))
+    draft = env.repo / ".office" / "plans" / _run(env)["id"].split("-", 1)[0][:8] / "PLAN.md"
+    env.write_plan(draft.read_text().split("### T3:")[0])
+    env.office("amend", "plan", "--contract", "--", "drop sub", check=0)
+    env.office("rerun", "X1", "--fresh", check=0)
+    reviews = _lane_reviews(env)
+    assert len(reviews) == 3 and len(resumed) == 2, (_status(env), resumed)
+    _assert_whole(env, reviews[-1])
+
+
+def test_an_error_while_writing_the_short_brief_leaves_the_whole_one(env, monkeypatch):
+    resumed = _resumable(monkeypatch)
+    monkeypatch.setattr(gates, "FULL_BRIEF_FILE", "no-such-dir/brief-full.md")
+    first, second = _repaired(env)
+    assert resumed and second["verdict"] == "APPROVED"
+    _assert_whole(env, second)
+
+
+@pytest.mark.parametrize("change,kept", [
+    ({}, True),
+    ({"session_id": None}, False),
+    ({"parent": "Dsomeoneelse"}, False),
+], ids=["resumed", "no-session", "another-reviewer"])
+def test_only_a_resume_that_continues_the_earlier_reviewer_counts(env, change, kept):
+    _lane(env, [OK], FIX)
+    (first,) = _lane_reviews(env)
+    con = env.con()
+    try:
+        resume = {"parent": first["reviewer_dispatch_id"], "session_id": "s-1", **change}
+        assert gates._continues(con, _run(env), resume, first["reviewer_dispatch_id"], "reviewer") is kept
+    finally:
+        con.close()
+
+
+# ------------------------------------------------------------------ the visual review
+
+def _visual_lane(env, monkeypatch, tmp_path, code, screens) -> list[str]:
+    """The stack with T1 declaring a `visual:` block, its page capture faked. Returns the task of each capture."""
+    _fake_capture(monkeypatch, tmp_path)
+    capture, captured = visual.capture_all, []
+
+    def recording(con, run, task, *a):
+        captured.append(task["id"])
+        return capture(con, run, task, *a)
+
+    monkeypatch.setattr(visual, "capture_all", recording)
+    env.trust()
+    fix = {"write": {"calc.py": REPAIRED_ADD}, "submit": True}
+    again = {"write": {"calc.py": REPAIRED_ADD + "# again\n"}, "submit": True}
+    env.script(executor=[*STACK, fix, again], convergence_reviewer=list(code),
+               visual_reviewer=[{"reply": "EVIDENCE_STATUS: COMPARABLE\nOBSERVATION desktop-default.png | renders\n" + r}
+                                for r in screens], probe=[{"reply": "auto"}])
+    plan = _plan().replace("- calc.py works\nvisual: none",
+                           "- calc.py works\nvisual:\n  url: http://localhost:3999/\n  viewports: desktop")
+    start_inline(env, plan=plan, extra=("--set", "review.repair_mode=lane"))
+    env.office("approve", "plan", "--quote", "go", check=0)
+    env.office("dispatch", *MEMBERS, *CLAUDE, check=0)
+    return captured
+
+
+# The wording makes the repair's own acceptance read as user-visible work.
+SCREEN = finding("U1", owner="T1", where="page @ desktop", what="the add button shows the wrong sum on screen")
+
+
+def test_a_visual_recheck_goes_to_the_same_repair_and_captures_the_members_again(env, monkeypatch, tmp_path):
+    captured = _visual_lane(env, monkeypatch, tmp_path, [_reply(F1), OK, OK],
+                            [APPROVED, recheck(SCREEN), APPROVED])
+    assert captured == ["T1"] and _status(env)["tasks"]["X1"] == "planned"
+    env.office("dispatch", "X1", *CLAUDE, check=0)  # the code RECHECK's repair; the visual review then rejects it
+    assert captured == ["T1", "T1"] and _status(env)["tasks"]["X1"] == "changes_required", _status(env)
+    assert any("wrong sum on screen" in a for a in _task(env, "X1")["accept"]), _task(env, "X1")["accept"]
+    assert [t["id"] for t in _q(env, "SELECT id FROM tasks ORDER BY id")] == [*MEMBERS, "X1"]
+
+    env.office("rerun", "X1", "--fresh", *CLAUDE, check=0)
+
+    assert captured == ["T1", "T1", "T1"]  # only the member that declares a screen, on each new composition
+    visuals = _gates(env, "visual")
+    assert [g["scope"] for g in visuals] == ["L-T1"] * 3 and not any(g["task_id"] == "X1" for g in visuals)
+    assert visuals[-1]["input_key"] == f"L-T1:{_scope(env, 'L-T1')['commit']}"
+    assert _scope(env, "L-T1")["status"] == "approved", _status(env)
+
+
+def test_code_and_visual_rechecks_give_one_repair_both_sets_of_findings(env, monkeypatch, tmp_path):
+    screen = finding("U1", owner="T2", where="mul.py:1", what="the product label is clipped")
+    _visual_lane(env, monkeypatch, tmp_path, [_reply(F1), OK], [recheck(screen), APPROVED])
+    assert [t["id"] for t in _q(env, "SELECT id FROM tasks ORDER BY id")] == [*MEMBERS, "X1"]
+    accept = _task(env, "X1")["accept"]
+    assert any("the sum must commute" in a for a in accept) and any("the product label is clipped" in a for a in accept)
+    env.office("dispatch", "X1", *CLAUDE, check=0)
+    brief = (paths.run_dir(_run(env)["id"]) / "dispatches" / _task(env, "X1")["current_dispatch_id"]
+             / "brief.md").read_text()
+    assert "the sum must commute" in brief and "the product label is clipped" in brief
+    assert _scope(env, "L-T1")["status"] == "approved", _status(env)
+
+
+# ------------------------------------------------------------------ without the pin
+
+@pytest.mark.parametrize("mode", [None, "task"], ids=["unpinned", "task"])
+def test_a_run_without_the_lane_pin_writes_the_brief_it_is_given_and_nothing_else(env, monkeypatch, mode):
+    """The launch is the one a caller that passes no short brief gets, resume included."""
+    resumed = _resumable(monkeypatch)
+    given: list[tuple[str, dict]] = []
+    review = gates.run_reviewer
+
+    def recording(con, run, gate, role, brief, **kw):
+        given.append((brief, kw))
+        return review(con, run, gate, role, brief, **kw)
+
+    monkeypatch.setattr(gates, "run_reviewer", recording)
+    env.trust()
+    env.script(executor=[*STACK, FIX], convergence_reviewer=[_reply(F1), OK])
+    pin = ("--set", f"review.repair_mode={mode}") if mode else ()
+    start_inline(env, plan=_plan(), extra=pin)
+    env.office("approve", "plan", "--quote", "go", check=0)
+    env.office("dispatch", *MEMBERS, check=0)
+    env.office("rerun", "T1", "--fresh", check=0)
+    reviews = _lane_reviews(env)
+    assert len(reviews) == 2 and len(resumed) == 1
+    assert len(given) == 2
+    for (brief, kw), gate in zip(given, reviews):
+        assert "resumed_brief" not in kw, kw
+        ddir = _ddir(env, gate)
+        nonce = json.loads((ddir / gates.CANARY_RECORD).read_text())["nonce"]
+        head, check_line, _cannot_write, rest = _brief_of(env, gate).split("\n", 3)
+        assert nonce in check_line
+        # Byte for byte the caller's brief with the startup check added, on the snapshot's paths when one is read.
+        assert f"{head}\n{rest}" in (brief, gates._retarget_text(brief, kw["cwd"], ddir / "snapshot"))
+        _assert_whole(env, gate)
+    assert "reviews" not in _scope(env, "L-T1")
