@@ -626,11 +626,15 @@ def _cut_from_a_member(env, monkeypatch, **kwargs) -> Path:
     return bare
 
 
-@pytest.mark.parametrize("repo", [None, SQUASH_ONLY], ids=["merge", "squash"])
-def test_a_task_cut_from_a_member_lands_after_the_lane_pr(env, monkeypatch, repo):
-    bare = _cut_from_a_member(env, monkeypatch, **({"repo": repo} if repo else {}))
-    _repair(env, {"calc.py": REPAIRED_ADD})
-    code, out = env.office(*MERGE)
+# ------------------------------------------------------------------ cut from a member, at land and in a batch
+
+@pytest.mark.parametrize("how,repo", [("land", None), ("land", SQUASH_ONLY), ("batch", None)],
+                         ids=["merge", "squash", "batch"])
+def test_a_task_cut_from_a_member_lands_after_the_lane_pr(env, monkeypatch, how, repo):
+    header = "## 3.15.0\n" if how == "batch" else ""
+    bare = _cut_from_a_member(env, monkeypatch, add=GOOD_ADD + header, **({"repo": repo} if repo else {}))
+    _repair(env, {"calc.py": REPAIRED_ADD + header})
+    code, out = env.office(*(("land", "--batch", str(_manifest(env))) if how == "batch" else MERGE))
     assert code == 0, out
     numbers = {tid: pr["number"] for tid, pr in _prs(env).items()}
     assert [int(c[2]) for c in _merges(env)] == [numbers["X1"], numbers["T4"]], out
@@ -638,40 +642,10 @@ def test_a_task_cut_from_a_member_lands_after_the_lane_pr(env, monkeypatch, repo
     assert _main_tree(env, bare) == _integration_tree(env)
 
 
-def test_a_batch_lands_a_task_cut_from_a_member_after_the_lane_pr(env, monkeypatch):
-    bare = _cut_from_a_member(env, monkeypatch, add=GOOD_ADD + "## 3.15.0\n")
-    _repair(env, {"calc.py": REPAIRED_ADD + "## 3.15.0\n"})
-    code, out = env.office("land", "--batch", str(_manifest(env)))
-    assert code == 0, out
-    numbers = {tid: pr["number"] for tid, pr in _prs(env).items()}
-    assert [int(c[2]) for c in _merges(env)] == [numbers["X1"], numbers["T4"]], out
-    assert _main_tree(env, bare) == _integration_tree(env)
+# ------------------------------------------------------------------ refusals that merge nothing further
+# Each scenario builds its run and returns the bare origin and what the refusal must say.
 
-
-@pytest.mark.parametrize("spoil", [_break_member, _review_of_an_older_composition])
-def test_a_batch_refuses_a_repaired_lane_without_the_proof(env, monkeypatch, spoil):
-    bare = _stack(env, monkeypatch, add=GOOD_ADD + "## 3.15.0\n")
-    _repair(env, {"calc.py": REPAIRED_ADD + "## 3.15.0\n"})
-    before = remote_head(bare, "main")
-    expected = spoil(env)
-    code, out = env.office("land", "--batch", str(_manifest(env)))
-    assert code == 4 and expected in out, out
-    assert _merges(env) == [] and remote_head(bare, "main") == before
-
-
-def test_no_lane_merges_when_another_lanes_proof_fails(env, monkeypatch):
-    bare = _stack(env, monkeypatch, plan=_plan("merge", FOURTH))
-    env.office("dispatch", "T4", check=0)
-    _repair(env, {"calc.py": REPAIRED_ADD})
-    before = remote_head(bare, "main")
-    expected = _break_member(env)
-    code, out = env.office(*MERGE)
-    assert code == 4 and expected in out, out
-    assert _merges(env) == [] and remote_head(bare, "main") == before
-
-
-@pytest.mark.parametrize("how", ["edited-merge", "other-branch"])
-def test_a_merge_commit_that_is_not_update_branch_is_never_merged(env, monkeypatch, how):
+def _merge_into_the_lane_branch(env, monkeypatch, how: str):
     bare = _stack(env, monkeypatch)
     _repair(env, {"calc.py": REPAIRED_ADD})
     env.git("switch", "-q", "main")
@@ -680,38 +654,40 @@ def test_a_merge_commit_that_is_not_update_branch_is_never_merged(env, monkeypat
     (env.repo / "elsewhere.txt").write_text("unrelated\n")
     env.git("add", "--", "elsewhere.txt")
     env.git("-c", "user.email=x@y", "-c", "user.name=x", "commit", "-qm", "unrelated")
-    other = "elsewhere" if how == "other-branch" else "main"
     env.git("switch", "-q", "main")
     if how == "edited-merge":
         env.git("push", "-q", "origin", "main")
     wt = env.tmp / "merge"
     env.git("worktree", "add", "-q", "--detach", str(wt), _commit_of(env, "X1"))
+    other = "elsewhere" if how == "other-branch" else "main"
     env.git("-c", "user.email=x@y", "-c", "user.name=x", "merge", "-q", "--no-ff", "--no-edit", other, cwd=wt)
     if how == "edited-merge":  # a merge of main with a hand edit inside it
         (wt / "extra.py").write_text("x = 1\n")
         env.git("add", "--", "extra.py", cwd=wt)
         env.git("-c", "user.email=x@y", "-c", "user.name=x", "commit", "-q", "--amend", "--no-edit", cwd=wt)
     env.git("push", "-q", "origin", f"HEAD:refs/heads/{_prs(env)['X1']['head']}", cwd=wt)
-    before = remote_head(bare, "main")
-    code, out = env.office(*MERGE)
-    assert code == 4 and "lane-pr-head" in out, out
-    assert _merges(env) == [] and remote_head(bare, "main") == before
+    return bare, ("lane-pr-head",)
 
 
-def test_a_push_between_the_proof_and_the_merge_is_not_merged(env, monkeypatch):
+def _edited_merge(env, monkeypatch):
+    return _merge_into_the_lane_branch(env, monkeypatch, "edited-merge")
+
+
+def _merge_of_another_branch(env, monkeypatch):
+    return _merge_into_the_lane_branch(env, monkeypatch, "other-branch")
+
+
+def _push_while_checks_run(env, monkeypatch):
     bare = _stack(env, monkeypatch)
     _repair(env, {"calc.py": REPAIRED_ADD})
     reviewed = _commit_of(env, "X1")
     moved = _push_onto(env, "X1", "extra.py", "x = 1\n")
     env.git("push", "-q", "-f", "origin", f"{reviewed}:refs/heads/{_prs(env)['X1']['head']}")
     _set_gh(env, push_on_checks={"4": moved})
-    before = remote_head(bare, "main")
-    code, out = env.office(*MERGE)
-    assert code == 4 and "lane-pr-head" in out, out
-    assert _merges(env) == [] and remote_head(bare, "main") == before
+    return bare, ("lane-pr-head",)
 
 
-def test_another_change_on_main_beside_a_hand_merge_refuses(env, monkeypatch):
+def _other_change_beside_a_hand_merge(env, monkeypatch):
     bare = _stack(env, monkeypatch, repo=SQUASH_ONLY)
     _repair(env, {"sub.py": REPAIRED_SUB})
     _hand_merge(env, "T1", "--squash")
@@ -722,31 +698,79 @@ def test_another_change_on_main_beside_a_hand_merge_refuses(env, monkeypatch):
     env.git("-c", "user.email=x@y", "-c", "user.name=x", "commit", "-qm", "unrelated")
     env.git("push", "-q", "origin", "HEAD:refs/heads/main")
     env.git("switch", "-q", "main")
-    before = remote_head(bare, "main")
-    code, out = env.office(*MERGE)
-    assert code == 4 and "lane-pr-tree" in out and "not the reviewed integration tree" in out, out
-    assert len(_merges(env)) == 1 and remote_head(bare, "main") == before
+    return bare, ("lane-pr-tree", "not the reviewed integration tree")
 
 
-def test_an_unreadable_member_pr_refuses_before_merging(env, monkeypatch):
+def _unreadable_member(env, monkeypatch):
     bare = _stack(env, monkeypatch)
     _repair(env, {"calc.py": REPAIRED_ADD})
     _set_gh(env, view_failures={"1": 1})
-    before = remote_head(bare, "main")
-    code, out = env.office(*MERGE)
-    assert code == 4 and "pr-head-unknown" in out and "#1 (T1)" in out, out
-    assert _merges(env) == [] and remote_head(bare, "main") == before
+    return bare, ("pr-head-unknown", "#1 (T1)")
 
 
-def test_an_unreviewed_hand_merge_is_not_recorded_when_the_lane_pr_was_merged_too(env, monkeypatch):
-    _stack(env, monkeypatch)
+def _unreviewed_hand_merge_with_the_lane_merged(env, monkeypatch):
+    bare = _stack(env, monkeypatch)
     _repair(env, {"calc.py": REPAIRED_ADD})
     _push_onto(env, "T1", "extra.py", "x = 1\n")
     _hand_merge(env, "T1")
     _hand_merge(env, "X1")
+    return bare, ("member-merged-unreviewed",)
+
+
+def _another_lane_without_the_proof(env, monkeypatch):
+    bare = _stack(env, monkeypatch, plan=_plan("merge", FOURTH))
+    env.office("dispatch", "T4", check=0)
+    _repair(env, {"calc.py": REPAIRED_ADD})
+    return bare, (_break_member(env),)
+
+
+@pytest.mark.parametrize("scenario", [_edited_merge, _merge_of_another_branch, _push_while_checks_run,
+                                      _other_change_beside_a_hand_merge, _unreadable_member,
+                                      _unreviewed_hand_merge_with_the_lane_merged, _another_lane_without_the_proof])
+def test_a_land_that_cannot_hold_merges_nothing_further(env, monkeypatch, scenario):
+    bare, expected = scenario(env, monkeypatch)
+    before, merges = remote_head(bare, "main"), _merges(env)
     code, out = env.office(*MERGE)
-    assert code == 4 and "member-merged-unreviewed" in out, out
+    assert code == 4 and all(text in out for text in expected), out
+    assert _merges(env) == merges and remote_head(bare, "main") == before
     assert all("landed_by" not in _task(env, t)["pr"] for t in MEMBERS)
+
+
+# ------------------------------------------------------------------ external close across lanes and handoffs
+
+@pytest.mark.parametrize("how", ["another-lanes-pr", "handed-off-run"])
+def test_an_external_close_lands_every_merged_lane_prs_members(env, monkeypatch, how):
+    two_lanes = how == "another-lanes-pr"
+    _stack(env, monkeypatch, plan=_plan("merge", FOURTH) if two_lanes else None)
+    if two_lanes:
+        env.office("dispatch", "T4", check=0)
+    _repair(env, {"calc.py": REPAIRED_ADD})
+    url, run_id = _prs(env)["X1"]["url"], _run(env)["id"][:8]
+    if two_lanes:
+        _hand_merge(env, "X1")
+        _hand_merge(env, "T4")
+        url = _prs(env)["T4"]["url"]
+    else:
+        env.office("close", "--handoff", url, check=0)
+        _hand_merge(env, "X1")
+    # A closed run is no longer the repository's active one, so it is named.
+    code, out = env.office("close", "--landed-externally", url, "--run", run_id)
+    assert code == 0, out
+    assert [_prs(env)[t]["state"] for t in MEMBERS] == ["closed"] * 3
+    _assert_covered(env, _prs(env)["X1"]["number"])
+
+
+# ------------------------------------------------------------------ the batch proof
+
+@pytest.mark.parametrize("spoil", [_break_member, _review_of_an_older_composition])
+def test_a_batch_refuses_a_repaired_lane_without_the_proof(env, monkeypatch, spoil):
+    bare = _stack(env, monkeypatch, add=GOOD_ADD + "## 3.15.0\n")
+    _repair(env, {"calc.py": REPAIRED_ADD + "## 3.15.0\n"})
+    before = remote_head(bare, "main")
+    expected = spoil(env)
+    code, out = env.office("land", "--batch", str(_manifest(env)))
+    assert code == 4 and expected in out, out
+    assert _merges(env) == [] and remote_head(bare, "main") == before
 
 
 def test_a_closed_lane_pr_refuses_before_any_merge(env, monkeypatch):
@@ -770,31 +794,6 @@ def test_a_member_pr_already_closed_is_not_closed_again(env, monkeypatch):
     code, out = env.office(*MERGE)
     assert code == 0, out
     assert [c[2] for c in gh(env)["calls"] if c[:2] == ["pr", "close"]] == ["1", "3"]
-    _assert_covered(env, 4)
-
-
-def test_closing_on_another_lanes_pr_still_lands_the_repaired_lane(env, monkeypatch):
-    _stack(env, monkeypatch, plan=_plan("merge", FOURTH))
-    env.office("dispatch", "T4", check=0)
-    _repair(env, {"calc.py": REPAIRED_ADD})
-    _hand_merge(env, "X1")
-    _hand_merge(env, "T4")
-    url = _prs(env)["T4"]["url"]
-    code, out = env.office("close", "--landed-externally", url)
-    assert code == 0, out
-    assert [_prs(env)[t]["state"] for t in MEMBERS] == ["closed"] * 3
-    _assert_covered(env, _prs(env)["X1"]["number"])
-
-
-def test_a_handed_off_run_closed_later_on_the_merged_lane_pr_lands_its_members(env, monkeypatch):
-    _stack(env, monkeypatch)
-    _repair(env, {"calc.py": REPAIRED_ADD})
-    url = _prs(env)["X1"]["url"]
-    env.office("close", "--handoff", url, check=0)
-    run_id = _run(env)["id"][:8]  # a closed run is no longer the repository's active one
-    _hand_merge(env, "X1")
-    code, out = env.office("close", "--landed-externally", url, "--run", run_id)
-    assert code == 0, out
     _assert_covered(env, 4)
 
 
