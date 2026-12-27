@@ -6,7 +6,8 @@ lane's whole diff. Its verdict still covers the whole lane at the new commit. An
 for a session it really resumes. Only a lane of a run that pinned `review.repair_mode: lane` records or offers anything.
 
 The scope state keeps one entry per lane code-review gate in `reviews`: the members' contract versions and the
-requirements version it judged, and `since` and `full` when a short brief was offered to it.
+requirements version it judged, the base its commit was composed on, and `since` and `full` when a short brief was
+offered to it.
 
 `offer` runs git, so it is never called with a database transaction open. The others only read, or run in the
 caller's transaction.
@@ -42,9 +43,11 @@ def _judged(con, run: dict, scope: dict) -> dict:
 
 
 def composed(con, run: dict, scope: dict, gate_id: str) -> None:
-    """Keep what the review of a new lane composition judges. Caller holds tx."""
+    """Keep what the review of a new lane composition judges, and the base it was composed on. Caller holds tx."""
+    from office import convergence
     if _tracked(run, scope):
-        _record(con, run, scope["id"], gate_id, _judged(con, run, scope))
+        base = convergence.scope_state(state.get_run(con, run["id"]), scope["id"]).get("base")
+        _record(con, run, scope["id"], gate_id, {**_judged(con, run, scope), "base": base})
 
 
 def _last_review(con, run: dict, scope_id: str, gate_id: str) -> dict | None:
@@ -59,7 +62,7 @@ def _last_review(con, run: dict, scope_id: str, gate_id: str) -> dict | None:
 def offer(con, run: dict, scope: dict, gate: dict, commit: str) -> dict | None:
     """What a short brief of `gate` builds on: {parent, since, gate, full, diff}, else None and the reviewer reads the
     lane's whole diff. The earlier review must be a completed independent verdict on another commit, of the same
-    member contracts and requirements, and the lane must have been repaired."""
+    member contracts and requirements, composed on the same base, and the lane must have been repaired."""
     run = state.get_run(con, run["id"])
     if not _tracked(run, scope):
         return None
@@ -70,17 +73,24 @@ def offer(con, run: dict, scope: dict, gate: dict, commit: str) -> dict | None:
             and last["reviewer_dispatch_id"]):
         return None
     since = last["input_key"].partition(":")[2]
-    judged, now = _reviews(con, run, scope["id"]).get(last["id"]) or {}, _judged(con, run, scope)
+    reviews = _reviews(con, run, scope["id"])
+    judged, now = reviews.get(last["id"]) or {}, _judged(con, run, scope)
     if since == commit or {k: judged.get(k) for k in now} != now:
         return None
-    # A commit git no longer holds gives no output, so no short brief.
-    diff = paths.git(Path(run["repo_root"]), "diff", since, commit, check=False)
+    # After a base move the diff between the two commits would carry the default branch's changes too.
+    if not judged.get("base") or judged.get("base") != (reviews.get(gate["id"]) or {}).get("base"):
+        return None
+    # A commit git no longer holds gives no output, and a diff that is not UTF-8 cannot be read: no short brief.
+    try:
+        diff = paths.git(Path(run["repo_root"]), "diff", since, commit, check=False)
+    except (OSError, ValueError):
+        return None
     if not diff.strip():
         return None
     earlier = reviewed_since(con, run, last)
     full = earlier["full"] if earlier else last["id"]
     with db.transaction(con, run["id"]):
-        _record(con, run, scope["id"], gate["id"], {**(_reviews(con, run, scope["id"]).get(gate["id"]) or now),
+        _record(con, run, scope["id"], gate["id"], {**_reviews(con, run, scope["id"])[gate["id"]],
                                                     "since": since, "full": full})
     return {"parent": last["reviewer_dispatch_id"], "since": since, "gate": last["id"], "full": full,
             "diff": gates.cap_diff(diff)}

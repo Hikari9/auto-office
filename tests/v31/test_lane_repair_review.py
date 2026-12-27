@@ -12,13 +12,15 @@ from pathlib import Path
 
 import pytest
 
-from conftest import start_inline
-from office import adapters, candidates, convergence, db, dispatch, gates, paths, rerun, visual
+from conftest import GOOD_ADD, start_inline
+from office import adapters, candidates, convergence, db, dispatch, gates, lane_delta, paths, rerun, visual
 from test_convergence_contract import (APPROVED, _events, _fake_capture, _gates, _q, _scope, finding,
                                        recheck)
 from test_lane_repair_landing import (MEMBERS, MERGE, REBASE_ONLY, REPAIRED_ADD, _plan, _run, _task,
                                       _task_block)
 from test_lane_repair_routing import F1, FIX, OK, STACK, _lane, _lane_reviews, _reply, _status
+from test_rebase_delta_review import PADDING, _move_main
+from test_superseded_plan_review import _run_jobs
 from test_task_prs import gh, github
 
 CHANGE = "CHANGE REVIEW: you reviewed commit "
@@ -186,6 +188,110 @@ def test_a_wrong_reviewed_commit_is_asked_again_on_the_short_brief(env, monkeypa
     assert "CORRECTION:" in _full_of(env, second).read_text()
 
 
+def test_the_short_brief_of_a_sensitive_lane_keeps_the_security_instruction(env, monkeypatch):
+    _resumable(monkeypatch)
+    monkeypatch.setattr(convergence, "sensitive_lane", lambda *a: True)
+    _, second = _repaired(env)
+    brief = _brief_of(env, second)
+    assert CHANGE in brief and "SECURITY: this lane changes a security-sensitive path" in brief, brief
+
+
+# ------------------------------------------------------------------ a moved base
+
+def test_a_difference_review_after_a_base_move_keeps_the_difference_brief(env, monkeypatch):
+    """The S-rebase scope is shared, so it never gets the short brief."""
+    (env.repo / "calc.py").write_text(PADDING)
+    env.git("add", "calc.py")
+    env.git("commit", "-qm", "calc exists")
+    _resumable(monkeypatch)
+    bare = github(env, monkeypatch)
+    work = [{"write": {"calc.py": PADDING + GOOD_ADD}, "submit": True}, *STACK[1:]]
+    _lane(env, [_reply(F1), OK, OK], {"write": {"calc.py": PADDING + REPAIRED_ADD}, "submit": True}, executors=work)
+    env.office("dispatch", "X1", check=0)
+    _move_main(env, bare, {"calc.py": "# from main\n" + PADDING})
+    env.office("land", "--rebase", check=0)
+    (difference,) = _lane_reviews(env, "S-rebase")
+    brief = _brief_of(env, difference)
+    assert "DIFFERENCE REVIEW" in brief and "DIFFERENCE REVIEW" not in _brief_of(env, _lane_reviews(env)[-1])
+    assert "A lane repair made commit" not in brief and "DIFF (last reviewed" not in brief, brief
+    assert not _full_of(env, difference).exists() and SAID not in difference["summary"], difference["summary"]
+    code, out = env.office(*MERGE)
+    assert code == 0, out
+    (approval,) = [c for pr in gh(env)["prs"] for c in pr["comments"] if c.startswith("REVIEW: APPROVED head ")]
+    assert "of only the difference" in approval and f"(gate {difference['id']}) {SAID}" not in approval, approval
+
+def _rewrite_reviews(env, change) -> None:
+    """Apply `change` to what each lane review recorded."""
+    con = env.con()
+    landing = json.loads(con.execute("SELECT landing_json FROM runs").fetchone()[0])
+    for entry in landing["convergence"]["L-T1"]["reviews"].values():
+        change(entry)
+    con.execute("UPDATE runs SET landing_json=?", (json.dumps(landing),))
+    con.commit()
+    con.close()
+
+
+@pytest.mark.parametrize("base", ["same", "moved", "unrecorded"])
+def test_only_a_repair_composed_on_the_reviewed_base_gets_the_change(env, monkeypatch, base):
+    """The default branch moves after the repair is accepted and before the lane composes it. The diff between the two
+    commits would then hold the default branch's changes too."""
+    resumed = _resumable(monkeypatch)
+    bare = github(env, monkeypatch)
+    _lane(env, [_reply(F1), OK], FIX)
+    (first,) = _lane_reviews(env)
+    with monkeypatch.context() as patch:
+        patch.setenv("OFFICE_JOBS", "manual")
+        env.office("dispatch", "X1", check=0)
+        _run_jobs(env, patch, until=lambda: _task(env, "X1")["status"] == "accepted")
+        assert len(_lane_reviews(env)) == 1, "the lane composed before the base could move"
+        if base == "moved":
+            _move_main(env, bare, {"NOTES.md": "unrelated\n"})
+            # `land --rebase` diffs each task inside its own transaction. Reading them here first leaves the
+            # transaction guard to what this change adds.
+            con = env.con()
+            for tid in (*MEMBERS, "X1"):
+                convergence._changed(con, _run(env), _task(env, tid))
+            con.close()
+            env.office("land", "--rebase", check=0)
+        elif base == "unrecorded":
+            _rewrite_reviews(env, lambda entry: entry.pop("base"))  # none to compare
+        _run_jobs(env, patch)
+    second = _lane_reviews(env)[-1]
+    assert second["id"] != first["id"] and second["verdict"] == "APPROVED", _status(env)
+    assert resumed[-1] == (second["reviewer_dispatch_id"], first["reviewer_dispatch_id"])
+    said = f"(gate {second['id']}) {SAID}"
+    if base == "same":
+        assert f"{CHANGE}{_sha(first)} of this lane (gate {first['id']})" in _brief_of(env, second)
+    else:
+        _assert_whole(env, second)
+        assert SAID not in env.office("inspect", "convergence")[1]
+    code, out = env.office(*MERGE)
+    assert code == 0, out
+    (approval,) = [c for pr in gh(env)["prs"] for c in pr["comments"] if c.startswith("REVIEW: APPROVED head ")]
+    assert (said in approval) is (base == "same"), approval
+
+
+@pytest.mark.parametrize("error", [UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"), OSError("no git")],
+                         ids=["not-utf-8", "git-does-not-run"])
+def test_a_change_diff_that_cannot_be_read_gets_the_whole_diff(env, monkeypatch, error):
+    resumed = _resumable(monkeypatch)
+    offer, raised = lane_delta.offer, []
+
+    def unreadable(*args):
+        def git(*a, **kw):
+            raised.append(a)
+            raise error
+
+        with monkeypatch.context() as patch:
+            patch.setattr(paths, "git", git)
+            return offer(*args)
+
+    monkeypatch.setattr(lane_delta, "offer", unreadable)
+    _, second = _repaired(env)
+    assert resumed and raised and second["verdict"] == "APPROVED"
+    _assert_whole(env, second)
+
+
 # ------------------------------------------------------------------ the whole diff instead
 
 def test_a_session_that_cannot_be_resumed_gets_the_whole_diff(env):
@@ -339,13 +445,7 @@ def _sql(env, sql: str) -> None:
 def _judged_older_requirements(env) -> None:
     """The first review recorded an older requirements version. A real bump stops the dispatch until the user
     approves it, so the record is rewritten instead."""
-    con = env.con()
-    landing = json.loads(con.execute("SELECT landing_json FROM runs").fetchone()[0])
-    (entry,) = landing["convergence"]["L-T1"]["reviews"].values()
-    entry["requirements"] -= 1
-    con.execute("UPDATE runs SET landing_json=?", (json.dumps(landing),))
-    con.commit()
-    con.close()
+    _rewrite_reviews(env, lambda entry: entry.update(requirements=entry["requirements"] - 1))
 
 
 @pytest.mark.parametrize("change", [
