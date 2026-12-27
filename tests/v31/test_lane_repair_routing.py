@@ -481,6 +481,9 @@ def test_every_view_names_the_repair_its_lane_and_members(env):
     assert label in json.dumps(data), data
     assert "lands through the lane PR of X1" in env.office("inspect", "task", "T2")[1]
     assert "office rerun X1" not in _status(env)["next"]  # it has not run: only dispatch is legal
+    env.office("amend", "T2", "--add-accept", "mul handles zero", "--", "zero", env=EXTERNAL, check=0)
+    code, out = env.office("dispatch", "X1")  # a member is being redone: the repair waits for it
+    assert code == 4 and "dependency-not-ready" in out and "T2" in out and not _dispatches(env, "X1"), out
 
 
 # ------------------------------------------------------------------ task mode and unpinned runs
@@ -508,18 +511,13 @@ def test_task_mode_and_unpinned_runs_route_a_recheck_alike(env):
     assert ("gate.recheck", "T1") in pinned[0]
 
 
-def test_a_finding_that_reads_as_ui_work_adds_no_visual_review_of_the_repair(env):
+def test_a_repair_owns_no_finding_and_draws_no_visual_review(env):
     ui = finding("F1", owner="T1", where="calc.py:1", what="the add button shows the wrong sum on screen")
-    _lane(env, [_reply(ui), OK], FIX)
+    unowned = "FINDING F2 | medium | blocking | calc.py:2 | no owner named | fix it"
+    _lane(env, [_reply(ui), _reply(unowned)], FIX)
     env.office("dispatch", "X1", check=0)
-    assert _scope(env, "L-T1")["status"] == "approved" and not _gates(env, "visual")
-
-
-def test_a_member_amendment_waits_for_the_running_or_reopened_side(env):
-    _lane(env, [_reply(F1), OK], FIX)
-    env.office("amend", "T2", "--add-accept", "mul handles zero", "--", "zero", env=EXTERNAL, check=0)
-    code, out = env.office("dispatch", "X1")
-    assert code == 4 and "dependency-not-ready" in out and "T2" in out and not _dispatches(env, "X1"), out
+    assert not _gates(env, "visual")  # the repair's ACCEPT reads as UI work; only its members declare what is seen
+    assert {r["task_id"] for r in _q(env, "SELECT task_id FROM findings WHERE code='F2'")} == {"T1"}
 
 
 def test_amending_a_member_while_the_repair_runs_is_refused_and_leaves_its_contract(env):
@@ -613,3 +611,8 @@ def test_advancing_a_repair_worktree_keeps_an_unfinished_merge(tmp_path):
     lane_repair.advance(tmp_path, "X1", commits["start"])
     for commit in (mine, commits["start"]):
         git("merge-base", "--is-ancestor", commit, "HEAD")
+    head = git("checkout", "-q", "main") or git("rev-parse", "HEAD")  # its a.txt conflicts with the start commit
+    with pytest.raises(state.Refused) as refused:
+        lane_repair.advance(tmp_path, "X1", commits["start"])
+    assert refused.value.category == "repair-start-conflict"
+    assert git("rev-parse", "HEAD") == head and not git("status", "--porcelain", "--untracked-files=no")
