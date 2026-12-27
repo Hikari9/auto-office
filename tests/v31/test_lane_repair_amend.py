@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from conftest import GOOD_ADD, GOOD_MUL, start_inline
-from office import db, dispatch as office_dispatch, guide, paths, preflight, state, submit
+from office import db, dispatch as office_dispatch, guide, lane_repair, paths, preflight, state, submit
 from test_convergence_contract import _events, _q, _scope
 from test_lane_repair_landing import (GOOD_NEG, GOOD_SUB, MEMBERS, MERGE, REPAIRED_ADD, REPAIRED_SUB,
                                       _commit_of, _hand_merge, _merges, _plan, _prs, _run, _task, _task_block)
@@ -732,7 +732,7 @@ def _planner(monkeypatch, separate: bool) -> None:
 def _names_no_blocking_form(text: str) -> None:
     """Neither the repair, which Office refuses, nor its members without --contract, which only blocks them."""
     assert "office amend X1" not in text, text
-    assert not re.search(r"office amend T1,T2,T3 (?!--contract)", text), text
+    assert not re.search(r"amend T1,T2,T3(?! --contract)", text), text
 
 
 def _refused_step(env, tid: str) -> str:
@@ -906,16 +906,22 @@ def test_the_blocker_of_a_repair_that_ended_on_a_refused_submit_names_a_step_ame
     assert "README.md" in _task(env, "X1")["scope"]
 
 
-def test_a_repair_whose_checks_reach_the_cap_names_a_step_amend_accepts(env):
+@SEPARATE
+def test_a_repair_whose_checks_reach_the_cap_names_a_step_amend_accepts(env, monkeypatch, separate):
     from office import contract
 
     _lane(env, [_reply(F1)], FIX)
+    _planner(monkeypatch, separate)
     env.office("dispatch", "X1", env=EXTERNAL, check=0)
     for i in range(contract.MAX_ROUNDS):
         _by_hand(env, "X1", {"calc.py": f"def add(a, b):\n    return {i}\n"})
     reason = _task(env, "X1")["pause_reason"]
     assert "checks still failing" in reason, reason
 
+    _names_no_blocking_form(reason)
+    if separate:
+        assert 'amend its contract (office amend T1,T2,T3 --contract -- "<delta>")' in reason, reason
+        return
     _follow(env, reason, "scope: calc.py\n", "scope: calc.py, README.md\n")
     assert "README.md" in _task(env, "X1")["scope"]
 
@@ -967,3 +973,46 @@ def test_the_contract_conflict_step_of_a_repair_is_accepted(env):
     assert code != 0 and "contract-conflict" in out, out
     _follow(env, _signal_step(env, "ACCEPT line"), "scope: calc.py\n", "scope: calc.py, README.md\n")
     assert "README.md" in _task(env, "X1")["scope"]
+
+
+# ------------------------------------------------------------------ a wait and a start commit that do not go on
+
+def test_a_waiting_repair_whose_session_is_revoked_is_told_nothing(env):
+    _held_repair(env)
+
+    env.office("revoke", "X1", check=0)
+    env.office("revoke", "T4", check=0)
+
+    assert not _told_to_take_out(env) and "sub.py" not in _task(env, "X1")["scope"], _status(env)
+    assert "removed work waits" not in env.office("status")[1]
+
+
+def test_a_start_commit_an_untracked_file_is_in_the_way_of_is_not_a_conflict(env):
+    who = ("-c", "user.email=a@b", "-c", "user.name=w")
+    base = env.git("rev-parse", "HEAD").strip()
+    env.git("checkout", "-qb", "start")
+    (env.repo / "extra.py").write_text("theirs\n")
+    env.git("add", "extra.py")
+    env.git(*who, "commit", "-qm", "start commit")
+    start = env.git("rev-parse", "HEAD").strip()
+    env.git("checkout", "-q", "--detach", base)
+    (env.repo / "extra.py").write_text("mine\n")
+
+    with pytest.raises(state.Refused) as refused:
+        lane_repair.advance(env.repo, "X1", start)
+
+    assert refused.value.category == "repair-start-blocked", refused.value
+    assert (env.repo / "extra.py").read_text() == "mine\n" and env.git("rev-parse", "HEAD").strip() == base
+
+
+def test_a_rerun_refuses_a_start_commit_that_is_blocked(env, monkeypatch):
+    _lane(env, [_reply(F1), _reply(F1)], FIX)
+    env.office("dispatch", "X1", check=0)
+
+    def blocked(*args):
+        raise state.Refused("repair-start-blocked", "a file is in the way")
+
+    monkeypatch.setattr(lane_repair, "advance", blocked)
+    code, out = env.office("rerun", "X1", "--fresh", env=EXTERNAL)
+
+    assert code == 4 and "repair-start-blocked" in out and len(_dispatches(env, "X1")) == 1, out
