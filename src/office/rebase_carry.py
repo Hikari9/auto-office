@@ -10,7 +10,7 @@ GitHub's update-branch makes. A move that conflicts reopens the first task that 
 A patch is the whole change of a composition against its own base: (old mode, old blob, new mode, new blob) per
 changed path, never a git patch-id. An identical patch can still be a different change when the run and the
 default branch's move both touch one of PATH_CLASSES. Nothing is carried over a change that holds a file name that is
-not valid UTF-8, since a valid name spelled like its escape would share its entry.
+not valid UTF-8, since git cannot be asked for such a path by the name shown.
 
 No function here is called with a database transaction open around git or check work.
 """
@@ -86,20 +86,29 @@ def _diff_tree(repo: Path | str, base: str, head: str) -> list[bytes]:
     return proc.stdout.split(b"\0")
 
 
+def _name(raw: bytes) -> str:
+    """A file name as text. One that is not valid UTF-8 is escaped behind "//", which no git path starts with, so it
+    never reads as a valid name spelled like the escape."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return "//" + raw.decode("utf-8", "backslashreplace")
+
+
 def patch(repo: Path | str, base: str, head: str) -> dict[str, tuple[str, str, str, str, str]]:
     """path -> (status, old mode, old blob, new mode, new blob) of everything `head` changes against `base`."""
-    fields = [field.decode("utf-8", "backslashreplace") for field in _diff_tree(repo, base, head)]
+    fields = _diff_tree(repo, base, head)
     out = {}
     for meta, path in zip(fields[::2], fields[1::2]):
-        old_mode, new_mode, old, new, status = meta.lstrip(":").split(" ")
-        out[path] = (status[0], old_mode, old, new_mode, new)
+        old_mode, new_mode, old, new, status = meta.decode().lstrip(":").split(" ")
+        out[_name(path)] = (status[0], old_mode, old, new_mode, new)
     return out
 
 
 def _not_utf8(repo: Path | str, *spans: tuple[str, str]) -> set[str]:
-    """As `patch` shows them, the paths of these (base, head) changes whose real name is not valid UTF-8. A valid name
-    can be spelled like that escape, and then `patch` keeps one entry for the two: nothing is carried over them."""
-    return {name.decode("utf-8", "backslashreplace") for base, head in spans
+    """As `patch` shows them, the paths of these (base, head) changes whose real name is not valid UTF-8. git cannot be
+    asked for one by the name shown: nothing is carried over them."""
+    return {_name(name) for base, head in spans
             for name in _diff_tree(repo, base, head)[1::2] if name.decode("utf-8", "replace").encode() != name}
 
 
@@ -597,15 +606,15 @@ def _live_commits(con, run: dict) -> list[str]:
 
 def _entries(repo: Path | str, commit: str, names) -> dict[str, str]:
     """path -> "mode type blob" at `commit`, for those of `names` it has. The whole tree is listed, so no path goes on a
-    command line, and names are decoded as `patch` decodes them, so one that is not UTF-8 is still found."""
+    command line, and names read as `patch` reads them, so one that is not UTF-8 is still found."""
     wanted = set(names)
     if not wanted:
         return {}
     proc = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "-z", "--full-tree", commit], capture_output=True)
     if proc.returncode != 0:
         raise paths.GitError(("ls-tree", commit), proc.returncode, proc.stderr.decode(errors="replace").strip())
-    rows = (row.partition("\t") for row in proc.stdout.decode("utf-8", "backslashreplace").split("\0"))
-    return {path: meta for meta, _, path in rows if path in wanted}
+    rows = (row.partition(b"\t") for row in proc.stdout.split(b"\0"))
+    return {path: meta.decode() for meta, _, raw in rows if (path := _name(raw)) in wanted}
 
 
 def _office_commit(run: dict, tree: str, parents: list[str], subject: str) -> str:

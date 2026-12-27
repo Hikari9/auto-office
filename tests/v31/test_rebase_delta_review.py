@@ -929,7 +929,7 @@ def test_a_removed_file_whose_name_is_not_utf8_is_still_found(env):
     start = _commit_on(env, _git(env.repo, "rev-parse", "HEAD"), {"calc.py": PADDING})
     removed = _commit_raw(env, start, {b"\xff.txt": b"x = 1\n"})
     work = rebase_carry._removed_work(_plain_run(env, start), removed, {removed: "T1"}, [], {})
-    assert work["paths"] == {"\\xff.txt": "present"}, work
+    assert work["paths"] == {"//\\xff.txt": "present"}, work
 
 
 @pytest.mark.parametrize("side", ["both", "approved", "resolution", "default-branch"])
