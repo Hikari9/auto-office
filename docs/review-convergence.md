@@ -503,9 +503,9 @@ from the commit it last judged to the new composed commit and the open findings,
 in its checkout, and its verdict covers the whole lane. A different or fresh reviewer, an earlier round with no
 completed independent verdict, a changed task contract or requirements version, or a change diff that is empty
 or cannot be read gets the lane's whole diff. So does a default branch that moved between the two
-compositions, or an earlier base that is unknown: that review gets the whole brief, or the moved-base difference brief of section 13 where that
-applies, never the change brief. Evidence and the land comment name a change review only when the session was
-resumed on the change brief.
+compositions, or an earlier base that is unknown: that review gets the whole brief, or the moved-base
+difference brief of section 13 where that applies, never the change brief. Evidence and the land comment name
+a change review only when the session was resumed on the change brief.
 
 **Who can review.** No session that produced any of the lane's work may review it: not a task's executor, not
 the repair's (a cancelled repair included), and not the orchestrator when it made the repair inline. The fixer
