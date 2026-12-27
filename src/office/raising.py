@@ -22,7 +22,7 @@ import re
 import shlex
 from pathlib import Path
 
-from office import db, dispatch, gates, prompting, state, storage_rules, submit
+from office import db, dispatch, gates, lane_repair, prompting, state, storage_rules, submit
 from office.result import Result
 from office.state import Refused, Usage
 from office.util import loads
@@ -62,9 +62,10 @@ def for_task(con, run: dict, task_id: str) -> list[dict]:
     return history(con, run["id"], task_id=task_id)
 
 
-def _amend_command(task_id: str, files: list[str], text: str) -> str:
+def _amend_command(task_id: str, files: list[str], text: str, amend_ids: str) -> str:
     # Executor-controlled text reaches a command the orchestrator copies: one quoted argument.
-    return ("office amend " + shlex.quote(task_id) + " --contract -- "
+    # `amend_ids` is `task_id`, or for a lane repair the members whose contracts it follows (#1719).
+    return ("office amend " + shlex.quote(amend_ids) + " --contract -- "
             + shlex.quote(f'add {", ".join(files)} to {task_id} scope: {_shown(text, 80)}'))
 
 
@@ -240,7 +241,7 @@ def raise_issue(con, run: dict, *, cwd: Path, kind: str, text: str, files: list[
     extra = {}
     if kind == "scope-request":
         extra = {"diff": submit._scope_hunk(wt, files, d.get("base_commit") or "HEAD"),
-                 "next": _amend_command(task["id"], files, text)}
+                 "next": _amend_command(task["id"], files, text, lane_repair.amend_scope(con, run, task))}
     seq, prior = record(con, run, task, d, kind=kind, text=text, files=files, extra=extra)
     if prior is not None:
         return _again(con, prior)
@@ -378,7 +379,8 @@ def answer(con, run: dict, d: dict, text: str) -> Result | None:
             state.emit(con, run, "task.unblocked", f"{tid} unblocked: raise answered; the worker resubmits",
                        audience="runtime", task_id=tid, dispatch_id=d["id"])
     contract = ("; its scope already covers the requested paths" if covered else
-                f'; this did not change its contract: office amend {tid} --contract -- "<delta>" does'
+                f'; this did not change its contract: office amend {lane_repair.amend_scope(con, run, task)} --contract -- '
+                '"<delta>" does'
                 if opened[-1]["kind"] == "scope-request" else "")
     if how == "pending-rerun":
         # A dispatch row that still reads live (its agent is gone) must be revoked before a rerun is allowed.

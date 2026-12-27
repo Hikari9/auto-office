@@ -412,7 +412,8 @@ def _restack_dependencies(con, run: dict, task: dict, worktree: str | None) -> d
     from office import contract, integration, rebase_carry
     onto = integration.compose_base(run)
     rebased = onto != run["base_sha"]
-    pinned = contract.has_rebase_carry(run)  # #1719: the executor resolves a conflict with the moved base
+    # #1719: the executor resolves a conflict with the moved base; a lane repair always does.
+    pinned = contract.has_rebase_carry(run) or lane_repair.is_repair(task)
     moved_to = onto
     # While the task's conflict is unresolved: the base, or the base with the earlier tasks composed on it.
     onto = rebase_carry.outstanding_repair(con, run, task["id"]) or onto
@@ -481,8 +482,9 @@ def _restack_dependencies(con, run: dict, task: dict, worktree: str | None) -> d
                                       next_step=f"merge {sha[:12]} into the task branch by hand in its worktree, "
                                                 f"commit the resolution, then office rerun {task['id']} --fresh")
                     base = None
-                    if rebased and pinned:
-                        # The new dispatch is measured against the moved base it is about to merge.
+                    if pinned and (rebased or lane_repair.is_repair(task)):
+                        # The new dispatch is measured against the moved base, and for a repair its members' accepted
+                        # work, which it is about to merge.
                         try:
                             base = combine_accepted()
                         except (integration.CombineConflict, paths.GitError):
@@ -827,7 +829,12 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
     start = None
     if lane_repair.is_repair(task):
         lane_repair.require_members_accepted(con, run, task)
-        start = lane_repair.start_commit(con, run, task)
+        try:
+            start = lane_repair.start_commit(con, run, task)
+        except Refused as exc:
+            if exc.category != "repair-start-conflict" or not parent.get("worktree"):
+                raise
+            # A redone member or a moved base conflicts with the repair's own work: its executor merges it, below.
     if resume:
         why = None
         # An id never seen live (herdr reported none, the banner scrolled away)
@@ -869,11 +876,20 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
     if launch and launch_prefs:
         launch = {**launch, "launch": launch_prefs}
     def bring_up_to_date(worktree: str | None) -> dict | None:
-        if not start:
-            return _restack(con, run, task, worktree)
-        if worktree:  # a repair takes its start commit instead of a dependency restack
-            lane_repair.advance(Path(worktree), tid, start)
-        return None
+        nonlocal start
+        if start and worktree:  # a repair takes its start commit instead of a dependency restack
+            from office import rebase_carry
+            try:
+                lane_repair.advance(Path(worktree), tid, start)
+            except Refused as exc:
+                if exc.category != "repair-start-conflict":
+                    raise
+                start = None  # the work the worktree holds conflicts with it
+            else:
+                if not rebase_carry.holds_removals(con, run):
+                    return None
+                start = None  # its own commits may hold a removed task's work
+        return None if start else _restack(con, run, task, worktree)
 
     with _barrier_restack_guard():
         if stash_wip and parent.get("worktree"):

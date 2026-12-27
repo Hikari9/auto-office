@@ -2289,9 +2289,6 @@ def _lane_repair(con, run: dict, lane: dict) -> dict:
     run = state.get_run(con, run["id"])
     repair = lane_repair.repair_in(con, run, lane) or lane_repair.create(
         con, run, lane["id"], lane_repair.lane_members(con, run, lane))
-    if joined := [tid for tid in lane_repair.lane_members(con, run, lane) if tid not in repair["depends"]]:
-        state.update_task(con, run["id"], repair["id"], depends=[*repair["depends"], *joined])  # tasks added since
-        repair = state.get_task(con, run["id"], repair["id"])
     return lane_repair.refresh(con, run, repair)
 
 

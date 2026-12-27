@@ -368,7 +368,8 @@ def sync_tasks(con, run: dict, planned: list[dict], plan_version: int, *, rerun_
     old = state.get_plan(con, run["id"], run["plan_version"]) if greenfield.enabled(run) else None
     previous_phases = {t["id"]: t.get("phases") or [] for t in (old or {}).get("tasks") or []}
     seen = set()
-    changes = {"added": [], "contract": [], "acceptance": [], "checks_only": [], "capture_only": [], "cancelled": []}
+    changes = {"added": [], "contract": [], "acceptance": [], "checks_only": [], "capture_only": [], "cancelled": [],
+               "repairs": {}}
     now = now_iso()
     for p in planned:
         seen.add(p["id"])
@@ -435,9 +436,11 @@ def sync_tasks(con, run: dict, planned: list[dict], plan_version: int, *, rerun_
             con.execute("UPDATE leases SET revoked_at=?, revoke_reason='task removed' WHERE run_id=? AND task_id=? "
                         "AND released_at IS NULL AND revoked_at IS NULL", (now, run["id"], tid))
             changes["cancelled"].append(tid)
+    touched = set(changes["added"] + changes["contract"] + changes["acceptance"] + changes["cancelled"])
     for repair in lane_repair.repairs(con, run):  # it follows its members; with none left it is cancelled
         if lane_repair.members(con, run, repair):
-            lane_repair.refresh(con, run, repair)
+            now_on = lane_repair.refresh(con, run, repair)["depends"]
+            changes["repairs"][repair["id"]] = sorted(touched & {*repair["depends"], *now_on})
         else:
             lane_repair.cancel(con, run, repair, f"every member was removed in plan p{plan_version}")
             changes["cancelled"].append(repair["id"])

@@ -5,7 +5,7 @@ import os
 import uuid
 from pathlib import Path
 
-from office import contract, db, gates, integration, paths, plans, state, storage_rules
+from office import contract, db, gates, integration, lane_repair, paths, plans, prs, state, storage_rules
 from office.util import dumps, now_iso, sha256_obj
 
 
@@ -137,6 +137,8 @@ def _record(con, run, tid, old, composed):
     state.update_task(con, run["id"], tid, current_revision_id=rid, status="submitted", pause_reason=None)
     task = state.get_task(con, run["id"], tid)
     gates.plan_for_revision(con, run, task, rid, changed, state.get_dispatch(con, old["dispatch_id"]))
+    if lane_repair.is_repair(task) and prs.enabled(run):  # the lane PR lands only the head Office pushed (#1719)
+        prs.queue(con, run, tid, "revision", rid)
     state.emit(con, run, "task.restacked", f"{tid} produced {rid} from {old['id']} without an executor; checks pending",
                task_id=tid, payload={"revision": rid, "restack_from": old["id"], "base": base})
     return {"revision": rid, "commit": commit}

@@ -520,15 +520,6 @@ def test_a_repair_owns_no_finding_and_draws_no_visual_review(env):
     assert {r["task_id"] for r in _q(env, "SELECT task_id FROM findings WHERE code='F2'")} == {"T1"}
 
 
-def test_amending_a_member_while_the_repair_runs_is_refused_and_leaves_its_contract(env):
-    _lane(env, [_reply(F1), OK], FIX)
-    env.office("dispatch", "X1", env=EXTERNAL, check=0)
-    accept = _task(env, "X1")["accept"]
-    code, out = env.office("amend", "T2", "--add-accept", "mul handles zero", "--", "zero")
-    assert code == 4 and "scope-held" in out and "X1" in out, out
-    assert _task(env, "X1")["accept"] == accept
-
-
 def test_a_task_added_to_the_lane_joins_the_repair_that_takes_its_finding(env):
     fourth = _task_block("T4", "neg.py", "import neg; assert neg.neg(1) == -1", "T3")
     f4 = finding("F4", owner="T4", where="neg.py:1", what="neg of zero is wrong")

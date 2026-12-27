@@ -23,8 +23,8 @@ import difflib
 from dataclasses import dataclass
 from pathlib import Path
 
-from office import (contract, convergence, db, gates, integration, paths, state, storage_rules, verification_coverage,
-                    visual_carry)
+from office import (contract, convergence, db, gates, integration, lane_repair, paths, state, storage_rules,
+                    verification_coverage, visual_carry)
 from office.state import Refused
 from office.util import now_iso, sha256_obj
 
@@ -588,13 +588,25 @@ def _save_removal(con, run: dict, record: dict) -> None:
     state.update_run(con, run["id"], landing={**landing, REMOVED: record})
 
 
+def _judges_removal(con, run: dict) -> bool:
+    """A run that carries approvals, and a run with a lane repair: both build on commits of other tasks, so neither may
+    keep a removed task's work (#1719)."""
+    return contract.has_rebase_carry(run) or (contract.has_lane_repair(run) and any(
+        lane_repair.is_repair(t) for t in state.tasks(con, run["id"])))
+
+
 def _removed_tasks(con, run: dict) -> list[str]:
-    """The removed tasks of a pinned run that have a commit."""
-    if not contract.has_rebase_carry(run):
+    """The removed tasks that have a commit, in a run that judges removed work."""
+    if not _judges_removal(con, run):
         return []
     return [r[0] for r in con.execute(
         "SELECT DISTINCT t.id FROM tasks t JOIN revisions r ON r.run_id=t.run_id AND r.task_id=t.id "
         "WHERE t.run_id=? AND t.status='cancelled' ORDER BY t.id", (run["id"],))]
+
+
+def holds_removals(con, run: dict) -> bool:
+    """Some task with a commit is removed, so a worktree built before that may hold its work. Reads the database only."""
+    return bool(_removed_tasks(con, run))
 
 
 def removal_verdict(con, run: dict, commit: str) -> str:
@@ -654,7 +666,7 @@ def removal_stuck(con, run: dict) -> str | None:
 
 def _gone(con, run: dict) -> dict[str, str]:
     """commit -> removed task, for each removed revision that changed something the compose base has not."""
-    if not contract.has_rebase_carry(run):
+    if not _judges_removal(con, run):
         return {}
     base = integration.compose_base(run)
     rows = con.execute("SELECT r.commit_sha, r.base_commit, t.id FROM tasks t JOIN revisions r ON r.run_id=t.run_id "
@@ -843,7 +855,7 @@ def check_removed(con, run: dict) -> dict:
     if not removed:
         return {"removed": []}
     live, recorded = _live_commits(con, run), _removal_record(con, run)
-    gone, judged, failed = None, [], {}
+    gone, judged, failed, bases = None, [], {}, {}
     for task in state.tasks(con, run["id"]):
         if task["status"] == "cancelled":
             continue
@@ -857,7 +869,9 @@ def check_removed(con, run: dict) -> dict:
                     tid: _removed_work(run, commit, {c: t for c, t in gone.items() if t == tid}, live,
                                        recorded["taken"])
                     for tid in found["tasks"]}
-            except (paths.GitError, OSError, UnicodeError) as exc:
+                if held and lane_repair.is_repair(task):
+                    bases[task["id"]] = _members_base(con, run, task)
+            except (paths.GitError, OSError, UnicodeError, integration.CombineConflict) as exc:
                 failed[task["id"]] = str(exc)[:160]  # no verdict: it is not accepted or composed
                 continue
             judged.append((task["id"], rid, commit, found, held, taken))
@@ -874,7 +888,7 @@ def check_removed(con, run: dict) -> dict:
             # Only the latest revision decides: an older accepted one is replaced when the latest is accepted.
             if held and rid == task["current_revision_id"] and tid not in reopened:
                 reopened.append(tid)
-                _reopen_holder(con, run, task, found)
+                _reopen_holder(con, run, task, found, bases.get(tid))
         _save_removal(con, run, record)
         for tid, why in failed.items():
             state.emit(con, run, "task.removal_unchecked", f"{tid}: Office could not check its commit for removed work "
@@ -890,7 +904,18 @@ def check_removed(con, run: dict) -> dict:
     return {"removed": removed, "reopened": reopened}
 
 
-def _reopen_holder(con, run: dict, task: dict, found: dict) -> None:
+def _members_base(con, run: dict, repair: dict) -> str:
+    """The accepted work of a lane repair's members on the compose base: what the repair's own changes are measured
+    against once a removed member's work has to leave it. Runs git, so call it outside a transaction."""
+    commits = [("base", integration.compose_base(run))]
+    for tid in lane_repair.members(con, run, repair):
+        rev = (state.get_task(con, run["id"], tid) or {}).get("accepted_revision_id")
+        if rev:
+            commits.append((tid, con.execute("SELECT commit_sha FROM revisions WHERE id=?", (rev,)).fetchone()[0]))
+    return integration.combine(run, commits)
+
+
+def _reopen_holder(con, run: dict, task: dict, found: dict, base: str | None = None) -> None:
     """Say that `task` needs the removed work taken out. A task with a session in progress keeps its status: its
     launch takes the work out, and acceptance refuses a commit that still holds it."""
     tid, names = task["id"], ", ".join(found["tasks"])
@@ -902,6 +927,8 @@ def _reopen_holder(con, run: dict, task: dict, found: dict) -> None:
     if gates.worker_live(con, did) and state.get_dispatch(con, did)["status"] == "running":
         from office import dispatch
         dispatch.relet_released_lease(con, run, task)
+        if base:  # else taking the removed files out would read as a change outside the repair's scope
+            con.execute("UPDATE dispatches SET base_commit=? WHERE id=?", (base, did))
         state.enqueue(con, run, "notify_worker", {"dispatch_id": did, "task_id": tid, "text":
                       f"{reason} ({', '.join(found['tips'])}; files {', '.join(found['paths'])}). Take that work out in "
                       "a new commit, keep your own, run your checks, then office submit."},
@@ -910,7 +937,7 @@ def _reopen_holder(con, run: dict, task: dict, found: dict) -> None:
 
 def removed_note(con, run: dict, task_id: str) -> str | None:
     """What the executor brief of `task_id` says about removed work, until its next revision."""
-    note = contract.has_rebase_carry(run) and _removal_record(con, run)["notes"].get(task_id)
+    note = _judges_removal(con, run) and _removal_record(con, run)["notes"].get(task_id)
     task = note and state.get_task(con, run["id"], task_id)
     return note["text"] if task and note["after"] == task["current_revision_id"] else None
 
@@ -1022,7 +1049,7 @@ def apply_removals(con, run: dict, task: dict, worktree: str | None) -> dict | N
     as one new commit. Changes nothing when that cannot be proven; the brief then tells the executor. Returns
     {line, parents} with the commits the task's base has to include, also on a retry that has nothing left to do, or
     None when neither applies. No history is rewritten. Runs git, so call it outside a transaction."""
-    if not worktree or not (Path(worktree) / ".git").exists() or not contract.has_rebase_carry(run):
+    if not worktree or not (Path(worktree) / ".git").exists() or not _judges_removal(con, run):
         return None
     tid, wt = task["id"], Path(worktree)
     record = _removal_record(con, run)
@@ -1284,7 +1311,11 @@ def prove_head(con, run: dict, task: dict, head: str, base: str) -> dict:
     if not reviewed or not mine or not gates._is_ancestor(run, new_base, head):
         raise refuse(f"it does not contain both origin/{base} and the branch Office pushed, or there is no accepted "
                      "integration")
-    merged = [t["id"] for t in accepted if (state.get_task(con, run["id"], t["id"]).get("pr") or {}).get("merged")]
+    merged = {t["id"] for t in accepted if (state.get_task(con, run["id"], t["id"]).get("pr") or {}).get("merged")}
+    from office import land
+    for repair in lane_repair.repairs(con, run):  # a member merged by hand is on the base as well
+        members = [state.get_task(con, run["id"], m) for m in lane_repair.members(con, run, repair)]
+        merged.update(t for t, _ in land.merged_by_hand(con, run, members, repair.get("pr") or {}, base))
     ref_base = integration.compose_base(run)
 
     proof = {"id": "carry-proof", "tasks": list(commits)}
@@ -1299,7 +1330,7 @@ def prove_head(con, run: dict, task: dict, head: str, base: str) -> dict:
         return done
 
     try:
-        landed = compose(merged, ref_base)["commit"]
+        landed = compose([t for t in commits if t in merged], ref_base)["commit"]
         approved = patch(repo, landed, reviewed)
         combined = compose(list(commits), new_base)
         new = patch(repo, new_base, combined["commit"])

@@ -517,11 +517,13 @@ def _rebase_locked(con, run: dict, tasks: list[dict]) -> Result:
                       next_step=COMPOSE_BY_HAND.format(base=base))
     conflict = None
     revisions = {t["id"]: t["accepted_revision_id"] for t in tasks}
-    if contract.has_rebase_carry(run):
+    if contract.has_rebase_carry(run) or lane_repair.repairs(con, run):
         from office import convergence
         trial = convergence._compose(con, run, {"id": "rebase-trial", "tasks": list(revisions)}, base=new,
                                      detached="rebase-trial")
-        if trial.get("task"):
+        # A lane repair's conflict reopens the repair in every run that has one; a member's only in a pinned run.
+        if trial.get("task") and (contract.has_rebase_carry(run)
+                                  or lane_repair.is_repair(state.get_task(con, run["id"], trial["task"]))):
             from office import rebase_carry
             conflict = rebase_carry.conflict_on(con, run, trial, new)
         elif trial["status"] != "composed":
@@ -1086,14 +1088,14 @@ def prove_lane_prs(con, run: dict, *, method: str, base: str, integrated: str | 
                               next_step="allow merge commits or squash merging on the repository, merge "
                                         f"#{pr['number']} that way, then office land (it adopts the merge)")
             _require_lane_head(con, run, repair, remote["head"], base)
-        by_hand = _merged_by_hand(con, run, members, pr, base)
+        by_hand = [f"{tid} #{number}" for tid, number in merged_by_hand(con, run, members, pr, base)]
         if by_hand and integrated and not merged:
             _require_reviewed_tree(con, run, base, integrated, by_hand)
 
 
-def _merged_by_hand(con, run: dict, members: list[dict], lane_pr: dict, base: str) -> list[str]:
-    """The members somebody merged into `base` outside Office. One that cannot be read, or was merged at a head
-    Office did not review, refuses, also when the lane PR is already merged."""
+def merged_by_hand(con, run: dict, members: list[dict], lane_pr: dict, base: str) -> list[tuple[str, int]]:
+    """(task id, PR number) of the members somebody merged into `base` outside Office. One that cannot be read, or was
+    merged at a head Office did not review, refuses, also when the lane PR is already merged."""
     found = []
     for task in members:
         pr = task.get("pr") or {}
@@ -1112,7 +1114,7 @@ def _merged_by_hand(con, run: dict, members: list[dict], lane_pr: dict, base: st
                           next_step=f"check what #{number} added to {base}; to land anyway, merge "
                                     f"#{lane_pr.get('number')} by hand, then office close --landed-externally "
                                     f"{lane_pr.get('url')} --quote \"<words>\"")
-        found.append(f"{task['id']} #{number}")
+        found.append((task["id"], number))
     return found
 
 
