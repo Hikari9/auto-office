@@ -794,3 +794,52 @@ def test_a_repair_whose_checks_reach_the_cap_names_a_step_amend_accepts(env):
 
     _follow(env, reason, "scope: calc.py\n", "scope: calc.py, README.md\n")
     assert "README.md" in _task(env, "X1")["scope"]
+
+
+def _signal_step(env, needle: str) -> str:
+    """The recorded next step that holds `needle`, as `office wait` would print it."""
+    rows = _q(env, "SELECT payload_json FROM events WHERE payload_json LIKE ?", (f"%{needle}%",))
+    assert rows, needle
+    return next(v for v in json.loads(rows[-1]["payload_json"]).values() if isinstance(v, str) and needle in v)
+
+
+def test_the_request_scope_step_of_a_repair_is_accepted(env):
+    _lane(env, [_reply(F1)], FIX)
+    wt, worker = _as_worker(env)
+
+    out = env.office("submit", "--request-scope", "README.md", "--", "the readme too", cwd=wt, env=worker, check=0)[1]
+
+    _follow(env, out, "scope: calc.py\n", "scope: calc.py, README.md\n")
+    assert "README.md" in _task(env, "X1")["scope"]
+
+
+def test_the_outside_scope_refusal_of_a_repair_names_a_step_amend_accepts(env):
+    _lane(env, [_reply(F1)], FIX)
+    _as_worker(env)
+
+    _by_hand(env, "X1", {"README.md": "read me\n"}, check=4)
+
+    (blocked,) = [e["summary"] for e in _events(env, "task.blocked") if "submit refused" in e["summary"]]
+    assert "edit the T1, T2, T3 task entries" in blocked and "office amend plan --contract -- ..." in blocked, blocked
+    _follow(env, _signal_step(env, "add the file to SCOPE"), "scope: calc.py\n", "scope: calc.py, README.md\n")
+    assert "README.md" in _task(env, "X1")["scope"]
+
+
+def test_the_contract_conflict_step_of_a_repair_is_accepted(env):
+    from office import briefs
+
+    _lane(env, [_reply(F1)], FIX)
+    wt, worker = _as_worker(env)
+    (wt / "calc.py").write_text(REPAIRED_ADD)
+    env.git("add", "calc.py", cwd=wt)
+    env.git("-c", "user.email=a@b", "-c", "user.name=w", "commit", "-qm", "repair", cwd=wt)
+    head = env.git("rev-parse", "HEAD", cwd=wt).strip()
+    lenses = "".join(f"LENS {n} reviewed\n" for n in ("security", "edge-cases", "platform", "test-strength"))
+    (wt / briefs.LEDGER_FILE).write_text(f"COMMIT {head}\nROUND 1\n{lenses}"
+                                         "FINDING high edge-cases calc.py:1 | cannot keep it | contract-conflict accept=1\n")
+
+    code, out = env.office("preflight", cwd=wt, env=worker)
+
+    assert code != 0 and "contract-conflict" in out, out
+    _follow(env, _signal_step(env, "ACCEPT line"), "scope: calc.py\n", "scope: calc.py, README.md\n")
+    assert "README.md" in _task(env, "X1")["scope"]
