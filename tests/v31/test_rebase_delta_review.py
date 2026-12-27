@@ -929,7 +929,7 @@ def test_a_removed_file_whose_name_is_not_utf8_is_still_found(env):
     start = _commit_on(env, _git(env.repo, "rev-parse", "HEAD"), {"calc.py": PADDING})
     removed = _commit_raw(env, start, {b"\xff.txt": b"x = 1\n"})
     work = rebase_carry._removed_work(_plain_run(env, start), removed, {removed: "T1"}, [], {})
-    assert work["paths"] == {"\\xff.txt": "present"}, work
+    assert work["paths"] == {"//\\xff.txt": "present"}, work
 
 
 @pytest.mark.parametrize("side", ["both", "approved", "resolution", "default-branch"])
@@ -1019,6 +1019,37 @@ def test_a_name_that_is_not_utf8_never_hides_a_changed_file(env, monkeypatch, pl
     else:
         outcome = _prove_head(env, monkeypatch, start, approved, base, commit)
         assert (outcome == approved if carries else reason in outcome), outcome
+
+
+@pytest.mark.parametrize("raw,both", [(b"\xff.txt", False), (b"\xff.txt", True), (b"plain.txt", False)],
+                         ids=["same-escape", "both-changed", "valid-names"])
+def test_removed_work_beside_a_name_spelled_like_an_escape_is_found(env, monkeypatch, raw, both):
+    valid = b"\\xff.txt"  # how the raw name was shown, so the removed-work check read the two as one file
+    _run(env, monkeypatch, _plan(*STACK_TWO))
+    # The accepted commits are rebuilt from git objects with the two names, ahead of T2's head so its branch can move.
+    base = _commit_raw(env, _accepted(env, "T2"), {raw: b"r = 1\n", valid: b"v = 1\n"})
+    removed = _commit_raw(env, base, {valid: b"v = 2\n", **({raw: b"r = 2\n"} if both else {})})
+    live = _commit_raw(env, removed, {b"mul.py": GOOD_MUL.encode() + b"# own\n"})
+    _sql(env, "UPDATE runs SET base_sha=?", base)
+    for tid, parent, commit in (("T1", base, removed), ("T2", removed, live)):
+        _sql(env, "UPDATE revisions SET base_commit=?, commit_sha=? WHERE task_id=?", parent, commit, tid)
+    _sql(env, "UPDATE tasks SET depends_json='[]' WHERE id='T2'")
+    env.script(convergence_reviewer=[APPROVE])
+    _amend(env, _plan(("T2", "mul.py", "none", "mul")))
+
+    assert "removed T1" in _reason(env, "T2"), env.office("status")[1]
+    assert _tasks(env) == {"T1": "cancelled", "T2": "changes_required"}
+    if not both:
+        return
+    # T2's worktree takes the rebuilt commit without writing the raw name, which macOS refuses.
+    worktree = _sql(env, "SELECT d.worktree FROM dispatches d JOIN tasks t ON t.current_dispatch_id=d.id "
+                         "WHERE t.id='T2'")[0][0]
+    subprocess.run(["git", "-C", worktree, "sparse-checkout", "set", "--no-cone", "--stdin"],
+                   input=b"/*\n!/" + raw + b"\n", capture_output=True, check=True)
+    _git(Path(worktree), "reset", "-q", "--hard", live)
+    _, _, worktree, _ = _rerun_brief(env, "T2")
+    assert _git(worktree, "rev-parse", "HEAD^") == live
+    assert _git(worktree, "diff-tree", "-r", "--name-only", base, "HEAD") == "mul.py"  # both names are as in the base
 
 
 def _no_path_list_on_a_command_line(env, monkeypatch):
