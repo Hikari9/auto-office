@@ -3564,7 +3564,7 @@ def disposition(con, run: dict, spec: str, how: str, note: str, *, quote: str | 
                 otask = state.get_task(con, run["id"], owner)
                 if otask and (gates.worker_live(con, otask.get("current_dispatch_id")) or bool(gates.live_task_session(con, run["id"], owner))):
                     owner_live = True
-            repair_cmd = f'office prompt {owner} -- "fix {spec}, then office submit"' if owner_live else f"office rerun {owner} --resume|--fresh"
+            repair_cmd = f'office prompt {owner} -- "fix {spec}, then office submit"' if owner_live else lane_repair.start_step(con, run, owner)
             raise Refused("fix-unverified", f"{spec} is blocking: no accepted later revision from a "
                           "co-owner proves it fixed. A fix is not a dismissal; the independent lane "
                           "recheck must still verify the correction", scope=scope_id,
@@ -3574,7 +3574,7 @@ def disposition(con, run: dict, spec: str, how: str, note: str, *, quote: str | 
         if blocking and how == "fix":
             names = ", ".join(sorted({r["code"] for r in blocking}))
             owners = sorted({covered.get(r["task_id"], r["task_id"]) for r in blocking if r["task_id"]}, key=_tid_key)
-            repair = " | ".join(f"office rerun {o} --resume|--fresh" for o in owners) or "office amend (no owner yet)"
+            repair = " | ".join(lane_repair.start_step(con, run, o) for o in owners) or "office amend (no owner yet)"
             raise Usage("user-quote-required", f"{spec} names blocking finding(s) {names}: `fix` is for non-blocking "
                         "findings. A blocking finding is repaired by its owner and verified by the lane recheck; "
                         "only the user may dismiss it, with their words in --quote",
