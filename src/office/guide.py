@@ -13,8 +13,8 @@ import os
 from pathlib import Path
 
 from office import (
-    amend, contract, lane_repair, paths, planner_eligibility, planpath, plans, portable, route_learning, state,
-    storage_rules,
+    amend, contract, lane_repair, paths, planner_eligibility, planpath, plans, portable, rebase_carry, route_learning,
+    state, storage_rules,
 )
 from office import oversize as oversize_signal
 from office import hermes_access
@@ -128,6 +128,13 @@ def _name_repairs(con, run: dict, action: str) -> str:
     return action
 
 
+def _removal_wait_lines(con, run: dict) -> dict[str, tuple[str, str]]:
+    """Task id -> (what it waits for, the holder), for each repair that cannot yet take removed work out (#1719)."""
+    return {t["id"]: (f"{t['id']} takes the removed {', '.join(wait['tasks'])} work out when {holder}'s live lease on "
+                      f"{', '.join(wait['paths'])} ends; Office tells it then", holder)
+            for t, wait, holder in rebase_carry.removal_waits(con, run) if holder}
+
+
 def _next_action(con, run: dict) -> str:
     if state.is_terminal(run):
         return "none; the run is " + run["phase"]
@@ -224,6 +231,7 @@ def _next_action(con, run: dict) -> str:
     # admit it. Otherwise `office wait` would wake to suggest a refused command.
     from office import dispatch, rerun
     by_id = {t["id"]: t for t in tasks}
+    removal_waits = _removal_wait_lines(con, run)
     held_repairs = []
     for t in tasks:
         is_live = gates_mod.worker_live(con, t.get("current_dispatch_id")) or bool(gates_mod.live_task_session(con, run["id"], t["id"]))
@@ -258,7 +266,7 @@ def _next_action(con, run: dict) -> str:
             return f"findings on {t['id']} wait for you: {rerun.recovery_hint(con, run, t['id'])}"
     if held_repairs:
         return "no action; " + "; ".join(held_repairs) + "; office wait for the holder or dependency to finish"
-    live_repairs = [t for t in tasks if t["status"] == "changes_required" and (
+    live_repairs = [t for t in tasks if t["status"] == "changes_required" and t["id"] not in removal_waits and (
         gates_mod.worker_live(con, t.get("current_dispatch_id")) or bool(gates_mod.live_task_session(con, run["id"], t["id"]))
     )]
     if live_repairs:
@@ -279,6 +287,9 @@ def _next_action(con, run: dict) -> str:
         one = len(waiting) == 1
         return (f"no action; {' '.join(waiting)} wait{'s' if one else ''} for a benched route and launch"
                 f"{'es' if one else ''} on {'its' if one else 'their'} own (office route cooldown list shows the cooldowns)")
+    if removal_waits:
+        text, holder = next(iter(removal_waits.values()))
+        return f"no action; {text}; office wait, or office revoke {holder} to end that session"
     live = [t for t in tasks if t["status"] not in ("accepted", "cancelled", "planned")]
     if live:
         notes = [*trial_notes(con, live), *held_by_dependencies(con, run)[:1]]
@@ -386,6 +397,8 @@ def status(con, run: dict, *, resumed: bool = False, verbose: bool = False,
     if worker:
         return worker_status(con, run, worker)
     amend.confirm_launch_deliveries(con, run)
+    if not state.is_terminal(run):
+        rebase_carry.resume_removal_waits(con, run)
     run = state.get_run(con, run["id"])
     tasks = state.tasks(con, run["id"])
     c = _counts(tasks)
@@ -437,6 +450,9 @@ def status(con, run: dict, *, resumed: bool = False, verbose: bool = False,
     for t in live_tasks:
         if lane_repair.is_repair(t):
             res.add(f"lane repair: {lane_repair.label(con, run, t)} [{t['status']}]")
+    if not state.is_terminal(run):
+        for text, _ in _removal_wait_lines(con, run).values():
+            res.add(f"removed work waits: {text}")
     if contract.has_lane_repair(run) and (why := lane_repair.off_reason(run)) and not state.is_terminal(run):
         res.add(f"lane repair off: {why}")
     from office import economics
@@ -1213,6 +1229,7 @@ def wait(con, run: dict, *, timeout: float, poll: float = 10.0) -> Result:
     while True:
         dispatch.reap_orphans(con, run)
         lifecycle.settle(con, run)
+        rebase_carry.resume_removal_waits(con, run)
         jobs.kick(con, run["id"])
         amend.confirm_launch_deliveries(con, run)
         signals, signals_seq = worker_signals(con, run)

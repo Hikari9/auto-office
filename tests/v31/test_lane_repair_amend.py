@@ -6,12 +6,14 @@ with scripted fake executors and reviewers. GitHub is the scripted fake `gh` ove
 from __future__ import annotations
 
 import json
+import re
+import shlex
 from pathlib import Path
 
 import pytest
 
 from conftest import GOOD_ADD, GOOD_MUL, start_inline
-from office import paths
+from office import db, dispatch as office_dispatch, paths, state
 from test_convergence_contract import _events, _q, _scope
 from test_lane_repair_landing import (GOOD_NEG, GOOD_SUB, MEMBERS, MERGE, REPAIRED_ADD, REPAIRED_SUB,
                                       _commit_of, _hand_merge, _merges, _plan, _prs, _run, _task, _task_block)
@@ -339,7 +341,7 @@ def test_removing_a_middle_member_while_the_repair_runs_lets_the_live_worker_tak
         _merge(env, _commit_of(env, "T3"))
         _by_hand(env, "X1", {"calc.py": REPAIRED_ADD + "# done\n"})
     assert _status(env)["tasks"]["X1"] == "accepted", _status(env)
-    assert _at(env, "X1", "mul.py") is None and _at(env, "X1", "sub.py") == GOOD_SUB + "# without mul\n"
+    _lands_without(env, "mul.py", {"sub.py": GOOD_SUB + "# without mul\n"})
 
 
 def test_a_relaunched_repair_takes_removed_work_out_before_its_executor_starts(env):
@@ -371,7 +373,8 @@ def test_removing_a_member_after_the_repair_resolved_a_moved_base_still_finishes
     assert not _events(env, "task.removal_unchecked")
     env.office("rerun", "X1", "--fresh", check=0)
     assert _status(env)["tasks"]["X1"] == "accepted", _status(env)
-    assert _at(env, "X1", "sub.py") is None and "sum((b, a))" in _at(env, "X1", "calc.py")
+    assert "sum((b, a))" in _at(env, "X1", "calc.py")
+    _lands_without(env, "sub.py", {})
 
 
 def test_a_finding_in_two_merged_lanes_goes_to_the_repair_that_covers_its_owner(env):
@@ -604,26 +607,147 @@ def test_a_stop_after_the_repair_is_reopened_leaves_a_command_that_finishes_it(e
     _lands_without(env, "sub.py", {"calc.py": REPAIRED_ADD + "# kept\n"})
 
 
+# ------------------------------------------------------------------ a freed file another task takes first
+
+def _held_repair(env) -> None:
+    """X1 accepted with its session still live. The plan then drops sub.py's task and gives the file to T4, which takes
+    its lease before the removed-work check runs."""
+    _lane(env, [_reply(F1), OK, OK])
+    env.office("dispatch", "X1", env=EXTERNAL, check=0)
+    _by_hand(env, "X1", {"calc.py": REPAIRED_ADD})
+    assert _status(env)["tasks"]["X1"] == "accepted", _status(env)
+    env.write_plan(_chain("T1", "T2") + _task_block("T4", "sub.py", "import calc", "none"))
+    env.office("amend", "plan", "--contract", "--", "sub.py moves to T4", env={"OFFICE_JOBS": "manual"}, check=0)
+    env.office("dispatch", "T4", env=EXTERNAL, check=0)
+    assert not _q(env, "SELECT 1 FROM outbox WHERE kind='notify_worker' AND dedup_key LIKE 'notify:removed:X1:%'")
+
+
+def _leased(env, tid: str) -> list[list[str]]:
+    rows = _q(env, "SELECT scope FROM leases WHERE task_id=? AND released_at IS NULL AND revoked_at IS NULL", (tid,))
+    return [json.loads(row["scope"]) for row in rows]
+
+
+def _told_to_take_out(env) -> list[dict]:
+    return _q(env, "SELECT 1 FROM outbox WHERE kind='notify_worker' AND dedup_key LIKE 'notify:removed:X1:%'")
+
+
+def test_a_repair_does_not_widen_over_a_file_another_live_task_holds(env):
+    _held_repair(env)
+
+    status = env.office("status")[1]
+
+    assert _task(env, "X1")["scope"] == ["calc.py", "mul.py"] and not _told_to_take_out(env), status
+    assert _leased(env, "X1") == [["calc.py", "mul.py"]] and _leased(env, "T4") == [["sub.py"]]
+    assert "removed work waits: X1" in status and "T4's live lease on sub.py" in status, status
+    assert "office revoke T4" in _status(env)["next"], _status(env)["next"]
+
+
+def test_a_waiting_repair_goes_on_by_itself_when_the_other_task_is_revoked(env):
+    _held_repair(env)
+    wt = Path(_dispatches(env, "X1")[0]["worktree"])
+
+    env.office("revoke", "T4", check=0)  # nothing else is run before the holder is dispatched again
+
+    assert "sub.py" in _task(env, "X1")["scope"] and len(_told_to_take_out(env)) == 1, _status(env)
+    assert ["calc.py", "mul.py", "sub.py"] in _leased(env, "X1") and not _landing(env)["removed_work"]["waiting"]
+    code, out = env.office("dispatch", "T4", env=EXTERNAL)
+    assert code != 0 and "X1" in out, out
+    assert "removed work waits" not in env.office("status")[1]
+    worker = {"OFFICE_RUN_ID": _run(env)["id"], "OFFICE_DISPATCH_ID": _dispatches(env, "X1")[0]["id"],
+              "OFFICE_TASK_ID": "X1", "OFFICE_ROLE": "executor"}
+    for told in _q(env, "SELECT * FROM deliveries WHERE task_id='X1' AND status IN ('queued','delivered')"):
+        env.office("ack", told["amendment_id"].split(":")[-1], cwd=wt, env=worker, check=0)
+    env.git("rm", "-q", "sub.py", cwd=wt)
+    _by_hand(env, "X1", {"calc.py": REPAIRED_ADD + "# kept\n"})
+    assert _status(env)["tasks"]["X1"] == "accepted", _status(env)
+    assert _at(env, "X1", "sub.py") is None and _at(env, "X1", "calc.py") == REPAIRED_ADD + "# kept\n"
+
+
+@pytest.mark.parametrize("asks", [("status",), ("wait", "--timeout", "1")], ids=["status", "wait"])
+def test_a_waiting_repair_goes_on_when_the_other_session_ends_on_its_own(env, monkeypatch, asks):
+    from office import guide
+
+    _held_repair(env)
+    con, run = env.con(), _run(env)
+    with db.transaction(con, run["id"]):  # its session ends on a blocker: no revoke and no acceptance says so
+        state.update_task(con, run["id"], "T4", status="blocked", pause_reason="stopped")
+    con.close()
+    _end(env, "T4")
+    assert not _told_to_take_out(env)
+    told_before_status, render = [], guide.status
+    monkeypatch.setattr(guide, "status", lambda *a, **k: (told_before_status.append(len(_told_to_take_out(env))),
+                                                          render(*a, **k))[1])
+    env.office(*asks)
+
+    assert "sub.py" in _task(env, "X1")["scope"] and len(_told_to_take_out(env)) == 1, _status(env)
+    assert asks[0] != "wait" or told_before_status[0] == 1  # told while waiting, not only once the wait returns
+
+
+def test_the_other_tasks_acceptance_tells_the_waiting_repair(env):
+    _held_repair(env)
+
+    _by_hand(env, "T4", {"sub.py": GOOD_SUB + "# mine\n"})
+
+    assert _task(env, "T4")["status"] == "accepted", _status(env)
+    assert len(_told_to_take_out(env)) == 1 and "sub.py" in _task(env, "X1")["scope"]
+
+
+def test_a_wait_ends_without_a_word_when_the_plan_brings_the_work_back(env):
+    _held_repair(env)
+    env.write_plan(_chain("T1", "T2", "T3"))
+    env.office("amend", "plan", "--contract", "--", "sub is back", check=0)
+
+    status = env.office("status")[1]
+
+    assert not _told_to_take_out(env) and "removed work waits" not in status, status
+
+
 # ------------------------------------------------------------------ printed next steps
+
+STEP = re.compile(r"edit the T1, T2, T3 task entries that change in (\S+PLAN\.md), then office "
+                  r"(amend plan --contract -- (?:'[^']*'|\"[^\"]*\"))")
+
+
+def _follow(env, text: str, old: str, new: str) -> None:
+    """Do what the next step in `text` says under inline planning: edit PLAN.md (`old` to `new`), then run its command."""
+    found = STEP.search(text)
+    assert found, text
+    draft = Path(found[1]) if Path(found[1]).is_absolute() else env.repo / found[1]
+    plan = draft.read_text()
+    assert old in plan, plan
+    draft.write_text(plan.replace(old, new))
+    code, out = env.office(*[re.sub(r"<\w+>", "the change", arg) for arg in shlex.split(found[2])])
+    assert code == 0, out
+
+
+def _as_worker(env) -> tuple[Path, dict]:
+    env.office("dispatch", "X1", env=EXTERNAL, check=0)
+    d = _dispatches(env, "X1")[0]
+    return Path(d["worktree"]), {"OFFICE_RUN_ID": d["run_id"], "OFFICE_DISPATCH_ID": d["id"], "OFFICE_TASK_ID": "X1",
+                                 "OFFICE_ROLE": "executor"}
+
 
 def test_the_scope_request_and_its_answer_name_commands_amend_accepts(env):
     _lane(env, [_reply(F1)], FIX)
-    env.office("dispatch", "X1", env=EXTERNAL, check=0)
-    dispatch = _dispatches(env, "X1")[0]
-    worker = {"OFFICE_RUN_ID": dispatch["run_id"], "OFFICE_DISPATCH_ID": dispatch["id"], "OFFICE_TASK_ID": "X1",
-              "OFFICE_ROLE": "executor"}
-    env.office("raise", "--kind", "scope-request", "--path", "README.md", "--", "the readme too",
-               cwd=Path(dispatch["worktree"]), env=worker, check=0)
+    wt, worker = _as_worker(env)
+    env.office("raise", "--kind", "scope-request", "--path", "README.md", "--", "the readme too", cwd=wt, env=worker,
+               check=0)
     refused = env.office("amend", "X1", "--", "the readme too")[1]
     assert "office amend T1,T2,T3 --" in refused, refused
     status = env.office("status")[1]
-    assert "office amend T1,T2,T3 --contract" in status and "office amend X1" not in status, status
-    code, out = env.office("answer", "X1", "--", "wait for the amendment")
-    assert code == 0 and "office amend T1,T2,T3 --contract" in out and "office amend X1" not in out, out
+    assert "office amend X1" not in status, status
+    code, answered = env.office("answer", "X1", "--", "wait for the amendment")
+    assert code == 0 and "office amend X1" not in answered, answered
+
+    _follow(env, status, "scope: calc.py\n", "scope: calc.py, README.md\n")
+    assert "README.md" in _task(env, "X1")["scope"]
+    _follow(env, answered, "scope: mul.py\n", "scope: mul.py, NOTES.md\n")
+    assert "NOTES.md" in _task(env, "X1")["scope"]
+    env.office("amend", "T1,T2,T3", "--", "the readme too", check=0)  # what the refusal names needs no edit
 
 
-def test_an_oversized_repair_names_its_members_in_the_amend_command(env):
-    from office import oversize
+def test_an_oversized_repair_names_its_members_in_the_amend_command(env, monkeypatch):
+    from office import guide, oversize
 
     _lane(env, [_reply(F1)], FIX)
     env.office("dispatch", "X1", env=EXTERNAL, check=0)
@@ -632,5 +756,90 @@ def test_an_oversized_repair_names_its_members_in_the_amend_command(env):
     con.commit()
     run = _run(env)
     lines, nxt = oversize.lines(con, run, [_task(env, "X1")])
+    with monkeypatch.context() as dedicated:  # a separate planner revises the plan: nothing to edit by hand
+        dedicated.setattr(guide, "_planner_revises", lambda *a: True)
+        _, planned = oversize.lines(con, run, [_task(env, "X1")])
     con.close()
-    assert lines and "office amend T1,T2,T3 --contract" in nxt and "office rerun X1 --fresh" in nxt, (lines, nxt)
+    assert lines and "office rerun X1 --fresh" in nxt, (lines, nxt)
+    assert 'split (office amend T1,T2,T3 --contract -- "<summary>"), resize' in planned, planned
+
+    _follow(env, nxt, "scope: calc.py\n", "scope: calc.py, README.md\n")
+    assert "README.md" in _task(env, "X1")["scope"]
+
+
+def test_the_blocker_of_a_repair_that_ended_on_a_refused_submit_names_a_step_amend_accepts(env):
+    _lane(env, [_reply(F1)], FIX)
+    wt, worker = _as_worker(env)
+    _by_hand(env, "X1", {"README.md": "read me\n"}, check=4)
+    con, run = env.con(), _run(env)
+    with db.transaction(con, run["id"]):
+        state.update_task(con, run["id"], "X1", status="running", pause_reason=None)  # a refusal that did not block
+        office_dispatch.after_worker_exit(con, run, worker["OFFICE_DISPATCH_ID"])
+    con.close()
+    (blocked,) = [e["summary"] for e in _events(env, "task.blocked") if "or the brief" in e["summary"]]
+
+    _follow(env, blocked, "scope: calc.py\n", "scope: calc.py, README.md\n")
+    assert "README.md" in _task(env, "X1")["scope"]
+
+
+def test_a_repair_whose_checks_reach_the_cap_names_a_step_amend_accepts(env):
+    from office import contract
+
+    _lane(env, [_reply(F1)], FIX)
+    env.office("dispatch", "X1", env=EXTERNAL, check=0)
+    for i in range(contract.MAX_ROUNDS):
+        _by_hand(env, "X1", {"calc.py": f"def add(a, b):\n    return {i}\n"})
+    reason = _task(env, "X1")["pause_reason"]
+    assert "checks still failing" in reason, reason
+
+    _follow(env, reason, "scope: calc.py\n", "scope: calc.py, README.md\n")
+    assert "README.md" in _task(env, "X1")["scope"]
+
+
+def _signal_step(env, needle: str) -> str:
+    """The recorded next step that holds `needle`, as `office wait` would print it."""
+    rows = _q(env, "SELECT payload_json FROM events WHERE payload_json LIKE ?", (f"%{needle}%",))
+    assert rows, needle
+    return next(v for v in json.loads(rows[-1]["payload_json"]).values() if isinstance(v, str) and needle in v)
+
+
+def test_the_request_scope_step_of_a_repair_is_accepted(env):
+    _lane(env, [_reply(F1)], FIX)
+    wt, worker = _as_worker(env)
+
+    out = env.office("submit", "--request-scope", "README.md", "--", "the readme too", cwd=wt, env=worker, check=0)[1]
+
+    _follow(env, out, "scope: calc.py\n", "scope: calc.py, README.md\n")
+    assert "README.md" in _task(env, "X1")["scope"]
+
+
+def test_the_outside_scope_refusal_of_a_repair_names_a_step_amend_accepts(env):
+    _lane(env, [_reply(F1)], FIX)
+    _as_worker(env)
+
+    _by_hand(env, "X1", {"README.md": "read me\n"}, check=4)
+
+    (blocked,) = [e["summary"] for e in _events(env, "task.blocked") if "submit refused" in e["summary"]]
+    assert "edit the T1, T2, T3 task entries" in blocked and "office amend plan --contract -- ..." in blocked, blocked
+    _follow(env, _signal_step(env, "add the file to SCOPE"), "scope: calc.py\n", "scope: calc.py, README.md\n")
+    assert "README.md" in _task(env, "X1")["scope"]
+
+
+def test_the_contract_conflict_step_of_a_repair_is_accepted(env):
+    from office import briefs
+
+    _lane(env, [_reply(F1)], FIX)
+    wt, worker = _as_worker(env)
+    (wt / "calc.py").write_text(REPAIRED_ADD)
+    env.git("add", "calc.py", cwd=wt)
+    env.git("-c", "user.email=a@b", "-c", "user.name=w", "commit", "-qm", "repair", cwd=wt)
+    head = env.git("rev-parse", "HEAD", cwd=wt).strip()
+    lenses = "".join(f"LENS {n} reviewed\n" for n in ("security", "edge-cases", "platform", "test-strength"))
+    (wt / briefs.LEDGER_FILE).write_text(f"COMMIT {head}\nROUND 1\n{lenses}"
+                                         "FINDING high edge-cases calc.py:1 | cannot keep it | contract-conflict accept=1\n")
+
+    code, out = env.office("preflight", cwd=wt, env=worker)
+
+    assert code != 0 and "contract-conflict" in out, out
+    _follow(env, _signal_step(env, "ACCEPT line"), "scope: calc.py\n", "scope: calc.py, README.md\n")
+    assert "README.md" in _task(env, "X1")["scope"]

@@ -121,6 +121,19 @@ def amend_scope(con: sqlite3.Connection, run: dict, task: dict) -> str:
     return ",".join(members(con, run, task)) if is_repair(task) else task["id"]
 
 
+def amend_step(con: sqlite3.Connection, run: dict, task: dict) -> tuple[str, str]:
+    """(what a next step says to do first, the `office amend` scope) to change `task`'s contract. A repair's contract is
+    its members'. An orchestrator that plans records only its edited PLAN.md, and naming the members would then refuse
+    each one it left as it was, so it amends the plan."""
+    if not is_repair(task):
+        return "", task["id"]
+    from office import guide, planpath
+    if guide._planner_revises(con, run):
+        return "", amend_scope(con, run, task)
+    ids = members(con, run, task)
+    return f"edit the {', '.join(ids)} task entries that change in {planpath.display(run)}, then ", "plan"
+
+
 def _title(lane_id: str, member_ids: list[str]) -> str:
     return f"Repair lane {lane_id} ({', '.join(member_ids)})"
 

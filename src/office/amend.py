@@ -1048,7 +1048,7 @@ def _tell_repairs(con, run: dict, amendment_id: str, sync: dict, delta: str, ver
     """A running lane repair follows the plan: its live worker is told which of its members changed. A finished repair
     is restacked once they are accepted again, and a relaunch keeps its commits (#1719). Caller holds tx."""
     from office import gates
-    for rid, changed in sync["repairs"].items():
+    for rid, changed in sync.get("repairs", {}).items():  # a `changes` built without the key has none
         if not changed or not gates.worker_live(con, state.get_task(con, run["id"], rid).get("current_dispatch_id")):
             continue
         removed = [tid for tid in changed if tid in sync["cancelled"]]
