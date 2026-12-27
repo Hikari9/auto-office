@@ -93,7 +93,7 @@ def _name(raw: bytes) -> str:
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
-        return "//" + raw.decode("utf-8", "backslashreplace")
+        return "//" + raw.replace(b"\\", b"\\\\").decode("utf-8", "backslashreplace")
 
 
 def patch(repo: Path | str, base: str, head: str) -> dict[str, tuple[str, str, str, str, str]]:

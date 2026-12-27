@@ -1021,10 +1021,12 @@ def test_a_name_that_is_not_utf8_never_hides_a_changed_file(env, monkeypatch, pl
         assert (outcome == approved if carries else reason in outcome), outcome
 
 
-@pytest.mark.parametrize("raw,both", [(b"\xff.txt", False), (b"\xff.txt", True), (b"plain.txt", False)],
-                         ids=["same-escape", "both-changed", "valid-names"])
-def test_removed_work_beside_a_name_spelled_like_an_escape_is_found(env, monkeypatch, raw, both):
-    valid = b"\\xff.txt"  # how the raw name was shown, so the removed-work check read the two as one file
+@pytest.mark.parametrize("raw,valid,both", [
+    (b"\xff.txt", b"\\xff.txt", False), (b"\xff.txt", b"\\xff.txt", True), (b"plain.txt", b"\\xff.txt", False),
+    (b"\xfe\xff.txt", b"\\xfe\xff.txt", False),
+], ids=["same-escape", "both-changed", "valid-names", "two-invalid"])
+def test_removed_work_beside_a_name_spelled_like_an_escape_is_found(env, monkeypatch, raw, valid, both):
+    # `valid` is spelled like how `raw` was shown, so the two read as one file; with "two-invalid" it is not UTF-8 either
     _run(env, monkeypatch, _plan(*STACK_TWO))
     # The accepted commits are rebuilt from git objects with the two names, ahead of T2's head so its branch can move.
     base = _commit_raw(env, _accepted(env, "T2"), {raw: b"r = 1\n", valid: b"v = 1\n"})
