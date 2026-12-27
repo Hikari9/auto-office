@@ -14,7 +14,8 @@ import uuid
 from pathlib import Path
 
 from office import (
-    db, jobs, paths, planfile, planner_eligibility, planpath, plans, portable, routing, state, storage_rules,
+    db, jobs, lane_repair, paths, planfile, planner_eligibility, planpath, plans, portable, routing, state,
+    storage_rules,
 )
 from office.result import Result
 from office.state import Refused, Usage
@@ -278,6 +279,12 @@ def _scope_ids(con, run: dict, scope: str) -> list[str]:
     unknown = [i for i in ids if i not in known]
     if unknown:
         raise Usage("unknown-task", f"unknown task(s) {', '.join(unknown)}", next_step="scope is plan, or task ids like T2,T3")
+    for repair in lane_repair.repairs(con, run):  # its contract is its members' (#1719)
+        if repair["id"] in ids:
+            members = ",".join(lane_repair.members(con, run, repair))
+            raise Refused("lane-repair-amend", f"{lane_repair.label(con, run, repair)}; its contract follows its members",
+                          scope=repair["id"], preserved="plan and contracts unchanged",
+                          next_step=f'office amend {members} -- "<delta>"')
     return ids
 
 
@@ -723,6 +730,7 @@ def _ripple(con, run: dict, prior_graph: dict, sync: dict, version: int | None =
             added = [p for p in t["scope"] if p not in old_scopes.get(t["id"], [])]
             out |= {o["id"] for o in tasks if o["status"] != "cancelled" and o["id"] != t["id"]
                     and planfile.scopes_overlap(added, o["scope"])}
+    out -= {r["id"] for r in lane_repair.repairs(con, run)}  # plan sync already made a repair follow its members
     return sorted(out - set(sync["contract"]) - set(sync["acceptance"]) - set(sync["cancelled"]))
 
 
@@ -799,7 +807,7 @@ def _snapshot(con, run: dict) -> dict:
     """Each live task's contract as recorded now (what a plan version versions)."""
     return {t["id"]: {"scope": t["scope"], "depends": t["depends"], "interfaces": t["interfaces"] or [],
                       "accept": t["accept"], "checks": t["checks"]}
-            for t in state.tasks(con, run["id"]) if t["status"] != "cancelled"}
+            for t in state.tasks(con, run["id"]) if t["status"] != "cancelled" and not lane_repair.is_repair(t)}
 
 
 def _audit(con, run: dict, amendment_id: str, before: dict, version: int, delta: str) -> dict:

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 
-from office import adaptive, candidates, contract, db, harness_preference, paths, plans, planner_eligibility, route_learning, route_policy, routing, state
+from office import (adaptive, candidates, contract, db, harness_preference, lane_repair, paths, plans, planner_eligibility,
+                    route_learning, route_policy, routing, state)
 from office import risk as risk_mod
 from office.result import Result
 from office.state import Usage
@@ -100,7 +101,8 @@ def _run(con, run) -> Result:
         lines.append(f"authority {a['kind']} {a['target'] or ''} r{a['requirements_version']}: \"{a['quote'][:80]}\"")
     for t in state.tasks(con, run["id"], include_planner=True):
         lines.append(f"{t['id']} {t['status']} rev {t['current_revision_id'] or '-'} accepted {t['accepted_revision_id'] or '-'}"
-                     + (f" ({t['pause_reason']})" if t.get("pause_reason") else ""))
+                     + (f" ({t['pause_reason']})" if t.get("pause_reason") else "")
+                     + (f" | {lane_repair.label(con, run, t)}" if lane_repair.is_repair(t) else ""))
     integ = (run.get("landing") or {}).get("integration")
     if integ:
         lines.append(f"integration {integ.get('status')} {integ.get('branch', '')} {integ.get('detail', '')}")
@@ -118,6 +120,10 @@ def _task(con, run, tid) -> Result:
     lines = [f"{tid} {t['title']} | {t['status']}" + (f" ({t['pause_reason']})" if t.get("pause_reason") else ""),
              f"scope {', '.join(t['scope'])} | depends {', '.join(t['depends']) or 'none'}",
              f"contract p{t['contract_version']} acceptance p{t['acceptance_version']} escalations {t['escalations_used']}"]
+    if lane_repair.is_repair(t):
+        lines.insert(1, f"lane repair: {lane_repair.label(con, run, t)}")
+    elif repair := lane_repair.covered(con, run).get(tid):
+        lines.insert(1, f"lane repair: lands through the lane PR of {repair}")
     if t.get("review_override"):
         from office import gates
         inert = gates.review_pin_inert(run)

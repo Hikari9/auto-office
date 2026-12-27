@@ -19,7 +19,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from office import (
-    adapters, candidates, contract, db, dispatch, gates, jobs, paths, plans, portable, routing, state, storage_rules,
+    adapters, candidates, contract, db, dispatch, gates, jobs, lane_repair, paths, plans, portable, routing, state,
+    storage_rules,
 )
 from office.result import Result
 from office.state import Refused, Usage
@@ -115,8 +116,7 @@ def _restack_only(con, run: dict, task: dict) -> bool:
     if (rev is None or rev["applied_version"] != task["contract_version"]
             or rev["requirements_version"] != run["requirements_version"]):
         return False
-    if con.execute("SELECT 1 FROM findings WHERE run_id=? AND task_id=? AND " + contract.TASK_WORK_FINDINGS,
-                   (run["id"], task["id"])).fetchone():
+    if lane_repair.work_findings(con, run, task):
         return False
     if con.execute("SELECT 1 FROM deliveries WHERE run_id=? AND task_id=? AND status IN ('queued','delivered')",
                    (run["id"], task["id"])).fetchone():
@@ -299,8 +299,7 @@ def _set_resumed_from(con, dispatch_id: str, parent: str, session: str | None = 
 
 
 def _findings_text(con, run: dict, tid: str) -> str:
-    rows = con.execute("SELECT code, location, summary FROM findings WHERE run_id=? AND task_id=? AND " + contract.TASK_WORK_FINDINGS + " "
-                       "ORDER BY created_at NULLS FIRST", (run["id"], tid)).fetchall()
+    rows = lane_repair.work_findings(con, run, state.get_task(con, run["id"], tid))
     return "; ".join(f"{r['code']} {r['location'] or ''} {r['summary'][:120]}".strip() for r in rows[:8])
 
 
@@ -825,6 +824,10 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
     decision = _route_decision(con, run, task, parent, as_model=as_model, quote=quote, reroute=reroute, resume=resume)
     extra = None
     resume_notice = None
+    start = None
+    if lane_repair.is_repair(task):
+        lane_repair.require_members_accepted(con, run, task)
+        start = lane_repair.start_commit(con, run, task)
     if resume:
         why = None
         # An id never seen live (herdr reported none, the banner scrolled away)
@@ -865,12 +868,22 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
                       scope=tid, next_step=f"{_fresh_cmd(tid)} --as <harness>/<model>[@effort]")
     if launch and launch_prefs:
         launch = {**launch, "launch": launch_prefs}
+    def bring_up_to_date(worktree: str | None) -> dict | None:
+        if start and worktree:
+            lane_repair.advance(Path(worktree), start)
+        return _restack(con, run, task, worktree)
+
     with _barrier_restack_guard():
         if stash_wip and parent.get("worktree"):
             with _stash_wip(Path(parent["worktree"]), tid):
-                restack = _restack(con, run, task, parent["worktree"])
+                restack = bring_up_to_date(parent["worktree"])
         else:
-            restack = _restack(con, run, task, parent.get("worktree"))
+            restack = bring_up_to_date(parent.get("worktree"))
+    if start:
+        extra = {**(extra or {}), "repair_start": start}
+        if resume:
+            extra["resume"]["findings"] = (f"your worktree was brought to the reviewed composition {start[:12]}; "
+                                           + extra["resume"]["findings"])
     if restack:
         extra = {**(extra or {}), "restack": {k: restack.get(k) for k in ("merged", "conflict", "unmerged", "reopened")}}
         if resume:
@@ -901,7 +914,7 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
             if lane:  # the lane reviewer reads this pin: say which of its tasks it does not cover
                 pin_lines = gates.pin_notices(con, run, lane["tasks"], pin, [])
         did = dispatch.request_launch(con, run, tid, role="executor", fix_of=task.get("current_revision_id"),
-                                      extra=extra, base=(restack or {}).get("base"), decision=launch)
+                                      extra=extra, base=(restack or {}).get("base") or start, decision=launch)
         if restack and (restack["merged"] or restack["conflict"]):
             state.emit(con, run, "task.restacked", f"{tid} {restack['line']}", task_id=tid, dispatch_id=did)
         if resume:

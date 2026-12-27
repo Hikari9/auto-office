@@ -33,7 +33,7 @@ except ImportError:  # not POSIX: a pane's terminal mode cannot be read
     termios = None
 
 from office import (
-    adapters, briefs, candidates, contract, cooldowns, db, executor_slates, frontdoor, hc, hermes_access, jobs, pane_labels, paths, planfile, planner_eligibility, planpath, portable, read_scope, review_submit, route_policy, route_probe, routing, scoring, state, storage_rules, task_sizing, version, worktree_setup,
+    adapters, briefs, candidates, contract, cooldowns, db, executor_slates, frontdoor, hc, hermes_access, jobs, lane_repair, pane_labels, paths, planfile, planner_eligibility, planpath, portable, read_scope, review_submit, route_policy, route_probe, routing, scoring, state, storage_rules, task_sizing, version, worktree_setup,
 )
 from office import config as office_config
 from office.result import Result
@@ -335,12 +335,20 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
     prs.settings(con, run)  # detected once, outside the transaction (it asks GitHub)
     # Route before the write transaction: routing reads evidence and probes quota.
     routes = {}
+    starts: dict[str, str] = {}  # a lane repair's start commit, composed here: no git runs inside the transaction
     counted = routing.launch_counts(con)
     for index, tid in enumerate(task_ids):
         task = state.get_task(con, run["id"], tid)
         if task is None or task["role"] == "planner":
             raise Usage("unknown-task", f"{tid} is not a task in plan p{run['plan_version']}",
                         next_step="office status lists the ready tasks")
+        if lane_repair.is_repair(task):
+            if task["status"] == "cancelled":
+                raise Refused("task-done", f"{tid} is cancelled: {task.get('pause_reason') or ''}", scope=tid,
+                              next_step="office status")
+            if task["status"] not in ("running", "launching", "submitted", "changes_required", "queued", "accepted"):
+                lane_repair.require_members_accepted(con, run, task)
+                starts[tid] = lane_repair.start_commit(con, run, task)
         if reroute:
             _reroute_live_guard(con, run, tid)
         from office import gates
@@ -443,12 +451,17 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
                 no_launch.add(tid)
                 continue
             plans.require_scope_clear(con, run, tid, rows=rows)
-            stack_after = None if parallel or previous is None else previous
+            repair = lane_repair.is_repair(task)  # its members are accepted: it launches now, from its own start commit
+            if repair and tid not in starts:
+                raise Refused("state-changed", f"{tid} changed while it was being routed", scope=tid,
+                              next_step=f"office dispatch {tid} again")
+            stack_after = None if parallel or previous is None or repair else previous
             holder = (rows.get(stack_after) if stack_after else None) or {}
             holder_accepted = holder.get("status") == "accepted"
             parts = []
-            base = _base_for(con, run, task, graph, stack_after, queued=bool(stack_after) and not holder_accepted,
-                             parents=parts, rows=rows)
+            base = starts[tid] if repair else _base_for(
+                con, run, task, graph, stack_after, queued=bool(stack_after) and not holder_accepted,
+                parents=parts, rows=rows)
             if holder_accepted:
                 # Nothing would release a stack on an accepted task: launch now,
                 # based on its accepted revision (base above).
@@ -486,7 +499,7 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
                     res.add(drift)
                 note_route(con, run, task, decision)
                 did = request_launch(con, run, tid, role="executor", decision=decision, base=base,
-                                     extra={"base_parents": parts}, rows=rows)
+                                     extra={"repair_start": base} if repair else {"base_parents": parts}, rows=rows)
                 record_discovery(con, run, task, decision, did)
                 mode = decision.get("execution_mode") or {}
                 if mode.get("mode") == "inline":
@@ -1660,6 +1673,9 @@ def request_launch(con, run: dict, task_id: str, *, role: str, decision: dict | 
             decision = {**s, "status": "selected", "selected": routing.candidate_id(s["candidate"])}
     if decision is None:
         raise Refused("no-route", f"{task_id}: no route recorded for relaunch", scope=task_id)
+    if role == "executor" and lane_repair.is_repair(task) and not base and not (prior or {}).get("base_commit"):
+        raise Refused("repair-start-missing", f"{task_id} has no start commit; a lane repair never starts from the run "
+                      "base", scope=task_id, next_step=f"office dispatch {task_id}")
     if role == "executor" and not decision.get("_qualified"):
         decision = qualify_recorded_route(con, run, task, decision)
         _record_routing(con, run, decision, rows=rows)
@@ -1837,8 +1853,9 @@ def _demoted_by_amendment(con, run_id: str, task: dict, pending: list) -> bool:
         return True
     if not pending:
         return False
-    if con.execute(f"SELECT 1 FROM findings WHERE run_id=? AND task_id=? AND {contract.TASK_WORK_FINDINGS}",
-                   (run_id, task["id"])).fetchone():
+    if lane_repair.work_findings(con, {"id": run_id}, task) if lane_repair.is_repair(task) else con.execute(
+            f"SELECT 1 FROM findings WHERE run_id=? AND task_id=? AND {contract.TASK_WORK_FINDINGS}",
+            (run_id, task["id"])).fetchone():
         return False
     reason = task.get("pause_reason") or ""
     return not any(marker in reason for marker in _REOPENED_FOR_WORK)
@@ -2622,7 +2639,8 @@ def build_packet(con, run: dict, dispatch: dict, role: str, extra: dict) -> dict
         "branch": dispatch.get("branch"),
         "pr": _pr_packet(con, run, task, dispatch) if role == "executor" else None,
         "requirements": req["frozen"],
-        "fix_of": extra.get("fix_of"),
+        # A lane repair's findings are its ACCEPT lines: they are on rows its members own, not its own.
+        "fix_of": None if lane_repair.is_repair(task) else extra.get("fix_of"),
         "contract_request": contract_request,
         "contract_request_max_seq": contract_request_max_seq,
         "restack": extra.get("restack"),
@@ -2675,6 +2693,8 @@ def job_launch_agent(con, run: dict, job: dict) -> dict:
     predecessor = role == "executor" and dispatch.get("predecessor_dispatch_id")
     created = not (Path(dispatch["worktree"]) / ".git").exists()
     wt = ensure_worktree(run, dispatch, restack_existing=bool(predecessor))
+    if predecessor and payload.get("repair_start"):  # a repair's next round starts from what the reviewer judged
+        lane_repair.advance(wt, payload["repair_start"])
     if predecessor and not payload.get("context_handoff"):
         # An amendment or manual dispatch reuses the old task branch. Its recorded base
         # can be stale after depends changes / dependency re-acceptance (#696).
@@ -6475,7 +6495,8 @@ def _after_worker_exit(con, run: dict, dispatch_id: str) -> None:
             # hit again; the orchestrator must amend the scope or the brief.
             state.update_task(con, run["id"], task["id"], status="blocked", pause_reason=f"submit refused: {refused[0]}")
             state.emit(con, run, "task.blocked", f"{task['id']} submit refused ({refused[0]}); amend the scope "
-                       f"(office amend {task['id']} -- ...) or the brief; work is preserved in its worktree",
+                       f"(office amend {lane_repair.amend_scope(con, run, task)} -- ...) or the brief; work is preserved "
+                       "in its worktree",
                        task_id=task["id"])
             return
         wall = _quota_wall(run, d)
