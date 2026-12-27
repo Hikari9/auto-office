@@ -15,8 +15,8 @@ from office import amend, dispatch, guide, planner_eligibility, plans, state
 from office.state import Usage
 
 MANUAL = {"OFFICE_JOBS": "manual"}
-ELIGIBLE = "claude/claude-opus-5-5@medium"
-INELIGIBLE = "claude/claude-opus-5-5@low"
+ELIGIBLE = "claude/claude-opus-5-6@medium"
+INELIGIBLE = "claude/claude-opus-5-6@low"
 
 
 def _dedicated_run(env):
@@ -227,8 +227,8 @@ def test_a_dedicated_planner_picked_at_start_keeps_revising_after_1459():
     was recorded keep #1438's inline handoff."""
     from office import planner_eligibility
 
-    record = {"declared": True, "listed": True, "matched": "claude/claude-opus-5-5@medium",
-              "orchestrator": "claude/claude-opus-5-5@medium"}
+    record = {"declared": True, "listed": True, "matched": "claude/claude-opus-5-6@medium",
+              "orchestrator": "claude/claude-opus-5-6@medium"}
     office_pick = {"planner_mode": "dedicated",
                    "gates": {"planner_eligibility": {**record, "planner_choice_by": "office", "planner_choice_reason": "x"}}}
     assert planner_eligibility.revision_mode(office_pick) == ("dedicated", None)
@@ -251,11 +251,11 @@ def test_declaring_the_orchestrator_keeps_the_planner_pick_recorded_at_start(mon
     monkeypatch.setattr(state, "pinned_config", lambda r: {})
     monkeypatch.setattr(planner_eligibility, "check", lambda config, gear, orch: {
         "declared": True, "listed": True, "matched": orch, "orchestrator": orch,
-        "harness": "claude", "model": "claude-opus-5-5", "effort": "medium"})
+        "harness": "claude", "model": "claude-opus-5-6", "effort": "medium"})
     monkeypatch.setattr(state, "update_run", lambda con, rid, **kw: saved.update(kw))
     monkeypatch.setattr(state, "emit", lambda *a, **k: None)
     monkeypatch.setattr(state, "get_run", lambda con, rid: {**run, "gates": saved["gates"]})
-    declared = planner_eligibility.declare(None, run, "claude/claude-opus-5-5@medium")
+    declared = planner_eligibility.declare(None, run, "claude/claude-opus-5-6@medium")
     record = declared["gates"]["planner_eligibility"]
     assert record["planner_choice_by"] == "office"
     assert planner_eligibility.revision_mode(declared) == ("dedicated", None)

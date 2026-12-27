@@ -1,0 +1,17 @@
+{
+  "images": 1,
+  "answered": 1,
+  "correct": 1,
+  "exit": 0,
+  "structured": true,
+  "wall_seconds": 9.2,
+  "expected": [
+    [
+      "probe-000.png",
+      "6486",
+      "blue"
+    ]
+  ],
+  "reply": "PROBE probe-000.png 6486 blue\nEVIDENCE_STATUS: COMPARABLE\nVERDICT: PASS\n",
+  "stderr": ""
+}

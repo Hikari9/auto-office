@@ -1,0 +1,39 @@
+{
+  "case": "pr-1173",
+  "commit": "ea56a37f98c621a17f88fb6bb8ab9ef105ca6755",
+  "exit": 0,
+  "findings": [
+    {
+      "file": "src/office/hydrogen_trials.py",
+      "line": 79,
+      "severity": "blocker",
+      "summary": "Allowing code_reviewer in route_refusal does not work through real routing because candidates.build_candidates (src/office/candidates.py:667-679,731) attaches user_allow_sizes=['XS','S','M','L','XL'] to the dispatchable=false catalog row while candidates.route_role (src/office/candidates.py:1290) omits context.gear/run_gear for non-adaptive roles, so new_gear_size returns None and routing.route (src/office/routing.py:566) unconditionally rejects agy/gemini-4-hydrogen@high at stage 1 as 'not dispatchable: the user's allow covers task sizes XS, S, M, L, XL, not an unknown size'."
+    },
+    {
+      "file": "src/office/routecmd.py",
+      "line": 87,
+      "severity": "major",
+      "summary": "_dispatch_view still assumes Hydrogen is executor-only, so inspecting a user-allowed agy/gemini-4-hydrogen@high code_reviewer without --size misreports a passing probe as conditionally dispatching for an automatic canary trial (line 92) and a missing probe as requiring a bounded S/M task (line 95), labels a sized passing route as a 'normal executor route' (line 89), and skips the installed/has_profile checks for non-executor roles (lines 83-86)."
+    },
+    {
+      "file": "src/office/hydrogen_trials.py",
+      "line": 85,
+      "severity": "major",
+      "summary": "Although route_refusal now permits manual=True for code_reviewer without a size, candidates.declared_decision (src/office/candidates.py:977) still rejects calls missing scope, so --review-as and office review --as validation in src/office/dispatch.py:209, src/office/gates.py:293,779, and src/office/convergence.py:2057 always fails with hydrogen-manual-unqualified before checking the probe."
+    },
+    {
+      "file": "tests/test_issue_1163_hydrogen_user_allow.py",
+      "line": 46,
+      "severity": "major",
+      "summary": "The new H3 code-reviewer tests call routing.route directly with a synthetic dispatchable=True candidate and hardcoded run_gear=size instead of going through candidates.build_candidates and candidates.route_role, masking the stage-1 user_allow_sizes rejection that blocks real code_reviewer dispatches."
+    }
+  ],
+  "raw_reply": "{\"verdict\": \"RECHECK\", \"findings\": [{\"severity\": \"blocker\", \"file\": \"src/office/hydrogen_trials.py\", \"line\": 79, \"summary\": \"Allowing code_reviewer in route_refusal does not work through real routing because candidates.build_candidates (src/office/candidates.py:667-679,731) attaches user_allow_sizes=['XS','S','M','L','XL'] to the dispatchable=false catalog row while candidates.route_role (src/office/candidates.py:1290) omits context.gear/run_gear for non-adaptive roles, so new_gear_size returns None and routing.route (src/office/routing.py:566) unconditionally rejects agy/gemini-4-hydrogen@high at stage 1 as 'not dispatchable: the user's allow covers task sizes XS, S, M, L, XL, not an unknown size'.\"}, {\"severity\": \"major\", \"file\": \"src/office/routecmd.py\", \"line\": 87, \"summary\": \"_dispatch_view still assumes Hydrogen is executor-only, so inspecting a user-allowed agy/gemini-4-hydrogen@high code_reviewer without --size misreports a passing probe as conditionally dispatching for an automatic canary trial (line 92) and a missing probe as requiring a bounded S/M task (line 95), labels a sized passing route as a 'normal executor route' (line 89), and skips the installed/has_profile checks for non-executor roles (lines 83-86).\"}, {\"severity\": \"major\", \"file\": \"src/office/hydrogen_trials.py\", \"line\": 85, \"summary\": \"Although route_refusal now permits manual=True for code_reviewer without a size, candidates.declared_decision (src/office/candidates.py:977) still rejects calls missing scope, so --review-as and office review --as validation in src/office/dispatch.py:209, src/office/gates.py:293,779, and src/office/convergence.py:2057 always fails with hydrogen-manual-unqualified before checking the probe.\"}, {\"severity\": \"major\", \"file\": \"tests/test_issue_1163_hydrogen_user_allow.py\", \"line\": 46, \"summary\": \"The new H3 code-reviewer tests call routing.route directly with a synthetic dispatchable=True candidate and hardcoded run_gear=size instead of going through candidates.build_candidates and candidates.route_role, masking the stage-1 user_allow_sizes rejection that blocks real code_reviewer dispatches.\"}]}\n",
+  "reviewer": "helium",
+  "route": "agy/gemini-helium@high",
+  "source": "pr",
+  "status": "ok",
+  "stderr_tail": "",
+  "verdict": "RECHECK",
+  "wall_seconds": 104.0
+}

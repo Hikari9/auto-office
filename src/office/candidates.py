@@ -688,9 +688,9 @@ def build_candidates(con: sqlite3.Connection, role: str, *, probe: bool = True,
     overlay or the family floor says otherwise, and it needs no probe. Routing still applies deny,
     capability, quota and independence rules to it.
 
-    `vision_probe` (office doctor --probe-vision) lists the visual reviewer's exact Hydrogen route without the
-    user's allow so its vision proof can be recorded. The proof alone never dispatches it: routing still needs the
-    user's exact allow (hydrogen_trials.route_refusal).
+    `vision_probe` (office doctor --probe-vision) lists the visual reviewer's exact Hydrogen and Helium routes without
+    the user's allow so their vision proofs can be recorded. The proof alone never dispatches them: routing still needs
+    the user's exact allow (hydrogen_trials.route_refusal).
     """
     from office import onboarding, route_probe
     kind = KIND_FOR_ROLE.get(role, "worker")
@@ -727,13 +727,14 @@ def build_candidates(con: sqlite3.Connection, role: str, *, probe: bool = True,
         if (row.get("dispatchable") is False or floor) and allow_pols and adapter and adapters.installed(adapter):
             identity["harness_version"] = adapters.route_version(harness, adapter, sources)
             allowed = route_policy.user_allows(identity, role, allow_pols)
+        is_vision_probe = False
         if gated := hydrogen_trials.gated_model(row):
             if role == "executor" and gated in manual_models:
                 allowed = {"source": "hydrogen-manual", "rule": label}
-            elif (gated == hydrogen_trials.MODEL and vision_probe and role == "visual_reviewer"
-                  and row.get("effort") == hydrogen_trials.REVIEW_EFFORTS["visual_reviewer"]):
-                allowed = {"source": "vision-probe", "rule": label}
             else:
+                if (vision_probe and role == "visual_reviewer" and harness == "agy"
+                        and row.get("effort") == hydrogen_trials.REVIEW_EFFORTS["visual_reviewer"]):
+                    is_vision_probe = True
                 sizes = [size for size in route_policy.SIZES
                          if hydrogen_trials.user_allowed(route_policy.effective_role_state(identity, role, allow_pols, size))
                          and hydrogen_trials.route_refusal(identity, role=role, size=size, manual=False,
@@ -744,12 +745,13 @@ def build_candidates(con: sqlite3.Connection, role: str, *, probe: bool = True,
                     # Every size covered is an unsized allow: no user_allow_sizes, so a role that routes with
                     # no task size (a code reviewer, H4 #1178) is not refused as "an unknown size".
                     allowed = {**allowed, "sizes": None if len(sizes) == len(route_policy.SIZES) else sizes}
-        if allowed and row.get("dispatchable") is False:
+        if (allowed or is_vision_probe) and row.get("dispatchable") is False:
             # The user's allow outranks the catalog or an overlay: no proof, qualification or trust gate (#845).
             why = "a user catalog overlay disabled it" if row.get("user_disabled") else (
                 row.get("invocation_source") or "the catalog row is not dispatchable")
-            state = {"status": "available", "discovery_eligible": False,
-                     "reason": f"dispatchable by role {role} allow ({allowed['source']}: {allowed.get('rule')}); {why}"}
+            prefix = (f"dispatchable by role {role} allow ({allowed['source']}: {allowed.get('rule')})"
+                      if allowed else f"listed for {role} vision probe (vision-probe: {label})")
+            state = {"status": "available", "discovery_eligible": False, "reason": f"{prefix}; {why}"}
         elif row.get("dispatchable") is False and not (discovery and state["discovery_eligible"]):
             if state["discovery_eligible"]:
                 not_routable.append({"candidate": label, "category": "untried",
@@ -759,7 +761,7 @@ def build_candidates(con: sqlite3.Connection, role: str, *, probe: bool = True,
                 not_routable.append({"candidate": label, "category": "not-eligible",
                                      "reason": f"not a candidate: {state['reason']}"})
             continue
-        if floor and not allowed:
+        if floor and not (allowed or is_vision_probe):
             skipped.append({"candidate": label, "category": "floor", "reason": f"below model family floor {floor}"})
             continue
         if not adapter or not adapters.profile_for(adapter, kind, row.get("invocation_model_id") or row.get("model_id"),
@@ -797,6 +799,9 @@ def build_candidates(con: sqlite3.Connection, role: str, *, probe: bool = True,
             if row.get("dispatchable") is False and allowed.get("sizes") is not None:
                 # Admitted over a catalog or overlay disable by an allow scoped to these sizes only (#850).
                 cand["user_allow_sizes"] = allowed["sizes"]
+        if is_vision_probe:
+            # Dedicated marker for doctor --probe-vision; never read by routing/dispatch decisions (#1774).
+            cand["vision_probe"] = True
         if row.get("alias_resolved_to"):
             cand["alias_resolved_to"] = row["alias_resolved_to"]
         # Role-aware (#837): a role allow outranks a legacy global deny, a role deny stays role-scoped.
@@ -1060,17 +1065,23 @@ def declared_candidate(harness: str, model: str, effort: str | None = None, *, r
                       next_step="complete exact Claude Code planner-role qualification before Fable activation")
     # The task's size, so a size-scoped allow or deny reads here as it does at routing time (#850, #1428).
     task_size = _recorded_task_size(run_id, scope)
-    # Helium executes only as an executor at low, medium or high, never XL: the executor gate (hydrogen_trials) then
-    # decides the task, like Hydrogen's. Every other pin stays held.
+    # Helium executes XS-L tasks at low, medium or high (never XL) and reviews code and plans at high and visuals at
+    # low: hydrogen_trials then decides the task or review, like Hydrogen's. Every other pin stays held.
     if route_policy.is_helium(named):
         # The gate's own refusal for an XL task or a missing effort, so the code names the model.
         gate = hydrogen_trials.executor_refusal(named, size=task_size or "S", manual=True) if role == "executor" and (
             task_size == "XL" or named["effort"] in (None, "", "none")) else None
         if gate:
             raise Refused(gate[0], gate[1], scope=role, next_step=gate[2])
+        if role in hydrogen_trials.REVIEW_ROLES and named["effort"] in (None, "", "none"):
+            want = hydrogen_trials.REVIEW_EFFORTS[role]
+            raise Refused(hydrogen_trials.code(hydrogen_trials.HELIUM, "effort-missing"),
+                          f"--review-as {hydrogen_trials.HELIUM} names no effort, and Helium reviews {role} at @{want} only",
+                          scope=role, next_step=f"use agy/{hydrogen_trials.HELIUM}@{want} with a fresh exact probe pass")
         if block := route_policy.hard_model_block(named, role, task_size):
             raise Refused("route-denied", block, scope=role,
-                          next_step="route this role or task elsewhere; Helium covers XS-L executors at low, medium or high")
+                          next_step=("route this role or task elsewhere; Helium covers XS-L executors at low, medium "
+                                     "or high, code and plan review at high, and visual review at low"))
     active_policy = route_policy.effective_role_state(named, role, required_user_policies(repo_root), task_size)
     policy_override = None
     if active_policy["state"] == "deny":

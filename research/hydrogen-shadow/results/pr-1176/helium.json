@@ -1,0 +1,27 @@
+{
+  "case": "pr-1176",
+  "commit": "c2e2b69b63845ef241fc9576f89cccd99b5c5c97",
+  "exit": 0,
+  "findings": [
+    {
+      "file": "src/office/routecmd.py",
+      "line": 88,
+      "severity": "major",
+      "summary": "The new REVIEW_ROLES branch returns True ('dispatches ... as a voting code reviewer') without checking installed or has_profile because lines 83-86 only guard role == 'executor', so office route policy falsely reports agy/gemini-4-hydrogen@high as dispatching even when agy is uninstalled or lacks an office_profiles.reviewer profile (as in shipped adapters/seed/agy.yaml), where candidates.build_candidates skips it as not-installed or no-profile."
+    },
+    {
+      "file": "src/office/configcmd.py",
+      "line": 98,
+      "severity": "minor",
+      "summary": "_user_allowed_seed resolves the candidate through route_probe.candidate_from_spec, which sets harness_version from adapters.harness_version instead of adapters.route_version, so with a user-override adapter a major-pinned canonical allow rule (written by office route allow) can let the route pass validate_seed even though routing rejects the match against 'user-override-<hash>'."
+    }
+  ],
+  "raw_reply": "{\"verdict\": \"RECHECK\", \"findings\": [{\"severity\": \"major\", \"file\": \"src/office/routecmd.py\", \"line\": 88, \"summary\": \"The new REVIEW_ROLES branch returns True ('dispatches ... as a voting code reviewer') without checking installed or has_profile because lines 83-86 only guard role == 'executor', so office route policy falsely reports agy/gemini-4-hydrogen@high as dispatching even when agy is uninstalled or lacks an office_profiles.reviewer profile (as in shipped adapters/seed/agy.yaml), where candidates.build_candidates skips it as not-installed or no-profile.\"}, {\"severity\": \"minor\", \"file\": \"src/office/configcmd.py\", \"line\": 98, \"summary\": \"_user_allowed_seed resolves the candidate through route_probe.candidate_from_spec, which sets harness_version from adapters.harness_version instead of adapters.route_version, so with a user-override adapter a major-pinned canonical allow rule (written by office route allow) can let the route pass validate_seed even though routing rejects the match against 'user-override-<hash>'.\"}]}\n",
+  "reviewer": "helium",
+  "route": "agy/gemini-helium@high",
+  "source": "pr",
+  "status": "ok",
+  "stderr_tail": "",
+  "verdict": "RECHECK",
+  "wall_seconds": 90.9
+}

@@ -139,3 +139,24 @@ def test_planted_cases_are_complete():
         assert truth["file"] and truth["line"] and truth["keywords"]
         classes.add(truth["class"])
     assert classes == {"logic", "auth", "off-by-one", "missing-test", "race"}
+
+
+def test_shadow_review_accepts_helium_with_same_argv_and_prompt_as_hydrogen(tmp_path):
+    assert shadow.REVIEWERS["helium"] == {"route": "agy/gemini-helium@high"}
+    hy_cmd = shadow.reviewer_cmd("hydrogen", "PROMPT", tmp_path, tmp_path / "last.txt")
+    he_cmd = shadow.reviewer_cmd("helium", "PROMPT", tmp_path, tmp_path / "last.txt")
+    assert he_cmd == ["gemini-helium-high" if x == "gemini-4-hydrogen-high" else x for x in hy_cmd]
+    assert "--mode" in he_cmd and he_cmd[he_cmd.index("--mode") + 1] == "plan"
+    assert "--dangerously-skip-permissions" not in he_cmd
+
+
+def test_scorecard_ignores_vision_directory_and_matches_helium_results():
+    data = scorecard.load(LANE)
+    assert not any(k.startswith("vision") or k == "identity" for k in data["results"])
+    scores = scorecard.score(data)
+    he = scores["helium"]
+    hy = scores["hydrogen"]
+    assert (he["caught"], he["planted"], he["agree"], he["compared"], he["rejected"], he["findings"], he["escapes"]) == (
+        5, 5, 6, 9, 0, 14, 2)
+    assert (hy["caught"], hy["planted"], hy["agree"], hy["compared"], hy["rejected"], hy["findings"], hy["escapes"]) == (
+        5, 5, 7, 9, 0, 12, 1)
