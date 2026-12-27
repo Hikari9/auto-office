@@ -1064,39 +1064,61 @@ def prove_lane_prs(con, run: dict, *, method: str, base: str, integrated: str | 
                 raise Refused("repair-misses-member", f"{task['id']}'s accepted commit {commit[:12]} is not in "
                               f"{rid}'s accepted commit {head[:12]}, so the lane PR would drop it; nothing merged",
                               preserved="no merge by this step", next_step="office status")
-        if pr.get("merged"):
-            continue
-        _require_lane_review(con, run, rid, head)
-        if not pr.get("number"):
-            raise Refused("no-pr", f"{rid} has no PR; nothing merged", preserved="no merge by this step",
-                          next_step="office status (a pr.error notice names why)")
-        remote = _view_pr(run, pr["number"])
-        if remote is None:
-            raise Refused("pr-head-unknown", f"could not read #{pr['number']} ({rid}); nothing merged",
-                          preserved="no merge by this step", next_step="office land again once gh pr view works")
-        if remote["state"] == "MERGED":
-            continue  # adopted by the merge loop, never merged again
-        if method == "rebase":
-            raise Refused("lane-pr-rebase", f"#{pr['number']} ({rid}) lands a repaired lane as one PR whose branch "
-                          "holds merge commits, which a rebase merge cannot replay, and rebase is the run's only "
-                          "merge method; nothing merged", preserved="no merge by this step",
-                          next_step="allow merge commits or squash merging on the repository, merge "
-                                    f"#{pr['number']} that way, then office land (it adopts the merge)")
-        _require_lane_head(con, run, repair, remote["head"], base)
-        by_hand = []
-        for task in members:
-            number = (task.get("pr") or {}).get("number")
-            seen = _view_pr(run, number) if number and not task["pr"].get("merged") else None
-            if not seen or seen["state"] != "MERGED" or seen["base"] != base:
-                continue
-            if not _reviewed_head(con, run, task, seen["head"], base):
-                raise Refused("member-merged-unreviewed", f"#{number} ({task['id']}) was merged into {base} at head "
-                              f"{seen['head'][:12]}, which is not the accepted revision; {base} holds unreviewed work, "
-                              "so nothing more is merged", preserved="no merge by this step",
-                              next_step=f"revert #{number} on {base}, then office land again")
-            by_hand.append(f"{task['id']} #{number}")
-        if by_hand and integrated:
+        merged, remote = pr.get("merged"), None
+        if not merged:
+            _require_lane_review(con, run, rid, head)
+            if not pr.get("number"):
+                raise Refused("no-pr", f"{rid} has no PR; nothing merged", preserved="no merge by this step",
+                              next_step="office status (a pr.error notice names why)")
+            remote = _view_pr(run, pr["number"])
+            if remote is None:
+                raise _unreadable_pr(rid, pr["number"])
+            merged = remote["state"] == "MERGED"  # adopted by the merge loop, never merged again
+        if not merged:
+            if remote["state"] != "OPEN":
+                raise Refused("lane-pr-closed", f"#{pr['number']} ({rid}) is {remote['state'] or 'unreadable'}, not "
+                              "open; nothing merged", preserved="no merge by this step",
+                              next_step=f"reopen #{pr['number']} on GitHub, then office land again")
+            if method == "rebase":
+                raise Refused("lane-pr-rebase", f"#{pr['number']} ({rid}) lands a repaired lane as one PR whose branch "
+                              "holds merge commits, which a rebase merge cannot replay, and rebase is the run's only "
+                              "merge method; nothing merged", preserved="no merge by this step",
+                              next_step="allow merge commits or squash merging on the repository, merge "
+                                        f"#{pr['number']} that way, then office land (it adopts the merge)")
+            _require_lane_head(con, run, repair, remote["head"], base)
+        by_hand = _merged_by_hand(con, run, members, pr, base)
+        if by_hand and integrated and not merged:
             _require_reviewed_tree(con, run, base, integrated, by_hand)
+
+
+def _merged_by_hand(con, run: dict, members: list[dict], lane_pr: dict, base: str) -> list[str]:
+    """The members somebody merged into `base` outside Office. One that cannot be read, or was merged at a head
+    Office did not review, refuses, also when the lane PR is already merged."""
+    found = []
+    for task in members:
+        pr = task.get("pr") or {}
+        number = pr.get("number")
+        if not number or pr.get("merged"):
+            continue
+        seen = _view_pr(run, number)
+        if seen is None:
+            raise _unreadable_pr(task["id"], number)
+        if seen["state"] != "MERGED" or seen["base"] != base:
+            continue
+        if not _reviewed_head(con, run, task, seen["head"], base):
+            raise Refused("member-merged-unreviewed", f"#{number} ({task['id']}) was merged into {base} at head "
+                          f"{seen['head'][:12]}, which is not the accepted revision; {base} holds unreviewed work, so "
+                          "nothing more is merged", preserved="no merge by this step",
+                          next_step=f"check what #{number} added to {base}; to land anyway, merge "
+                                    f"#{lane_pr.get('number')} by hand, then office close --landed-externally "
+                                    f"{lane_pr.get('url')} --quote \"<words>\"")
+        found.append(f"{task['id']} #{number}")
+    return found
+
+
+def _unreadable_pr(task_id: str, number: int) -> Refused:
+    return Refused("pr-head-unknown", f"could not read #{number} ({task_id}); nothing merged",
+                   preserved="no merge by this step", next_step="office land again once gh pr view works")
 
 
 def _require_lane_review(con, run: dict, rid: str, head: str) -> None:
@@ -1132,7 +1154,8 @@ def _reviewed_head(con, run: dict, task: dict, head: str, base: str) -> bool:
         return True
     repo = Path(run["repo_root"])
     branch = state.get_dispatch(con, task["current_dispatch_id"])["branch"]
-    _git(repo, "fetch", "-q", "origin", base, branch)
+    _git(repo, "fetch", "-q", "origin", base)
+    _git(repo, "fetch", "-q", "origin", branch)  # apart: a deleted branch must not leave the base stale
     while head not in reviewed:
         parents = _git(repo, "rev-list", "--parents", "-n", "1", head).stdout.split()[1:]
         if len(parents) != 2 or not paths.is_ancestor(repo, parents[1], f"origin/{base}"):

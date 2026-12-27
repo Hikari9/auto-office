@@ -131,6 +131,9 @@ def main(argv: list[str]) -> int:
                 pr["state"], pr["merged_with"] = "merged", method
                 if str(pr["number"]) in (s.get("lost_merge_answers") or []):  # merged, but the answer never arrived
                     code, out = 1, "error connecting to api.github.com"
+        elif argv[1] == "view" and (s.get("view_failures") or {}).get(str(pr["number"]), 0) > 0:
+            s["view_failures"][str(pr["number"])] -= 1  # `view_failures: {"<n>": times}`
+            code, out = 1, "HTTP 502: could not read"
         elif argv[1] == "view":
             out = json.dumps({"number": pr["number"], "url": pr["url"], "body": pr["body"], "title": pr["title"],
                               "state": pr["state"].upper(), "isDraft": pr["draft"],
@@ -140,6 +143,9 @@ def main(argv: list[str]) -> int:
                               **({"files": changed_files(pr)} if "files" in (opt(argv, "--json") or "") else {}),
                               "statusCheckRollup": s.get("checks", [])})
         elif argv[1] == "checks":
+            if moved := (s.get("push_on_checks") or {}).pop(str(pr["number"]), None):  # someone pushes while it waits
+                origin = subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True, text=True).stdout.strip()
+                subprocess.run(["git", "--git-dir", origin, "update-ref", f"refs/heads/{pr['head']}", moved], check=True)
             code = s.get("checks_exit", 0)
             out = s.get("checks_out") or ("no required checks reported" if code == 0 else "build  fail")
     state_path().write_text(json.dumps(s))

@@ -192,7 +192,7 @@ def _run_lane(con, lane: dict, repo: Path, base: str) -> tuple[dict, list[tuple[
         raise Refused("batch-run-settings", f"{lane['id']}: PRs are disabled or the run uses another base")
     pairs = []
     covered = lane_repair.covered(con, run)  # a repaired lane lands as its lane PR alone
-    for task in integration._topo(integration.accepted_set(con, run) or []):
+    for task in land._merge_order(con, run, covered):
         if prs.has_pr(task) and task["id"] not in covered:
             pr = (state.get_task(con, run["id"], task["id"]) or {}).get("pr") or {}
             if not isinstance(pr.get("number"), int):
@@ -265,6 +265,9 @@ def _entries(manifest: dict, con, repo: Path) -> tuple[list[dict], dict[int, dic
         # A stacked run PR may only rest on the batch base or on another PR of the same run.
         # Otherwise its pinned head would carry history the run never accepted.
         run_branches = {infos[n]["headRefName"] for n in numbers}
+        if run is not None:  # a task cut from a covered member rests on its branch; it merges after the lane PR
+            run_branches |= {(state.get_task(con, run["id"], m).get("pr") or {}).get("branch")
+                             for m in lane_repair.covered(con, run)}
         for number in numbers:
             info = infos[number]
             if info["state"] == "OPEN" and info["baseRefName"] not in run_branches | {manifest["base"]}:

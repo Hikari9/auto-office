@@ -904,10 +904,12 @@ def _close_landed_externally(con, run: dict, ref: str, quote: str | None = None)
 
 
 def _cover_lane_pr(con, run: dict, pr: dict, res: Result) -> None:
-    """A merged PR that is a repaired lane's PR also lands the tasks it covers (#1719)."""
+    """A repaired lane's merged PR also lands the tasks it covers (#1719): the named one, and any other lane's."""
     from office import land, lane_repair
     for repair in lane_repair.repairs(con, run):
-        if (repair.get("pr") or {}).get("url") == pr["url"]:
+        lane_pr = repair.get("pr") or {}
+        named = lane_pr.get("url") == pr["url"]
+        if named or (lane_pr.get("number") and (land._view_pr(run, lane_pr["number"]) or {}).get("state") == "MERGED"):
             land.cover_members(con, run, repair["id"], pr.get("base") or "main", res)
 
 
