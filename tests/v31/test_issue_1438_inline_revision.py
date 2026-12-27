@@ -2,7 +2,7 @@
 
 Run 854bfb2c started on 3.34.1 with `--planner dedicated --quote` and no `--orchestrator`, so intake checked nothing,
 froze a dedicated planner, and every later contract amendment queued a separate planner pane although the
-orchestrator (claude/claude-opus-5-6@medium) is an accepted planner. Revisions now re-check eligibility.
+orchestrator (claude/claude-opus-5-5@medium) is an accepted planner. Revisions now re-check eligibility.
 """
 from __future__ import annotations
 
