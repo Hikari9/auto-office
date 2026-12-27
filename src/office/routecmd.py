@@ -62,8 +62,9 @@ def _dispatch_view(row: dict, state: dict, installed: bool = True, has_profile: 
         candidate = candidate or {**row, "harness": row.get("invocation_harness")}
         scope = ("executes XS-L tasks and reviews code and plans (@high) and visuals (@low) only as the exact "
                  f"user-allowed agy/{model} route for that role; never XL; " if model == hydrogen_trials.MODEL else
-                 "executes XS-L tasks as an executor only (never XL, a reviewer, a planner or a worker; "
-                 "low, medium and high, never xhigh); ")
+                 "executes XS-L tasks (low, medium and high, never xhigh or XL) and reviews code and plans (@high) "
+                 f"and visuals (@low) only as the exact user-allowed agy/{model} route for that role; "
+                 "never a planner, worker or other reviewer; ")
         rules = (f"{name} {scope}"
                  "automatic effort per size (XS/low, S/medium, M/high, none for L); "
                  "automatic only for bounded, reversible, low-risk S/M tasks when routing.hydrogen_trials.enabled "
@@ -167,7 +168,7 @@ def _slate_entry(row: dict, role: str) -> str:
         return route
     if model := next((m for m in hydrogen_trials.GATED_MODELS if m in route), None):
         gate = (f"the user's exact allow: office route allow {route} --role {role}"
-                if model == hydrogen_trials.MODEL and role in hydrogen_trials.REVIEW_ROLES
+                if role in hydrogen_trials.REVIEW_ROLES
                 else f"the {hydrogen_trials.label(model)} gate (hydrogen_trials)")
         return f"{route} (conditional, not dispatching without {gate})"
     return f"{route} (conditional)"

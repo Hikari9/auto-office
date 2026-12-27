@@ -7,7 +7,8 @@ reserved attempt is spent even if its launch subsequently fails or is abandoned.
 
 Gemini Helium took over Hydrogen's executor slots (2026-12-20) behind this same gate: one size/effort table,
 exact-probe veto, safe-task rule, enabled flag and canary limits. The limits are counted per model: a Hydrogen
-opportunity row never spends Helium's budget, and the reverse. Hydrogen alone keeps its reviewer roles.
+opportunity row never spends Helium's budget, and the reverse. Since 2026-12-27 (#1774), Helium shares
+Hydrogen's three reviewer roles (code and plan at high, visual at low) behind the same exact-allow and fresh-probe gate.
 """
 from __future__ import annotations
 
@@ -164,21 +165,21 @@ def route_refusal(candidate: dict, *, role: str, size: str | None, manual: bool,
     model = gated_model(candidate)
     if model is None:
         return None
-    if model == HELIUM and role != "executor":
-        return f"{label(model)} is an executor only (never a worker, planner or reviewer)"
+    name = label(model)
     if role in REVIEW_ROLES:
         # H3 (#1168) code reviewer, H5 (Rico 2026-11-15) plan reviewer; Rico 2026-11-19: also the first visual reviewer,
-        # through agy's plan-mode vision profile. Only the one exact effort the role runs at, only under the user's exact
-        # allow (a manual --review-as does not stand in for it, H4 #1178), always behind a fresh exact probe
-        # (manual_conformance), never through discovery or adaptive exploration.
+        # through agy's plan-mode vision profile; Helium shares these three roles (2026-12-27, #1774).
+        # Only the one exact effort the role runs at, only under the user's exact allow (a manual --review-as does not
+        # stand in for it, H4 #1178), always behind a fresh exact probe (manual_conformance), never through discovery
+        # or adaptive exploration.
         effort = REVIEW_EFFORTS[role]
         if candidate.get("harness") != "agy" or candidate.get("effort") != effort:
-            return f"Hydrogen reviews only as the exact agy/{MODEL}@{effort} route"
+            return f"{name} reviews only as the exact agy/{model}@{effort} route"
         if not user_allowed:
-            return f"Hydrogen review needs the user's exact allow of agy/{MODEL}@{effort} for {role}"
+            return f"{name} review needs the user's exact allow of agy/{model}@{effort} for {role}"
         return None
     if role != "executor":
-        return ("Hydrogen is an executor, a code, plan or visual reviewer only "
+        return (f"{name} is an executor, a code, plan or visual reviewer only "
                 "(never a worker, planner or other reviewer)")
     refusal = executor_refusal(candidate, size=size, manual=manual, config=config, risk=risk,
                                descriptor=descriptor, user_allowed=user_allowed)
@@ -216,8 +217,10 @@ def manual_denial(con, candidate: dict, *, role: str, size: str | None,
         denial = executor_refusal(candidate, size=size, manual=True)
     else:
         message = route_refusal(candidate, role=role, size=size, manual=True, user_allowed=user_allowed)
+        hint = (" or add the user's exact allow"
+                if (model != HELIUM or (role in REVIEW_ROLES and not user_allowed)) else "")
         denial = ((code(model, "role-refused"), message,
-                   f"route this role to a non-{name} route" + ("" if model == HELIUM else " or add the user's exact allow"))
+                   f"route this role to a non-{name} route{hint}")
                   if message else None)
     if denial:
         return denial

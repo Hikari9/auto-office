@@ -688,9 +688,9 @@ def build_candidates(con: sqlite3.Connection, role: str, *, probe: bool = True,
     overlay or the family floor says otherwise, and it needs no probe. Routing still applies deny,
     capability, quota and independence rules to it.
 
-    `vision_probe` (office doctor --probe-vision) lists the visual reviewer's exact Hydrogen route without the
-    user's allow so its vision proof can be recorded. The proof alone never dispatches it: routing still needs the
-    user's exact allow (hydrogen_trials.route_refusal).
+    `vision_probe` (office doctor --probe-vision) lists the visual reviewer's exact Hydrogen and Helium routes without
+    the user's allow so their vision proofs can be recorded. The proof alone never dispatches them: routing still needs
+    the user's exact allow (hydrogen_trials.route_refusal).
     """
     from office import onboarding, route_probe
     kind = KIND_FOR_ROLE.get(role, "worker")
@@ -730,7 +730,7 @@ def build_candidates(con: sqlite3.Connection, role: str, *, probe: bool = True,
         if gated := hydrogen_trials.gated_model(row):
             if role == "executor" and gated in manual_models:
                 allowed = {"source": "hydrogen-manual", "rule": label}
-            elif (gated == hydrogen_trials.MODEL and vision_probe and role == "visual_reviewer"
+            elif (vision_probe and role == "visual_reviewer"
                   and row.get("effort") == hydrogen_trials.REVIEW_EFFORTS["visual_reviewer"]):
                 allowed = {"source": "vision-probe", "rule": label}
             else:
@@ -1060,17 +1060,23 @@ def declared_candidate(harness: str, model: str, effort: str | None = None, *, r
                       next_step="complete exact Claude Code planner-role qualification before Fable activation")
     # The task's size, so a size-scoped allow or deny reads here as it does at routing time (#850, #1428).
     task_size = _recorded_task_size(run_id, scope)
-    # Helium executes only as an executor at low, medium or high, never XL: the executor gate (hydrogen_trials) then
-    # decides the task, like Hydrogen's. Every other pin stays held.
+    # Helium executes XS-L tasks at low, medium or high (never XL) and reviews code and plans at high and visuals at
+    # low: hydrogen_trials then decides the task or review, like Hydrogen's. Every other pin stays held.
     if route_policy.is_helium(named):
         # The gate's own refusal for an XL task or a missing effort, so the code names the model.
         gate = hydrogen_trials.executor_refusal(named, size=task_size or "S", manual=True) if role == "executor" and (
             task_size == "XL" or named["effort"] in (None, "", "none")) else None
         if gate:
             raise Refused(gate[0], gate[1], scope=role, next_step=gate[2])
+        if role in hydrogen_trials.REVIEW_ROLES and named["effort"] in (None, "", "none"):
+            want = hydrogen_trials.REVIEW_EFFORTS[role]
+            raise Refused(hydrogen_trials.code(hydrogen_trials.HELIUM, "effort-missing"),
+                          f"--review-as {hydrogen_trials.HELIUM} names no effort, and Helium reviews {role} at @{want} only",
+                          scope=role, next_step=f"use agy/{hydrogen_trials.HELIUM}@{want} with a fresh exact probe pass")
         if block := route_policy.hard_model_block(named, role, task_size):
             raise Refused("route-denied", block, scope=role,
-                          next_step="route this role or task elsewhere; Helium covers XS-L executors at low, medium or high")
+                          next_step=("route this role or task elsewhere; Helium covers XS-L executors at low, medium "
+                                     "or high, code and plan review at high, and visual review at low"))
     active_policy = route_policy.effective_role_state(named, role, required_user_policies(repo_root), task_size)
     policy_override = None
     if active_policy["state"] == "deny":

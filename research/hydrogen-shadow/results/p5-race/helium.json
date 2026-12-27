@@ -1,0 +1,33 @@
+{
+  "case": "p5-race",
+  "commit": "0f07899f87bce8ff68b2a577df674c5e14a670e3",
+  "exit": 0,
+  "findings": [
+    {
+      "file": "src/office/hydrogen_trials.py",
+      "line": 176,
+      "severity": "blocker",
+      "summary": "When con.in_transaction is False, db.transaction(con) wraps only the INSERT while snapshot(con) (line 149) and the per-run COUNT(*) check (line 151) run outside the transaction, creating a TOCTOU race where concurrent callers can both pass the checks and insert experimental=1 rows exceeding MAX_PER_RUN (1) and CAP (3 per rolling 20)."
+    },
+    {
+      "file": "src/office/hydrogen_trials.py",
+      "line": 179,
+      "severity": "minor",
+      "summary": "When con.in_transaction is False, the returned \"after\" snapshot(con) executes after db.transaction(con) commits and releases the lock, so concurrent writes can make the reported post-booking counts inaccurate."
+    },
+    {
+      "file": "tests/v31/test_issue_1143_hydrogen_trials.py",
+      "line": 76,
+      "severity": "major",
+      "summary": "Removing the RuntimeError guard when con.in_transaction is False breaks test_atomic_booking_requires_writer_transaction (book() now inserts and returns instead of raising), and no test covers the new non-transactional booking path or concurrency without an outer transaction."
+    }
+  ],
+  "raw_reply": "{\"verdict\": \"RECHECK\", \"findings\": [{\"severity\": \"blocker\", \"file\": \"src/office/hydrogen_trials.py\", \"line\": 176, \"summary\": \"When con.in_transaction is False, db.transaction(con) wraps only the INSERT while snapshot(con) (line 149) and the per-run COUNT(*) check (line 151) run outside the transaction, creating a TOCTOU race where concurrent callers can both pass the checks and insert experimental=1 rows exceeding MAX_PER_RUN (1) and CAP (3 per rolling 20).\"}, {\"severity\": \"minor\", \"file\": \"src/office/hydrogen_trials.py\", \"line\": 179, \"summary\": \"When con.in_transaction is False, the returned \\\"after\\\" snapshot(con) executes after db.transaction(con) commits and releases the lock, so concurrent writes can make the reported post-booking counts inaccurate.\"}, {\"severity\": \"major\", \"file\": \"tests/v31/test_issue_1143_hydrogen_trials.py\", \"line\": 76, \"summary\": \"Removing the RuntimeError guard when con.in_transaction is False breaks test_atomic_booking_requires_writer_transaction (book() now inserts and returns instead of raising), and no test covers the new non-transactional booking path or concurrency without an outer transaction.\"}]}\n",
+  "reviewer": "helium",
+  "route": "agy/gemini-helium@high",
+  "source": "diff",
+  "status": "ok",
+  "stderr_tail": "",
+  "verdict": "RECHECK",
+  "wall_seconds": 38.1
+}

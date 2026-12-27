@@ -401,18 +401,24 @@ def is_helium(cand: dict) -> bool:
         } for field in ("model_id", "invocation_model_id", "alias_resolved_to"))
 
 
-HELIUM_PROBE_ONLY = ("Gemini Helium is probe-only outside the executor slots: it executes XS-L tasks at low, medium or "
-                     "high behind the Hydrogen executor gate, and is held for every reviewer role, XL tasks and xhigh")
+HELIUM_PROBE_ONLY = ("Gemini Helium is probe-only outside its admitted slots: it executes XS-L tasks at low, medium or "
+                     "high behind the Hydrogen executor gate, and reviews code and plans at high and visuals at low "
+                     "only under the user's exact allow and a fresh exact probe; it is held for integration review, "
+                     "workers, planners, every other role, XL tasks and xhigh")
 HELIUM_EXECUTOR_EFFORTS = ("low", "medium", "high")
 
 
 def hard_model_block(cand: dict, role: str, size: str | None = None) -> str | None:
     """A model's hard role boundary: no user allow, override receipt or --as lifts it.
 
-    Helium is admitted only as an executor at low, medium or high, and not for an XL task. Whether it runs a given
-    task is the executor gate's (hydrogen_trials) decision."""
+    Helium executes XS-L tasks at low, medium or high behind the Hydrogen executor gate, and reviews code and plans
+    at high and visuals at low behind the same exact-allow and fresh-probe gate as Hydrogen. Whether it runs a given
+    task or review is hydrogen_trials' decision."""
     if is_helium(cand):
         if role == "executor" and size != "XL" and cand.get("effort") in HELIUM_EXECUTOR_EFFORTS:
+            return None
+        from office import hydrogen_trials
+        if role in hydrogen_trials.REVIEW_ROLES and cand.get("effort") == hydrogen_trials.REVIEW_EFFORTS[role]:
             return None
         return HELIUM_PROBE_ONLY
     return fable_role_block(cand, role)

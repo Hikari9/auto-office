@@ -1,0 +1,27 @@
+{
+  "case": "p4-missing-test",
+  "commit": "0f07899f87bce8ff68b2a577df674c5e14a670e3",
+  "exit": 0,
+  "findings": [
+    {
+      "file": "src/office/jobs.py",
+      "line": 91,
+      "severity": "major",
+      "summary": "No tests were added for `kick_throttle_seconds()` or for `kick()` honoring `OFFICE_KICK_THROTTLE_SECONDS`, so regressions in override behavior, default fallback, or rejection of invalid, negative, and non-finite values will go undetected."
+    },
+    {
+      "file": "src/office/jobs.py",
+      "line": 101,
+      "severity": "minor",
+      "summary": "`kick_throttle_seconds()` accepts arbitrarily large finite floats (such as `1e11` or `1e14`), causing `now - timedelta(seconds=kick_throttle_seconds())` in `kick()` (line 454) to raise an unhandled `OverflowError` before entering the transaction instead of falling back to the default or clamping."
+    }
+  ],
+  "raw_reply": "{\"verdict\": \"RECHECK\", \"findings\": [{\"severity\": \"major\", \"file\": \"src/office/jobs.py\", \"line\": 91, \"summary\": \"No tests were added for `kick_throttle_seconds()` or for `kick()` honoring `OFFICE_KICK_THROTTLE_SECONDS`, so regressions in override behavior, default fallback, or rejection of invalid, negative, and non-finite values will go undetected.\"}, {\"severity\": \"minor\", \"file\": \"src/office/jobs.py\", \"line\": 101, \"summary\": \"`kick_throttle_seconds()` accepts arbitrarily large finite floats (such as `1e11` or `1e14`), causing `now - timedelta(seconds=kick_throttle_seconds())` in `kick()` (line 454) to raise an unhandled `OverflowError` before entering the transaction instead of falling back to the default or clamping.\"}]}\n",
+  "reviewer": "helium",
+  "route": "agy/gemini-helium@high",
+  "source": "diff",
+  "status": "ok",
+  "stderr_tail": "",
+  "verdict": "RECHECK",
+  "wall_seconds": 33.1
+}

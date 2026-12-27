@@ -508,11 +508,17 @@ def _probe_all(con) -> list[str]:
     all_adapters = adapters.load_all()
     cands, _ = candidates.build_candidates(con, "visual_reviewer", probe=False,
                                            family_floors=config.get("model_family_floors"), vision_probe=True)
-    # Preferred routes first; a route with a current proof is not re-probed.
+    # Preferred routes first, plus any vision-probe routes so doctor --probe-vision never drops them past the cap (#1774).
     seed = candidates.role_policy(config, "visual_reviewer").get("preferred_seed")
     rank = {id(c): routing.preferred_rank(c, seed) for c in cands}
     cands.sort(key=lambda c: rank[id(c)] if rank[id(c)] is not None else len(seed or []))
-    for cand in cands[:6]:
+    selected = list(cands[:6])
+    seen = {id(c) for c in selected}
+    for cand in cands[6:]:
+        if "(vision-probe:" in str(cand.get("status_reason") or "") and id(cand) not in seen:
+            selected.append(cand)
+            seen.add(id(cand))
+    for cand in selected:
         adapter = all_adapters[cand["adapter_id"]]
         cached = conformance.proof_status(con, cand, adapter, "vision")
         if cached:
