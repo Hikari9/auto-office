@@ -251,9 +251,12 @@ def advance(wt: Path, repair_id: str, commit: str) -> None:
     # A merge of its own over someone's unfinished one would end in an abort that discards their resolutions.
     if (paths.git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False)
             or paths.git(wt, "status", "--porcelain", "--untracked-files=no").strip()):
-        raise Refused("repair-worktree-dirty", f"{repair_id}'s worktree has uncommitted changes or an unfinished merge",
+        # A launch job records only the message, so a revoked repair's step is named there too.
+        revoked = _only_revoked(wt, repair_id)
+        raise Refused("repair-worktree-dirty", f"{repair_id}'s worktree has uncommitted changes or an unfinished merge"
+                      + (f"; commit them there, then office dispatch {repair_id}" if revoked else ""),
                       scope=repair_id, preserved="the repair worktree",
-                      next_step=f"commit them in {wt}, " + (f"then office dispatch {repair_id}" if _only_revoked(wt, repair_id)
+                      next_step=f"commit them in {wt}, " + (f"then office dispatch {repair_id}" if revoked
                                                             else f"or office rerun {repair_id} --fresh --stash-wip"))
     merged = subprocess.run(["git", "-C", str(wt), "merge", "-q", "--ff", "--no-edit", "-m",
                              f"office: bring {repair_id} to its start commit", commit], capture_output=True, text=True,
@@ -262,10 +265,11 @@ def advance(wt: Path, repair_id: str, commit: str) -> None:
         unmerged = paths.git(wt, "diff", "--name-only", "--diff-filter=U", check=False)
         subprocess.run(["git", "-C", str(wt), "merge", "--abort"], capture_output=True)
         # Only a content conflict is one the repair's executor can resolve; anything else git names stays a refusal.
-        again = (f"office dispatch {repair_id}" if _only_revoked(wt, repair_id)
-                 else f"office rerun {repair_id} --fresh")
+        revoked = _only_revoked(wt, repair_id)
+        again = f"office dispatch {repair_id}" if revoked else f"office rerun {repair_id} --fresh"
         raise Refused("repair-start-conflict" if unmerged else "repair-start-blocked",
-                      f"{repair_id}'s worktree cannot take its start commit {commit[:12]}: "
+                      f"{repair_id}'s worktree cannot take its start commit {commit[:12]}"
+                      + (f"; merge it there, commit, then {again}" if revoked else "") + ": "
                       f"{(merged.stderr or merged.stdout).strip()[:200]}", scope=repair_id,
                       preserved="the repair worktree",
                       next_step=f"merge {commit[:12]} into it by hand and commit, then {again}")

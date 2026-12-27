@@ -698,9 +698,12 @@ def test_a_missing_start_commit_names_a_command_that_starts_the_repair_once_rest
     _starts_x1(env, out, STAGES[stage])
 
 
-@pytest.mark.parametrize("stage", STAGES)
+@pytest.mark.parametrize("stage", [*STAGES, "submitted"])
 def test_an_unaccepted_member_names_a_command_that_starts_the_repair_once_accepted(env, stage):
-    _repair_at(env, stage)
+    _repair_at(env, "ran" if stage == "submitted" else stage)
+    if stage == "submitted":  # dispatch starts nothing from here either
+        _set_status(env, "X1", "submitted")
+        stage = "ran"
     _set_status(env, "T2", "submitted")  # a member is being redone
     trigger = ("rerun", "X1", "--fresh") if stage == "ran" else ("dispatch", "X1")
     code, out = env.office(*trigger, env=EXTERNAL)
@@ -742,11 +745,13 @@ def test_a_revoked_repair_whose_worktree_cannot_advance_names_a_command_that_sta
     _main_moves(env, "moved.txt")
     env.office("dispatch", "X1", env=EXTERNAL)  # the launch job cannot bring the worktree up and records its message
     assert _task(env, "X1")["status"] == "blocked"
+    shown = env.office("status")[1]
+    assert "commit them there, then office dispatch X1" in shown or "merge it there, commit, then office dispatch X1" in shown, shown
     code, out = env.office("rerun", "X1", "--fresh", "--stash-wip", env=EXTERNAL)
     assert code == 4 and "no-ended-executor" in out, out
     job = _q(env, "SELECT payload_json FROM outbox WHERE kind='launch_agent' AND status='failed'")[0]
     start = json.loads(job["payload_json"])["repair_start"]
-    with pytest.raises(state.Refused) as refused:  # the job records only the message, so read the step it carries
+    with pytest.raises(state.Refused) as refused:  # the refusal's own next step, which the job does not record
         lane_repair.advance(wt, "X1", start)
     step = refused.value.next_step
     assert step.endswith("then office dispatch X1") and "office rerun" not in step, step
@@ -759,6 +764,37 @@ def test_a_revoked_repair_whose_worktree_cannot_advance_names_a_command_that_sta
         _commit_in(env, wt, path, "resolved by hand\n")
     before = len(_dispatches(env, "X1"))
     env.office("dispatch", "X1", env=EXTERNAL, check=0)
+    assert len(_dispatches(env, "X1")) == before + 1 and _task(env, "X1")["status"] == "running"
+
+
+@pytest.mark.parametrize("stage", ["revoked", "ran"])
+def test_a_start_commit_git_will_not_merge_names_a_command_that_starts_the_repair(env, stage):
+    _repair_at(env, "never-started" if stage == "revoked" else stage)
+    if stage == "revoked":
+        env.office("dispatch", "X1", env=EXTERNAL, check=0)
+    wt = Path(_dispatches(env, "X1")[0]["worktree"])
+    blocker = wt / "moved.txt"
+    blocker.write_text("untracked, and in the way\n")  # not a conflict: git refuses to overwrite it
+    if stage == "revoked":
+        env.office("revoke", "X1", check=0)
+    _main_moves(env, "moved.txt")
+    if stage == "revoked":
+        env.office("dispatch", "X1", env=EXTERNAL)
+        out = env.office("status")[1]
+        assert "merge it there, commit, then office dispatch X1" in out, out
+        job = _q(env, "SELECT payload_json FROM outbox WHERE kind='launch_agent' AND status='failed'")[0]
+        start, command = json.loads(job["payload_json"])["repair_start"], ("dispatch", "X1")
+    else:
+        code, out = env.office("rerun", "X1", "--fresh", env=EXTERNAL)
+        assert code == 4 and "repair-start-blocked" in out, out
+        step = _next_line(out)
+        start = step.split()[2]
+        assert step == f"next: merge {start} into it by hand and commit, then office rerun X1 --fresh", out
+        command = ("rerun", "X1", "--fresh")
+    blocker.unlink()
+    env.git("-c", "user.email=a@b", "-c", "user.name=w", "merge", "-q", "--no-edit", start, cwd=wt)
+    before = len(_dispatches(env, "X1"))
+    env.office(*command, env=EXTERNAL, check=0)
     assert len(_dispatches(env, "X1")) == before + 1 and _task(env, "X1")["status"] == "running"
 
 

@@ -3563,7 +3563,10 @@ def disposition(con, run: dict, spec: str, how: str, note: str, *, quote: str | 
             if owner != "<owner>":
                 otask = state.get_task(con, run["id"], owner)
                 if otask and (gates.worker_live(con, otask.get("current_dispatch_id")) or bool(gates.live_task_session(con, run["id"], owner))):
-                    owner_live = True
+                    from office import dispatch
+                    # A revoked repair has no session to prompt, though its external one still reads as live.
+                    owner_live = not (lane_repair.is_repair(otask)
+                                      and dispatch.revoked_without_live_lease(con, run["id"], owner))
             repair_cmd = f'office prompt {owner} -- "fix {spec}, then office submit"' if owner_live else lane_repair.start_step(con, run, owner)
             raise Refused("fix-unverified", f"{spec} is blocking: no accepted later revision from a "
                           "co-owner proves it fixed. A fix is not a dismissal; the independent lane "
