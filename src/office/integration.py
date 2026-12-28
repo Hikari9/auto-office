@@ -24,7 +24,8 @@ import time
 import uuid
 from pathlib import Path
 
-from office import briefs, contract, db, gates, jobs, paths, planfile, portable, review_parse, state, verification_coverage, worktree_setup
+from office import (briefs, contract, db, gates, jobs, lane_repair, paths, planfile, portable, review_parse, state,
+                    verification_coverage, worktree_setup)
 from office.util import dumps, now_iso, sha256_obj
 
 
@@ -338,7 +339,8 @@ def _integrate(con, run: dict, job: dict) -> dict:
     import os
     genv = dict(os.environ, **paths.commit_identity_env(repo))
     previous = []
-    for t in tasks:
+    # A lane repair holds its members' commits: merged first, a member it resolved against a moved base is already in.
+    for t in sorted(tasks, key=lambda t: not lane_repair.is_repair(t)):
         commit = revs[t["id"]]["commit_sha"]
         if subprocess.run(["git", "-C", str(wt), "merge-base", "--is-ancestor", commit, "HEAD"], capture_output=True).returncode == 0:
             previous.append(t)

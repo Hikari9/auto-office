@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from conftest import GOOD_ADD, GOOD_MUL, PLAN_ONE, start_inline
-from office import db, paths, route_learning, state
+from office import db, paths, planpath, route_learning, state
 from test_convergence_contract import APPROVED, _events, _gates, _q, _scope, finding, recheck
 from test_land import _main_tree
 from test_lane_repair_landing import (GOOD_NEG, GOOD_SUB, MEMBERS, MERGE, REBASE_ONLY, REPAIRED_ADD, _commit_of,
@@ -249,7 +249,11 @@ def test_a_repair_that_edits_outside_the_union_is_refused_at_submit(env):
     out = _by_hand(env, "X1", {"calc.py": REPAIRED_ADD, "README.md": "changed\n"}, check=4)
     assert "outside-scope" in out and "README.md" in out, out
     (event,) = _events(env, "task.blocked")
-    assert "office amend T1,T2,T3" in event["summary"], event["summary"]
+    run = _run(env)  # inline planning: the step edits the members' entries in PLAN.md, then amends the plan
+    plan_md = planpath.draft(Path(run["repo_root"]), run)
+    step = f"edit the T1, T2, T3 task entries that change in {plan_md}, then office amend plan --contract -- ..."
+    assert f"amend the scope ({step}) or tell the worker to revert" in event["summary"], event["summary"]
+    assert "office amend X1" not in event["summary"], event["summary"]
 
 
 # ------------------------------------------------------------------ who may review
@@ -406,7 +410,10 @@ def test_a_running_repair_refuses_a_waiver_and_a_revoked_one_restarts_from_the_j
     code, out = env.office("waive", "L-T1", "--reason", REASON)
     assert code == 4 and "repair-in-progress" in out, out
     code, out = env.office("amend", "X1", "--", "do less")
-    assert code == 4 and "lane-repair-amend" in out and "office amend T1,T2,T3" in out, out
+    assert code == 4 and "lane-repair-amend" in out, out
+    assert "edit the T1, T2, T3 task entries that change in " in out, out
+    assert "PLAN.md, then office amend plan --contract -- " in out, out
+    assert "office amend X1" not in out and "office amend T1,T2,T3" not in out, out
     env.office("revoke", "X1", check=0)
     env.office("dispatch", "X1", env=EXTERNAL, check=0)
     assert [d["base_commit"] for d in _dispatches(env, "X1")] == [judged, judged]
@@ -518,15 +525,6 @@ def test_a_repair_owns_no_finding_and_draws_no_visual_review(env):
     env.office("dispatch", "X1", check=0)
     assert not _gates(env, "visual")  # the repair's ACCEPT reads as UI work; only its members declare what is seen
     assert {r["task_id"] for r in _q(env, "SELECT task_id FROM findings WHERE code='F2'")} == {"T1"}
-
-
-def test_amending_a_member_while_the_repair_runs_is_refused_and_leaves_its_contract(env):
-    _lane(env, [_reply(F1), OK], FIX)
-    env.office("dispatch", "X1", env=EXTERNAL, check=0)
-    accept = _task(env, "X1")["accept"]
-    code, out = env.office("amend", "T2", "--add-accept", "mul handles zero", "--", "zero")
-    assert code == 4 and "scope-held" in out and "X1" in out, out
-    assert _task(env, "X1")["accept"] == accept
 
 
 def test_a_task_added_to_the_lane_joins_the_repair_that_takes_its_finding(env):

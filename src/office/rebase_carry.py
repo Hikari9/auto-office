@@ -23,10 +23,10 @@ import difflib
 from dataclasses import dataclass
 from pathlib import Path
 
-from office import (contract, convergence, db, gates, integration, paths, state, storage_rules, verification_coverage,
-                    visual_carry)
+from office import (contract, convergence, db, gates, integration, lane_repair, paths, state, storage_rules,
+                    verification_coverage, version, visual_carry)
 from office.state import Refused
-from office.util import now_iso, sha256_obj
+from office.util import dumps, now_iso, sha256_obj
 
 SCOPE = "S-rebase"
 WAITING = "carry waiting for checks"
@@ -572,7 +572,8 @@ def outstanding_repair(con, run: dict, task_id: str) -> str | None:
 # ------------------------------------------------------------------ a removed task's work
 #
 # The run's landing keeps under REMOVED: `checked` (commit -> the removed tasks it was judged against and those it
-# still holds), `taken` (removed task -> its work and the commits that took it out) and `notes` (what a brief says).
+# still holds), `taken` (removed task -> its work and the commits that took it out), `notes` (what a brief says) and
+# `waiting` (a live repair not yet told to take work out: another task's live lease holds one of the files).
 # Git runs outside transactions, so a transaction reads only the recorded verdict.
 
 REMOVED = "removed_work"
@@ -580,7 +581,7 @@ REMOVED = "removed_work"
 
 def _removal_record(con, run: dict) -> dict:
     found = (state.get_run(con, run["id"]).get("landing") or {}).get(REMOVED) or {}
-    return {key: dict(found.get(key) or {}) for key in ("checked", "taken", "notes")}
+    return {key: dict(found.get(key) or {}) for key in ("checked", "taken", "notes", "waiting")}
 
 
 def _save_removal(con, run: dict, record: dict) -> None:
@@ -588,13 +589,25 @@ def _save_removal(con, run: dict, record: dict) -> None:
     state.update_run(con, run["id"], landing={**landing, REMOVED: record})
 
 
+def _judges_removal(con, run: dict) -> bool:
+    """A run that carries approvals, and a run with a lane repair: both build on commits of other tasks, so neither may
+    keep a removed task's work (#1719)."""
+    return contract.has_rebase_carry(run) or (contract.has_lane_repair(run) and any(
+        lane_repair.is_repair(t) for t in state.tasks(con, run["id"])))
+
+
 def _removed_tasks(con, run: dict) -> list[str]:
-    """The removed tasks of a pinned run that have a commit."""
-    if not contract.has_rebase_carry(run):
+    """The removed tasks that have a commit, in a run that judges removed work."""
+    if not _judges_removal(con, run):
         return []
     return [r[0] for r in con.execute(
         "SELECT DISTINCT t.id FROM tasks t JOIN revisions r ON r.run_id=t.run_id AND r.task_id=t.id "
         "WHERE t.run_id=? AND t.status='cancelled' ORDER BY t.id", (run["id"],))]
+
+
+def holds_removals(con, run: dict) -> bool:
+    """Some task with a commit is removed, so a worktree built before that may hold its work. Reads the database only."""
+    return bool(_removed_tasks(con, run))
 
 
 def removal_verdict(con, run: dict, commit: str) -> str:
@@ -654,7 +667,7 @@ def removal_stuck(con, run: dict) -> str | None:
 
 def _gone(con, run: dict) -> dict[str, str]:
     """commit -> removed task, for each removed revision that changed something the compose base has not."""
-    if not contract.has_rebase_carry(run):
+    if not _judges_removal(con, run):
         return {}
     base = integration.compose_base(run)
     rows = con.execute("SELECT r.commit_sha, r.base_commit, t.id FROM tasks t JOIN revisions r ON r.run_id=t.run_id "
@@ -872,9 +885,13 @@ def check_removed(con, run: dict) -> dict:
                     _keep_taken(record, removed_id, work, commit)
             task = state.get_task(con, run["id"], tid)
             # Only the latest revision decides: an older accepted one is replaced when the latest is accepted.
-            if held and rid == task["current_revision_id"] and tid not in reopened:
+            if rid != task["current_revision_id"]:
+                continue
+            record["waiting"].pop(tid, None)
+            if held and tid not in reopened:
                 reopened.append(tid)
-                _reopen_holder(con, run, task, found)
+                if wait := _reopen_holder(con, run, task, found):
+                    record["waiting"][tid] = wait
         _save_removal(con, run, record)
         for tid, why in failed.items():
             state.emit(con, run, "task.removal_unchecked", f"{tid}: Office could not check its commit for removed work "
@@ -890,27 +907,108 @@ def check_removed(con, run: dict) -> dict:
     return {"removed": removed, "reopened": reopened}
 
 
-def _reopen_holder(con, run: dict, task: dict, found: dict) -> None:
+def _reopen_holder(con, run: dict, task: dict, found: dict) -> dict | None:
     """Say that `task` needs the removed work taken out. A task with a session in progress keeps its status: its
-    launch takes the work out, and acceptance refuses a commit that still holds it."""
+    launch takes the work out, and acceptance refuses a commit that still holds it. Returns what to keep under
+    `waiting` when its live session cannot be told yet."""
     tid, names = task["id"], ", ".join(found["tasks"])
     reason = f"restack: removed work: the plan removed {names}, and {tid}'s commit still holds that work"
     if task["status"] in ("accepted", "submitted", "changes_required"):
         state.update_task(con, run["id"], tid, status="changes_required", pause_reason=reason)
     state.emit(con, run, "task.restack_needed", f"{reason}; its rerun takes it out", task_id=tid)
     did = task.get("current_dispatch_id")
-    if gates.worker_live(con, did) and state.get_dispatch(con, did)["status"] == "running":
-        from office import dispatch
-        dispatch.relet_released_lease(con, run, task)
-        state.enqueue(con, run, "notify_worker", {"dispatch_id": did, "task_id": tid, "text":
-                      f"{reason} ({', '.join(found['tips'])}; files {', '.join(found['paths'])}). Take that work out in "
-                      "a new commit, keep your own, run your checks, then office submit."},
-                      dedup_key=f"notify:removed:{tid}:{','.join(found['tips'])}", max_attempts=1)
+    if not _in_session(con, did):
+        return None
+    wait = {"dispatch_id": did, "tasks": found["tasks"], "tips": found["tips"], "paths": list(found["paths"])}
+    if not (holder := _tell_holder(con, run, task, wait)):
+        return None
+    state.emit(con, run, "task.removal_waiting", f"{tid} waits to take the removed {names} work out: {holder} holds a "
+               "live lease on one of its files; it goes on by itself when that ends", task_id=tid)
+    return wait
+
+
+def _in_session(con, dispatch_id: str | None) -> bool:
+    """A live session that can still submit: a revoked one is left to its relaunch."""
+    if not gates.worker_live(con, dispatch_id):
+        return False
+    d = state.get_dispatch(con, dispatch_id)
+    return d["status"] == "running" and not con.execute(
+        "SELECT 1 FROM leases WHERE id=? AND revoked_at IS NOT NULL", (d["lease_id"],)).fetchone()
+
+
+def _widened(task: dict, wait: dict) -> list[str]:
+    """A repair's scope with the files it has to delete."""
+    return list(dict.fromkeys([*task["scope"], *(p for p in wait["paths"] if p != UNSEPARATED)]))
+
+
+def _tell_holder(con, run: dict, task: dict, wait: dict) -> str | None:
+    """Tell the live session of `task` to take the removed work out. A repair is first given those files: a member's
+    accepted revision may still hold them, so deleting them would read as a change outside its scope. The plan's next
+    sync takes them out again. While another task's live lease holds one, nothing is widened or said, and that task is
+    returned. Caller holds the transaction."""
+    from office import dispatch
+    tid, did = task["id"], wait["dispatch_id"]
+    dispatch.relet_released_lease(con, run, task)  # under its present scope, so it can still submit
+    if lane_repair.is_repair(task):
+        scope = _widened(task, wait)
+        if holder := dispatch.scope_holder(con, run, {**task, "scope": scope}):
+            return holder
+        state.update_task(con, run["id"], tid, scope=scope)
+        con.execute("UPDATE leases SET scope=? WHERE run_id=? AND task_id=? AND released_at IS NULL "
+                    "AND revoked_at IS NULL", (dumps(scope), run["id"], tid))
+    state.enqueue(con, run, "notify_worker", {"dispatch_id": did, "task_id": tid, "text":
+                  f"restack: removed work: the plan removed {', '.join(wait['tasks'])}, and {tid}'s commit still holds "
+                  f"that work ({', '.join(wait['tips'])}; files {', '.join(wait['paths'])}). Take that work out in "
+                  "a new commit, keep your own, run your checks, then office submit."},
+                  # a second removal can leave the same newest commits, so the removed tasks are part of the key
+                  dedup_key=f"notify:removed:{tid}:{','.join(wait['tasks'])}:{','.join(wait['tips'])}", max_attempts=1)
+    return None
+
+
+def removal_waits(con, run: dict) -> list[tuple[dict, dict, str | None]]:
+    """(repair, its wait, holder) for each live session still to be told to take removed work out; `holder` is None
+    once no live lease holds its files. A newer session of the task, or a plan that brings the work back, ends the
+    wait. Reads the database only."""
+    waits = _removal_record(con, run)["waiting"]
+    if not waits:
+        return []
+    from office import dispatch
+    removed, out = set(_removed_tasks(con, run)), []
+    for tid, wait in waits.items():
+        task = state.get_task(con, run["id"], tid)
+        if (task and task["status"] != "cancelled" and task["current_dispatch_id"] == wait["dispatch_id"]
+                and set(wait["tasks"]) <= removed and _in_session(con, wait["dispatch_id"])):
+            out.append((task, wait, dispatch.scope_holder(con, run, {**task, "scope": _widened(task, wait)})))
+    return out
+
+
+def tell_freed_repairs(con, run: dict) -> None:
+    """Tell each waiting session whose files no live lease holds any more. Caller holds the transaction, so the freed
+    file cannot be leased again first."""
+    free = [(task, wait) for task, wait, holder in removal_waits(con, run) if not holder]
+    if not free:
+        return
+    record = _removal_record(con, run)
+    for task, wait in free:
+        if not _tell_holder(con, run, task, wait):
+            del record["waiting"][task["id"]]
+    _save_removal(con, run, record)
+
+
+def resume_removal_waits(con, run: dict) -> None:
+    """`tell_freed_repairs` for a caller that holds no transaction. Takes the write lock only when one can go on."""
+    if all(holder for _, _, holder in removal_waits(con, run)):
+        return
+    from office import jobs
+    version.current()  # every event names it; a source checkout asks git the first time, so before the write lock
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
+        tell_freed_repairs(con, state.get_run(con, run["id"]))
+    jobs.kick(con, run["id"])
 
 
 def removed_note(con, run: dict, task_id: str) -> str | None:
     """What the executor brief of `task_id` says about removed work, until its next revision."""
-    note = contract.has_rebase_carry(run) and _removal_record(con, run)["notes"].get(task_id)
+    note = _judges_removal(con, run) and _removal_record(con, run)["notes"].get(task_id)
     task = note and state.get_task(con, run["id"], task_id)
     return note["text"] if task and note["after"] == task["current_revision_id"] else None
 
@@ -1022,7 +1120,7 @@ def apply_removals(con, run: dict, task: dict, worktree: str | None) -> dict | N
     as one new commit. Changes nothing when that cannot be proven; the brief then tells the executor. Returns
     {line, parents} with the commits the task's base has to include, also on a retry that has nothing left to do, or
     None when neither applies. No history is rewritten. Runs git, so call it outside a transaction."""
-    if not worktree or not (Path(worktree) / ".git").exists() or not contract.has_rebase_carry(run):
+    if not worktree or not (Path(worktree) / ".git").exists() or not _judges_removal(con, run):
         return None
     tid, wt = task["id"], Path(worktree)
     record = _removal_record(con, run)
@@ -1284,7 +1382,11 @@ def prove_head(con, run: dict, task: dict, head: str, base: str) -> dict:
     if not reviewed or not mine or not gates._is_ancestor(run, new_base, head):
         raise refuse(f"it does not contain both origin/{base} and the branch Office pushed, or there is no accepted "
                      "integration")
-    merged = [t["id"] for t in accepted if (state.get_task(con, run["id"], t["id"]).get("pr") or {}).get("merged")]
+    merged = {t["id"] for t in accepted if (state.get_task(con, run["id"], t["id"]).get("pr") or {}).get("merged")}
+    from office import land
+    for repair in lane_repair.repairs(con, run):  # a member merged by hand is on the base as well
+        members = [state.get_task(con, run["id"], m) for m in lane_repair.members(con, run, repair)]
+        merged.update(t for t, _ in land.merged_by_hand(con, run, members, repair.get("pr") or {}, base))
     ref_base = integration.compose_base(run)
 
     proof = {"id": "carry-proof", "tasks": list(commits)}
@@ -1299,7 +1401,7 @@ def prove_head(con, run: dict, task: dict, head: str, base: str) -> dict:
         return done
 
     try:
-        landed = compose(merged, ref_base)["commit"]
+        landed = compose([t for t in commits if t in merged], ref_base)["commit"]
         approved = patch(repo, landed, reviewed)
         combined = compose(list(commits), new_base)
         new = patch(repo, new_base, combined["commit"])

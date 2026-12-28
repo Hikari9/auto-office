@@ -525,8 +525,9 @@ def progress(con, run: dict) -> None:
     """Queue shared scopes whose lanes converged; queue integration once every
     scope converged. Caller holds the tx."""
     _record_integrated(con, run)
+    from office import raising, rebase_carry
+    rebase_carry.tell_freed_repairs(con, state.get_run(con, run["id"]))  # an acceptance released a lease
     run = state.get_run(con, run["id"])
-    from office import raising
     lane_list = lanes(con, run)
     for s in shared_scopes(con, run, lane_list):
         if all(converged(con, run, lane) for lane in lane_list if lane["id"] in s["lanes"]):
@@ -2265,11 +2266,12 @@ def route_repairs(con, run: dict, scope: dict, blocking: list[dict]) -> list[str
         lane = lane_repair.lane_for(con, run, tid)
         if lane is None:
             solo.append(tid)
-        else:
-            grouped.setdefault(lane["id"], (lane, []))[1].append(tid)
+        else:  # an amendment can merge two repaired lanes: the finding goes to the repair that covers its owner
+            covering = lane_repair.covered(con, run).get(tid)
+            grouped.setdefault((lane["id"], covering), (lane, []))[1].append(tid)
     routed = list(solo)
-    for lane, tids in grouped.values():
-        repair = _lane_repair(con, run, lane)
+    for (_, covering), (lane, tids) in grouped.items():
+        repair = _lane_repair(con, run, lane, covering)
         text = "; ".join(dict.fromkeys(f"{f['code']} {f.get('location') or ''} {f['summary'][:100]}" for f in blocking
                                        if f.get("task_id") in tids))
         _reopen(con, run, scope["id"], repair, text, f"RECHECK {scope['id']} for {repair['id']}: {text}")
@@ -2284,14 +2286,12 @@ def route_repairs(con, run: dict, scope: dict, blocking: list[dict]) -> list[str
     return sorted(routed, key=_tid_key)
 
 
-def _lane_repair(con, run: dict, lane: dict) -> dict:
-    """The lane's one repair task, made if it has none, holding the findings open now. Caller holds tx."""
+def _lane_repair(con, run: dict, lane: dict, covering: str | None = None) -> dict:
+    """The lane's repair task (`covering`, else its first), made if it has none, holding the findings open now. Caller
+    holds tx."""
     run = state.get_run(con, run["id"])
-    repair = lane_repair.repair_in(con, run, lane) or lane_repair.create(
+    repair = (covering and state.get_task(con, run["id"], covering)) or lane_repair.repair_in(con, run, lane) or lane_repair.create(
         con, run, lane["id"], lane_repair.lane_members(con, run, lane))
-    if joined := [tid for tid in lane_repair.lane_members(con, run, lane) if tid not in repair["depends"]]:
-        state.update_task(con, run["id"], repair["id"], depends=[*repair["depends"], *joined])  # tasks added since
-        repair = state.get_task(con, run["id"], repair["id"])
     return lane_repair.refresh(con, run, repair)
 
 

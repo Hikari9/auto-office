@@ -2005,6 +2005,8 @@ def _revoke_task(con, run: dict, task_id: str, reason: str, only: str | None = N
         lines.append(f"left running: {', '.join(others)} (not the dispatch named; its lease is revoked too, so its "
                      f"submits are rejected; office revoke {task_id} ends it, and office rerun refuses until it ends)")
     lines += notes
+    from office import rebase_carry
+    rebase_carry.resume_removal_waits(con, run)  # a repair waiting on these files takes them before anything else can
     if kept:
         nxt = (f"no relaunch is needed to stay accepted; office rerun {task_id} --resume to apply {', '.join(unapplied)}"
                if unapplied else f"no relaunch is needed: {task_id} is accepted; office status")
@@ -2693,11 +2695,13 @@ def job_launch_agent(con, run: dict, job: dict) -> dict:
     predecessor = role == "executor" and dispatch.get("predecessor_dispatch_id")
     created = not (Path(dispatch["worktree"]) / ".git").exists()
     wt = ensure_worktree(run, dispatch, restack_existing=bool(predecessor))
+    from office import rebase_carry
     repair = lane_repair.is_repair(state.get_task(con, run["id"], dispatch["task_id"]))
     if predecessor and payload.get("repair_start"):  # a repair's next round starts from what the reviewer judged
         lane_repair.advance(wt, dispatch["task_id"], payload["repair_start"])
-    # A lane repair is never restacked: its start commit already composes its members on the current base.
-    if predecessor and not repair and not payload.get("context_handoff"):
+    # A lane repair's start commit already composes its members on the current base, so it is restacked here only to
+    # take a removed task's work out of the commits it holds.
+    if predecessor and not payload.get("context_handoff") and (not repair or rebase_carry.holds_removals(con, run)):
         # An amendment or manual dispatch reuses the old task branch. Its recorded base
         # can be stale after depends changes / dependency re-acceptance (#696).
         # Restack in this launch job (outside the amendment DB transaction), before
@@ -6496,9 +6500,11 @@ def _after_worker_exit(con, run: dict, dispatch_id: str) -> None:
             # The worker's submit was refused for a reason a fresh session would
             # hit again; the orchestrator must amend the scope or the brief.
             state.update_task(con, run["id"], task["id"], status="blocked", pause_reason=f"submit refused: {refused[0]}")
+            first, scope = lane_repair.amend_step(con, run, task)
+            amend = (f'{first}office amend {scope} --contract -- "<delta>"' if lane_repair.is_repair(task)
+                     else f"office amend {scope} -- ...")
             state.emit(con, run, "task.blocked", f"{task['id']} submit refused ({refused[0]}); amend the scope "
-                       f"(office amend {lane_repair.amend_scope(con, run, task)} -- ...) or the brief; work is preserved "
-                       "in its worktree",
+                       f"({amend}) or the brief; work is preserved in its worktree",
                        task_id=task["id"])
             return
         wall = _quota_wall(run, d)

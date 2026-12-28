@@ -6,7 +6,7 @@ Read-only. A measurement that is not recorded is skipped, never read as zero.
 """
 from __future__ import annotations
 
-from office import economics, task_sizing
+from office import economics, lane_repair, task_sizing
 from office.util import now_iso, parse_iso
 
 OPEN = ("launching", "running", "submitted", "changes_required", "idle")
@@ -72,5 +72,8 @@ def lines(con, run: dict, tasks: list[dict]) -> tuple[list[str], str | None]:
     if not ids:
         return [], None
     first = ids[0]
-    return out, (f"oversize {', '.join(ids)}: split (office amend {first} --contract), resize, or "
+    task = next(t for t in tasks if t["id"] == first)
+    before, scope = lane_repair.amend_step(con, run, task)
+    delta = ' -- "<summary>"' if lane_repair.is_repair(task) else ""  # Office refuses the command without one
+    return out, (f"oversize {', '.join(ids)}: split ({before}office amend {scope} --contract{delta}), resize, or "
                  f"office rerun {first} --fresh --as <route>; no automatic action")

@@ -121,6 +121,19 @@ def amend_scope(con: sqlite3.Connection, run: dict, task: dict) -> str:
     return ",".join(members(con, run, task)) if is_repair(task) else task["id"]
 
 
+def amend_step(con: sqlite3.Connection, run: dict, task: dict) -> tuple[str, str]:
+    """(what a next step says to do first, the `office amend` scope) to change `task`'s contract. A repair's contract is
+    its members'. An orchestrator that plans records only its edited PLAN.md, and naming the members would then refuse
+    each one it left as it was, so it amends the plan."""
+    if not is_repair(task):
+        return "", task["id"]
+    from office import guide, planpath
+    if guide._planner_revises(con, run):
+        return "", amend_scope(con, run, task)
+    ids = members(con, run, task)
+    return f"edit the {', '.join(ids)} task entries that change in {planpath.display(run)}, then ", "plan"
+
+
 def _title(lane_id: str, member_ids: list[str]) -> str:
     return f"Repair lane {lane_id} ({', '.join(member_ids)})"
 
@@ -185,13 +198,22 @@ def _finding_text(f: dict) -> str:
 
 
 def refresh(con: sqlite3.Connection, run: dict, repair: dict) -> dict:
-    """Bring a repair's contract back to its live members and the findings it holds now. Caller holds tx."""
-    ids = members(con, run, repair)
+    """Bring a repair back to the plan and the findings it holds now: it depends on the live tasks of its lane, so a
+    removed task leaves and an added one joins, and its contract is theirs. Caller holds tx."""
+    from office import convergence, prs
+    repair = state.get_task(con, run["id"], repair["id"])
+    lane = next(found for found in convergence.lanes(con, run) if repair["id"] in found["tasks"])
+    others = {tid for r in repairs(con, run) if r["id"] != repair["id"] for tid in r["depends"]}
+    kept = members(con, run, repair)
+    ids = kept + [tid for tid in lane_members(con, run, lane) if tid not in kept and tid not in others]
     rows = [state.get_task(con, run["id"], tid) for tid in ids]
-    made = _contract(run, rows, [_finding_text(f) for f in work_findings(con, run, repair)])
-    state.update_task(con, run["id"], repair["id"], title=_title(marker(repair)["lane"], ids), scope=made["scope"],
-                      checks=made["checks"], accept=made["accept"],
-                      descriptor={**made["descriptor"], MARKER: marker(repair)})
+    made = _contract(run, rows, [_finding_text(f) for f in work_findings(con, run, {**repair, "depends": ids})])
+    mark = {**marker(repair), "lane": lane["id"]}  # removing its first member renames the lane
+    state.update_task(con, run["id"], repair["id"], title=_title(lane["id"], ids), depends=ids, scope=made["scope"],
+                      checks=made["checks"], accept=made["accept"], descriptor={**made["descriptor"], MARKER: mark})
+    for member in ids:
+        if member not in repair["depends"]:
+            prs.queue(con, run, member, "covered", repair["id"])
     con.execute("UPDATE leases SET scope=? WHERE run_id=? AND task_id=? AND released_at IS NULL AND revoked_at IS NULL",
                 (dumps(made["scope"]), run["id"], repair["id"]))
     return state.get_task(con, run["id"], repair["id"])
@@ -224,8 +246,11 @@ def advance(wt: Path, repair_id: str, commit: str) -> None:
                              f"office: bring {repair_id} to its start commit", commit], capture_output=True, text=True,
                             encoding="utf-8", env={**os.environ, **paths.commit_identity_env(wt)})
     if merged.returncode:
+        unmerged = paths.git(wt, "diff", "--name-only", "--diff-filter=U", check=False)
         subprocess.run(["git", "-C", str(wt), "merge", "--abort"], capture_output=True)
-        raise Refused("repair-start-conflict", f"{repair_id}'s worktree cannot take its start commit {commit[:12]}: "
+        # Only a content conflict is one the repair's executor can resolve; anything else git names stays a refusal.
+        raise Refused("repair-start-conflict" if unmerged else "repair-start-blocked",
+                      f"{repair_id}'s worktree cannot take its start commit {commit[:12]}: "
                       f"{(merged.stderr or merged.stdout).strip()[:200]}", scope=repair_id,
                       preserved="the repair worktree", next_step=f"merge {commit[:12]} into it by hand and commit, then "
                                                                  f"office rerun {repair_id} --fresh")

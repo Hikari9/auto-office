@@ -281,10 +281,10 @@ def _scope_ids(con, run: dict, scope: str) -> list[str]:
         raise Usage("unknown-task", f"unknown task(s) {', '.join(unknown)}", next_step="scope is plan, or task ids like T2,T3")
     for repair in lane_repair.repairs(con, run):  # its contract is its members' (#1719)
         if repair["id"] in ids:
-            members = ",".join(lane_repair.members(con, run, repair))
+            first, scope = lane_repair.amend_step(con, run, repair)  # without --contract its members only block
             raise Refused("lane-repair-amend", f"{lane_repair.label(con, run, repair)}; its contract follows its members",
                           scope=repair["id"], preserved="plan and contracts unchanged",
-                          next_step=f'office amend {members} -- "<delta>"')
+                          next_step=f'{first}office amend {scope} --contract -- "<delta>"')
     return ids
 
 
@@ -468,6 +468,7 @@ def _ordinary(con, run: dict, scope: str, scope_ids: list[str], delta: str, plan
         convergence.reattribute_gaps(con, run, set(scope_ids) | set(sync["contract"]) | set(sync["acceptance"]))
         recaptured = _recapture(con, run, sync["capture_only"], amendment_id)
         delivered = _deliver(con, run, amendment_id, affected, delta.strip(), version)
+        _tell_repairs(con, run, amendment_id, sync, delta.strip(), version)
         rereview = None
         from office import contract
         if veto_reason:
@@ -621,6 +622,7 @@ def _apply_contract_text(con, run, scope_ids, delta, text, author, redirect: dic
         owners = sorted(sync["contract"])
         _deliver(con, run, amendment_id, ripple, f"{delta.strip()} {_ripple_note(owners)}", version,
                  hold=ripple, owners=owners)
+        _tell_repairs(con, run, amendment_id, sync, delta.strip(), version)
         flagged = _envelope_changes(con, run, parsed)
         from office import contract
         if contract.is_convergence(run):
@@ -749,6 +751,7 @@ def contract_from_planner(con, run: dict, amendment_id: str | None, changes: dic
     owners = sorted(changes.get("contract", []))
     _deliver(con, run, aid, ripple, f"plan p{version} contract revision {_ripple_note(owners)}",
              version, hold=ripple, owners=owners)
+    _tell_repairs(con, run, aid, changes, f"plan p{version} contract revision", version)
     _resume_amendment_pauses(con, run)
 
 
@@ -1008,6 +1011,11 @@ def _deliver(con, run: dict, amendment_id: str, task_ids: list[str], text: str, 
             # task's scope and block overlapping tasks in this same amendment (#1085).
             state.emit(con, run, "delivery.waiting", f"{amendment_id} waits for office rerun: {tid} lease revoked",
                        task_id=tid, dispatch_id=d["id"])
+        elif repair := _held_by_repair(con, run, task):
+            # A second writer on the repair's files is refused, and the amendment with it: the task waits instead.
+            state.update_task(con, run["id"], tid, status="changes_required",
+                              pause_reason=f"waiting for the amended files {repair} holds: rerun once its session ends "
+                              f"({amendment_id})")
         else:
             # The worker is gone. The relaunched session starts from the current contract, but an ordinary
             # delta is not in the contract and a reopened task has no findings: hand the delivery to the new
@@ -1027,6 +1035,25 @@ def _deliver(con, run: dict, amendment_id: str, task_ids: list[str], text: str, 
                         (new_did, did))
         targets.append(tid)
     return targets
+
+
+def _held_by_repair(con, run: dict, task: dict) -> str | None:
+    """The running lane repair whose lease holds `task`'s files, or None (#1719)."""
+    from office import dispatch
+    holder = dispatch.scope_holder(con, run, task)
+    return holder if holder and lane_repair.is_repair(state.get_task(con, run["id"], holder)) else None
+
+
+def _tell_repairs(con, run: dict, amendment_id: str, sync: dict, delta: str, version: int) -> None:
+    """A running lane repair follows the plan: its live worker is told which of its members changed. A finished repair
+    is restacked once they are accepted again, and a relaunch keeps its commits (#1719). Caller holds tx."""
+    from office import gates
+    for rid, changed in sync.get("repairs", {}).items():  # a `changes` built without the key has none
+        if not changed or not gates.worker_live(con, state.get_task(con, run["id"], rid).get("current_dispatch_id")):
+            continue
+        removed = [tid for tid in changed if tid in sync["cancelled"]]
+        note = f"{delta} {_ripple_note(changed)}" + (f"; the plan removed {', '.join(removed)}" if removed else "")
+        _deliver(con, run, amendment_id, [rid], note, version, hold=[rid], owners=changed)
 
 
 def confirm_launch_deliveries(con, run: dict) -> int:
