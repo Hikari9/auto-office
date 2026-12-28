@@ -20,7 +20,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from office import db, paths, plan_view, state
+from office import db, lane_repair, paths, plan_view, state
 from office.util import dumps
 
 MERGE_FLAGS = {"merge": "--merge", "squash": "--squash", "rebase": "--rebase"}
@@ -100,7 +100,10 @@ def enabled(run: dict) -> bool:
 
 def parent(con, run: dict, task: dict) -> dict | None:
     """The task this one stacks on: its last dependency, as in the diagram, or
-    else the task it was cut from when it was stacked at dispatch."""
+    else the task it was cut from when it was stacked at dispatch. A lane repair
+    stacks on none: its PR carries its whole lane onto the default branch."""
+    if lane_repair.is_repair(task):
+        return None
     deps = [d for d in task["depends"] if state.get_task(con, run["id"], d)]
     return state.get_task(con, run["id"], deps[-1]) if deps else _cut_from(con, run, task)
 
@@ -141,6 +144,13 @@ def body(con, run: dict, task: dict, dispatch: dict | None) -> str:
         lines += ["", f"Review policy: {risk_mod.line(run)}"]
     if task["accept"]:
         lines += ["", "Accept:", *[f"- {a}" for a in task["accept"]]]
+    covered = lane_repair.covered(con, run)
+    if repair := covered.get(task["id"]):
+        number = (state.get_task(con, run["id"], repair).get("pr") or {}).get("number")
+        lines += ["", f"Lands through the lane PR of {repair}" + (f" (#{number})" if number else "")
+                  + ": this PR is not merged on its own and is closed when that one merges."]
+    elif task["id"] in covered.values():
+        lines += ["", f"Lane PR: lands {', '.join(t for t, r in covered.items() if r == task['id'])}."]
     if landing.get("issue"):
         lines += ["", f"Part of #{str(landing['issue']).rstrip('/').rsplit('/', 1)[-1]}"]
     lines += ["", f"<!-- office:pr run={run['id']} task={task['id']} -->"]
@@ -252,7 +262,7 @@ def push(run: dict, dispatch: dict, *, commit: str = "HEAD", force: bool = False
         # Its exact run-prefixed Tn ref remains Office-owned, and a forced
         # update additionally requires a remote SHA lease.
         owned = (branch == f"office/{run_id[:8]}/{task_id}" if task_id
-                 else bool(re.fullmatch(rf"office/{re.escape(run_id[:8])}/T[0-9]+", branch)))
+                 else bool(re.fullmatch(rf"office/{re.escape(run_id[:8])}/[TX][0-9]+", branch)))
         if not owned:
             return False, "refusing remote write to a branch not owned by this Office task"
         if force and not re.fullmatch(r"[0-9a-f]{40}", expected or ""):
@@ -364,6 +374,16 @@ def job_pr_sync(con, run: dict, job: dict) -> dict:
         return {"error": str(exc)[:300]}
 
 
+def _refresh(con, run: dict, task: dict) -> None:
+    """Rewrite the managed body of the task's open PR; never opens or reopens one."""
+    pr = task.get("pr") or {}
+    if not pr.get("number") or pr.get("merged"):
+        return
+    dispatch = state.get_dispatch(con, task["current_dispatch_id"])
+    if _find(run["repo_root"], dispatch["branch"]) is not None:
+        ensure_pr(con, run, task, dispatch)
+
+
 def _safe_restack_push(con, run: dict, task: dict, dispatch: dict, rev: dict,
                        failure: str) -> tuple[bool, str]:
     """Recover an accepted task's non-fast-forward PR sync without touching shared branches (#538).
@@ -426,7 +446,13 @@ def _sync(con, run: dict, task: dict, event: str, ref: str) -> dict:
                               (run["id"], task["id"])).fetchone()[0]
         if attempt > 1:
             _comment(run, pr, f"office: revision {ref} pushed (attempt {attempt}, replaces attempt {attempt - 1})")
+        if lane_repair.is_repair(task):
+            for member in lane_repair.members(con, run, task):  # name the lane PR's number in their bodies
+                _refresh(con, run, state.get_task(con, run["id"], member))
         return {"pr": pr["number"], "pushed": rev["commit_sha"]}
+    if event == "covered":
+        _refresh(con, run, task)
+        return {"covered": ref}
     pr = task.get("pr") or {}
     if event == "accepted" and not pr.get("number"):
         pr = _publish(con, run, task, ref)[1]  # the revision sync has not recorded the PR yet
@@ -446,6 +472,8 @@ def _sync(con, run: dict, task: dict, event: str, ref: str) -> dict:
                           f"{_gate_line(con, run, task, gate['revision_id'])}")
         return {"commented": gate["verdict"]}
     if event == "accepted":
+        if task["id"] in lane_repair.covered(con, run):
+            return {"skipped": "lands through the lane PR"}
         ready = _gh(["pr", "ready", str(pr["number"])], run["repo_root"])
         if ready.returncode != 0:
             raise RuntimeError(f"gh pr ready failed: {(ready.stderr or ready.stdout).strip()}"[:300])

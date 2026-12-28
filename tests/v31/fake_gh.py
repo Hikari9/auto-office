@@ -43,6 +43,14 @@ def mergeability(s: dict, pr: dict) -> dict:
     return {"mergeable": s.get("mergeable", "MERGEABLE"), "mergeStateStatus": s.get("merge_state", "CLEAN")}
 
 
+def changed_files(pr: dict) -> list[dict]:
+    """`gh pr view --json files`: the paths the PR's branch changes, read from the bare origin."""
+    origin = subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True, text=True).stdout.strip()
+    out = subprocess.run(["git", "--git-dir", origin, "diff", "--name-only", f"{pr['base']}...{pr['head']}"],
+                         capture_output=True, text=True).stdout
+    return [{"path": line} for line in out.splitlines()]
+
+
 def git_merge(pr: dict, method: str) -> str:
     """Really merge the PR head into its base on the bare origin."""
     origin = subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True, text=True).stdout.strip()
@@ -100,6 +108,13 @@ def main(argv: list[str]) -> int:
             pr["comments"].append(opt(argv, "--body"))
         elif argv[1] == "ready":
             pr["draft"] = False
+        elif argv[1] == "close":
+            if str(pr["number"]) in (s.get("close_failures") or []):  # `close_failures: ["<n>"]`
+                code, out = 1, "HTTP 502: could not close"
+            else:
+                pr["state"] = "closed"
+                if "--comment" in argv:
+                    pr["comments"].append(opt(argv, "--comment"))
         elif argv[1] == "merge":
             if s.get("fail_merge"):
                 code, out = 1, "merge blocked"
@@ -114,14 +129,23 @@ def main(argv: list[str]) -> int:
                 pr["merged_head"] = remote_head(pr)
                 pr["merge_commit"] = git_merge(pr, method)
                 pr["state"], pr["merged_with"] = "merged", method
+                if str(pr["number"]) in (s.get("lost_merge_answers") or []):  # merged, but the answer never arrived
+                    code, out = 1, "error connecting to api.github.com"
+        elif argv[1] == "view" and (s.get("view_failures") or {}).get(str(pr["number"]), 0) > 0:
+            s["view_failures"][str(pr["number"])] -= 1  # `view_failures: {"<n>": times}`
+            code, out = 1, "HTTP 502: could not read"
         elif argv[1] == "view":
             out = json.dumps({"number": pr["number"], "url": pr["url"], "body": pr["body"], "title": pr["title"],
                               "state": pr["state"].upper(), "isDraft": pr["draft"],
                               "baseRefName": pr["base"], "headRefName": pr["head"],
                               "headRefOid": pr.get("merged_head") or remote_head(pr),
                               "mergeCommit": {"oid": pr.get("merge_commit")}, **mergeability(s, pr),
+                              **({"files": changed_files(pr)} if "files" in (opt(argv, "--json") or "") else {}),
                               "statusCheckRollup": s.get("checks", [])})
         elif argv[1] == "checks":
+            if moved := (s.get("push_on_checks") or {}).pop(str(pr["number"]), None):  # someone pushes while it waits
+                origin = subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True, text=True).stdout.strip()
+                subprocess.run(["git", "--git-dir", origin, "update-ref", f"refs/heads/{pr['head']}", moved], check=True)
             code = s.get("checks_exit", 0)
             out = s.get("checks_out") or ("no required checks reported" if code == 0 else "build  fail")
     state_path().write_text(json.dumps(s))

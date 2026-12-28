@@ -25,7 +25,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from office import integration, land, paths, portable, prs, state
+from office import integration, lane_repair, land, paths, portable, prs, state
 from office.result import Result
 from office.state import Refused, Usage
 
@@ -191,8 +191,9 @@ def _run_lane(con, lane: dict, repo: Path, base: str) -> tuple[dict, list[tuple[
     if not settings.get("enabled") or settings.get("base_branch") != base:
         raise Refused("batch-run-settings", f"{lane['id']}: PRs are disabled or the run uses another base")
     pairs = []
-    for task in integration._topo(integration.accepted_set(con, run) or []):
-        if prs.has_pr(task):
+    covered = lane_repair.covered(con, run)  # a repaired lane lands as its lane PR alone
+    for task in land._merge_order(con, run, covered):
+        if prs.has_pr(task) and task["id"] not in covered:
             pr = (state.get_task(con, run["id"], task["id"]) or {}).get("pr") or {}
             if not isinstance(pr.get("number"), int):
                 raise Refused("batch-run-pr", f"{lane['id']}/{task['id']}: accepted task has no PR")
@@ -243,6 +244,8 @@ def _entries(manifest: dict, con, repo: Path) -> tuple[list[dict], dict[int, dic
         run, tasks = None, {}
         if "run" in lane:
             run, pairs = _run_lane(con, lane, repo, manifest["base"])
+            # Before the suite and any merge; the batch validates its own composition, so no tree is compared.
+            land.prove_lane_prs(con, run, method=manifest["merge_method"], base=manifest["base"], integrated=None)
             numbers = [number for _, number in pairs]
             tasks = {number: task for task, number in pairs}
         else:
@@ -262,6 +265,9 @@ def _entries(manifest: dict, con, repo: Path) -> tuple[list[dict], dict[int, dic
         # A stacked run PR may only rest on the batch base or on another PR of the same run.
         # Otherwise its pinned head would carry history the run never accepted.
         run_branches = {infos[n]["headRefName"] for n in numbers}
+        if run is not None:  # a task cut from a covered member rests on its branch; it merges after the lane PR
+            run_branches |= {(state.get_task(con, run["id"], m).get("pr") or {}).get("branch")
+                             for m in lane_repair.covered(con, run)}
         for number in numbers:
             info = infos[number]
             if info["state"] == "OPEN" and info["baseRefName"] not in run_branches | {manifest["base"]}:
@@ -624,6 +630,7 @@ def _merge_lanes(con, repo: Path, record: dict, record_path: Path, manifest: dic
                         merge(number)
                         _mark_task_merged(con, run, entry["tasks"][number], number, base, method)
                         result.add(f"{ident}: #{number} merged ({method})")
+                        land.cover_members(con, run, entry["tasks"][number], base, result)
             else:
                 for number in entry["prs"]:
                     merge(number)

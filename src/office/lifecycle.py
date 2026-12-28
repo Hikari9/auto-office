@@ -853,6 +853,7 @@ def _close_landed_externally(con, run: dict, ref: str, quote: str | None = None)
                 raise Refused("run-terminal", "terminal run is not closed")
             state.update_run(con, run["id"], landing={**(current.get("landing") or {}), **landing, "handoff": None})
         res = Result(lines=[f"{short(run['id'])} external landing verified: {pr['url']}"])
+        _cover_lane_pr(con, run, pr, res)
         _closeout(con, state.get_run(con, run["id"]), landing, res,
                   pr=f"PR #{pr['number']}" if pr.get("number") else pr["url"])
         res.lines.extend(cleanup.auto_gc(con, run, sweep_own=not res.data.get("own_swept")))
@@ -894,11 +895,22 @@ def _close_landed_externally(con, run: dict, ref: str, quote: str | None = None)
                      "squash proof recorded separately from commit ancestry")
     res = Result(lines=lines + [f"archive receipt {receipt['digest'][7:15]}"], data={"archive_digest": receipt["digest"],
                                                                                    "landing": landing})
+    _cover_lane_pr(con, run, pr, res)
     _append_cancelled_jobs(res, cancelled_jobs, stopped_jobs)
     _append_verification_disclosure(res, receipt)
     _closeout(con, run, landing, res, pr=f"PR #{pr['number']}" if pr.get("number") else pr["url"])
     res.lines.extend(cleanup.auto_gc(con, run, sweep_own=not res.data.get("own_swept")))
     return res
+
+
+def _cover_lane_pr(con, run: dict, pr: dict, res: Result) -> None:
+    """A repaired lane's merged PR also lands the tasks it covers (#1719): the named one, and any other lane's."""
+    from office import land, lane_repair
+    for repair in lane_repair.repairs(con, run):
+        lane_pr = repair.get("pr") or {}
+        named = lane_pr.get("url") == pr["url"]
+        if named or (lane_pr.get("number") and (land._view_pr(run, lane_pr["number"]) or {}).get("state") == "MERGED"):
+            land.cover_members(con, run, repair["id"], pr.get("base") or "main", res)
 
 
 def _stop_work(con, run: dict) -> tuple[list, list[dict]]:
