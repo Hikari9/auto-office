@@ -307,6 +307,9 @@ def _next_action(con, run: dict) -> str:
     from office import integration
     integ = integration.status(con, run)
     if integ["required"] and integ["status"] not in ("accepted",):
+        from office import queuecmd
+        if integ["status"] not in ("conflict", "blocked", "unavailable") and (note := queuecmd.held_note(con, run["id"])):
+            return f"no action; {note}"
         if integ["status"] == "conflict":
             return f"integration conflict: {integ.get('detail', '')}; office inspect run"
         if integ["status"] in ("blocked", "unavailable"):

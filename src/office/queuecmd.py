@@ -167,23 +167,42 @@ def paused_block(con: sqlite3.Connection, run_id: str, task_id: str | None) -> d
     return db.row_dict(row)
 
 
-# A queued integrate job of a paused run is held by a not_before no claim reaches, then released on resume (#800).
+# A queued integrate or converge (lane build) job of a paused run is held by a not_before no claim reaches, then released on resume (#800, #1710).
 INTEGRATION_HELD = "9999-12-31T00:00:00+00:00"
 
 
 def integration_hold(con, run_id: str) -> str | None:
-    """The not_before for a new integrate job of this run: held while the whole run is paused."""
+    """The not_before for a new build or check job of this run: held while the whole run is paused."""
     return INTEGRATION_HELD if paused_block(con, run_id, None) else None
 
 
 def _hold_integration(con, run_id: str, held: bool) -> int:
+    kinds = state.PAUSE_HELD_JOBS
+    marks = ",".join("?" for _ in kinds)
     if held:
-        cur = con.execute("UPDATE outbox SET not_before=? WHERE run_id=? AND kind='integrate' AND status='queued'",
-                          (INTEGRATION_HELD, run_id))
+        cur = con.execute(f"UPDATE outbox SET not_before=? WHERE run_id=? AND kind IN ({marks}) AND status='queued'",
+                          (INTEGRATION_HELD, run_id, *kinds))
     else:
-        cur = con.execute("UPDATE outbox SET not_before=NULL WHERE run_id=? AND kind='integrate' AND status='queued' "
-                          "AND not_before=?", (run_id, INTEGRATION_HELD))
+        cur = con.execute(f"UPDATE outbox SET not_before=NULL WHERE run_id=? AND kind IN ({marks}) AND status='queued' "
+                          "AND not_before=?", (run_id, *kinds, INTEGRATION_HELD))
     return cur.rowcount
+
+
+def _running_builds(con, run_id: str) -> list[str]:
+    """What a pause does not stop: the lane builds and integration checks a process already runs."""
+    names = {"integrate": "integration check", "converge": "lane build"}
+    return [names[r[0]] for r in con.execute(
+        f"SELECT DISTINCT kind FROM outbox WHERE run_id=? AND kind IN ({','.join('?' for _ in names)}) "
+        "AND status='claimed' ORDER BY kind", (run_id, *names)).fetchall()]
+
+
+def held_note(con, run_id: str) -> str | None:
+    """Why this run's next lane build or integration check does not start, when only the pause holds it."""
+    held = con.execute("SELECT 1 FROM outbox WHERE run_id=? AND status='queued' AND not_before=? LIMIT 1",
+                       (run_id, INTEGRATION_HELD)).fetchone()
+    if not held or _running_builds(con, run_id):
+        return None
+    return f"the run is paused, so its lane builds and integration checks wait: office queue resume --run {run_id[:8]}"
 
 
 def pause(con, *, item: str | None = None, run_arg: str | None = None, task: str | None = None,
@@ -199,12 +218,15 @@ def pause(con, *, item: str | None = None, run_arg: str | None = None, task: str
             _set_auto(con, it["run_id"], "paused", f"last runnable work paused ({it['id']})")
         whole_run = bool(it["run_id"]) and it["task_id"] is None and it["kind"] == "run"
         held = _hold_integration(con, it["run_id"], True) if whole_run else 0
+        running = _running_builds(con, it["run_id"]) if whole_run else []
         _emit(con, it["run_id"], "queue.paused", f"queue: paused {it['id']}"
-              + ("; its automatic integration checks are held" if whole_run else ""),
+              + ("; its lane builds and automatic integration checks are held" if whole_run else ""),
               {"item": it["id"], "auto_paused": auto, "integration_held": whole_run, "held_jobs": held})
     lines = [f"paused {it['id']}" + (f"; {auto} auto mode paused" if auto else "")]
     if whole_run:
-        lines.append("integration checks for this run are held until it is resumed")
+        lines.append("lane builds and integration checks for this run are held until it is resumed")
+        if running:
+            lines.append(f"already running and not stopped: {', '.join(running)}; a retry of it is held")
     return Result(lines=lines, next=resume_command(it), data={"item": it, "auto_paused": auto})
 
 
@@ -218,13 +240,13 @@ def resume(con, *, item: str | None = None, run_arg: str | None = None, task: st
         released = (_hold_integration(con, it["run_id"], False)
                     if it["run_id"] and it["task_id"] is None and it["kind"] == "run" else 0)
         _emit(con, it["run_id"], "queue.resumed", f"queue: resumed {it['id']}"
-              + (f"; {released} held integration check job(s) released" if released else ""),
+              + (f"; {released} held lane build or integration check job(s) released" if released else ""),
               {"item": it["id"], "released_jobs": released})
         it = _get(con, it["id"])
     if released:
         from office import jobs
         jobs.kick(con, it["run_id"])
-    return Result(lines=[f"resumed {it['id']}"] + ([f"released {released} held integration check job(s)"] if released else []),
+    return Result(lines=[f"resumed {it['id']}"] + ([f"released {released} held lane build or integration check job(s)"] if released else []),
                   next="office queue list", data={"item": it})
 
 
