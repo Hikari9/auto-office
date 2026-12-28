@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.58.1
+
+- In lane repair mode, an ordinary amendment that changes only the checks of a repaired lane's task now reaches the repair (#1784). A repair that already submitted runs the new checks on its own commit and reopens only when one fails; a repair still being worked on is told. Before, a new check ran only on the task's commit from before the repair. Task repair mode is unchanged.
+
 ## 3.58.0
 
 - A lane review RECHECK can be repaired on the composed lane branch instead of task by task (#1719). Start a run with `--set review.repair_mode=lane`: the lane's tasks stay accepted, one repair task takes every blocking finding, the resumed reviewer reads only the change since the commit it judged (the whole lane when the run was moved onto a newer default branch between the two compositions or the earlier base is unknown; the moved-base difference review is unchanged), and the lane lands as one PR pinned to the repaired head. The default stays `task`, and runs already started do not change. A repository that only merges by rebase keeps repairing task by task. GitHub's branch protection, merge queue, head-pin enforcement, marking of the task PRs and update-branch on a lane PR are not proven by the tests. Rules: `docs/review-convergence.md` section 8.

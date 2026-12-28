@@ -534,8 +534,11 @@ they are accepted again.
 The no-findings step of a repair is `office revoke X1`, then `office rerun X1 --fresh` once findings are
 recorded. Preflight does not itself stop a repair for a round with no findings.
 
-- An ordinary amendment that changes only checks updates the repair's checks and starts nothing. Under
-  `--contract` the same edit redoes that task, as any contract change does.
+- An ordinary amendment that changes only checks reaches the repair when it changes the repair's own checks. A repair
+  that already submitted runs them on that commit, without an executor or another review, and reopens only when one
+  fails. A repair still being worked on is told, and is accepted only after `office ack`. The changed task's own checks run on
+  its own accepted commit, as for any task. Under `--contract` the same edit redoes that task, as any contract change
+  does.
 - A task whose contract changed is redone by its own executor. Office then restacks the repair without an
   executor when that is clean, keeping the earlier fix; a conflict reopens the repair (`office rerun X1`).
 - A repair that is running is told of the change.
