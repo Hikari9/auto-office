@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.14
+
+- The text of an amendment made before a task's first dispatch is in every brief of that task (#1792). Before, it was stored and shown to nobody. `office amend` says when the first brief carries it. Requirements changes reach tasks that have not started in the same way.
+
 ## 3.59.13
 
 - A test run that is stopped or killed no longer leaves its throwaway Postgres server running (#1745). A small guard process per server stops it when the test process is gone, and touches only the server it was started for.

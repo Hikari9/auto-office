@@ -387,6 +387,13 @@ def answer_lines(a: dict, task_id: str | None = None) -> list[str]:
     return lines
 
 
+def amendment_text(content: str) -> list[str]:
+    lines = [f"    {line}" for line in content[:AMENDMENT_BRIEF_CHARS].splitlines()]
+    if len(content) > AMENDMENT_BRIEF_CHARS:
+        lines.append(f"    [cut at {AMENDMENT_BRIEF_CHARS} characters: ask the orchestrator for the rest]")
+    return lines
+
+
 def executor_brief(con, run: dict, packet: dict, setup: dict | None = None, carried: list | None = None) -> str:
     out = [
         "ROLE executor",
@@ -498,11 +505,15 @@ def executor_brief(con, run: dict, packet: dict, setup: dict | None = None, carr
         if con is not None and packet.get("dispatch_id") else []
     if carried is not None:
         carried.extend(a["id"] for a in amendments)  # exactly what this brief renders
+    for a in con.execute("SELECT amendment_id, content FROM deliveries WHERE run_id=? AND task_id=? AND status='in_brief' "
+                         "ORDER BY target_version, created_at", (run["id"], packet["task_id"])).fetchall() \
+            if con is not None else []:  # #1792: made before the task had a session
+        out += ["", f"AMENDMENT {a['amendment_id']} was made before this task started. It is part of your contract, and "
+                "where it differs from the standing lines of this brief it wins. Nothing to acknowledge."]
+        out += amendment_text(a["content"])
     for a in amendments:
         out += ["", f"AMENDMENT {a['amendment_id']} (plan -> p{a['target_version']}): apply it, then run office ack {a['amendment_id']}"]
-        out += [f"    {line}" for line in a["content"][:AMENDMENT_BRIEF_CHARS].splitlines()]
-        if len(a["content"]) > AMENDMENT_BRIEF_CHARS:
-            out.append(f"    [cut at {AMENDMENT_BRIEF_CHARS} characters: ask the orchestrator for the rest]")
+        out += amendment_text(a["content"])
     from office import raising
     for a in raising.answered_for_brief(con, run["id"], packet["task_id"], packet["dispatch_id"]) \
             if con is not None and packet.get("dispatch_id") else []:
