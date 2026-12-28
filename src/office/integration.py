@@ -292,6 +292,27 @@ def job_integrate(con, run: dict, job: dict) -> dict:
         marker.unlink(missing_ok=True)
 
 
+def check_commands(run: dict, commit: str) -> list[str]:
+    """Every command the integration check runs on `commit`, in order."""
+    run_checks = list((run.get("landing") or {}).get("run_checks") or [])
+    return [*run_checks, *verification_coverage.supplemental_checks(Path(run["repo_root"]), commit, run_checks)]
+
+
+def _already_verified(run: dict, key: str, base: str, branch: str) -> bool:
+    """Whether the accepted integration already proves what this job would check (#1761): the same accepted revisions on
+    the same base, still at the accepted commit and tree on the integration branch, with the same install step and the same
+    check commands. Two jobs of one set can both be live, and the second would only repeat the first. Anything that
+    differs, or was not recorded, is checked again."""
+    integ = (run.get("landing") or {}).get("integration") or {}
+    proof = integ.get("verified")
+    if integ.get("status") != "accepted" or integ.get("key") != key or not proof:
+        return False
+    tip = paths.git(run["repo_root"], "rev-parse", "--verify", "-q", f"refs/heads/{branch}", check=False)
+    return bool(tip) and tip == integ.get("commit") and proof == {
+        "base": base, "commit": tip, "tree": paths.git(run["repo_root"], "rev-parse", f"{tip}^{{tree}}", check=False),
+        "setup": worktree_setup.settings(run), "commands": check_commands(run, tip)}
+
+
 def _integrate(con, run: dict, job: dict) -> dict:
     run = state.get_run(con, run["id"])  # a rebase may have moved the compose base since this job was queued
     base = compose_base(run)
@@ -301,6 +322,8 @@ def _integrate(con, run: dict, job: dict) -> dict:
         return {"skipped": "accepted set changed"}
     repo = Path(run["repo_root"])
     branch = f"office/{run['id'][:8]}/integration"
+    if _already_verified(run, key, base, branch):
+        return {"skipped": "this tree already passed the same checks"}
     wt = paths.worktrees_dir() / run["id"][:8] / "_integration"
     from office import spotlight
     spotlight.ensure()  # macOS: the integration checkout is never Spotlight-indexed (#1523)
@@ -387,8 +410,7 @@ def _integrate(con, run: dict, job: dict) -> dict:
         worktree_setup.prepare(run, wt, "integration", paths.run_dir(run["id"]) / "setup" / "integration.log", created=True)
         gid = _gate(con, run, integ_rev, "checks", commit)
         checks_gate_id = gid
-        extra_checks = verification_coverage.supplemental_checks(repo, commit, run_checks)
-        outcome = gates.run_commands(con, run, [*run_checks, *extra_checks], wt, integ_rev,
+        outcome = gates.run_commands(con, run, check_commands(run, commit), wt, integ_rev,
                                      {"id": gid, "task_id": None}, check_tree=False)
         if outcome["verdict"] == "CHANGES_REQUIRED":
             try:
@@ -450,7 +472,9 @@ def _integrate(con, run: dict, job: dict) -> dict:
                 if check_outcome is not None else [])
     # What the review and the acceptance after it need, kept on the run so a `review_fallback` job can finish them.
     ctx = {"key": key, "commit": commit, "base": base, "branch": branch, "integ_rev": integ_rev, "run_checks": run_checks,
-           "executed": executed, "checks_gate_id": checks_gate_id, "results": results}
+           "executed": executed, "checks_gate_id": checks_gate_id, "results": results,
+           "verified": {"base": base, "commit": commit, "tree": tree, "setup": worktree_setup.settings(run),
+                        "commands": check_commands(run, commit)}}
     if needs_review:
         gid = _gate(con, run, integ_rev, "integration_review", commit)
         return _review_composed(con, run, {"id": job["id"], "kind": "integration_review",
@@ -558,7 +582,8 @@ def _accept_composed(con, run: dict, ctx: dict, review: tuple[str, dict] | None 
                        or verification_coverage._scoped_validate(repo, commit, c)), None)
         proof = ({"commit": commit, "gate": ctx["checks_gate_id"], "command": direct,
                   "scope": coverage[0] if coverage else None} if direct else None)
-        _set_integration(con, run, status="accepted", detail=detail, full_suite=proof, review_ctx=None)
+        _set_integration(con, run, status="accepted", detail=detail, full_suite=proof, review_ctx=None,
+                         verified=ctx.get("verified"))
         if incomplete:
             state.emit(con, run, "integration.coverage_partial",
                        f"integration {commit[:12]}: FULL SUITE NOT VERIFIED: {coverage[1]}")

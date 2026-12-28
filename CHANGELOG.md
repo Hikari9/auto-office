@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.4
+
+- A second integration job of an accepted run no longer repeats the whole suite (#1761). Office skips it only when the accepted revisions, the base, the commit and tree, the install step and every check command are the same as the accepted ones; anything else runs again.
+
 ## 3.59.3
 
 - `office queue pause --run` now holds the composed lane build too, and a build or check that dies while the run is paused is retried only after `office queue resume` (#1710, #1761). The command names a build or check that already runs and goes on. `office status` says that the pause is what the run waits for. Before, a lane built as soon as its last task was accepted, paused or not.
