@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.24
+
+- `office amend` refuses to remove a task whose executor is still running, and to add a removed task back while its old executor lives (#1310). The refusal names `office revoke`. When a separate planner's revision removes such a task, Office says that the executor still runs. Such a revision cannot add the task back while that executor lives.
+
 ## 3.59.23
 
 - An amendment no longer opens an executor for a task or run held with `office queue pause` (#1755). The amendment waits, the output says so, and `office rerun` is refused until `office queue resume`, as `office dispatch` already is.

@@ -346,3 +346,93 @@ def test_1792_text_for_another_task_stays_out_of_the_brief(env):
     env.office("dispatch", "T2", env=EXTERNAL, check=0)
     assert RULE in _brief(env, "T2") and "also add a mul task" not in _brief(env, "T2")
     assert RULE not in _brief(env)
+
+
+@pytest.mark.parametrize("contract", [(), ("--contract",)], ids=["ordinary", "contract"])
+def test_1310_removing_a_task_with_a_live_executor_is_refused_until_it_ends(env, contract):
+    approved_run(env, executor=[{}], code_reviewer=[{"reply": "VERDICT: PASS"}])
+    env.write_plan(PLAN_TWO)
+    env.office("amend", "plan", "--", "also add a mul task", env=EXTERNAL, check=0)
+    env.office("dispatch", "T2", env=EXTERNAL, check=0)
+    live, version = task_row(env, "T2")["current_dispatch_id"], env.con().execute("SELECT plan_version FROM runs").fetchone()[0]
+    env.write_plan(PLAN_ONE)
+    code, out = env.office("amend", "plan", *contract, "--", "mul is not needed", env=EXTERNAL)
+    assert code == 4 and "worker-live" in out and live in out and "office revoke T2" in out, out
+    assert task_row(env, "T2")["status"] == "running"
+    assert env.con().execute("SELECT plan_version FROM runs").fetchone()[0] == version
+    env.office("revoke", "T2", env=EXTERNAL, check=0)
+    con = env.con()
+    con.execute("UPDATE dispatches SET status='exited', ended_at=started_at WHERE id=?", (live,))
+    con.commit()
+    env.office("amend", "plan", *contract, "--", "mul is not needed", env=EXTERNAL, check=0)
+    assert task_row(env, "T2")["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("contract", [(), ("--contract",)], ids=["ordinary", "contract"])
+def test_1310_the_live_check_holds_the_lock_that_a_dispatch_needs(env, contract):
+    """Checked before the transaction, a dispatch could start between the check and the removal."""
+    from office import gates
+    approved_run(env, executor=[{}], code_reviewer=[{"reply": "VERDICT: PASS"}])
+    env.write_plan(PLAN_TWO)
+    env.office("amend", "plan", "--", "also add a mul task", env=EXTERNAL, check=0)
+    env.write_plan(PLAN_ONE)
+    held = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(gates, "live_task_session", lambda con, run_id, tid, exclude=None:
+                      held.append(con.in_transaction) if tid == "T2" else None)
+        env.office("amend", "plan", *contract, "--", "mul is not needed", env=EXTERNAL, check=0)
+    assert held and held[0], "the first look at the task's sessions is the one that decides"
+
+
+def test_1310_adding_a_removed_task_back_is_refused_while_its_old_executor_lives(env):
+    """A dedicated planner's revision, or an older Office, may have removed it under a live executor."""
+    approved_run(env, executor=[{}], code_reviewer=[{"reply": "VERDICT: PASS"}])
+    env.write_plan(PLAN_TWO)
+    env.office("amend", "plan", "--", "also add a mul task", env=EXTERNAL, check=0)
+    env.office("dispatch", "T2", env=EXTERNAL, check=0)
+    env.write_plan(PLAN_ONE)
+    from office import amend
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(amend, "_refuse_live_detach", lambda *a: None)
+        env.office("amend", "plan", "--", "mul is not needed", env=EXTERNAL, check=0)
+    env.write_plan(PLAN_TWO)
+    from office import gates
+    live = task_row(env, "T2")["current_dispatch_id"]
+    with pytest.MonkeyPatch.context() as patch:  # an external session with a revoked lease is not counted; a pane is
+        patch.setattr(gates, "live_task_session", lambda con, run_id, tid, exclude=None: live if tid == "T2" else None)
+        code, out = env.office("amend", "plan", "--", "mul is needed after all", env=EXTERNAL)
+    assert code == 4 and "worker-live" in out and "adds the removed task back" in out, out
+    assert task_row(env, "T2")["status"] == "cancelled"
+
+
+def test_1310_a_submitted_plan_may_remove_a_live_task_but_not_add_it_back(env):
+    from office import plans, state
+    approved_run(env, executor=[{}], code_reviewer=[{"reply": "VERDICT: PASS"}])
+    env.write_plan(PLAN_TWO)
+    env.office("amend", "plan", "--", "also add a mul task", env=EXTERNAL, check=0)
+    env.office("dispatch", "T2", env=EXTERNAL, check=0)
+    live = task_row(env, "T2")["current_dispatch_id"]
+    con = env.con()
+    try:
+        run = state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
+        path = env.tmp / "revision.md"
+        path.write_text(PLAN_ONE)
+        plans.submit_plan(con, run, path, submitter="planner")
+        assert task_row(env, "T2")["status"] == "cancelled"
+        said = con.execute("SELECT summary FROM events WHERE kind='task.removed_live'").fetchall()
+        assert len(said) == 1 and live in said[0][0], "said although the removal revoked the external session's lease"
+        with pytest.MonkeyPatch.context() as patch:  # an external session with a revoked lease is not counted; a pane is
+            from office import gates
+            patch.setattr(gates, "live_task_session", lambda con, run_id, tid, exclude=None: live if tid == "T2" else None)
+            run = state.get_run(con, run["id"])
+            path.write_text(PLAN_ONE.split("## Tasks")[0] + "## Tasks" + PLAN_TWO.split("## Tasks")[1])  # requirements as approved
+            with pytest.raises(state.Refused) as refused:
+                plans.submit_plan(con, run, path, submitter="planner")
+        assert refused.value.category == "worker-live" and live in refused.value.message
+        assert "office revoke T2" in refused.value.next_step and "submit the plan again" in refused.value.next_step
+        assert task_row(env, "T2")["status"] == "cancelled"
+        assert state.get_run(con, run["id"])["plan_version"] == run["plan_version"]
+        plans.submit_plan(con, run, path, submitter="planner")  # once the session ended
+        assert task_row(env, "T2")["status"] == "planned"
+    finally:
+        con.close()
