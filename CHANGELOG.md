@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.23
+
+- An amendment no longer opens an executor for a task or run held with `office queue pause` (#1755). The amendment waits, the output says so, and `office rerun` is refused until `office queue resume`, as `office dispatch` already is.
+
 ## 3.59.22
 
 - An amendment queued for a task that a later plan removed no longer blocks `office land` and `office close` (#1709).
