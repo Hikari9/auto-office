@@ -17,7 +17,7 @@ import sqlite3
 import subprocess
 from pathlib import Path
 
-from office import paths
+from office import paths, state
 
 DOCS_STEP = ("update the docs this repo already keeps (CHANGELOG, README) for this change and make the PR body "
              "describe it accurately, then ")
@@ -291,6 +291,11 @@ def finish(con, run: dict, landing: dict, *, pr: str | None = None) -> tuple[lis
     sync = sync_base(repo, base)
     cleaned = remove_worktrees(con, run)
     lines.append(sync["line"])
+    if record := (state.get_run(con, run["id"]).get("landing") or {}).get("main_preexisting"):
+        from office import land
+        lines.append(land.preexisting_line(record, base))
+        if failed_post := land.post_preexisting(con, run, base):
+            lines.append(failed_post)
     from office import deploy_artifacts
     for archive in deploy_artifacts.receipt(run):
         lines.append(f"rollback output preserved: {archive['archive']} ({len(archive['files'])} files; manifest.json)")

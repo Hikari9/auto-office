@@ -227,6 +227,8 @@ def _land_merge(con, run: dict, mode: str, snap: dict, deploy: dict, *, redeploy
         _record_deployed(con, run, "prod", done, _tree(repo, done), by="operator-confirmed")
     if current and not redeploy and (mode != "e2e" or _deployed(con, run, "prod", _tree(repo, done))):
         res.add(f"already landed at {done[:12]}; merge and deploy steps skipped")
+        if failed_post := post_preexisting(con, run, prs.settings(con, run)["base_branch"]):
+            res.add(failed_post)
         _close_issue(con, run, done, res)
         res.next = closeout.DOCS_STEP + "office close"
         return res
@@ -259,8 +261,8 @@ def _land_merge(con, run: dict, mode: str, snap: dict, deploy: dict, *, redeploy
             with _deploy_checkout(run, main, "deploy-prod", res=res) as (checkout, head, head_tree):
                 _require_unchanged(con, run, snap, "before the prod deploy",
                                    preserved=f"the merges; nothing was deployed; rollback target {before[:12]}")
-                # The tree _verify_main passed: the reviewed integration tree, or main's re-checked tree.
-                _require_tree(head_tree, checked, "the tree that passed the checks")
+                # The tree _verify_main accepted: the reviewed integration tree, or main's re-checked tree.
+                _require_tree(head_tree, checked, "the tree the run checks ran on")
                 _deploy(con, run, "prod", deploy, checkout, res, rollback=before, commit=head, tree=head_tree)
             _record_deployed(con, run, "prod", head, head_tree, by="redeploy" if redeploy else None)
     _close_issue(con, run, main, res)
@@ -993,6 +995,43 @@ def _merge_order(con, run: dict, covered: dict[str, str]) -> list[dict]:
     return sorted(order, key=waits)  # stable: every other task keeps its place
 
 
+def _record_premerge(con, run: dict, repo: Path, base: str) -> None:
+    """Before every try of the run's first merge: the tip it lands on, which the run checks on merged main are compared
+    with (#1517). Without a fresh fetch there is no exact tip, and without a tip nothing is proven."""
+    if any((t.get("pr") or {}).get("merged") for t in integration.accepted_set(con, run) or []):
+        return
+    fresh = _git(repo, "fetch", "-q", "origin", base).returncode == 0
+    _record(con, run, premerge={"commit": paths.git(repo, "rev-parse", f"origin/{base}"), "at": now_iso()} if fresh else None)
+
+
+def _proven_base(con, run: dict) -> str | None:
+    """The default branch commit this run's first merge landed on, or None (#1517): the recorded tip, or the rollback
+    target of a run whose merges an older Office made. Either can have been read after somebody merged a PR by hand, so
+    GitHub's merge commits must prove it: none of the run's merges is in it, and one landed directly on it. A rebase
+    merge of several commits does not prove that, so it blocks."""
+    landing, repo = state.get_run(con, run["id"]).get("landing") or {}, Path(run["repo_root"])
+    base = (landing["premerge"] or {}).get("commit") if "premerge" in landing else landing.get("rollback")
+    if not base:
+        return None
+    landed_on = set()
+    for pr in [t.get("pr") or {} for t in state.tasks(con, run["id"])]:
+        if not pr.get("merged"):
+            continue
+        try:
+            proc = _gh(run, "pr", "view", str(pr["number"]), "--json", "state,mergeCommit")
+            info = json.loads(proc.stdout or "{}") if proc.returncode == 0 else {}
+            if pr.get("landed_by") and info.get("state") in ("CLOSED", "OPEN"):
+                continue  # it landed inside its lane PR, which is read on its own
+            merge = info["mergeCommit"]["oid"]
+            parent = paths.git(repo, "rev-parse", "--verify", f"{merge}^1")
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, paths.GitError):
+            return None
+        if paths.is_ancestor(repo, merge, base):
+            return None
+        landed_on.add(parent)
+    return base if base in landed_on else None
+
+
 def _merge_all(con, run: dict, res: Result) -> str:
     """Merge every task PR bottom-up. Returns the default branch's commit
     before the first merge (the rollback target)."""
@@ -1066,6 +1105,7 @@ def _merge_all(con, run: dict, res: Result) -> str:
             with db.transaction(con, run["id"]):
                 state.update_task(con, run["id"], t["id"], pr=pr)
         _wait_checks(run, pr["number"])
+        _record_premerge(con, run, repo, base)
         proc = _merge_pinned(con, run, t, pr, base, method, res)
         if proc.returncode != 0 and re.search(r"not up to date|behind|out of date", proc.stderr + proc.stdout, re.I):
             if contract.has_rebase_carry(run):
@@ -1073,6 +1113,7 @@ def _merge_all(con, run: dict, res: Result) -> str:
             else:
                 _gh(run, "pr", "update-branch", str(pr["number"]))
             _wait_checks(run, pr["number"])
+            _record_premerge(con, run, repo, base)
             proc = _merge_pinned(con, run, t, pr, base, method, res)
         if (proc.returncode != 0 and method != "rebase" and NOT_MERGEABLE.search(proc.stderr + proc.stdout)
                 and _github_conflicting(run, pr["number"])):
@@ -1084,6 +1125,7 @@ def _merge_all(con, run: dict, res: Result) -> str:
             _wait_checks(run, pr["number"])
             # Pinned: a push to the branch after the proof must not be merged on its strength.
             _post_approval(con, run, t, pr, new_head, base, res)
+            _record_premerge(con, run, repo, base)
             proc = _gh(run, "pr", "merge", str(pr["number"]), prs.MERGE_FLAGS[method], "--match-head-commit", new_head)
         if proc.returncode != 0:
             raise Refused("merge-failed", f"#{pr['number']} ({t['id']}) did not merge: "
@@ -1563,6 +1605,70 @@ def _wait_checks(run: dict, number: int) -> None:
                       next_step="fix it on the task branch (office rerun), then office land")
 
 
+def _settle_main_failures(con, run: dict, main: str, base_branch: str, results: list[dict], res: Result) -> None:
+    """A run check that fails on the merged default branch blocks, unless it is proven to fail the same way on the
+    commit the run's first merge landed on (#1517). The proof is integration's own (gates.preexisting_failures), run
+    now against that commit, and as there at least one run check must pass. What it proves is recorded and shown as
+    pre-existing, not green; it is never a pass."""
+    failed = [r for r in results if r["exit"] != 0]
+    if not failed:
+        if (run.get("landing") or {}).get("main_preexisting"):
+            _record(con, run, main_preexisting=None)  # it was about an earlier check of main
+        return
+    base, proven = None, []
+    if len(failed) < len(results):
+        base = _proven_base(con, run)
+    if base and all(Path(r["log"]).read_text(encoding="utf-8").strip() for r in failed):
+        try:
+            proven = gates.preexisting_failures(
+                con, run, {"id": f"main-{main[:12]}", "commit_sha": main, "base_commit": base},
+                {"id": f"land-{main[:12]}", "task_id": None}, {"verdict": "CHANGES_REQUIRED", "results": results})
+        except Exception:  # no proof: block, never guess that it is pre-existing
+            proven = []
+    unproven = [r["command"] for i, r in enumerate(results, 1) if r["exit"] != 0 and f"C{i}" not in {p["code"] for p in proven}]
+    if unproven:
+        why = (f"every run check fails, so nothing verifies {base_branch}" if len(failed) == len(results) else
+               f"not proven to fail the same way on {base[:12]}, {base_branch} before the first merge" if base else
+               f"the commit of {base_branch} before the first merge is not proven")
+        raise Refused("main-checks-failed", f"{', '.join(f'`{c}`' for c in unproven)} fails on merged {base_branch} "
+                      f"{main[:12]}; {why}", preserved=f"the merges; nothing was deployed; output: {Path(failed[0]['log']).parent}",
+                      next_step="fix forward on a new task, or revert the merges")
+    record = {"commit": main, "base": base, "checks": [{k: p[k] for k in ("command", "exit", "log")} for p in proven]}
+    _record(con, run, main_preexisting=record)
+    line = preexisting_line(record, base_branch)
+    res.add(line)
+    with db.transaction(con, run["id"]):
+        state.emit(con, run, "land.preexisting", line, payload=record)
+    if failed_post := post_preexisting(con, run, base_branch):
+        res.add(failed_post)
+
+
+def post_preexisting(con, run: dict, base_branch: str) -> str | None:
+    """Say on the run's last merged PR what failed as before the run, once. Returns a line when it could not be posted;
+    the next land or the close tries again."""
+    record = (state.get_run(con, run["id"]).get("landing") or {}).get("main_preexisting")
+    merged = [t["pr"]["number"] for t in integration.accepted_set(con, run) or [] if (t.get("pr") or {}).get("merged")]
+    if not record or record.get("posted") or not merged:
+        return None
+    number = max(merged)
+    try:
+        posted = _gh(run, "pr", "comment", str(number), "--body",
+                     f"Merged into {base_branch}. {preexisting_line(record, base_branch)}").returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        posted = False
+    if not posted:
+        return f"#{number}: the pre-existing check failure could not be posted; office land or office close tries again"
+    _record(con, run, main_preexisting={**record, "posted": number})
+    return None
+
+
+def preexisting_line(record: dict, base_branch: str = "the default branch") -> str:
+    """The run checks that fail on the landed commit exactly as before the run. Shown by land, status, close and the PR."""
+    commands = "; ".join(f"`{c['command']}`" for c in record["checks"])
+    return (f"pre-existing, not green: {commands} fails on merged "
+            f"{base_branch} {record['commit'][:12]} exactly as on {record['base'][:12]} before the run's first merge")
+
+
 def _verify_main(con, run: dict, integrated: str, res: Result) -> str:
     s = prs.settings(con, run)
     repo = Path(run["repo_root"])
@@ -1570,15 +1676,20 @@ def _verify_main(con, run: dict, integrated: str, res: Result) -> str:
     main = paths.git(repo, "rev-parse", f"origin/{s['base_branch']}")
     if paths.git(repo, "rev-parse", f"{main}^{{tree}}") == paths.git(repo, "rev-parse", f"{integrated}^{{tree}}"):
         res.add(f"{s['base_branch']} {main[:12]} matches the reviewed integration tree")
+        if (run.get("landing") or {}).get("main_preexisting"):
+            _record(con, run, main_preexisting=None)  # it was about another commit
         return main
     checks = list((run.get("landing") or {}).get("run_checks") or [])
     res.add(f"{s['base_branch']} moved beyond the reviewed integration; "
             + ("re-running the run checks on it" if checks else "no run checks to re-run"))
     if checks:
         cfgv = state.pinned_config(run).get("verification") or {}
+        logs = paths.run_dir(run["id"]) / "evidence" / "integration" / f"main-{main[:12]}"
+        logs.mkdir(parents=True, exist_ok=True)
+        results = []
         checkout = gates.detached_checkout(run, main, "land-verify", purpose="check")
         try:
-            for cmd in checks:
+            for i, cmd in enumerate(checks, 1):
                 from office import shell_safety
                 if shell_safety.unsafe_manual_push(cmd):
                     raise Refused("unsafe-check-command", "unowned manual Git push in main verification",
@@ -1588,8 +1699,11 @@ def _verify_main(con, run: dict, integrated: str, res: Result) -> str:
                 code, out = gates._run_check(cmd, checkout, timeout, gates._check_env(run))
                 killed = isinstance(out, gates._TimedOut)
                 loaded = gates.host_overloaded() if code == 124 or (code != 0 and gates.runner_timeout(out)) else None
-                if killed or loaded:
-                    if killed:
+                missing = code == 127 or (code != 0 and ("command not found" in out[-400:] or gates._missing_runner(cmd, out)))
+                if killed or loaded or missing:
+                    if missing:
+                        why = "could not run: a program or test runner it needs is missing"
+                    elif killed:
                         why = f"timed out after {timeout}s (the run's verification.{setting})"
                     elif code == 124:
                         why = "exited 124"
@@ -1603,10 +1717,10 @@ def _verify_main(con, run: dict, integrated: str, res: Result) -> str:
                                             + (f"; to allow longer first: raise verification.{setting} in the config, then "
                                                f"office config --run {short(run['id'])} --apply-verification --quote "
                                                "\"<user's words>\"" if killed else ""))
-                if code != 0:
-                    raise Refused("main-checks-failed", f"`{cmd}` fails on merged {s['base_branch']} {main[:12]}",
-                                  preserved="the merges; nothing was deployed",
-                                  next_step="fix forward on a new task, or revert the merges")
+                log = logs / f"C{i}.log"
+                log.write_text(out, encoding="utf-8")
+                results.append({"command": cmd, "exit": code, "log": str(log), "cwd": str(checkout)})
+            _settle_main_failures(con, run, main, s["base_branch"], results, res)
         finally:
             gates.remove_checkout(run, checkout)
     return main

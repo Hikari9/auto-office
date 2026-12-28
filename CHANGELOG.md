@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.19
+
+- **A refusal that now can pass:** `office land` no longer blocks on a run check that fails on the merged default branch exactly as it did before the run's first merge (#1517). The proof is the one integration already uses, run again in the same land against the commit just before the first merge, and at least one other run check must pass. The check is shown as "pre-existing, not green" by land, in status, at close and on the PR, never as passed. A PR comment that could not be posted is tried again by the next land and at close. A new or changed failure, a timeout, a missing program or an empty output still blocks. For a run whose merges an older Office made, the commit is used only when GitHub's merge commits prove it.
+
 ## 3.59.18
 
 - `office land` checks before the first merge that every open task PR still merges with a default branch that moved during the run (#1624). On a conflict nothing is merged and `office land --rebase` works.
