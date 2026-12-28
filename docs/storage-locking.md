@@ -478,6 +478,7 @@ The move and `verify` times grow with the database: they read every row. A move 
 | `visual` | `job_capture` | `run['id']` | `run + DISPATCHING` | 4 |
 | `visual` | `job_visual_review` | `run['id']` | `run + DISPATCHING` | 2 |
 | `visual` | `record_reviewer_launch` | `run['id']` | `run` | 1 |
+| `visual` | `stage_pictures` | `run['id']` | `run` | 1 |
 | `watchdog` | `_store` | `run_id` | `run` | 2 |
 | `web.fixtures` | `_add_resumable_run` | `run_id` | `run` | 1 |
 | `web.synthetic` | `build_workspace` | `run_id` | `run + route-concurrency + session-binding` | 1 |

@@ -14,11 +14,14 @@ INVALID_COMPARISON. No reference means fidelity is unmeasured, never 100%.
 """
 from __future__ import annotations
 
+import contextlib
 import fnmatch
+import glob
 import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -30,7 +33,7 @@ import uuid
 from pathlib import Path
 
 from office import briefs, db, gates, paths, portable, review_parse, state, storage_rules
-from office.util import dumps, now_iso, sha256_bytes, sha256_file, sha256_obj
+from office.util import cut_reason, dumps, now_iso, sha256_bytes, sha256_file, sha256_obj
 
 VIEWPORTS = {"desktop": (1440, 900), "mobile": (390, 844), "mobile-portrait": (390, 844), "tablet": (768, 1024),
              "mobile-landscape": (844, 390)}
@@ -1594,6 +1597,100 @@ def job_visual_review(con, run: dict, job: dict) -> dict:
     return _ingest_visual_outcome(con, run, gate, task, receipt, outcome)
 
 
+PICTURES_MAX_FILES = 200
+_QUOTED = re.compile(r"([`\"'])([^`\"'\n]*/[^`\"'\n]*)\1")
+_ABSOLUTE = re.compile(r"(?<![\w./:~*?\]-])/[^\s,;:()\"'`<>|]+")
+_WITH_SPACES = re.compile(r"(?<![\w./:~*?\]-])(?=(/[^\n]*?\.(?:png|jpe?g|webp|gif)\b))", re.I)  # overlapping on purpose: a real file decides
+_IN_REPO = re.compile(r"(?<![\w./:~*?\]-])(?:\./)?[\w.@*?-]+(?:(?:/[\w.@*?-]+)+\.(?:png|jpe?g|webp|gif)\b|(?:/[\w.@-]+)*/(?![\w*?]))", re.I)
+
+
+def named_pictures(run: dict, tasks: list[dict]) -> tuple[list[Path], list[str]]:
+    """The approved pictures the tasks' acceptance names by path (a picture, a `*` pattern or a folder of pictures), and
+    the picture paths it names that match no file. A path without a leading slash is read from the repository. A path with
+    spaces is read when it is quoted or names an existing picture."""
+    repo = Path(run["repo_root"])
+    found, missing = {}, []
+    for text in (re.sub(r"\w+://\S+", " ", a) for t in tasks for a in t.get("accept") or []):  # a URL is no file
+        named = []
+
+        def take(m: re.Match) -> str:
+            raw = Path(m[2])
+            if raw.is_absolute():
+                named.append((raw, None))
+            elif ".." not in raw.parts and (raw.suffix.lower() in briefs.ARTIFACT_IMAGE_SUFFIXES or m[2].endswith("/")):
+                named.append((repo / raw, repo.resolve()))
+            else:
+                return m[0]  # quoted prose
+            return " "
+
+        text = _QUOTED.sub(take, text)
+        for m in _WITH_SPACES.finditer(text):
+            with contextlib.suppress(OSError):
+                if " " in m[1] and Path(m[1]).is_file():
+                    named.append((Path(m[1]), None))
+        for path, _ in named:
+            text = text.replace(str(path), " ")
+        named += [(Path(m.group().rstrip(".")), None) for m in _ABSOLUTE.finditer(text)]
+        named += [(repo / m.group(), repo.resolve()) for m in _IN_REPO.finditer(text) if ".." not in Path(m.group()).parts]
+        for path, inside in named:
+            picture = path.suffix.lower() in briefs.ARTIFACT_IMAGE_SUFFIXES
+            try:
+                if picture:
+                    hits = sorted(map(Path, glob.glob(str(path)))) if set("*?[") & set(str(path)) else [path]
+                else:
+                    hits = sorted(p for p in path.iterdir() if p.suffix.lower() in briefs.ARTIFACT_IMAGE_SUFFIXES) if path.is_dir() else []
+                hits = [p for p in hits if p.is_file() and (inside is None or p.resolve().is_relative_to(inside))]
+            except (OSError, ValueError):  # unreadable, or no valid pattern
+                hits = []
+            found.update(dict.fromkeys(hits))
+            if picture and not hits:
+                missing.append(str(path))
+    return list(found), list(dict.fromkeys(missing))
+
+
+def stage_pictures(con, run: dict, gate: dict, tasks: list[dict], evdir: Path) -> list[str]:
+    """Copy the approved pictures the acceptance names into `evdir`, and return the brief's lines about them (#1800). The
+    reviewer reads only its evidence folders, so a picture anywhere else could not be opened and the comparison the
+    acceptance asks for could not be made. Its own read access stays as it is."""
+    pictures, missing = named_pictures(run, tasks)
+    staged, left = [], []
+    for i, source in enumerate(pictures, 1):
+        try:
+            if len(staged) >= PICTURES_MAX_FILES or source.stat().st_size > briefs.ARTIFACTS_MAX_BYTES:
+                left.append(str(source))
+                continue
+            copy = evdir / f"{gate['id']}-approved" / f"{i:03d}-{source.name}"
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, copy)
+        except OSError:
+            left.append(str(source))
+            continue
+        staged.append((source, copy))
+    if gone := missing + left:
+        with db.transaction(con, run["id"]):
+            state.emit(con, run, "visual.pictures_missing", f"{len(gone)} approved picture(s) named in the acceptance cannot "
+                       f"be shown to the visual reviewer: {', '.join(gone[:4])}{' and more' if len(gone) > 4 else ''}; "
+                       "restore the file or correct the path with office amend", payload={"gate": gate["id"], "paths": gone})
+    lines = []
+    if staged:
+        lines += ["APPROVED PICTURES the acceptance names, copied by Office from the paths on the left. Open the copies on the "
+                  "right with your file tools; the original paths are outside your access. Compare each state with its own "
+                  "picture as the acceptance says. A REFERENCE above that shows another state does not replace it. When the "
+                  "acceptance names a picture that is in no list here, say which on your NEXT line:",
+                  *[f"- {source} => {copy}" for source, copy in staged]]
+    if gone:
+        lines += ["PICTURES NOT AVAILABLE (named in the acceptance, not found or not copied; say so for the states they cover, "
+                  "and judge the other states):", *[f"- {p}" for p in gone[:40]]]
+    return lines
+
+
+def not_comparable(parsed) -> str:
+    """The gate summary of an INVALID_COMPARISON reply, with the reviewer's own reason."""
+    reason = getattr(parsed, "next_action", None)
+    why = cut_reason(reason, 400) if reason else "it named no reason"
+    return f"reviewer judged the capture not comparable (evidence state, not a verdict): {why}"
+
+
 def _launch_visual_review(con, run: dict, job: dict, gate: dict, task: dict, receipt: dict, capture: Path) -> dict:
     """Build the visual brief and hand it to `run_reviewer` with this job: the reviewer launches without being waited on
     and a failed attempt queues a `review_fallback` job."""
@@ -1615,7 +1712,7 @@ def _launch_visual_review(con, run: dict, job: dict, gate: dict, task: dict, rec
         f"REFERENCE {receipt['reference']['name'] + ' v' + str(receipt['reference']['version']) if receipt['reference'] else 'none — fidelity is unmeasured; judge behaviour and usability only'}",
         f"STRICT REPRODUCTION {'yes' if str((task.get('visual') or {}).get('strict', '')).lower() in ('yes', 'true') else 'no'}",
         f"APPROVED DEVIATIONS (plan p{run['plan_version']}; not drift): {(task.get('visual') or {}).get('deviations') or 'none'}",
-        "IMAGES:", *lines,
+        "IMAGES:", *lines, *stage_pictures(con, run, gate, [task], capture.parent),
         "DOM MEASUREMENTS (measured, css-px):" if measurements else "DOM MEASUREMENTS: none",
         *[json.dumps(m, sort_keys=True) for m in measurements[:60]],
         "", VISUAL_FORMAT]) + "\n"
@@ -1632,7 +1729,7 @@ def _ingest_visual_outcome(con, run: dict, gate: dict, task: dict, receipt: dict
         outcome["evidence_status"] = parsed.evidence_status
         if parsed.evidence_status == "INVALID_COMPARISON":
             outcome = {"verdict": "UNAVAILABLE", "evidence_status": "INVALID_COMPARISON",
-                       "summary": "reviewer judged the capture not comparable", "route": outcome.get("route")}
+                       "summary": not_comparable(parsed), "route": outcome.get("route")}
             if gate["recaptures"] < int((run.get("gates") or {}).get("recapture_max", 1)):
                 with db.transaction(con, run["id"]):
                     con.execute("UPDATE gates SET recaptures=recaptures+1, status='queued' WHERE id=?", (gate["id"],))
