@@ -176,3 +176,35 @@ def test_run_checks_failing_on_a_moved_base_rebase_and_continue(env, monkeypatch
     assert "integration.auto_rebase" in kinds, kinds
     assert landing["rebase"]["onto"] == env.git("--git-dir", str(bare), "rev-parse", "main").strip(), landing
     assert landing["integration"]["status"] == "accepted", landing
+
+
+def test_1659_land_goes_on_from_the_merges_after_a_main_check_timed_out(env, monkeypatch):
+    busy = env.tmp / "busy"
+    slow = f"python3 -c \"import os, time; time.sleep(60 if os.path.exists('{busy.as_posix()}') else 0)\""
+    bare, _, _ = _run(env, monkeypatch, PLAN_STACKED.replace(
+        "blast_radius: repo\n", f"blast_radius: repo\nend_state: merge\nchecks: {slow}\n"))
+    _advance_main(env, bare, "NOTES.md", "unrelated\n")
+    pinned = state.pinned_config
+
+    def one_second(run):
+        config = pinned(run)
+        return {**config, "verification": {**(config.get("verification") or {}), "check_timeout_seconds": 1}}
+
+    busy.write_text("")
+    with monkeypatch.context() as patch:
+        patch.setattr(state, "pinned_config", one_second)
+        code, out = env.office("land")
+    assert code == 4 and "main-checks-unavailable" in out and "Traceback" not in out, out
+    assert [p["state"] for p in gh(env)["prs"]] == ["merged", "merged"]
+    merges = sum(c[:2] == ["pr", "merge"] for c in gh(env)["calls"])
+    con = env.con()
+    try:
+        landing = json.loads(con.execute("SELECT landing_json FROM runs").fetchone()[0])
+        assert not landing.get("merged"), "a check that did not finish is no pass: nothing is recorded as landed"
+        busy.unlink()
+        code, out = env.office("land")
+        assert code == 0, out
+        assert json.loads(con.execute("SELECT landing_json FROM runs").fetchone()[0])["merged"]["commit"]
+    finally:
+        con.close()
+    assert sum(c[:2] == ["pr", "merge"] for c in gh(env)["calls"]) == merges, "nothing is merged twice"
