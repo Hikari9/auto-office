@@ -18,6 +18,9 @@ import re
 import subprocess
 from pathlib import Path
 
+# The release this process's code was loaded from. Bound at import: a later read may see a replaced install (#1786).
+from office._version import __version__ as LOADED
+
 PACKAGE_ROOT = Path(__file__).resolve().parent
 SOURCE_ROOT = PACKAGE_ROOT.parents[1]
 
@@ -138,6 +141,16 @@ def current() -> str:
     if not is_exact(identity):
         raise RuntimeError(f"Auto Office version {identity!r} is not an exact PEP 440 version")
     return identity
+
+
+def on_disk() -> str | None:
+    """The release version the files at this install's path carry now, read fresh: a long-running process compares it
+    with `LOADED` to see that its install was replaced (#1786). None while the file cannot be read."""
+    try:
+        found = re.search(r'^__version__ = "([^"]+)"', (PACKAGE_ROOT / "_version.py").read_text(encoding="utf-8"), re.M)
+    except (OSError, UnicodeDecodeError):
+        return None
+    return found.group(1) if found else None
 
 
 # `uv tool install --force` replaces the package files in place. A process that starts during that

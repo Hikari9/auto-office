@@ -564,3 +564,4 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_lane_repair_landing.py` | keep |
 | `tests/v31/test_lane_repair_review.py` | keep |
 | `tests/v31/test_lane_repair_routing.py` | keep |
+| `tests/v31/test_issue_1786_supervisor_upgrade.py` | keep |
