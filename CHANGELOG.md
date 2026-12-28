@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.22
+
+- An amendment queued for a task that a later plan removed no longer blocks `office land` and `office close` (#1709).
+
 ## 3.59.21
 
 - Acknowledging amendments out of order no longer lowers the plan version a session has applied (#1477). A task could stay "submitted" with no review and no next step.
