@@ -354,6 +354,10 @@ def advance_cursor(con: sqlite3.Connection, run_id: str, consumer: str, seq: int
 
 # ---------------------------------------------------------------- outbox
 
+# The jobs that build or check a composed tree: a paused run starts none of them (#800, #1710).
+PAUSE_HELD_JOBS = ("integrate", "converge")
+
+
 def enqueue(con: sqlite3.Connection, run: dict, kind: str, payload: dict, *, dedup_key: str,
             max_attempts: int = 3, not_before: str | None = None) -> str | None:
     """Queue external work in the caller's transaction. Returns the job id, or
@@ -363,6 +367,9 @@ def enqueue(con: sqlite3.Connection, run: dict, kind: str, payload: dict, *, ded
     payload.setdefault("office_version", version.current())
     if not version.serves(run["office_version"], payload["office_version"]):
         raise ValueError("job payload office_version must be compatible with the run's release line")
+    if kind in PAUSE_HELD_JOBS:
+        from office import queuecmd
+        not_before = queuecmd.integration_hold(con, run["id"]) or not_before
     cur = con.execute(
         "INSERT INTO outbox(id, run_id, kind, dedup_key, payload_json, office_version, status, attempts, "
         "max_attempts, not_before, created_at) VALUES(?,?,?,?,?,?,'queued',0,?,?,?) ON CONFLICT DO NOTHING",

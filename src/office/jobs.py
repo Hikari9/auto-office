@@ -295,6 +295,12 @@ def _block_terminal_trial(con, run: dict, job: dict) -> None:
             f"office dispatch {task_id} --reroute", exited=True)
 
 
+def _pause_hold(con, job) -> str | None:
+    """The not_before of a build or check job that is retried while its run is paused: it waits for the resume (#1761)."""
+    from office import queuecmd
+    return queuecmd.integration_hold(con, job["run_id"]) if job["kind"] in state.PAUSE_HELD_JOBS else None
+
+
 def recover(con, row, reason: str, diag: dict) -> str:
     """Settle a claim whose owner is proven dead: retry it once more while
     attempts remain, else fail the job and make its gate unavailable. Applies
@@ -316,8 +322,8 @@ def recover(con, row, reason: str, diag: dict) -> str:
         on_permanent_failure(con, run, job, reason)
         outcome = "failed"
     else:
-        con.execute("UPDATE outbox SET status='queued', error=?, claimed_pid=NULL, claim_token=NULL, kicked_at=NULL "
-                    "WHERE id=?", (reason[:2000], cur["id"]))
+        con.execute("UPDATE outbox SET status='queued', error=?, not_before=COALESCE(?, not_before), claimed_pid=NULL, "
+                    "claim_token=NULL, kicked_at=NULL WHERE id=?", (reason[:2000], _pause_hold(con, cur), cur["id"]))
         state.emit(con, run, "job.retry", f"{cur['kind']} job {cur['id']} retried ({cur['attempts']}/"
                    f"{cur['max_attempts']} attempts used): {reason[:160]}", audience="runtime",
                    payload={"job": cur["id"], **diag})
@@ -623,6 +629,7 @@ def execute(con, job_id: str, *, token: str | None = None, lock_fd: int | None =
             _note(row["run_id"], job_id, "not started: an earlier attempt's processes still hold the execution lock")
             return 0
     token = token or new_token()
+    from office import queuecmd  # a job held by a pause that came after this process was started stays queued (#1710)
     try:
         claimant = claim_identity(os.getpid())  # the start time tells this process from a later one with its pid
         with db.transaction(con, row["run_id"]):
@@ -632,8 +639,8 @@ def execute(con, job_id: str, *, token: str | None = None, lock_fd: int | None =
                       f"{pinned['office_version']}")
                 return 0
             cur = con.execute("UPDATE outbox SET status='claimed', claimed_pid=?, claimed_by=?, claimed_at=?, claim_token=?, "
-                              "attempts=attempts+1 WHERE id=? AND status='queued'",
-                              (os.getpid(), claimant, now_iso(), token, job_id))
+                              "attempts=attempts+1 WHERE id=? AND status='queued' AND COALESCE(not_before, '')<>?",
+                              (os.getpid(), claimant, now_iso(), token, job_id, queuecmd.INTEGRATION_HELD))
             if cur.rowcount == 0:
                 return 0
         with _attempt(row["run_id"], job_id, token, lock_fd):
@@ -700,7 +707,8 @@ def _run_attempt(con, job_id: str, token: str) -> int:
                     backoff = (datetime.now(timezone.utc) + timedelta(seconds=15 * row["attempts"])).isoformat()
                     cur = con.execute("UPDATE outbox SET status='queued', error=?, not_before=?, claimed_pid=NULL, "
                                       "claimed_by=NULL, claim_token=NULL, kicked_at=NULL WHERE id=? "
-                                      "AND status='claimed' AND claim_token=?", (err[:2000], backoff, job_id, token))
+                                      "AND status='claimed' AND claim_token=?",
+                                      (err[:2000], _pause_hold(con, job) or backoff, job_id, token))
                     if cur.rowcount == 0:
                         raise db.StaleAttempt(f"job {job_id} attempt {token} lost its claim")
         except db.StaleAttempt as stale:

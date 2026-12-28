@@ -437,6 +437,73 @@ def test_pausing_a_run_holds_its_integration_checks_until_resume(two_task_run, m
     assert queuecmd.integration_hold(con, run_id) is None
 
 
+def test_a_task_accepted_in_a_paused_run_starts_no_lane_build(env):
+    """#1710: the last task of a lane is accepted while the run is paused; the lane composes only after the resume."""
+    from conftest import GOOD_ADD
+    from test_convergence_contract import APPROVED, _q, _scope, _start
+    _start(env, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}], convergence_reviewer=[{"reply": APPROVED}])
+    run_id = _q(env, "SELECT id FROM runs")[0]["id"]
+    env.office("dispatch", "T1", env={"OFFICE_JOBS": "manual"}, check=0)
+    env.office("queue", "pause", "--run", run_id, check=0)
+
+    env.office("status", check=0)  # drains what may run: the agent, its submit and the task's own checks
+
+    assert _q(env, "SELECT status FROM tasks")[0]["status"] == "accepted"
+    assert [r["status"] for r in _q(env, "SELECT status FROM outbox WHERE kind='converge'")] == ["queued"]
+    assert not _q(env, "SELECT 1 FROM gates WHERE kind='convergence_review'") and not _scope(env, "L-T1").get("commit")
+    code, out = env.office("status", check=0)
+    assert f"the run is paused, so its lane builds and integration checks wait: office queue resume --run {run_id[:8]}" in out
+    env.office("queue", "resume", "--run", run_id, check=0)
+    env.office("status", check=0)
+    assert _scope(env, "L-T1")["status"] == "approved"
+
+
+@pytest.mark.parametrize("kind", ["integrate", "converge"])
+def test_a_check_that_dies_in_a_paused_run_is_retried_only_after_the_resume(two_task_run, monkeypatch, kind):
+    """#1761: the retry of a build or check that was running when the run was paused waits for the resume."""
+    from office import jobs, state
+    env, con, run_id = two_task_run
+    monkeypatch.setattr(jobs, "kick", lambda *a, **k: 0)
+    run = state.get_run(con, run_id)
+    with con:
+        died = state.enqueue(con, run, kind, {"key": "k1", "scope": "L-T1"}, dedup_key="died", max_attempts=2)
+        raised = state.enqueue(con, run, kind, {"key": "k2", "scope": "L-T1"}, dedup_key="raised", max_attempts=2)
+        con.execute("UPDATE outbox SET status='claimed', claim_token='A', attempts=1 WHERE id=?", (died,))
+    said = []
+
+    def fail(*a):  # the pause arrives while this one runs, and then it fails
+        said.extend(queuecmd.pause(con, item=f"run:{run_id}").lines)
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(jobs, "_handlers", lambda: {kind: fail})
+    assert jobs.execute(con, raised) == 1
+    name = {"integrate": "integration check", "converge": "lane build"}[kind]
+    assert f"already running and not stopped: {name}; a retry of it is held" in said
+    row = con.execute("SELECT * FROM outbox WHERE id=?", (died,)).fetchone()
+    with con:
+        assert jobs.recover(con, row, "worker process died", {}) == "requeued"
+
+    held = "SELECT status, not_before FROM outbox WHERE id IN (?,?)"
+    assert [tuple(r) for r in con.execute(held, (died, raised))] == [("queued", queuecmd.INTEGRATION_HELD)] * 2
+    queuecmd.resume(con, item=f"run:{run_id}")
+    assert [tuple(r) for r in con.execute(held, (died, raised))] == [("queued", None)] * 2
+
+
+def test_a_job_process_started_before_the_pause_does_not_claim_the_held_job(two_task_run, monkeypatch):
+    """#1710: the kick can spawn the job's process just before the pause holds the job."""
+    from office import jobs, state
+    env, con, run_id = two_task_run
+    ran = []
+    monkeypatch.setattr(jobs, "kick", lambda *a, **k: 0)
+    monkeypatch.setattr(jobs, "_handlers", lambda: {"converge": lambda *a: ran.append(1) or {}})
+    with con:
+        job = state.enqueue(con, state.get_run(con, run_id), "converge", {"key": "k", "scope": "L-T1"}, dedup_key="late")
+    queuecmd.pause(con, item=f"run:{run_id}")
+    assert jobs.execute(con, job) == 0 and not ran
+    assert tuple(con.execute("SELECT status, attempts FROM outbox WHERE id=?", (job,)).fetchone()) == ("queued", 0)
+    queuecmd.resume(con, item=f"run:{run_id}")
+    assert jobs.execute(con, job) == 0 and ran == [1]
+
+
 def test_pausing_one_task_leaves_integration_alone(two_task_run):
     env, con, run_id = two_task_run
     from office import state

@@ -157,7 +157,7 @@ For new work (a new project, or a new component with nothing it must fit into), 
   `office amend requirements --quote "<words>" -- "<change>"` (`--drop-criterion` / `--add-criterion` edit done criteria; `--drop-non-goal` / `--add-non-goal` edit non-goals; reauthorize the new version).
 - A paused or blocked task names its blocker and what was preserved: resolve it, or take the decision to the user. A missing or denied route
   shows a route notice; only the user changes role policy (`office route allow|deny|neutral <route>[,<route>...] --role <role> [--size <XS..XL>]`). A user allow skips the proof gate, and skips role/intelligence floors (and stands in for vision) for executors/workers only when scoped to that size (#1428; unscoped allows stay held to the floor, non-adaptive roles keep #845, quoted `--as` pins are unchanged); a runtime failure logs `route.failed`, demotes for a TTL and falls back (`route.fallback`).
-- `office queue pause --run <id>` holds a whole run: no new dispatches and no queued integration checks until `office queue resume --run <id>` (#800). `--task T` holds one task only.
+- `office queue pause --run <id>` holds a whole run: no new dispatches, lane builds or integration checks (retries included) until `office queue resume --run <id>` (#800, #1710). A build or check that already runs goes on; the command names it. `--task T` holds one task only.
 
 ## Review
 

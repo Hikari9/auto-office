@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.3
+
+- `office queue pause --run` now holds the composed lane build too, and a build or check that dies while the run is paused is retried only after `office queue resume` (#1710, #1761). The command names a build or check that already runs and goes on. `office status` says that the pause is what the run waits for. Before, a lane built as soon as its last task was accepted, paused or not.
+
 ## 3.59.2
 
 - Removing a task from the plan queues the integration check when the lanes left are already approved (#1767). `office status` no longer says a check is running when no job is queued, and `office resume` queues the missing one, so a run that is already stuck can land. A removal no longer starts the integration check before every remaining lane converged.
