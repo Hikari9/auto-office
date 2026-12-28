@@ -369,7 +369,7 @@ def sync_tasks(con, run: dict, planned: list[dict], plan_version: int, *, rerun_
     previous_phases = {t["id"]: t.get("phases") or [] for t in (old or {}).get("tasks") or []}
     seen = set()
     changes = {"added": [], "contract": [], "acceptance": [], "checks_only": [], "capture_only": [], "cancelled": [],
-               "repairs": {}}
+               "repairs": {}, "repair_checks": {}}
     now = now_iso()
     for p in planned:
         seen.add(p["id"])
@@ -439,8 +439,11 @@ def sync_tasks(con, run: dict, planned: list[dict], plan_version: int, *, rerun_
     touched = set(changes["added"] + changes["contract"] + changes["acceptance"] + changes["cancelled"])
     for repair in lane_repair.repairs(con, run):  # it follows its members; with none left it is cancelled
         if lane_repair.members(con, run, repair):
-            now_on = lane_repair.refresh(con, run, repair)["depends"]
-            changes["repairs"][repair["id"]] = sorted(touched & {*repair["depends"], *now_on})
+            fresh = lane_repair.refresh(con, run, repair)
+            changes["repairs"][repair["id"]] = sorted(touched & {*repair["depends"], *fresh["depends"]})
+            rechecked = sorted(set(changes["checks_only"]) & set(fresh["depends"]))
+            if rechecked and fresh["checks"] != repair["checks"]:  # else another member still has the dropped check
+                changes["repair_checks"][repair["id"]] = rechecked
         else:
             lane_repair.cancel(con, run, repair, f"every member was removed in plan p{plan_version}")
             changes["cancelled"].append(repair["id"])
@@ -470,6 +473,22 @@ def rerun_accepted_checks(con, run: dict, task_id: str, amendment_id: str) -> bo
                   dedup_key=f"checks:{gid}", max_attempts=2)
     state.emit(con, run, "gate.rerun", f"{task_id} checks re-run on {rev_id} ({amendment_id} changed them; no relaunch)",
                task_id=task_id)
+    return True
+
+
+def rerun_repair_checks(con, run: dict, repair_id: str, amendment_id: str) -> bool:
+    """Run a lane repair's amended checks on the commit it already submitted (#1784). A checks gate still open there
+    may have started with the old checks, so its result no longer counts. Returns False for a repair with no finished
+    commit: its worker is told, or its next brief carries the checks. Caller holds the tx."""
+    from office import gates
+    repair = state.get_task(con, run["id"], repair_id)
+    if repair["status"] not in ("accepted", "submitted") or not repair["current_revision_id"]:
+        return False
+    con.execute("UPDATE gates SET status='cancelled', stale_reason=? WHERE run_id=? AND task_id=? AND revision_id=? "
+                "AND kind='checks' AND status IN ('queued','running')",
+                (f"{amendment_id} changed the checks", run["id"], repair_id, repair["current_revision_id"]))
+    if not rerun_accepted_checks(con, run, repair_id, amendment_id):  # no check is left to wait for
+        gates.evaluate_acceptance(con, run, repair_id)
     return True
 
 

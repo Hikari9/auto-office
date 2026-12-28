@@ -573,10 +573,15 @@ def job_run_checks(con, run: dict, job: dict) -> dict:
         try:
             newer = frozenset()
             if ":amend:" in (gate.get("input_key") or ""):
-                prior = state.get_plan(con, run["id"], int(gate["plan_version"]) - 1)
-                old = next((t for t in (prior or {}).get("tasks", []) if t["id"] == task["id"]), None)
+                from office import lane_repair
+                repair = lane_repair.is_repair(task)
+                version = _judged_plan_version(con, rev, gate) if repair else int(gate["plan_version"]) - 1
+                prior = state.get_plan(con, run["id"], version)
+                # No plan lists a lane repair: its checks are its members' (#1784).
+                held = task["depends"] if repair else [task["id"]]
                 # If the old version is unavailable, fail closed: no baseline waiver.
-                newer = frozenset(task["checks"]) - frozenset(old["checks"] if old else [])
+                newer = frozenset(task["checks"]) - frozenset(
+                    c for t in (prior or {}).get("tasks", []) if t["id"] in held for c in t["checks"])
             outcome["preexisting"] = preexisting_failures(
                 con, run, rev, gate, outcome, exclude_commands=newer)
         except Exception:  # a failure to classify must not lose the checks result: it counts against the task
@@ -589,6 +594,15 @@ def job_run_checks(con, run: dict, job: dict) -> dict:
     with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         ingest_task_gate(con, state.get_run(con, run["id"]), gate["id"], outcome)
     return {"verdict": outcome["verdict"]}
+
+
+def _judged_plan_version(con, rev: dict, gate: dict) -> int:
+    """The plan version whose checks a repair's commit last passed, or was first submitted with: a check amended in
+    since then is new, however many amendments followed (#1784)."""
+    rows = con.execute("SELECT plan_version, verdict FROM gates WHERE revision_id=? AND kind='checks' AND id!=? "
+                       "ORDER BY created_at", (rev["id"], gate["id"])).fetchall()
+    passed = [r["plan_version"] for r in rows if r["verdict"] == "APPROVED"]
+    return int(passed[-1] if passed else rows[0]["plan_version"] if rows else gate["plan_version"] - 1)
 
 
 # ------------------------------------------------------------------ pre-existing failures
@@ -3733,8 +3747,14 @@ def reopen_stale_dependents(con, run: dict, task_id: str, rev) -> None:
                 grew = True
     reason = f"restack: {task_id} re-accepted on {rev['id']}"
     reopened = []
+    from office import lane_repair
     for t in tasks:
-        if t["id"] == task_id or t["id"] not in downstream or t["status"] != "accepted" or not t.get("accepted_revision_id"):
+        if t["id"] == task_id or t["id"] not in downstream or not t.get("accepted_revision_id"):
+            continue
+        # A lane repair whose amended checks run on its accepted commit is still that accepted work (#1784).
+        rechecking = (t["status"] == "submitted" and t["current_revision_id"] == t["accepted_revision_id"]
+                      and lane_repair.is_repair(t))
+        if t["status"] != "accepted" and not rechecking:
             continue
         built = con.execute("SELECT commit_sha FROM revisions WHERE id=?", (t["accepted_revision_id"],)).fetchone()
         if built is None or _is_ancestor(run, rev["commit_sha"], built["commit_sha"]):

@@ -463,6 +463,10 @@ def _ordinary(con, run: dict, scope: str, scope_ids: list[str], delta: str, plan
         plans.apply_run_checks(con, run, parsed.run_checks)
         run = state.get_run(con, run["id"])
         rechecked = [tid for tid in sync["checks_only"] if plans.rerun_accepted_checks(con, run, tid, amendment_id)]
+        for rid in list(sync["repair_checks"]):  # what is left is told to its live worker below
+            if plans.rerun_repair_checks(con, run, rid, amendment_id):
+                del sync["repair_checks"][rid]
+                rechecked += [rid] if state.get_task(con, run["id"], rid)["checks"] else []
         from office import convergence
         convergence.rebase_code_review(con, run, visual_only)
         convergence.reattribute_gaps(con, run, set(scope_ids) | set(sync["contract"]) | set(sync["acceptance"]))
@@ -1049,11 +1053,14 @@ def _tell_repairs(con, run: dict, amendment_id: str, sync: dict, delta: str, ver
     is restacked once they are accepted again, and a relaunch keeps its commits (#1719). Caller holds tx."""
     from office import gates
     for rid, changed in sync.get("repairs", {}).items():  # a `changes` built without the key has none
-        if not changed or not gates.worker_live(con, state.get_task(con, run["id"], rid).get("current_dispatch_id")):
+        checked = sync.get("repair_checks", {}).get(rid, [])
+        if not (changed or checked) or not gates.worker_live(con, state.get_task(con, run["id"], rid).get("current_dispatch_id")):
             continue
         removed = [tid for tid in changed if tid in sync["cancelled"]]
-        note = f"{delta} {_ripple_note(changed)}" + (f"; the plan removed {', '.join(removed)}" if removed else "")
-        _deliver(con, run, amendment_id, [rid], note, version, hold=[rid], owners=changed)
+        note = (delta + (f" {_ripple_note(changed)}" if changed else "")
+                + (f"; the plan removed {', '.join(removed)}" if removed else "")
+                + (f" (the checks of {', '.join(checked)} changed, and this repair runs them too)" if checked else ""))
+        _deliver(con, run, amendment_id, [rid], note, version, hold=[rid], owners=sorted({*changed, *checked}))
 
 
 def confirm_launch_deliveries(con, run: dict) -> int:

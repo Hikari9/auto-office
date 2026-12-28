@@ -13,12 +13,12 @@ from pathlib import Path
 import pytest
 
 from conftest import GOOD_ADD, GOOD_MUL, start_inline
-from office import db, dispatch as office_dispatch, guide, lane_repair, paths, preflight, state, submit
+from office import db, dispatch as office_dispatch, gates, guide, lane_repair, paths, preflight, state, submit
 from test_convergence_contract import _events, _q, _scope
 from test_lane_repair_landing import (GOOD_NEG, GOOD_SUB, MEMBERS, MERGE, REPAIRED_ADD, REPAIRED_SUB,
                                       _commit_of, _hand_merge, _merges, _plan, _prs, _run, _task, _task_block)
 from test_lane_repair_routing import (EXTERNAL, F1, FIX, OK, REPAIRED_MUL, _brief, _by_hand, _dispatches, _lane,
-                                      _reply, _revision, _status)
+                                      _lane_reviews, _reply, _revision, _status)
 from test_land import _main_tree
 from test_rebase_carry import _behind_once, _landing, _move_main, _s_rebase
 from test_task_prs import github
@@ -114,16 +114,160 @@ def test_an_amended_member_restacks_the_repair_once_and_keeps_the_earlier_fix(en
     _converged(env)
 
 
-def test_a_checks_only_amendment_updates_the_repairs_checks_and_starts_nothing(env):
+def _check_gates(env, tid: str = "X1") -> list[dict]:
+    return _q(env, "SELECT * FROM gates WHERE task_id=? AND kind='checks' ORDER BY created_at", (tid,))
+
+
+def test_a_checks_only_amendment_runs_the_repairs_checks_on_its_accepted_commit(env):
     _repaired(env)
-    revision = _task(env, "X1")["accepted_revision_id"]
+    revision, reviews = _task(env, "X1")["accepted_revision_id"], len(_lane_reviews(env))
 
-    env.office("amend", "T2", "--add-check", "test -f mul.py", "--", "also the file", check=0)
+    code, out = env.office("amend", "T2", "--add-check", "test -f mul.py", "--", "also the file")
 
+    assert code == 0 and "checks rerun on T2,X1" in out, out
     assert "test -f mul.py" in _task(env, "X1")["checks"]
     assert _status(env)["tasks"] == dict.fromkeys([*MEMBERS, "X1"], "accepted"), _status(env)
+    first, again = _check_gates(env)
+    assert first["revision_id"] == again["revision_id"] == revision and again["verdict"] == "APPROVED", dict(again)
+    assert again["summary"].startswith("4/4"), again["summary"]  # the new check ran on the repaired commit
     assert _task(env, "X1")["accepted_revision_id"] == revision and len(_dispatches(env, "X1")) == 1
+    assert not _q(env, "SELECT 1 FROM deliveries WHERE task_id='X1'")
     assert [t["id"] for t in _q(env, "SELECT id FROM tasks WHERE id LIKE 'X%'")] == ["X1"]
+    assert len(_lane_reviews(env)) == reviews
+    _converged(env)
+
+
+def test_a_new_check_the_repaired_commit_fails_reopens_only_the_repair(env, monkeypatch):
+    fixed = REPAIRED_ADD + "# T2 reads this\n"
+    _repaired(env, {"write": {"calc.py": fixed}, "submit": True}, github_env=monkeypatch)
+    old = "grep -q 'a + b' calc.py || grep -q 'T2 reads this' calc.py"  # true before the repair, false after
+
+    env.office("amend", "T2", "--add-check", old, "--", "the note", check=0)
+
+    data = _status(env)
+    assert data["tasks"] == {**dict.fromkeys(MEMBERS, "accepted"), "X1": "changes_required"}, data
+    assert "office rerun X1" in data["next"], data["next"]
+    (found,) = _q(env, "SELECT * FROM findings WHERE task_id='X1' AND gate_kind='checks' AND state='open'")
+    assert "T2 reads this" in found["summary"] + (found["location"] or ""), dict(found)
+    assert env.office(*MERGE)[0] != 0 and not _merges(env)  # nothing lands while the repair is open
+
+    env.office("rerun", "X1", "--fresh", check=0)
+
+    assert _status(env)["tasks"] == dict.fromkeys([*MEMBERS, "X1"], "accepted"), _status(env)
+    assert _at(env, "X1", "calc.py") == fixed and all(len(_dispatches(env, t)) == 1 for t in MEMBERS)
+    _converged(env)
+    _merge_lands(env)
+
+
+def test_a_submitted_repair_is_not_accepted_on_the_checks_it_was_submitted_with(env):
+    """The amendment arrives while the repair's first checks run: their result no longer counts."""
+    from office import plans
+
+    _repaired(env)
+    con, run = env.con(), _run(env)
+    revision = _task(env, "X1")["accepted_revision_id"]
+    with db.transaction(con, run["id"]):  # as it stood while those checks ran
+        con.execute("UPDATE gates SET status='running', verdict=NULL WHERE task_id='X1' AND kind='checks'")
+        state.update_task(con, run["id"], "X1", status="submitted", accepted_revision_id=None)
+        assert plans.rerun_repair_checks(con, run, "X1", "A9")
+    first, again = _check_gates(env)
+    assert first["status"] == "cancelled" and again["status"] == "queued" and again["revision_id"] == revision
+    passed = {"verdict": "PASS", "summary": "3/3 checks passed", "results": []}
+    with db.transaction(con, run["id"]):
+        gates.ingest_task_gate(con, run, first["id"], passed)
+    assert _task(env, "X1")["status"] == "submitted"  # the late pass of the old checks accepts nothing
+    with db.transaction(con, run["id"]):
+        gates.ingest_task_gate(con, run, again["id"], passed)
+    con.close()
+    assert _task(env, "X1")["status"] == "accepted"
+
+
+def test_a_running_repair_is_accepted_only_after_it_acks_the_new_checks(env):
+    _lane(env, [_reply(F1), OK, OK], FIX)
+    env.office("dispatch", "X1", env=EXTERNAL, check=0)
+    env.office("amend", "T2", "--add-check", "test -f mul.py", "--", "also the file", check=0)
+    (told,) = _q(env, "SELECT * FROM deliveries WHERE task_id='X1'")
+    assert "the checks of T2 changed" in told["content"], told["content"]
+
+    out = _by_hand(env, "X1", {"calc.py": REPAIRED_ADD})
+
+    assert "office ack A1" in out and _status(env)["tasks"]["X1"] != "accepted", out
+    env.office("ack", "A1", cwd=Path(_dispatches(env, "X1")[0]["worktree"]), env=_x1_worker(env), check=0)
+    _by_hand(env, "X1", {"calc.py": REPAIRED_ADD + "# acked\n"})
+    assert _status(env)["tasks"] == dict.fromkeys([*MEMBERS, "X1"], "accepted"), _status(env)
+    assert _check_gates(env)[-1]["summary"].startswith("4/4"), dict(_check_gates(env)[-1])
+    _converged(env)
+
+
+def _x1_worker(env) -> dict:
+    d = _dispatches(env, "X1")[-1]
+    return {"OFFICE_RUN_ID": d["run_id"], "OFFICE_DISPATCH_ID": d["id"], "OFFICE_TASK_ID": "X1", "OFFICE_ROLE": "executor"}
+
+
+def test_a_dropped_check_another_member_still_has_leaves_the_repair_alone(env):
+    _repaired(env)
+    for tid in ("T1", "T2"):
+        env.office("amend", tid, "--add-check", "test -f calc.py", "--", "the file", check=0)
+    ran = len(_check_gates(env))
+
+    env.office("amend", "T2", "--drop-check", "test -f calc.py", "--", "once is enough", check=0)
+
+    assert len(_check_gates(env)) == ran == 2 and "test -f calc.py" in _task(env, "X1")["checks"]
+    assert _status(env)["tasks"]["X1"] == "accepted"
+
+
+def test_only_a_check_that_failed_before_the_repair_keeps_its_allowance(env):
+    """`test -f later.py` fails on every commit, so on the base too. Amended in, it is new and reopens the repair; one
+    the repair already passed with is known, and the next amendment does not turn it into a finding."""
+    known = "test -f known.py"
+    _repaired_with(env, known)
+    assert "pre-existing" in _check_gates(env)[0]["summary"], dict(_check_gates(env)[0])
+
+    env.office("amend", "T1", "--add-check", "test -f calc.py", "--", "the file", check=0)
+    assert _status(env)["tasks"] == dict.fromkeys([*MEMBERS, "X1"], "accepted"), _status(env)
+
+    env.office("amend", "T1", "--add-check", "test -f later.py", "--", "a new one", check=0)
+    assert _status(env)["tasks"]["X1"] == "changes_required", _status(env)
+    (found,) = _q(env, "SELECT * FROM findings WHERE task_id='X1' AND gate_kind='checks' AND state='open' AND "
+                       "severity!='low'")
+    assert "later.py" in found["summary"] + (found["location"] or ""), dict(found)
+
+
+def _repaired_with(env, check: str) -> None:
+    """The repaired stack whose first task carries `check` from the start."""
+    plan = _chain(*MEMBERS)
+    block = plan.split("### T2:")[0]
+    line = next(li for li in block.splitlines() if li.startswith("checks:") and "calc" in li)
+    _lane(env, [_reply(F1), OK, OK], FIX, plan=plan.replace(line, f"checks:\n- {line.removeprefix('checks: ')}\n- {check}", 1))
+    env.office("dispatch", "X1", check=0)
+    assert _status(env)["tasks"] == dict.fromkeys([*MEMBERS, "X1"], "accepted"), _status(env)
+
+
+def test_a_member_redone_for_the_new_check_restacks_the_repair(env):
+    _repaired(env, {"write": {"mul.py": ZERO_MUL}, "submit": True})
+
+    # The repaired commit passes this one; the member's own commit, from before the repair, does not.
+    env.office("amend", "T2", "--add-check", "! grep -q 'a + b' calc.py || grep -q zero mul.py", "--", "it", check=0)
+    data = _status(env)
+    assert data["tasks"]["T2"] == "changes_required" and "office rerun T2" in data["next"], data
+    env.office("rerun", "T2", "--fresh", check=0)
+
+    assert _status(env)["tasks"] == dict.fromkeys([*MEMBERS, "X1"], "accepted"), _status(env)
+    assert len(_dispatches(env, "X1")) == 1  # restacked without an executor, keeping the repair
+    assert _at(env, "X1", "mul.py") == ZERO_MUL and _at(env, "X1", "calc.py") == REPAIRED_ADD
+    _converged(env)
+
+
+@pytest.mark.parametrize("mode", ["task", None])
+def test_a_checks_only_amendment_without_a_repair_reruns_only_its_own_task(env, mode):
+    _lane(env, [OK], mode=mode)
+    before = {t: len(_check_gates(env, t)) for t in MEMBERS}
+
+    code, out = env.office("amend", "T2", "--add-check", "test -f mul.py", "--", "also the file")
+
+    assert code == 0 and "checks rerun on T2" in out and "X1" not in out, out
+    assert {t: len(_check_gates(env, t)) for t in MEMBERS} == {**before, "T2": before["T2"] + 1}
+    assert not _q(env, "SELECT 1 FROM deliveries") and _status(env)["tasks"] == dict.fromkeys(MEMBERS, "accepted")
 
 
 def test_a_redone_member_that_conflicts_gives_the_repair_the_conflict(env, monkeypatch):
@@ -314,14 +458,15 @@ def test_removing_a_middle_member_while_the_repair_runs_lets_the_live_worker_tak
     deliveries = "SELECT * FROM deliveries WHERE task_id='X1' AND status='queued'"
     (first,) = _q(env, deliveries)
     env.office("amend", "T1", "--add-check", "test -f calc.py", "--", "a check only", check=0)
-    assert _q(env, deliveries) == [first]  # nothing about the repair's contract changed
+    (both,) = _q(env, deliveries)  # one delivery, which now names the changed checks too (#1784)
+    assert "drop mul" in both["content"] and "the checks of T1 changed" in both["content"], dict(both)
     con, run = env.con(), _run(env)
     with db.transaction(con, run["id"]):  # a dedicated planner's revision reaches it the same way
         amend.contract_from_planner(con, run, None, {"contract": [], "acceptance": [], "cancelled": [],
                                                      "repairs": {"X1": ["T3"]}}, run["plan_version"])
     con.close()
     (told,) = _q(env, deliveries)
-    assert told["id"] != first["id"] and "T3 changed its contract" in told["content"], dict(told)
+    assert told["id"] not in (first["id"], both["id"]) and "T3 changed its contract" in told["content"], dict(told)
     worker = {"OFFICE_RUN_ID": _run(env)["id"], "OFFICE_DISPATCH_ID": told["dispatch_id"], "OFFICE_TASK_ID": "X1",
               "OFFICE_ROLE": "executor"}
     env.office("ack", told["amendment_id"].split(":")[-1], cwd=wt, env=worker, check=0)
@@ -413,13 +558,16 @@ def test_amending_a_member_while_the_repair_runs_tells_it_and_holds_the_member(e
     did = _dispatches(env, "X1")[0]["id"]
 
     env.office("amend", "T2", "--add-check", "test -f mul.py", "--", "a check only", check=0)
-    assert not _q(env, "SELECT 1 FROM deliveries WHERE task_id='X1'")  # nothing about its contract changed
+    (checks,) = _q(env, "SELECT * FROM deliveries WHERE task_id='X1'")  # its checks changed with the member's (#1784)
+    assert checks["dispatch_id"] == did and checks["status"] == "queued", dict(checks)
+    assert "the checks of T2 changed" in checks["content"], checks["content"]
+    assert _task(env, "X1")["status"] == "running" and "test -f mul.py" in _task(env, "X1")["checks"]
 
     env.office("amend", "T2", "--add-accept", "mul handles zero", "--", "zero", check=0)
 
     assert len(_dispatches(env, "T2")) == 1 and _task(env, "T2")["status"] == "changes_required"
     assert "X1" in _task(env, "T2")["pause_reason"]
-    (told,) = _q(env, "SELECT * FROM deliveries WHERE task_id='X1'")
+    (told,) = _q(env, "SELECT * FROM deliveries WHERE task_id='X1' AND status='queued'")
     assert told["dispatch_id"] == did and "T2" in told["content"] and "mul handles zero" in _task(env, "X1")["accept"]
     assert _status(env)["next"] and "office rerun T2" not in _status(env)["next"], _status(env)["next"]
     worker = {"OFFICE_RUN_ID": _run(env)["id"], "OFFICE_DISPATCH_ID": did, "OFFICE_TASK_ID": "X1",
