@@ -1367,13 +1367,13 @@ def _finish_lane_review(con, run: dict, gate: dict, outcome: dict) -> dict:
 
 def _carried(con, run: dict, scope_id: str, kind: str) -> list[dict]:
     # One row per code: the oldest one.
-    rows = con.execute("SELECT code, level, severity, blocking, location, summary FROM ("
-                       "SELECT code, level, severity, blocking, location, summary, created_at, ROW_NUMBER() OVER "
+    rows = con.execute("SELECT code, level, severity, blocking, location, summary, owners, task_id, gate_id, created_at FROM ("
+                       "SELECT code, level, severity, blocking, location, summary, owners, task_id, gate_id, created_at, ROW_NUMBER() OVER "
                        "(PARTITION BY code ORDER BY created_at NULLS LAST, task_id NULLS FIRST, rowid) AS nth FROM findings "
                        "WHERE run_id=? AND scope=? AND gate_kind=? AND state='open') AS ranked "
                        "WHERE nth=1 ORDER BY created_at NULLS FIRST, code NULLS FIRST",
                        (run["id"], scope_id, kind)).fetchall()
-    return [dict(r) for r in rows]
+    return [{**dict(r), "note": lane_repair.replaced_note(con, run, dict(r))} for r in rows]
 
 
 # The finding code is a display key, not an authorization identity: the same code and
@@ -1872,10 +1872,11 @@ def job_lane_visual(con, run: dict, job: dict) -> dict:
     shown = frames if not screens else [d["new"] for d in screens.differing if d["new"]]
     measurements = [m for f in shown for m in (f.get("measurements") or [])]
     requirements = state.current_requirements(con, run["id"])
+    shown_tasks = [t for tid in scope["tasks"] if (t := state.get_task(con, run["id"], tid))]
     brief = "\n".join([
         "ROLE independent visual reviewer (read-only). You did not build this UI.",
         f"SCOPE lane {scope['id']} composed {st['commit'][:12]} | ROUND {gate['round']} of {contract.round_cap(run)}",
-        *[line for t, _ in targets for line in ([f"TASK {t['id']} {t['title']}"] + [f"- accept: {a}" for a in t["accept"]])],
+        *[line for t, _ in targets for line in ([f"TASK {t['id']} {t['title']}"] + [f"- {a}" for a in lane_repair.accept_lines(t, shown_tasks)])],
         *briefs.lane_decision_lines(requirements["frozen"], version=requirements["version"],
                                     quote=requirements.get("quote"), dismissed=_dismissed(con, run, scope["id"]),
                                     earlier_quotes=_earlier_requirements_quotes(con, run, requirements["version"])),

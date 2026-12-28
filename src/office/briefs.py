@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from office import contract, greenfield, paths, planfile, planpath, state
+from office import contract, greenfield, lane_repair, paths, planfile, planpath, state
 
 # A task with no file scope (a comment or issue edit) commits nothing. The
 # executor records what it did here, untracked in its worktree; submit copies
@@ -484,13 +484,14 @@ def executor_brief(con, run: dict, packet: dict, setup: dict | None = None, carr
                    "If a conflict needs edits outside your scope, ask the orchestrator to amend ownership first.")
     fix = packet.get("fix_of")
     if fix:
-        findings = con.execute("SELECT code, severity, location, summary, action FROM findings WHERE run_id=? AND task_id=? "
+        findings = con.execute("SELECT code, severity, location, summary, action, owners, task_id, gate_id, created_at "
+                               "FROM findings WHERE run_id=? AND task_id=? "
                                "AND " + contract.TASK_WORK_FINDINGS + " ORDER BY created_at NULLS FIRST", (run["id"], packet["task_id"])).fetchall()
         out += ["", f"FIX ROUND for revision {fix}. Fix these findings, then resubmit:"
                 if findings else f"FIX ROUND for revision {fix}. There are no review findings: the amendment below is the work."]
         for f in findings:
             out.append(f"- {f['code']} [{f['severity']}] {f['location'] or ''} {f['summary']}"
-                       + (f" -> {f['action']}" if f["action"] else ""))
+                       + (f" -> {f['action']}" if f["action"] else "") + lane_repair.replaced_note(con, run, dict(f)))
     amendments = con.execute("SELECT id, amendment_id, target_version, content FROM deliveries WHERE run_id=? AND task_id=? "
                              "AND dispatch_id=? AND status IN ('queued','delivered') ORDER BY target_version",
                              (run["id"], packet["task_id"], packet["dispatch_id"])).fetchall() \
@@ -926,7 +927,7 @@ def convergence_review_brief(run: dict, scope: dict, tasks: list[dict], revision
         out.append(f"TASK {t['id']} {t['title']} | envelope {', '.join(t.get('scope') or []) or 'none'}"
                    + (f" | depends {', '.join(t['depends'])}" if t.get("depends") else "")
                    + (f" | interfaces {'; '.join(t['interfaces'])}" if t.get("interfaces") else ""))
-        out += [f"  accept: {a}" for a in (t.get("accept") or [])]
+        out += [f"  {line}" for line in lane_repair.accept_lines(t, tasks)]
         if t.get("accepted_revision_id"):
             out.append(f"  accepted revision: {t['accepted_revision_id']}; contract v{t.get('contract_version')}; "
                        f"acceptance v{t.get('acceptance_version')}")
@@ -963,7 +964,8 @@ def convergence_review_brief(run: dict, scope: dict, tasks: list[dict], revision
                    "FINDING line), RESOLVED, or RETRACT each:")
         for f in carried:
             out.append(f"- {f['code']} [{f.get('level') or f.get('severity')}, "
-                       f"{'blocking' if f.get('blocking') else 'non-blocking'}] {f.get('location') or ''} {f['summary']}")
+                       f"{'blocking' if f.get('blocking') else 'non-blocking'}] {f.get('location') or ''} {f['summary']}"
+                       + (f.get("note") or ""))
     if plan:
         out += ["", f"CURRENT PLAN p{plan['version']} (implementation context; the user requirements above retain authority):",
                 plan["body"]]
