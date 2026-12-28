@@ -559,10 +559,15 @@ def _save_wip(wt: Path, tid: str, token: str) -> str:
         work_tree = paths.git(wt, "write-tree", env=tracked)
         listed = subprocess.run(["git", "-C", str(wt), "ls-files", "-z", "--others", "--exclude-standard"],
                                 capture_output=True, text=True, encoding="utf-8", check=True)
-        names = [n for n in listed.stdout.split("\0") if n]
+        # `git add -N`: listed in the index, yet neither in its tree nor among the untracked files, so without this
+        # they are in no part of the saved commit and the reset below deletes them (#1661).
+        intended = subprocess.run(["git", "-C", str(wt), "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A"],
+                                  capture_output=True, text=True, encoding="utf-8", check=True)
+        names = [n for n in (listed.stdout + intended.stdout).split("\0") if n]
         parents = [head, index_commit]
         if names:
-            untracked = {**env, "GIT_INDEX_FILE": str(Path(tmp) / "untracked")}
+            # Literal: a name like `:(exclude)x` is a file here, not a pattern that leaves files out.
+            untracked = {**env, "GIT_INDEX_FILE": str(Path(tmp) / "untracked"), "GIT_LITERAL_PATHSPECS": "1"}
             paths.git(wt, "add", "--pathspec-from-file=-", "--pathspec-file-nul", env=untracked,
                       input_text="\0".join(names) + "\0")
             parents.append(commit(paths.git(wt, "write-tree", env=untracked), f"untracked files on {tid}"))
