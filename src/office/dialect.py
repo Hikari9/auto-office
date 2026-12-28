@@ -24,7 +24,7 @@ TRANSLATED = {
 #: Tables a statement reads `rowid` from, the web observer's tables included.
 ROWID_TABLES = (
     "adapter_trust_acts", "authorizations", "commands", "dispatches", "evidence", "findings", "gates",
-    "learned_eligibility", "outbox", "requirements", "route_audit", "runs", "session_bindings", "tasks",
+    "learned_eligibility", "requirements", "route_audit", "runs", "session_bindings", "tasks",
 )
 
 # Beyond the statement text, the backend owes SQLite's results: SUM and AVG of integers come back as int and

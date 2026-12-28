@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.2
+
+- Removing a task from the plan queues the integration check when the lanes left are already approved (#1767). `office status` no longer says a check is running when no job is queued, and `office resume` queues the missing one, so a run that is already stuck can land. A removal no longer starts the integration check before every remaining lane converged.
+
 ## 3.59.1
 
 - A task that a refused background job blocks now shows what the refusal says to do next (#1781). `office status` prints the refusal's next step in full after the shortened reason, for every job kind, and the `job.failed` event keeps it. Before, only the reason was recorded, so the task was blocked with no recovery command.
