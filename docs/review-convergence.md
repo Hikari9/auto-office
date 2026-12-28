@@ -211,6 +211,12 @@ judgment.
   their shared boundary gets its own review.
 - `visual:` declares user-visible acceptance. The runtime also flags acceptance that reads as
   user-visible without a `visual:` block and still gives it a gate.
+- Approved pictures (#1800). The visual reviewer reads only its evidence folders, so Office copies the pictures the
+  acceptance names into them and lists each copy beside its original path. Write such a path in one of these forms:
+  an absolute path to a picture, a `*` pattern or a folder of pictures; or, without a leading slash, a picture or a
+  folder with its closing slash (`design/shots/`) inside the repository. Put a path that holds a space in quotes or
+  backticks. Other wording is read as text. A picture named in one of these forms that does not exist is listed to
+  the reviewer and in a `visual.pictures_missing` event.
 
 ### Plan review
 

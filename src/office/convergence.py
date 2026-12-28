@@ -1882,7 +1882,7 @@ def job_lane_visual(con, run: dict, job: dict) -> dict:
                                     earlier_quotes=_earlier_requirements_quotes(con, run, requirements["version"])),
         "REFERENCES " + ("; ".join(f"{r['name']} v{r['version']}" for r in references if r)
                          or "none — fidelity is unmeasured; judge behaviour and usability only"),
-        "IMAGES:", *lines,
+        "IMAGES:", *lines, *visual.stage_pictures(con, run, gate, [t for t, _ in targets], lane_receipt.parent),
         *(["SCRIPTED STEP FAILURES (the capture script could not complete these steps; evidence for you, not a "
            "verdict: judge from the images whether the product is at fault or the step does not apply there):",
            *[f"- {f['owners'][0]} {f.get('location')}: {f.get('summary')}" for f in scripted]] if scripted else []),
@@ -1911,7 +1911,7 @@ def _finish_visual_review(con, run: dict, gate: dict, outcome: dict) -> dict:
         outcome["evidence_status"] = parsed.evidence_status
         if parsed.evidence_status == "INVALID_COMPARISON":
             outcome = {**outcome, "status": contract.EVIDENCE_BLOCKED, "verdict": None,
-                       "summary": "reviewer judged the capture not comparable (evidence state, not a verdict)"}
+                       "summary": visual.not_comparable(parsed)}
     return _finish_lane_review(con, run, gate, outcome)
 
 

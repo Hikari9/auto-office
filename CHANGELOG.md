@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.10
+
+- Approved pictures that a task's acceptance names by path are copied into the visual reviewer's evidence folder (#1800). The reviewer could not open them when they were anywhere else. Pictures that cannot be found are named to the reviewer and in an event. A gate that ends "not comparable" repeats the reviewer's own reason.
+
 ## 3.59.9
 
 - A lane repair no longer judges by an acceptance that an amendment replaced (#1799). A finding raised before the acceptance of its task changed says so in the repair's work list and in the next briefs, and stays open. Review briefs show the findings a repair works on as work, not as acceptance rules.

@@ -6,6 +6,7 @@ Reviewers are scripted fake harnesses run in process; no real agent runs.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -1691,3 +1692,76 @@ def test_1658_a_build_check_removed_while_composing_stays_blocked_on_resume(env,
     env.office("resume", env={"OFFICE_JOBS": "manual"}, check=0)
     assert _scope(env, "L-T1")["status"] == "blocked"
     assert len(_q(env, "SELECT 1 FROM outbox WHERE kind='converge'")) == composes
+
+
+# ------------------------------------------------------------------ approved pictures outside the evidence folder (#1800)
+
+def _with_pictures(env, monkeypatch, tmp_path, *replies):
+    """T1's acceptance names pictures in another checkout's folder, by folder, by file, by pattern, and one that is gone."""
+    _fake_capture(monkeypatch, tmp_path)
+    shots = tmp_path / "other checkout".replace(" ", "-") / ".scratch" / "shots"
+    shots.mkdir(parents=True)
+    for name in ("home-1280.png", "home-390.png", "list-1280.png"):
+        (shots / name).write_bytes(b"\x89PNG" + name.encode())
+    (shots / "notes.txt").write_text("private notes")
+    look = tmp_path / "look"
+    look.mkdir()
+    (look / "button-a.png").write_bytes(b"\x89PNGa")
+    (look / "plan.md").write_text("private plan")
+    plan = PLAN_VISUAL.replace("- calc.add(2, 3) == 5", f"- calc.add(2, 3) == 5\n- Each state matches its own picture in {shots}/, "
+                               f"the phone with {shots}/home-390.png; buttons as {look}/button-*.png; the ring as {look}/ring.png.")
+    _start(env, plan=plan, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}],
+           convergence_reviewer=[{"reply": APPROVED}], visual_reviewer=[{"reply": r} for r in replies], probe=[{"reply": "auto"}])
+    env.office("dispatch", "T1", "--as", "claude/claude-opus-5-5@medium", check=0)
+    from office import paths
+    gate = _gates(env, "visual")[-1]
+    ddir = paths.run_dir(_run_row(env)["id"]) / "dispatches" / gate["reviewer_dispatch_id"]
+    return shots, look, gate, (ddir / "brief.md").read_text(), json.loads((ddir / "launch.json").read_text())
+
+
+def test_1800_the_visual_reviewer_gets_copies_of_the_pictures_the_acceptance_names(env, monkeypatch, tmp_path):
+    seen = "EVIDENCE_STATUS: COMPARABLE\nOBSERVATION desktop-default.png | the page renders its content\n" + APPROVED
+    shots, look, gate, brief, launch = _with_pictures(env, monkeypatch, tmp_path, seen)
+    copies = dict(re.findall(r"^- (\S+) => (\S+)$", brief, re.M))
+    assert set(copies) == {f"{shots}/{n}" for n in ("home-1280.png", "home-390.png", "list-1280.png")} | {f"{look}/button-a.png"}
+    for source, copy in copies.items():
+        assert Path(copy).read_bytes() == Path(source).read_bytes()
+        assert any(Path(copy).is_relative_to(d) for d in launch["include_dirs"]), "a copy the reviewer cannot open"
+    # Only pictures, and only as copies: the reviewer's own access does not grow by the folders they came from.
+    folder = Path(next(iter(copies.values()))).parent
+    assert sorted(p.suffix for p in folder.iterdir()) == [".png"] * 4
+    assert not any(Path(d) in (shots, shots.parent, look) for d in launch["include_dirs"]), launch["include_dirs"]
+    # What cannot be shown is said to the reviewer and to the orchestrator.
+    assert "PICTURES NOT AVAILABLE" in brief and f"- {look}/ring.png" in brief
+    (event,) = _events(env, "visual.pictures_missing")
+    assert f"{look}/ring.png" in event["summary"] and "office amend" in event["summary"]
+
+
+def test_1800_a_not_comparable_gate_repeats_the_reviewers_reason(env, monkeypatch, tmp_path):
+    blocked = ("EVIDENCE_STATUS: INVALID_COMPARISON\nOBSERVATION desktop-default.png | renders\n"
+               "NEXT No verdict: the phone captures show another account than the approved pictures.\n")
+    _, _, gate, _, _ = _with_pictures(env, monkeypatch, tmp_path, blocked)
+    assert gate["review_status"] == "EVIDENCE_BLOCKED" and gate["verdict"] is None, gate
+    assert "another account than the approved pictures" in gate["summary"], gate["summary"]
+
+
+def test_1800_a_task_that_names_no_picture_gets_no_extra_lines(env, tmp_path):
+    from office import visual
+    run = {"repo_root": str(tmp_path)}
+    (tmp_path / "design").mkdir()
+    (tmp_path / "design" / "home.png").write_bytes(b"x")
+    assert visual.named_pictures(run, [{"accept": ["GET /login answers 200; see https://example.org/a/b.png"]}]) == ([], [])
+    assert visual.named_pictures(run, [{"accept": ["looks like design/home.png"]}]) == ([tmp_path / "design" / "home.png"], [])
+    assert visual.named_pictures(run, [{"accept": ["each state has its picture in design/, and/or/ none"]}]) \
+        == ([tmp_path / "design" / "home.png"], [])
+    assert visual.named_pictures(run, [{"accept": [f"see {tmp_path}/*/home.png and */home.png"]}]) \
+        == ([tmp_path / "design" / "home.png"], [])
+    spaced = tmp_path / "My shots"
+    spaced.mkdir()
+    (spaced / "home page.png").write_bytes(b"x")
+    for text in (f"looks like {spaced}/home page.png on the phone", f"looks like `{spaced}/home page.png`", f"see '{spaced}/'",
+                 'looks like "My shots/home page.png", don\'t resize it', "see `My shots/`"):
+        assert visual.named_pictures(run, [{"accept": [text]}]) == ([spaced / "home page.png"], []), text
+    assert visual.named_pictures(run, [{"accept": [f'looks like "{spaced}/no page.png"']}]) == ([], [f"{spaced}/no page.png"])
+    outside = [{"accept": ["looks like ../secret/home.png and design/none.png"]}]
+    assert visual.named_pictures(run, outside) == ([], [str(tmp_path / "design" / "none.png")])
