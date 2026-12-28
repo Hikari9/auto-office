@@ -17,7 +17,9 @@ lock with its process, and the next `office status`, `office wait` or arm starts
 
 An in-place upgrade (`uv tool install --force`) keeps the Python path, so old and new code share one lock. A supervisor
 therefore compares the version its code was loaded from with the one on disk on every scan. When they differ and the new install
-is healthy it ends its loops between ticks, releases its locks, starts its successor and exits (#1786). It also records
+is healthy it ends its loops between ticks, releases its locks, starts its successor and exits (#1786). `office update`
+builds an install of its own instead and records what it replaced: a supervisor of a replaced install leaves the same way
+for the new one, unless the new one may not operate a run served here (#1803). It also records
 the version it runs next to its pid, so `unserved` can tell a run it cannot operate from one it serves.
 
 Dispatch supervisors (`office _supervise <dispatch>`) are not served here: each is the parent of its harness process,
@@ -35,7 +37,7 @@ import time
 from pathlib import Path
 from typing import IO
 
-from office import db, paths, portable, state, version
+from office import db, paths, portable, self_update, state, version
 from office.util import pid_alive, pid_gone, sha256_obj
 
 # How often the supervisor looks for newly armed runs. Each run's own tick keeps root_wake.MIN_POLL.
@@ -190,6 +192,13 @@ def ensure_running(socket: str | None = None) -> int | None:
     starting = _starting_pid(socket)
     if starting:
         return starting
+    proc = _spawn(sys.executable, socket)
+    with contextlib.suppress(OSError):  # advisory: the lock decides, and Windows refuses a replace while it is read
+        _write_pid(proc.pid, socket)
+    return proc.pid
+
+
+def _spawn(python: str, socket: str) -> subprocess.Popen:
     home = paths.state_home()
     env = os.environ.copy()
     for key in _DROP_ENV:
@@ -199,11 +208,8 @@ def ensure_running(socket: str | None = None) -> int | None:
     else:
         env.pop("HERDR_SOCKET_PATH", None)
     with (lock_path(socket).parent / "supervisor.log").open("a") as log:
-        proc = portable.popen_detached([sys.executable, "-m", "office", "_supervisor"], cwd=str(home), env=env,
+        return portable.popen_detached([python, "-m", "office", "_supervisor"], cwd=str(home), env=env,
                                        stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True)
-    with contextlib.suppress(OSError):  # advisory: the lock decides, and Windows refuses a replace while it is read
-        _write_pid(proc.pid, socket)
-    return proc.pid
 
 
 def socket_file(run_id: str) -> Path:
@@ -289,8 +295,39 @@ def _drop_pid() -> None:
             version_path().unlink()
 
 
-def _hand_over(lock: IO, workers: dict[str, threading.Thread], stop: threading.Event) -> None:
-    """Leave for the version now installed: end the loops between ticks, release every lock, start the successor.
+def _may_operate(ver: str, runs: list[str]) -> bool:
+    """Whether Office `ver` may operate every one of `runs` (a run that is gone needs nobody)."""
+    con = db.connect()
+    try:
+        found = [state.get_run(con, run_id) for run_id in runs]
+    finally:
+        con.close()
+    return all(version.serves(run.get("office_version"), ver) for run in found if run)
+
+
+def _next_install(runs: list[str]) -> tuple[str, str] | None:
+    """(Python, version) of the separate install that `office update` put in this one's place (#1803), when it starts and may
+    operate every run served here. A run it may not operate keeps this supervisor: nobody else would wake it."""
+    from office import root_wake
+    python = self_update.replaced_by(sys.executable)
+    if python is None:
+        return None
+    try:
+        proc = subprocess.run([python, "-I", "-c", root_wake._HEALTH_PROBE + "\nfrom office import version as v; print(v.LOADED)"],
+                              capture_output=True, text=True, encoding="utf-8", timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    ver = proc.stdout.strip().rpartition("\n")[2]
+    if proc.returncode or not ver:
+        return None
+    return (python, ver) if _may_operate(ver, runs) else None
+
+
+def _hand_over(lock: IO, workers: dict[str, threading.Thread], stop: threading.Event,
+               successor: tuple[str, str] | None = None) -> IO | None:
+    """Leave for the version now installed, at this path or as `successor` (Python, version) in an install of its own.
+    Returns the lock again when a run that the successor may not operate was armed meanwhile: this process goes on then.
+    Leaving is: end the loops between ticks, release every lock, start the successor.
     It reads on from the saved cursors and receipts, so nothing written meanwhile is lost or sent twice."""
     stop.set()
     deadline = time.monotonic() + HANDOVER_SECONDS
@@ -298,8 +335,24 @@ def _hand_over(lock: IO, workers: dict[str, threading.Thread], stop: threading.E
         thread.join(max(0.0, deadline - time.monotonic()))
     _drop_pid()
     lock.close()
+    if successor:
+        # Looked at after the release: an arm before it found the lock held and relies on this process, one after it
+        # starts a supervisor of its own runtime.
+        try:
+            clear = _may_operate(successor[1], armed_runs())
+        except Exception:  # not known: go on, and look again after the next probe interval
+            clear = False
+        if not clear:
+            deadline = time.monotonic() + TAKE_RETRY_SECONDS  # another command's probe holds the lock for an instant
+            while (again := _take()) is None and time.monotonic() < deadline:
+                time.sleep(0.1)
+            return again  # None: another supervisor of this install holds it now, serves the runs and leaves by itself
     with contextlib.suppress(OSError):  # the next office command starts one instead
-        ensure_running()
+        if successor:
+            _spawn(successor[0], herdr_socket())  # it leaves at once when that install's supervisor runs already
+        else:
+            ensure_running()
+    return None
 
 
 def serve(*, scan: float = SCAN_SECONDS) -> int:
@@ -325,15 +378,25 @@ def serve(*, scan: float = SCAN_SECONDS) -> int:
                     _hand_over(leaving, workers, stop)
                     return 0
                 probe_at = time.monotonic() + UPGRADE_PROBE_SECONDS
+            successor = None
             try:
                 _claim_version()
                 runs = armed_runs()
                 failures = 0
+                if time.monotonic() >= probe_at and self_update.replaced_by(sys.executable):
+                    probe_at = time.monotonic() + UPGRADE_PROBE_SECONDS
+                    successor = _next_install(runs)
             except Exception as exc:  # runs.db unreadable now (a reinstall, a busy disk): keep what runs
                 failures += 1
                 with contextlib.suppress(OSError):
                     print(f"supervisor: scan failed ({type(exc).__name__}: {exc})", file=sys.stderr, flush=True)
                 runs = None
+            if successor:
+                leaving, lock = lock, None
+                if (lock := _hand_over(leaving, workers, stop, successor)) is None:
+                    return 0
+                stop, workers = threading.Event(), {}
+                continue
             alive = {r: t for r, t in workers.items() if t.is_alive()}
             now = time.monotonic()
             for run_id in runs or []:

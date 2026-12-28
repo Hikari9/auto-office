@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import shlex
@@ -206,11 +207,68 @@ def _protected_roots() -> set[Path]:
     return keep
 
 
+def _running_roots(base: Path) -> set[Path] | None:
+    """Roots a process runs from now (#1803): a supervisor of an earlier update, a dispatch still open. They load modules
+    and packaged files late, so their root must stay until they end. None when the processes cannot be listed."""
+    if portable.IS_WINDOWS:
+        return None  # its process table names no path
+    try:
+        proc = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    listed = proc.stdout if proc.returncode == 0 else ""
+    if not re.search(rf"^\s*{os.getpid()}\s", listed, re.M):
+        return None  # a list without this very process is no list
+    return {root for root in base.iterdir() if f"{root}{os.sep}" in listed}
+
+
+def current_path() -> Path:
+    """Which install `office update` switched to last, and which ones it replaced (#1803)."""
+    return install_roots().with_name("installs-current.json")
+
+
+def _runtime_dir(program: Path) -> Path:
+    """What tells one install from another, for its `office` or its Python: the install root, else the folder it is in.
+    A root deleted since still answers."""
+    return _root_of(program) or Path(os.path.realpath(program.parent))
+
+
+def _record_current(entry: Path, new: Path, old: Path | None) -> None:
+    path = current_path()
+    try:
+        replaced = json.loads(path.read_text(encoding="utf-8"))["replaced"]
+    except (OSError, ValueError, KeyError, TypeError):
+        replaced = []
+    replaced = [*(r for r in replaced if old is None or r != str(old)), *([str(old)] if old else [])]
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps({"entry": str(entry), "office": str(new), "replaced": replaced}), encoding="utf-8")
+    portable.replace(tmp, path)
+
+
+def replaced_by(python: str) -> str | None:
+    """The Python of the install that `office update` put in the place of the one `python` belongs to, or None when that
+    one is still current, was never installed by an update (a checkout, a test), or the entry point changed since."""
+    try:
+        record = json.loads(current_path().read_text(encoding="utf-8"))
+        entry, office, replaced = Path(record["entry"]), Path(record["office"]), [Path(p) for p in record["replaced"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    mine = _runtime_dir(Path(python))
+    if mine == _runtime_dir(office) or mine not in map(_runtime_dir, replaced) or launcher_target(entry) != office:
+        return None
+    return str(Path(os.path.realpath(office)).with_name("python.exe" if portable.IS_WINDOWS else "python"))
+
+
 def _prune(keep: set[Path]) -> list[Path]:
-    """Remove install roots other than `keep` and those a registered runtime still points into."""
+    """Remove install roots other than `keep`, those a registered runtime still points into and those in use now."""
     base = install_roots()
     if not base.is_dir():
         return []
+    running = _running_roots(base)
+    if running is None:
+        return []  # a later update removes them
+    keep = {*keep, *running}
     keep = {Path(os.path.normpath(k)) for k in keep} | _protected_roots()
     removed = []
     for root in sorted(base.iterdir()):
@@ -236,6 +294,7 @@ def _atomic_install_locked(uv: str, spec: str, *, editable: bool) -> tuple[Path,
     current = launcher_target(entry) or (Path(os.path.realpath(entry)) if os.path.lexists(entry) else None)
     previous = _root_of(current) if current else None
     root, new = _build_root(uv, spec, editable=editable)
+    _record_current(entry, new, current)  # before the swap: `replaced_by` waits until the entry point really runs `new`
     _swap(entry, new)
     return root, entry, _prune({root, *([previous] if previous else [])})
 

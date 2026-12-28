@@ -357,3 +357,129 @@ def test_the_version_on_disk_is_read_fresh_and_none_while_the_file_is_gone(tmp_p
         assert version.on_disk() == ver
     monkeypatch.undo()
     assert version.on_disk() == version.base_version()
+
+
+# --- an update into an install of its own (#1803) ----------------------------------------------------------------------
+
+
+def _root(name: str) -> tuple[Path, Path]:
+    """(install root, its office entry), as `office update` lays them out."""
+    from office import self_update
+    root = self_update.install_roots() / name
+    (root / "bin").mkdir(parents=True)
+    os.symlink(root / "tools" / "auto-office" / "bin" / "office", root / "bin" / "office")
+    return root, root / "bin" / "office"
+
+
+@pytest.mark.skipif(portable.IS_WINDOWS, reason="the update's launcher is POSIX only")
+def test_1803_an_update_into_its_own_install_hands_the_runs_over_once(env, host, monkeypatch):
+    from office import self_update
+    approved_run(env)
+    con = env.con()
+    run_id = con.execute("SELECT id FROM runs").fetchone()[0]
+    with db.transaction(con):
+        con.execute("UPDATE runs SET office_version=?", (version.release_line(OLD),))
+    (old_root, old_office), (new_root, new_office) = _root("20260101-old"), _root("20260102-new")
+    old, new = Install(old_root / "tools" / "auto-office"), Install(new_root / "tools" / "auto-office")
+    old.put(OLD)
+    new.put(NEW)
+    entry = env.tmp / "entry" / "office"
+    self_update._swap(entry, old_office)
+    arm(con, run_id, "root-a", monkeypatch)
+    old.office(env, "--run", run_id, "status")
+    assert wait_for(lambda: served(run_id)), "the old install's supervisor serves the run"
+    old_pid = supervisor_pid()
+    time.sleep(1.5)
+    assert pid_alive(old_pid), "without an update it stays"
+
+    self_update._swap(entry, new_office)
+    self_update._record_current(entry, new_office, old_office)
+    assert old_root in self_update._running_roots(self_update.install_roots())
+    event(con, run_id, "written during the update")
+    assert wait_for(lambda: not pid_alive(old_pid)), "the old supervisor left"
+    assert wait_for(lambda: served(run_id) and supervisor_pid() not in (None, old_pid)), "the new one serves the run"
+    assert wait_for(host.prompts)
+    time.sleep(3)
+    assert [("written during the update" in p["message"]) for p in host.prompts()] == [True], host.prompts()
+    # The old root is free now, so the next update removes it; the root in use stays although nobody names it.
+    monkeypatch.setattr(self_update, "_protected_roots", lambda: set())
+    assert self_update._prune(set()) == [old_root] and new_root.is_dir()
+
+
+@pytest.fixture
+def replaced(upgrade, monkeypatch):
+    """`upgrade`, with the install replaced by one of its own; `python` is what `_next_install` finds."""
+    from office import self_update, supervisor
+    upgrade.update(python=None, started=[])
+    monkeypatch.setattr(self_update, "replaced_by", lambda python: "new-python")
+    monkeypatch.setattr(supervisor, "_next_install", lambda runs: upgrade["python"])
+    monkeypatch.setattr(supervisor, "_spawn", lambda python, socket: upgrade["started"].append(python))
+    monkeypatch.setattr(supervisor, "UPGRADE_PROBE_SECONDS", 0.05)
+    monkeypatch.setattr(root_wake, "supervise", lambda run_id, *, stop: stop.wait(30))
+    return upgrade
+
+
+def test_1803_a_supervisor_stays_until_the_new_install_can_take_over(replaced):
+    thread = serve_in_thread()
+    assert wait_for(lambda: replaced["scans"] > 5, 10)
+    assert thread.is_alive() and not replaced["started"]
+    replaced["python"] = ("new-python", NEW)
+    thread.join(10)
+    assert not thread.is_alive() and replaced["started"] == ["new-python"] and replaced["successors"] == 0
+
+
+@pytest.mark.parametrize("unknown", [False, True], ids=["incompatible", "unreadable"])
+def test_1803_a_run_armed_during_the_handover_that_the_new_install_may_not_operate_is_kept(replaced, monkeypatch, unknown):
+    """It was armed after the check and before the lock was free: its starter found the lock held and relies on us."""
+    from office import supervisor
+    answers = iter([False])
+
+    def may_operate(ver, runs):
+        answer = next(answers, True)
+        if not answer and unknown:
+            raise OSError("runs.db cannot be read")
+        return answer
+
+    monkeypatch.setattr(supervisor, "_may_operate", may_operate)
+    replaced["python"] = ("new-python", NEW)
+    served = []
+    monkeypatch.setattr(root_wake, "supervise", lambda run_id, *, stop: (served.append(run_id), stop.wait(30)))
+    thread = serve_in_thread()
+    thread.join(10)
+    assert not thread.is_alive() and replaced["started"] == ["new-python"], "it leaves once the new one may take over"
+    assert supervisor._take() is not None
+
+
+def test_1803_a_run_the_new_install_may_not_operate_keeps_its_supervisor(env, monkeypatch):
+    from office import self_update, supervisor
+    approved_run(env)
+    con = env.con()
+    run_id = con.execute("SELECT id FROM runs").fetchone()[0]
+    monkeypatch.setattr(self_update, "replaced_by", lambda python: sys.executable)
+    answer = {"code": 0, "out": f"{NEW}\n"}
+    monkeypatch.setattr(supervisor.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, answer["code"], answer["out"], ""))
+    with db.transaction(con):
+        con.execute("UPDATE runs SET office_version=?", (version.release_line(OLD),))
+    assert supervisor._next_install([run_id]) == (sys.executable, NEW)
+    answer["out"] = f"{MAJOR + 1}.0.0\n"
+    assert supervisor._next_install([run_id]) is None, "a major version needs office upgrade: nobody else would wake the run"
+    answer.update(code=1, out=f"{NEW}\n")
+    assert supervisor._next_install([run_id]) is None, "an install that does not start is no successor"
+
+
+def test_1803_only_an_install_that_an_update_replaced_is_ever_left(env):
+    from office import self_update
+    (old_root, old_office), (_, new_office) = _root("20260101-old"), _root("20260102-new")
+    old_python = str(old_root / "tools" / "auto-office" / "bin" / "python")
+    entry = env.tmp / "entry" / "office"
+    assert self_update.replaced_by(old_python) is None, "no update recorded"
+    self_update._swap(entry, new_office)
+    self_update._record_current(entry, new_office, old_office)
+    new_python = str(Path(os.path.realpath(new_office)).with_name("python"))
+    assert self_update.replaced_by(old_python) == new_python
+    shutil.rmtree(old_root)
+    assert self_update.replaced_by(old_python) == new_python, "a deleted root still knows that it was replaced"
+    assert self_update.replaced_by(new_python) is None
+    assert self_update.replaced_by(sys.executable) is None, "a checkout or a test run is no replaced install"
+    entry.write_text("#!/bin/sh\nexec something-else\n")
+    assert self_update.replaced_by(old_python) is None, "the entry point was changed by hand since"
