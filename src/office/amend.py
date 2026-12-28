@@ -372,11 +372,13 @@ def record_requirements(con, run: dict, delta: str, quote: str, *, drop: list[st
                 (run["id"], version, dumps(frozen), "user", quote.strip(), now_iso()))
     state.update_run(con, run["id"], requirements_version=version)
     amendment_id = _record(con, run, "requirements", [], delta, run["plan_version"], run["plan_version"])
-    live = [t["id"] for t in state.tasks(con, run["id"]) if t["status"] not in ("accepted", "cancelled", "planned")]
+    tasks = state.tasks(con, run["id"])
+    live = [t["id"] for t in tasks if t["status"] not in ("accepted", "cancelled", "planned")]
+    unstarted = [t["id"] for t in tasks if t["status"] == "planned" and not t.get("current_dispatch_id")]  # #1792
     if added and not (drop or drop_non_goals or add_non_goals or deploy):
-        live = [t for t in live if t in to]
-    targets = _deliver(con, state.get_run(con, run["id"]), amendment_id, live, f"requirements r{version}: {delta.strip()}",
-                       run["plan_version"])
+        live, unstarted = [t for t in live if t in to], [t for t in unstarted if t in to]
+    targets = _deliver(con, state.get_run(con, run["id"]), amendment_id, live + unstarted,
+                       f"requirements r{version}: {delta.strip()}", run["plan_version"])
     return (version, targets) if with_targets else version
 
 
@@ -471,7 +473,8 @@ def _ordinary(con, run: dict, scope: str, scope_ids: list[str], delta: str, plan
         convergence.rebase_code_review(con, run, visual_only)
         convergence.reattribute_gaps(con, run, set(scope_ids) | set(sync["contract"]) | set(sync["acceptance"]))
         recaptured = _recapture(con, run, sync["capture_only"], amendment_id)
-        delivered = _deliver(con, run, amendment_id, affected, delta.strip(), version)
+        delivered = _deliver(con, run, amendment_id, affected, delta.strip(), version, added=sync["added"])
+        unstarted = _in_brief(con, run, amendment_id)
         _tell_repairs(con, run, amendment_id, sync, delta.strip(), version)
         rereview = None
         from office import contract
@@ -504,6 +507,8 @@ def _ordinary(con, run: dict, scope: str, scope_ids: list[str], delta: str, plan
         parts.append(f"delivering to {','.join(ready)}")
     if waiting:
         parts.append(f"{','.join(waiting)} waits for office rerun (lease revoked)")
+    if unstarted:
+        parts.append(f"{','.join(unstarted)} not started: its first brief carries this text")
     res.add(" | ".join(parts))
     for line in recaptured:
         res.add(line)
@@ -622,7 +627,8 @@ def _apply_contract_text(con, run, scope_ids, delta, text, author, redirect: dic
         recaptured = _recapture(con, run, sync["capture_only"], amendment_id)
         affected = sorted(affected)
         _deliver(con, run, amendment_id, affected, delta.strip(), version,
-                 hold=_amended_holds(con, run, affected))
+                 hold=_amended_holds(con, run, affected), added=sync["added"])
+        unstarted = _in_brief(con, run, amendment_id)
         owners = sorted(sync["contract"])
         _deliver(con, run, amendment_id, ripple, f"{delta.strip()} {_ripple_note(owners)}", version,
                  hold=ripple, owners=owners)
@@ -641,7 +647,8 @@ def _apply_contract_text(con, run, scope_ids, delta, text, author, redirect: dic
                 convergence.progress(con, state.get_run(con, run["id"]))
         state.emit(con, run, "plan.amended", f"plan p{version} ({amendment_id}, contract)", audience="runtime")
     jobs.kick(con, run["id"])
-    lines = [f"plan p{version} | {amendment_id} contract | affected {','.join(affected) or 'none'}", *recaptured,
+    lines = [f"plan p{version} | {amendment_id} contract | affected {','.join(affected) or 'none'}"
+             + (f" | {','.join(unstarted)} not started: its first brief carries this text" if unstarted else ""), *recaptured,
              *redirect_lines]
     if flagged:
         lines.append(f"new authority entries need user authorization: {', '.join(flagged)}")
@@ -950,22 +957,32 @@ def _waiting_on_rerun(con, run: dict, task_ids: list[str]) -> list[str]:
 
 
 def _deliver(con, run: dict, amendment_id: str, task_ids: list[str], text: str, target_version: int,
-             hold: list[str] = (), owners: list[str] | None = None) -> list[str]:
+             hold: list[str] = (), owners: list[str] | None = None, added: list[str] = ()) -> list[str]:
     """Queue one combined delta per affected dispatched task and supersede older
     unapplied ones. A task in `hold` is built on a task being redone: it gets the delta and is reopened, but no
     executor is relaunched until the orchestrator reruns it (office rerun), after the dependency is accepted again.
     `owners` marks a ripple delivery (#960): the receiving tasks build on the `owners`, whose contract changed,
-    so their prompt says so instead of telling them to apply someone else's amendment. Caller holds tx."""
+    so their prompt says so instead of telling them to apply someone else's amendment.
+    A task with no session yet has nobody to deliver to: the text is kept `in_brief` and every brief of the task
+    carries it (#1792), except for a task this amendment `added` and for someone else's change. Caller holds tx."""
     from office import dispatch, gates
     targets = []
     # Folding carries older deliveries into this one, and a relaunch supersedes a delivery whose delta the contract
     # already holds. A requirements delta is not in the contract, so only a requirements delivery folds one (#1085).
-    own = con.execute("SELECT class FROM amendments WHERE run_id=? AND id=?",
+    own = con.execute("SELECT class, delta FROM amendments WHERE run_id=? AND id=?",
                       (run["id"], f"{run['id'][:8]}:{amendment_id}")).fetchone()
     requirements = own is not None and own["class"] == "requirements"
     for tid in task_ids:
         task = state.get_task(con, run["id"], tid)
-        if task is None or not task.get("current_dispatch_id") or task["status"] == "cancelled":
+        if task is None or task["status"] == "cancelled":
+            continue
+        if not task.get("current_dispatch_id"):
+            if own is not None and owners is None and tid not in added and task["status"] != "accepted":
+                # A dedicated planner's revision arrives under its request's id: the request is the text to keep.
+                con.execute("INSERT INTO deliveries(id, run_id, amendment_id, task_id, target_version, status, content, "
+                            "created_at) VALUES(?,?,?,?,?,'in_brief',?,?)",
+                            (f"{run['id'][:8]}:{amendment_id}:{tid}", run["id"], amendment_id, tid, target_version,
+                             own["delta"].strip() if own["class"] == "contract" else text, now_iso()))
             continue
         d = state.get_dispatch(con, task["current_dispatch_id"])
         applied = d.get("applied_plan_version") or 0
@@ -1041,6 +1058,12 @@ def _deliver(con, run: dict, amendment_id: str, task_ids: list[str], text: str, 
                         (new_did, did))
         targets.append(tid)
     return targets
+
+
+def _in_brief(con, run: dict, amendment_id: str) -> list[str]:
+    """The tasks with no session yet whose briefs carry this amendment's text (#1792)."""
+    return [r[0] for r in con.execute("SELECT task_id FROM deliveries WHERE run_id=? AND amendment_id=? "
+                                      "AND status='in_brief' ORDER BY task_id", (run["id"], amendment_id))]
 
 
 def _held_by_repair(con, run: dict, task: dict) -> str | None:
@@ -1150,6 +1173,9 @@ def ack(con, run: dict, amendment_id: str) -> Result:
                           next_step="office status shows pending amendments")
         if row["status"] == "applied":
             return Result(lines=[f"{amendment_id} already applied"], next="continue; office submit when ready")
+        if row["status"] == "in_brief":
+            return Result(lines=[f"{amendment_id} was in this task's brief from the start: nothing to acknowledge"],
+                          next="continue; office submit when ready")
         if row["status"] == "superseded":
             current = con.execute("SELECT * FROM deliveries WHERE run_id=? AND task_id=? AND status IN ('queued','delivered') "
                                   "ORDER BY target_version DESC LIMIT 1", (run["id"], d["task_id"])).fetchone()

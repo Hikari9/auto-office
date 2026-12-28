@@ -304,3 +304,45 @@ def test_an_actual_authority_refusal_names_its_trigger(env):
     _running(env)
     code, out = env.office("amend", "T1", "--", "deploy the service", env=EXTERNAL)
     assert code == 4 and "contract-level-change" in out and "'deploy'" in out, out
+
+
+RULE = "never submit before the orchestrator confirms the table name"
+
+
+def _brief(env, tid="T1"):
+    from office import paths
+    run_id = env.con().execute("SELECT id FROM runs").fetchone()[0]
+    return (paths.run_dir(run_id) / "dispatches" / task_row(env, tid)["current_dispatch_id"] / "brief.md").read_text()
+
+
+@pytest.mark.parametrize("kind", ["ordinary", "contract", "requirements"])
+def test_1792_text_added_before_the_first_dispatch_is_in_the_brief(env, kind):
+    approved_run(env, executor=[{}], code_reviewer=[{"reply": "VERDICT: PASS"}])
+    if kind == "contract":
+        env.write_plan(PLAN_ONE.replace("- calc.add(2, 3) == 5", "- calc.add(2, 3) == 5\n- calc.add(0, 0) == 0"))
+    args = {"ordinary": ["T1"], "contract": ["T1", "--contract"], "requirements": ["requirements", "--quote", RULE]}[kind]
+    code, out = env.office("amend", *args, "--", RULE, env=EXTERNAL)
+    assert code == 0, out
+    if kind == "requirements":
+        env.office("approve", "plan", "--quote", "approved", check=0)
+    else:
+        assert "T1 not started: its first brief carries this text" in out and "delivering" not in out, out
+    env.office("dispatch", "T1", env=EXTERNAL, check=0)
+    brief = _brief(env)
+    assert "AMENDMENT A1 was made before this task started" in brief and RULE in brief, brief
+    # Nothing waits for an ack: the brief itself is the delivery.
+    assert "office ack A1" not in brief, brief
+    d = env.con().execute("SELECT id, run_id FROM dispatches WHERE task_id='T1'").fetchone()
+    code, out = env.office("ack", "A1", env={"OFFICE_RUN_ID": d["run_id"], "OFFICE_DISPATCH_ID": d["id"],
+                                             "OFFICE_TASK_ID": "T1", "OFFICE_ROLE": "executor", "OFFICE_JOBS": "manual"})
+    assert code == 0 and "nothing to acknowledge" in out, out
+
+
+def test_1792_text_for_another_task_stays_out_of_the_brief(env):
+    _running(env)
+    env.write_plan(PLAN_TWO)
+    env.office("amend", "plan", "--", "also add a mul task", env=EXTERNAL, check=0)
+    env.office("amend", "T2", "--", RULE, env=EXTERNAL, check=0)
+    env.office("dispatch", "T2", env=EXTERNAL, check=0)
+    assert RULE in _brief(env, "T2") and "also add a mul task" not in _brief(env, "T2")
+    assert RULE not in _brief(env)
