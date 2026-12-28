@@ -8,6 +8,8 @@ from __future__ import annotations
 from pathlib import Path
 import subprocess
 
+import pytest
+
 from conftest import GOOD_ADD, GOOD_MUL, PLAN_TWO, task_row
 from test_convergence_contract import APPROVED, _start
 
@@ -155,6 +157,42 @@ def test_stash_wip_restores_tracked_and_untracked_wip_and_drops_its_stash(tmp_pa
     assert (a / "new.py").read_text() == "untracked\n"
     assert not git(a, "stash", "list")
     assert not git(a, "for-each-ref", "refs/office/wip")
+
+
+def test_1661_stash_wip_keeps_files_added_with_intent_to_add(tmp_path):
+    """`git add -N` files are neither staged nor untracked; the reset used to delete them without a trace."""
+    from office import rerun
+
+    git, a, _ = _repo_with_worktrees(tmp_path)
+    (a / "a.py").write_text("one\nwip\n")
+    (a / "new.py").write_text("intended\n")
+    (a / "sub").mkdir()
+    (a / "sub" / "deep er.py").write_text("also intended\n")
+    git(a, "add", "-N", "new.py", "sub/deep er.py")
+    (a / "staged.py").write_text("staged\n")
+    git(a, "add", "staged.py")
+    with rerun._stash_wip(a, "T1"):
+        assert not git(a, "status", "--porcelain")
+    assert (a / "a.py").read_text() == "one\nwip\n"
+    assert (a / "new.py").read_text() == "intended\n"
+    assert (a / "sub" / "deep er.py").read_text() == "also intended\n"
+    assert (a / "staged.py").read_text() == "staged\n" and "A  staged.py" in git(a, "status", "--porcelain")
+    assert not git(a, "stash", "list") and not git(a, "for-each-ref", "refs/office/wip")
+
+
+@pytest.mark.parametrize("intent", [True, False], ids=["add-N", "untracked"])
+def test_1661_stash_wip_keeps_files_whose_names_look_like_patterns(tmp_path, intent):
+    from office import rerun
+
+    git, a, _ = _repo_with_worktrees(tmp_path)
+    names = [":(exclude)keep.txt", "keep.txt", "[k]eep.txt"]
+    for name in names:
+        (a / name).write_text(f"{name}\n")
+    if intent:
+        git(a, "--literal-pathspecs", "add", "-N", *names)
+    with rerun._stash_wip(a, "T1"):
+        assert not git(a, "status", "--porcelain")
+    assert [(a / name).read_text() for name in names] == [f"{name}\n" for name in names]
 
 
 def test_stash_wip_drop_leaves_other_worktrees_stashes(tmp_path):
