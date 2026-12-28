@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.8
+
+- `office resume` no longer says a lane is running when its composed build was refused and nothing that decides the refusal has changed (#1658). The block and its exact fix stay in `next:` until the run-level checks or the lane's work change; then resume composes again.
+
 ## 3.59.7
 
 - A root whose turn ended while a background agent still runs gets its wake (#1748). Herdr reports such a pane as `working`; Office now reads the pane and delivers when Claude Code says it only waits for background agents, the prompt box is empty and no turn can be interrupted. A running turn or unsent text still holds the wake.

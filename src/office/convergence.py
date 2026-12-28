@@ -1015,7 +1015,11 @@ def _check_production_build(con, run: dict, scope: dict, composed: dict, job_id:
 
     try:
         repo = Path(run["repo_root"])
-        command = _build_authority(run, repo, composed["commit"])
+        try:
+            command = _build_authority(run, repo, composed["commit"])
+        except ValueError as exc:  # decided by the composed tree and the plan's run-level checks alone
+            return {"status": "blocked", "detail": f"could not prepare the composed Next.js build: {exc}",
+                    "refused_checks": sorted(_approved_build_checks(run))}
         if command is None:
             return composed
         receipt = scope_state(run, scope["id"]).get("production_build") or {}
@@ -1061,6 +1065,7 @@ def job_converge(con, run: dict, job: dict) -> dict:
     scope = find_scope(con, run, job["payload"]["scope"])
     if scope is None or _key(con, run, scope) != job["payload"]["key"]:
         return {"skipped": "scope changed"}
+    built_on = _base(run)  # a rebase recorded while this composes makes another tree
     composed = _compose(con, run, scope)
     if composed["status"] == "composed":
         composed = _check_production_build(con, run, scope, composed, job["id"])
@@ -1083,9 +1088,12 @@ def job_converge(con, run: dict, job: dict) -> dict:
         receipt = composed.get("production_build")
         if receipt and receipt["command"] not in _approved_build_checks(run):
             composed = {"status": "blocked", "detail": "the approved Next.js build check was removed while composing; "
-                        "authorize it as its own check item in the plan's run-level checks, then office resume"}
+                        "authorize it as its own check item in the plan's run-level checks, then office resume",
+                        "refused_checks": sorted(_approved_build_checks(run))}
         if composed["status"] != "composed":
-            _set_scope(con, run, scope["id"], status=composed["status"], detail=composed["detail"])
+            _set_scope(con, run, scope["id"], status=composed["status"], detail=composed["detail"],
+                       build_refused={"key": job["payload"]["key"], "base": built_on, "checks": composed["refused_checks"]}
+                       if "refused_checks" in composed else None)
             state.emit(con, run, f"convergence.{composed['status']}", f"{scope['id']} {composed['status'].upper()}: "
                        f"{composed['detail']}")
             if pinned_move and composed.get("task"):
@@ -2708,6 +2716,8 @@ def retry_blocked(con, run: dict) -> list[str]:
             continue
         if st.get("status") in ("blocked", "conflict") or not st.get("commit"):
             key = _key(con, run, s)
+            if st.get("build_refused") == {"key": key, "base": _base(run), "checks": sorted(_approved_build_checks(run))}:
+                continue  # #1658: the same work, base and run-level checks get the same refusal: the block stays, and is shown
             if key:
                 _set_scope(con, run, s["id"], status="pending", key=key)
                 state.enqueue(con, run, "converge", {"scope": s["id"], "key": key},

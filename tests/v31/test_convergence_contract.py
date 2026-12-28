@@ -1644,6 +1644,13 @@ def test_candidate_cannot_grant_itself_build_authority(env, prior_build, replace
     assert not marker.exists()
     assert not _gates(env, "convergence_review")
 
+    # #1658: with the same tree and checks a resume keeps the block in sight; it never says the lane is running.
+    composes = len(_q(env, "SELECT 1 FROM outbox WHERE kind='converge'"))
+    code, out = env.office("resume", env={"OFFICE_JOBS": "manual"}, check=0)
+    assert "next: L-T1 blocked: could not prepare the composed Next.js build: authorize" in out, out
+    assert "lane convergence is running" not in out
+    assert len(_q(env, "SELECT 1 FROM outbox WHERE kind='converge'")) == composes
+
     # Exact run-level authority permits this build; a reference in arbitrary shell text does not.
     from office import convergence
     run = _run_row(env)
@@ -1653,3 +1660,34 @@ def test_candidate_cannot_grant_itself_build_authority(env, prior_build, replace
     with pytest.raises(ValueError, match="authorize"):
         convergence._build_authority({**run, "landing": {"run_checks": ["echo pnpm build"]}},
                                       env.repo, compose_head)
+
+    from office import db, state
+    con = env.con()
+
+    class Undo(Exception):
+        pass
+
+    with pytest.raises(Undo), db.transaction(con):  # a moved compose base is another tree: that composes again
+        onto = env.git("commit-tree", "-p", run["base_sha"], "-m", "main moved", f"{run['base_sha']}^{{tree}}").strip()
+        state.update_run(con, run["id"], landing={**run["landing"], "rebase": {"from": run["base_sha"], "onto": onto}})
+        assert convergence.retry_blocked(con, state.get_run(con, run["id"])) == ["L-T1"]
+        raise Undo
+    with db.transaction(con):  # the plan names the build now: resume composes again, and the build runs
+        state.update_run(con, run["id"], landing={**run["landing"], "run_checks": ["pnpm run build"]})
+    env.office("resume", check=0)
+    assert marker.exists() and _scope(env, "L-T1")["status"] == "approved", _scope(env, "L-T1")
+
+
+def test_1658_a_build_check_removed_while_composing_stays_blocked_on_resume(env, monkeypatch):
+    from office import convergence
+    real = convergence._check_production_build
+    monkeypatch.setattr(convergence, "_check_production_build", lambda con, run, scope, composed, job_id: {
+        **real(con, run, scope, composed, job_id), "production_build": {"command": "pnpm run build"}})
+    _start(env, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}], convergence_reviewer=[{"reply": APPROVED}])
+    env.office("dispatch", "T1", check=0)
+    st = _scope(env, "L-T1")
+    assert st["status"] == "blocked" and "removed while composing" in st["detail"], st
+    composes = len(_q(env, "SELECT 1 FROM outbox WHERE kind='converge'"))
+    env.office("resume", env={"OFFICE_JOBS": "manual"}, check=0)
+    assert _scope(env, "L-T1")["status"] == "blocked"
+    assert len(_q(env, "SELECT 1 FROM outbox WHERE kind='converge'")) == composes
