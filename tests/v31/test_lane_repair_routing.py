@@ -614,3 +614,198 @@ def test_advancing_a_repair_worktree_keeps_an_unfinished_merge(tmp_path):
         lane_repair.advance(tmp_path, "X1", commits["start"])
     assert refused.value.category == "repair-start-conflict"
     assert git("rev-parse", "HEAD") == head and not git("status", "--porcelain", "--untracked-files=no")
+
+
+# ------------------------------------------------------------------ the printed next step starts the repair (A13)
+
+WAIVE_F1 = 'office disposition L-T1:F1 dismissed --quote "<user\'s words>"'
+STALE = "0" * 40
+
+
+def _sql(env, query: str, args: tuple = ()) -> None:
+    con = env.con()
+    con.execute(query, args)
+    con.commit()
+    con.close()
+
+
+def _set_status(env, tid: str, status: str) -> None:
+    _sql(env, "UPDATE tasks SET status=? WHERE run_id=? AND id=?", (status, _run(env)["id"], tid))
+
+
+def _repair_at(env, stage: str) -> None:
+    """X1 as Office leaves it at `stage`: never started, its only session revoked, or run once and sent back."""
+    _lane(env, [_reply(F1), _reply(F1)], FIX)
+    if stage == "revoked":
+        env.office("dispatch", "X1", env=EXTERNAL, check=0)
+        env.office("revoke", "X1", check=0)
+    elif stage == "ran":
+        env.office("dispatch", "X1", check=0)
+        assert _task(env, "X1")["status"] == "changes_required"
+
+
+def _next_line(out: str) -> str:
+    return next(line for line in out.splitlines() if line.startswith("next: "))
+
+
+def _starts_x1(env, out: str, command: str) -> None:
+    """The refusal in `out` names `command`, and running it as printed starts X1 on a new dispatch."""
+    step = _next_line(out)
+    assert command in step, step
+    assert ("office dispatch X1" in step) != ("office rerun X1" in step), step
+    before = len(_dispatches(env, "X1"))
+    env.office(*command.replace("--resume|--fresh", "--fresh").split()[1:], env=EXTERNAL, check=0)
+    assert len(_dispatches(env, "X1")) == before + 1 and _task(env, "X1")["status"] == "running"
+
+
+STAGES = {"never-started": "office dispatch X1", "revoked": "office dispatch X1",
+          "ran": "office rerun X1 --resume|--fresh"}
+
+
+@pytest.mark.parametrize("how", ["fixed", "fix"])
+@pytest.mark.parametrize("stage", STAGES)
+def test_a_blocking_disposition_of_a_repair_names_a_command_that_starts_it(env, stage, how):
+    _repair_at(env, stage)
+    code, out = env.office("disposition", "L-T1:F1", how, "--", "done")
+    assert code != 0 and ("fix-unverified" if how == "fixed" else "user-quote-required") in out, out
+    _starts_x1(env, out, STAGES[stage])
+
+
+@pytest.mark.parametrize("mode", [None, "task"])
+def test_the_blocking_disposition_steps_of_an_ordinary_task_are_unchanged(env, mode):
+    _lane(env, [_reply(F1)], mode=mode)
+    _, out = env.office("disposition", "L-T1:F1", "fixed", "--", "done")
+    assert _next_line(out) == (f"next: office rerun T1 --resume|--fresh after its repair, or {WAIVE_F1} "
+                               "only if the user chooses to waive it"), out
+    _, out = env.office("disposition", "L-T1:F1", "fix", "--", "done")
+    assert _next_line(out) == f"next: office rerun T1 --resume|--fresh, or {WAIVE_F1}", out
+
+
+@pytest.mark.parametrize("stage", STAGES)
+def test_a_missing_start_commit_names_a_command_that_starts_the_repair_once_restored(env, stage):
+    _repair_at(env, stage)
+    row = _run(env)
+    landing = _q(env, "SELECT landing_json FROM runs WHERE id=?", (row["id"],))[0]["landing_json"]
+    gone = json.loads(landing)
+    gone["convergence"]["L-T1"]["commit"] = STALE
+    _sql(env, "UPDATE runs SET landing_json=? WHERE id=?", (json.dumps(gone), row["id"]))
+    trigger = ("rerun", "X1", "--fresh") if stage == "ran" else ("dispatch", "X1")
+    code, out = env.office(*trigger, env=EXTERNAL)
+    assert code == 4 and "repair-start-missing" in out, out
+    again = "" if stage == "ran" else " again"
+    assert f"recover it from the reflog), then {STAGES[stage]}{again}; or office waive L-T1" in out, out
+    _sql(env, "UPDATE runs SET landing_json=? WHERE id=?", (landing, row["id"]))  # the commit is restored
+    _starts_x1(env, out, STAGES[stage])
+
+
+@pytest.mark.parametrize("stage", [*STAGES, "submitted"])
+def test_an_unaccepted_member_names_a_command_that_starts_the_repair_once_accepted(env, stage):
+    _repair_at(env, "ran" if stage == "submitted" else stage)
+    if stage == "submitted":  # dispatch starts nothing from here either
+        _set_status(env, "X1", "submitted")
+        stage = "ran"
+    _set_status(env, "T2", "submitted")  # a member is being redone
+    trigger = ("rerun", "X1", "--fresh") if stage == "ran" else ("dispatch", "X1")
+    code, out = env.office(*trigger, env=EXTERNAL)
+    assert code == 4 and "dependency-not-ready" in out, out
+    assert f"office wait until T2 is accepted, then {STAGES[stage]}" in out, out
+    _set_status(env, "T2", "accepted")
+    _starts_x1(env, out, STAGES[stage])
+
+
+def _main_moves(env, path: str) -> None:
+    (env.repo / path).write_text("main moved\n")
+    env.git("add", path)
+    env.git("commit", "-qm", "main moved")
+    moved = env.git("rev-parse", "HEAD").strip()
+    row = _run(env)
+    landing = json.loads(_q(env, "SELECT landing_json FROM runs WHERE id=?", (row["id"],))[0]["landing_json"])
+    landing["rebase"] = {"onto": moved}
+    _sql(env, "UPDATE runs SET landing_json=? WHERE id=?", (json.dumps(landing), row["id"]))
+
+
+def _commit_in(env, wt: Path, path: str, text: str) -> None:
+    (wt / path).write_text(text)
+    env.git("add", path, cwd=wt)
+    env.git("-c", "user.email=a@b", "-c", "user.name=w", "commit", "-qm", "by hand", cwd=wt)
+
+
+@pytest.mark.parametrize("held", ["uncommitted", "conflicting"])
+def test_a_revoked_repair_whose_worktree_cannot_advance_names_a_command_that_starts_it(env, held):
+    from office import lane_repair
+
+    _lane(env, [_reply(F1), OK], FIX)
+    env.office("dispatch", "X1", env=EXTERNAL, check=0)
+    wt = Path(_dispatches(env, "X1")[0]["worktree"])
+    path = "moved.txt" if held == "conflicting" else "other.txt"
+    _commit_in(env, wt, path, "the repair's own work\n")
+    if held == "uncommitted":
+        (wt / path).write_text("not committed\n")
+    env.office("revoke", "X1", check=0)
+    _main_moves(env, "moved.txt")
+    env.office("dispatch", "X1", env=EXTERNAL)  # the launch job cannot bring the worktree up and records its message
+    assert _task(env, "X1")["status"] == "blocked"
+    shown = env.office("status")[1]
+    assert "commit them there, then office dispatch X1" in shown or "merge it there, commit, then office dispatch X1" in shown, shown
+    code, out = env.office("rerun", "X1", "--fresh", "--stash-wip", env=EXTERNAL)
+    assert code == 4 and "no-ended-executor" in out, out
+    job = _q(env, "SELECT payload_json FROM outbox WHERE kind='launch_agent' AND status='failed'")[0]
+    start = json.loads(job["payload_json"])["repair_start"]
+    with pytest.raises(state.Refused) as refused:  # the refusal's own next step, which the job does not record
+        lane_repair.advance(wt, "X1", start)
+    step = refused.value.next_step
+    assert step.endswith("then office dispatch X1") and "office rerun" not in step, step
+    if held == "uncommitted":
+        assert step == f"commit them in {wt}, then office dispatch X1"
+        _commit_in(env, wt, path, "committed by hand\n")
+    else:
+        assert step == f"merge {start[:12]} into it by hand and commit, then office dispatch X1"
+        subprocess.run(["git", "-C", str(wt), "merge", "-q", start], capture_output=True)
+        _commit_in(env, wt, path, "resolved by hand\n")
+    before = len(_dispatches(env, "X1"))
+    env.office("dispatch", "X1", env=EXTERNAL, check=0)
+    assert len(_dispatches(env, "X1")) == before + 1 and _task(env, "X1")["status"] == "running"
+
+
+@pytest.mark.parametrize("stage", ["revoked", "ran"])
+def test_a_start_commit_git_will_not_merge_names_a_command_that_starts_the_repair(env, stage):
+    _repair_at(env, "never-started" if stage == "revoked" else stage)
+    if stage == "revoked":
+        env.office("dispatch", "X1", env=EXTERNAL, check=0)
+    wt = Path(_dispatches(env, "X1")[0]["worktree"])
+    blocker = wt / "moved.txt"
+    blocker.write_text("untracked, and in the way\n")  # not a conflict: git refuses to overwrite it
+    if stage == "revoked":
+        env.office("revoke", "X1", check=0)
+    _main_moves(env, "moved.txt")
+    if stage == "revoked":
+        env.office("dispatch", "X1", env=EXTERNAL)
+        out = env.office("status")[1]
+        assert "merge it there, commit, then office dispatch X1" in out, out
+        job = _q(env, "SELECT payload_json FROM outbox WHERE kind='launch_agent' AND status='failed'")[0]
+        start, command = json.loads(job["payload_json"])["repair_start"], ("dispatch", "X1")
+    else:
+        code, out = env.office("rerun", "X1", "--fresh", env=EXTERNAL)
+        assert code == 4 and "repair-start-blocked" in out, out
+        step = _next_line(out)
+        start = step.split()[2]
+        assert step == f"next: merge {start} into it by hand and commit, then office rerun X1 --fresh", out
+        command = ("rerun", "X1", "--fresh")
+    blocker.unlink()
+    env.git("-c", "user.email=a@b", "-c", "user.name=w", "merge", "-q", "--no-edit", start, cwd=wt)
+    before = len(_dispatches(env, "X1"))
+    env.office(*command, env=EXTERNAL, check=0)
+    assert len(_dispatches(env, "X1")) == before + 1 and _task(env, "X1")["status"] == "running"
+
+
+def test_a_repair_that_ran_keeps_the_rerun_step_for_a_dirty_worktree(env):
+    _repair_at(env, "ran")
+    wt = Path(_dispatches(env, "X1")[0]["worktree"])
+    (wt / "calc.py").write_text("not committed\n")
+    _main_moves(env, "moved.txt")
+    code, out = env.office("rerun", "X1", "--fresh", env=EXTERNAL)
+    assert code == 4 and "repair-worktree-dirty" in out, out
+    assert _next_line(out) == f"next: commit them in {wt}, or office rerun X1 --fresh --stash-wip", out
+    before = len(_dispatches(env, "X1"))
+    env.office("rerun", "X1", "--fresh", "--stash-wip", env=EXTERNAL, check=0)
+    assert len(_dispatches(env, "X1")) == before + 1 and _task(env, "X1")["status"] == "running"

@@ -884,7 +884,8 @@ def convergence_review_brief(run: dict, scope: dict, tasks: list[dict], revision
 
     task_commits maps a task id to {"sha", "message"} of its accepted revision (#360).
     artifacts maps a task id to the executor-captured evidence files of its accepted revision (#1544).
-    difference, when given, replaces the full diff: only it is under review (#1719)."""
+    difference, when given, replaces the full diff (#1719): the moved-base difference a review is limited to, or the
+    change since the last reviewed commit, whose verdict still covers the whole composition."""
     kind = "shared-scope" if scope.get("shared") else "lane"
     out = [
         "ROLE independent convergence reviewer. Change nothing except your reply file. You did not write this change.",

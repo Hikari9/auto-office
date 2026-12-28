@@ -231,6 +231,18 @@ def cancel(con: sqlite3.Connection, run: dict, repair: dict, why: str) -> None:
         prs.queue(con, run, member, "covered", f"cancelled:{repair['id']}")
 
 
+def _only_revoked(wt: Path, repair_id: str) -> bool:
+    """Whether the repair working in `wt` has no ended executor session, so `office rerun` refuses it. `advance` gets
+    only the worktree, so the run is read from the dispatch that works there. No transaction may be open."""
+    from office import db
+    con = db.connect()
+    try:
+        row = con.execute("SELECT run_id FROM dispatches WHERE task_id=? AND worktree=?", (repair_id, str(wt))).fetchone()
+        return row is not None and state.last_ended_executor(con, {"id": row["run_id"]}, repair_id) is None
+    finally:
+        con.close()
+
+
 def advance(wt: Path, repair_id: str, commit: str) -> None:
     """Bring a repair's worktree up to its start commit, keeping the work it holds that `commit` lacks. A merge is
     never a rebase, so the pushed branch needs no force-push."""
@@ -239,9 +251,13 @@ def advance(wt: Path, repair_id: str, commit: str) -> None:
     # A merge of its own over someone's unfinished one would end in an abort that discards their resolutions.
     if (paths.git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False)
             or paths.git(wt, "status", "--porcelain", "--untracked-files=no").strip()):
-        raise Refused("repair-worktree-dirty", f"{repair_id}'s worktree has uncommitted changes or an unfinished merge",
-                      scope=repair_id, preserved="the repair worktree", next_step=f"commit them in {wt}, or office rerun "
-                                                                                f"{repair_id} --fresh --stash-wip")
+        # A launch job records only the message, so a revoked repair's step is named there too.
+        revoked = _only_revoked(wt, repair_id)
+        raise Refused("repair-worktree-dirty", f"{repair_id}'s worktree has uncommitted changes or an unfinished merge"
+                      + (f"; commit them there, then office dispatch {repair_id}" if revoked else ""),
+                      scope=repair_id, preserved="the repair worktree",
+                      next_step=f"commit them in {wt}, " + (f"then office dispatch {repair_id}" if revoked
+                                                            else f"or office rerun {repair_id} --fresh --stash-wip"))
     merged = subprocess.run(["git", "-C", str(wt), "merge", "-q", "--ff", "--no-edit", "-m",
                              f"office: bring {repair_id} to its start commit", commit], capture_output=True, text=True,
                             encoding="utf-8", env={**os.environ, **paths.commit_identity_env(wt)})
@@ -249,11 +265,30 @@ def advance(wt: Path, repair_id: str, commit: str) -> None:
         unmerged = paths.git(wt, "diff", "--name-only", "--diff-filter=U", check=False)
         subprocess.run(["git", "-C", str(wt), "merge", "--abort"], capture_output=True)
         # Only a content conflict is one the repair's executor can resolve; anything else git names stays a refusal.
+        revoked = _only_revoked(wt, repair_id)
+        again = f"office dispatch {repair_id}" if revoked else f"office rerun {repair_id} --fresh"
         raise Refused("repair-start-conflict" if unmerged else "repair-start-blocked",
-                      f"{repair_id}'s worktree cannot take its start commit {commit[:12]}: "
+                      f"{repair_id}'s worktree cannot take its start commit {commit[:12]}"
+                      + (f"; merge it there, commit, then {again}" if revoked else "") + ": "
                       f"{(merged.stderr or merged.stdout).strip()[:200]}", scope=repair_id,
-                      preserved="the repair worktree", next_step=f"merge {commit[:12]} into it by hand and commit, then "
-                                                                 f"office rerun {repair_id} --fresh")
+                      preserved="the repair worktree",
+                      next_step=f"merge {commit[:12]} into it by hand and commit, then {again}")
+
+
+def start_step(con: sqlite3.Connection, run: dict, task_id: str, usual: str = "rerun") -> str:
+    """The command a next step names to start `task_id` again: the `usual` one ("rerun" or "dispatch"), or for a lane
+    repair the other one when only that one starts it. `office dispatch` starts nothing once a task is changes_required
+    or under way, and `office rerun` needs an ended executor session, which a session that was only revoked is not."""
+    task = state.get_task(con, run["id"], task_id)
+    if is_repair(task):
+        dispatches = task["status"] not in ("running", "launching", "submitted", "changes_required", "queued",
+                                            "accepted")
+        reruns = state.last_ended_executor(con, run, task_id) is not None
+        if usual == "rerun" and dispatches and not reruns:
+            usual = "dispatch"
+        elif usual == "dispatch" and reruns and not dispatches:
+            usual = "rerun"
+    return f"office dispatch {task_id}" if usual == "dispatch" else f"office rerun {task_id} --resume|--fresh"
 
 
 def _has_commit(repo: Path, commit: str) -> bool:
@@ -265,8 +300,8 @@ def require_members_accepted(con: sqlite3.Connection, run: dict, repair: dict) -
              if state.get_task(con, run["id"], tid)["status"] != "accepted"]
     if unmet:
         raise Refused("dependency-not-ready", f"{label(con, run, repair)}; {', '.join(unmet)} is not accepted",
-                      scope=repair["id"], next_step=f"office wait until {', '.join(unmet)} is accepted, then office "
-                                                    f"dispatch {repair['id']}")
+                      scope=repair["id"], next_step=f"office wait until {', '.join(unmet)} is accepted, then "
+                                                    f"{start_step(con, run, repair['id'], 'dispatch')}")
 
 
 def start_commit(con: sqlite3.Connection, run: dict, repair: dict) -> str:
@@ -290,10 +325,12 @@ def start_commit(con: sqlite3.Connection, run: dict, repair: dict) -> str:
     for what, commit in [("the reviewed composition of " + lane["id"], judged),
                          *((f"{tid}'s accepted commit", c) for tid, c in held.items())]:
         if commit and not _has_commit(repo, commit):
+            step = start_step(con, run, rid, "dispatch")
+            step += " again" if step.startswith("office dispatch") else ""
             raise Refused("repair-start-missing", f"{rid} cannot start: {what} {commit[:12]} is not in the repository",
                           scope=rid, preserved="every accepted revision record",
-                          next_step=f"restore {commit[:12]} (git fetch it, or recover it from the reflog), then office "
-                                    f"dispatch {rid} again; or {waive}")
+                          next_step=f"restore {commit[:12]} (git fetch it, or recover it from the reflog), then "
+                                    f"{step}; or {waive}")
     shared = any(f["scope"] != lane["id"] for f in work_findings(con, run, repair))
     if (judged and not shared and state_.get("base") == integration.compose_base(run)
             and all(paths.is_ancestor(repo, c, judged) for c in held.values())):
