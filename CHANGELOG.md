@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.13
+
+- A test run that is stopped or killed no longer leaves its throwaway Postgres server running (#1745). A small guard process per server stops it when the test process is gone, and touches only the server it was started for.
+
 ## 3.59.12
 
 - After `office update` an old wake supervisor hands its runs to the new install and leaves (#1803). It used to keep them on its old code until they ended. `office update` no longer deletes an install that a process still runs from.

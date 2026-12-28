@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -283,3 +284,144 @@ def test_the_harness_without_server_binaries(tmp_path, required, outcome):
                           cwd=ROOT, env={**ENV, **env}, capture_output=True, text=True, timeout=120)
     assert "--backend postgres" in proc.stdout + proc.stderr
     assert (proc.returncode == 0) == (not required)
+
+
+_OWNER_SCRIPT = """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+from tests import pg_cluster
+server = pg_cluster.Cluster()
+server.start()
+print(server.root, (server.data / "postmaster.pid").read_text().split()[0], flush=True)
+time.sleep(600)
+"""
+
+
+def _owned_server():
+    if reason := pg_cluster.unavailable_reason():
+        pytest.skip(reason)
+    owner = subprocess.Popen([sys.executable, "-c", _OWNER_SCRIPT, str(ROOT)], stdout=subprocess.PIPE, text=True)
+    root, pid = owner.stdout.readline().rsplit(" ", 1)
+    return owner, Path(root), int(pid)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _gone(pid: int, root: Path, seconds: float = 30) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not _alive(pid) and not root.exists():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+@pytest.mark.parametrize("name", ["SIGKILL", "SIGTERM"])
+def test_1745_a_killed_test_process_leaves_no_server_and_no_other_server_is_touched(name):
+    owner, root, pid = _owned_server()
+    other, other_root, other_pid = _owned_server()
+    try:
+        assert _alive(pid) and _alive(other_pid)
+        owner.send_signal(getattr(signal, name))
+        owner.wait(timeout=30)
+        assert _gone(pid, root), f"server {pid} outlived its test process"
+        assert _alive(other_pid) and other_root.is_dir(), "a server whose owner lives is left alone"
+    finally:
+        for process in (owner, other):
+            process.kill()
+            process.wait(timeout=30)
+            process.stdout.close()
+    assert _gone(other_pid, other_root)
+
+
+@pytest.mark.parametrize("stops", [True, False])
+def test_1745_a_server_that_does_not_stop_at_exit_is_left_to_the_guard(tmp_path, stops):
+    root = tmp_path / "opg-x"
+    root.mkdir()
+    seen = []
+
+    class Lifeline:
+        stdin = property(lambda self: self)
+
+        def close(self):
+            seen.append(root.is_dir())  # the guard starts here and finds its token only while the directory is there
+
+        def wait(self, timeout):
+            seen.append("waited")
+
+    cluster = object.__new__(pg_cluster.Cluster)
+    cluster.root, cluster.running, cluster._guard = root, True, Lifeline()
+
+    def stop(mode):
+        if not stops:
+            raise RuntimeError("pg_ctl failed")
+        cluster.running = False
+
+    cluster.stop = stop
+    if stops:
+        cluster.destroy()
+    else:
+        with pytest.raises(RuntimeError):
+            cluster.destroy()
+    assert seen == [not stops, "waited"]
+
+
+def test_1745_a_server_that_may_still_run_keeps_its_directory(tmp_path, monkeypatch):
+    """Windows has no `ps`: when pg_ctl fails there, nothing says the server is gone, and nothing is killed on a guess."""
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "postmaster.pid").write_text(f"{os.getpid()}\n{data}\n")
+    monkeypatch.setattr(pg_cluster, "_serves", lambda pid, data: (_ for _ in ()).throw(FileNotFoundError("ps")))
+    monkeypatch.setattr(pg_cluster.os, "kill", lambda *a: pytest.fail("killed on a guess"))
+    assert not pg_cluster._kill_server(data)
+    (data / "postmaster.pid").unlink()
+    assert pg_cluster._kill_server(data), "a server removes its pid file when it ends"
+
+
+def test_1745_the_guard_leaves_a_directory_without_its_own_token_alone(tmp_path):
+    """An old server, or one of another run, never carries this guard's token."""
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "postmaster.pid").write_text("1\n")
+    called = tmp_path / "called"
+    pg_ctl = tmp_path / "pg_ctl"
+    pg_ctl.write_text(f"#!/bin/sh\ntouch '{called}'\n")
+    pg_ctl.chmod(0o755)
+    for marker in (None, "someone else's token"):
+        if marker:
+            (tmp_path / pg_cluster._OWNER).write_text(marker)
+        subprocess.run([sys.executable, "-I", pg_cluster.__file__, "--guard", str(tmp_path), "my-token", str(pg_ctl)],
+                       stdin=subprocess.DEVNULL, timeout=30, check=True)
+        assert data.is_dir() and not called.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+@pytest.mark.parametrize("reused", [False, True], ids=["its own server", "a reused pid"])
+def test_1745_a_server_that_pg_ctl_cannot_stop_is_ended_only_while_the_pid_is_its_own(tmp_path, reused):
+    root = tmp_path / "opg-x"
+    (root / "data").mkdir(parents=True)
+    (root / pg_cluster._OWNER).write_text("my-token")
+    # The data directory in its command line is what tells the server from a program that got its number later.
+    server = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "-D", str(root / "data") + ("base" if reused else "")])
+    (root / "data" / "postmaster.pid").write_text(f"{server.pid}\n{root / 'data'}\n")
+    pg_ctl = tmp_path / "pg_ctl"
+    pg_ctl.write_text("#!/bin/sh\nexit 1\n")
+    pg_ctl.chmod(0o755)
+    subprocess.run([sys.executable, "-I", pg_cluster.__file__, "--guard", str(root), "my-token", str(pg_ctl)],
+                   stdin=subprocess.DEVNULL, timeout=30, check=True)
+    try:
+        assert not root.exists()
+        if reused:
+            assert server.poll() is None, "a program that only has the old number is left alone"
+        else:
+            assert server.wait(timeout=10) == -signal.SIGKILL
+    finally:
+        server.kill()
+        server.wait(timeout=10)
