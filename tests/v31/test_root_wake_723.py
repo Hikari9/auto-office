@@ -160,8 +160,10 @@ def test_detached_and_rebound_root_never_receives_a_wrong_pane_prompt(env, monke
 def test_a_root_pane_that_left_the_run_is_reported_detached_not_armed(env, monkeypatch, leave):
     """#1237: a pane re-bound to another run (or whose binding ended) kept this run's wake row, and status called
     the foreign pane armed and guidance dropped `office wait`. It is detached until the owner resumes."""
+    from office import supervisor
     approved_run(env)
     con, run = setup_root(env, monkeypatch)
+    monkeypatch.setattr(supervisor, "unserved", lambda run: None)  # no supervisor runs here (#1786 tests that part)
     assert root_wake.armed(con, run)
     with db.transaction(con):
         if leave == "rebound":  # what discovery.bind does when the pane resumes or starts another run

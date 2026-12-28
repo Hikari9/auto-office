@@ -15,6 +15,11 @@ runs it holds, and the shared supervisor picks them up once it exits.
 With no armed run left the supervisor exits, so an idle host runs nothing. A crashed or killed supervisor releases the
 lock with its process, and the next `office status`, `office wait` or arm starts a new one, which adopts every armed run.
 
+An in-place upgrade (`uv tool install --force`) keeps the Python path, so old and new code share one lock. A supervisor
+therefore compares the version it started from with the one on disk on every scan. When they differ and the new install
+is healthy it ends its loops between ticks, releases its locks, starts its successor and exits (#1786). It also records
+the version it runs next to its pid, so `unserved` can tell a run it cannot operate from one it serves.
+
 Dispatch supervisors (`office _supervise <dispatch>`) are not served here: each is the parent of its harness process,
 reads that process's output and is what `stop_dispatch` signals, so sharing one would let a crash or a stop of one
 dispatch end every agent's.
@@ -44,6 +49,13 @@ RESTART_CAP_SECONDS = 30.0
 # A supervisor just started may not hold the lock yet (a loaded host can take seconds to start Python). For this long
 # the pid its starter recorded stands for it, so a burst of office commands starts one process, not one each.
 STARTUP_GRACE_SECONDS = 60.0
+# After a replaced install fails its health probe (it may be half written), the next probe waits this long.
+UPGRADE_PROBE_SECONDS = 5.0
+# How long a supervisor leaving for its successor waits for ticks in flight. Past it the process exits anyway: one hung
+# delivery must not keep every other run without wakes, and its claim then expires for inspection as after a crash.
+HANDOVER_SECONDS = 60.0
+# How long `unserved` waits for a lock holder without a record: another command's probe holds the lock for an instant.
+RECORD_WAIT_SECONDS = 1.0
 # A probe (`live_pid`, `ensure_running`) holds the lock for an instant; a supervisor starting just then retries
 # this long before it concludes another supervisor owns the lock.
 TAKE_RETRY_SECONDS = 2.0
@@ -57,7 +69,8 @@ def herdr_socket() -> str:
 
 def _name(socket: str | None) -> str:
     key = sha256_obj((sys.executable, herdr_socket() if socket is None else socket))[:12]
-    return f"supervisor-{key.replace(':', '-') if portable.IS_WINDOWS else key}"  # `sha256:…`: no colon in a Windows name
+    # "supervisor2": one started before #1786 never leaves after an upgrade and holds the old "supervisor-" name.
+    return f"supervisor2-{key.replace(':', '-') if portable.IS_WINDOWS else key}"  # `sha256:…`: no colon in a Windows name
 
 
 def lock_path(socket: str | None = None) -> Path:
@@ -66,6 +79,10 @@ def lock_path(socket: str | None = None) -> Path:
 
 def pid_path(socket: str | None = None) -> Path:
     return paths.state_home() / "supervisors" / f"{_name(socket)}.pid"
+
+
+def version_path(socket: str | None = None) -> Path:
+    return paths.state_home() / "supervisors" / f"{_name(socket)}.version"
 
 
 def _take(socket: str | None = None) -> IO | None:
@@ -98,6 +115,57 @@ def _starting_pid(socket: str) -> int | None:
         return None
     pid = _recorded_pid(socket)
     return pid if pid and not pid_gone(pid) else None
+
+
+def _recorded_version(socket: str | None = None) -> tuple[int, str] | None:
+    """(pid, version) of the lock holder, or None when its record is missing or belongs to a process that ended."""
+    try:
+        pid, ver = version_path(socket).read_text().split()
+        return (int(pid), ver) if pid_alive(int(pid)) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _run_held(run_id: str) -> bool:
+    """Some process runs this run's wake loop now: it holds the per-run lock, whatever its version or install."""
+    try:
+        with (paths.run_dir(run_id) / "root-wake.lock").open("a+") as fh:
+            portable.lock_exclusive(fh, blocking=False)
+    except (BlockingIOError, PermissionError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def unserved(run: dict) -> str | None:
+    """Why no supervisor serves this armed Herdr run now, or None when one does, will within a scan, or is starting."""
+    try:
+        socket = socket_file(run["id"]).read_text()
+    except OSError:
+        socket = herdr_socket()
+    deadline = time.monotonic() + RECORD_WAIT_SECONDS
+    while True:
+        fh = _take(socket)
+        if fh is not None:
+            fh.close()
+        holder = _recorded_version(socket) if fh is None else None
+        if holder:
+            if version.serves(run.get("office_version"), holder[1]):
+                return None
+            reason = (f"wake supervisor pid {holder[0]} runs Office {holder[1]} and cannot serve this "
+                      f"{version.release_line(run.get('office_version') or '')} run")
+            break
+        if _starting_pid(socket):
+            return None
+        if fh is not None:
+            reason = "no wake supervisor is running"
+            break
+        if time.monotonic() >= deadline:
+            reason = "the wake supervisor has not recorded its version"
+            break
+        time.sleep(0.05)
+    return None if _run_held(run["id"]) else reason
 
 
 def live_pid(socket: str | None = None) -> int | None:
@@ -178,20 +246,30 @@ def armed_runs() -> list[str]:
         con.close()
 
 
-def _serve_run(run_id: str) -> None:
+def _serve_run(run_id: str, stop: threading.Event) -> None:
     from office import root_wake
     try:
-        root_wake.supervise(run_id)
+        root_wake.supervise(run_id, stop=stop)
     except Exception as exc:  # the thread ends; the scan restarts it after its backoff
         with contextlib.suppress(OSError):
             print(f"supervisor: run {run_id} loop ended: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
 
 
-def _write_pid(pid: int | None = None, socket: str | None = None) -> None:
-    target = pid_path(socket)
+def _write(target: Path, text: str) -> None:
     tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
-    tmp.write_text(str(pid or os.getpid()))
-    portable.replace(tmp, target)  # Windows: wait out a reader of the pid file
+    tmp.write_text(text)
+    portable.replace(tmp, target)  # Windows: wait out a reader of the file
+
+
+def _write_pid(pid: int | None = None, socket: str | None = None) -> None:
+    _write(pid_path(socket), str(pid or os.getpid()))
+
+
+def _claim_version() -> None:
+    """Keep the version record naming this lock holder and the version `armed_runs` decides with."""
+    mine = (os.getpid(), version.current())
+    if _recorded_version() != mine:
+        _write(version_path(), f"{mine[0]} {mine[1]}")
 
 
 def _claim_pid() -> None:
@@ -206,6 +284,22 @@ def _drop_pid() -> None:
     with contextlib.suppress(OSError):
         if pid_path().read_text().strip() == str(os.getpid()):
             pid_path().unlink()
+    with contextlib.suppress(OSError, ValueError):
+        if version_path().read_text().split()[:1] == [str(os.getpid())]:
+            version_path().unlink()
+
+
+def _hand_over(lock: IO, workers: dict[str, threading.Thread], stop: threading.Event) -> None:
+    """Leave for the version now installed: end the loops between ticks, release every lock, start the successor.
+    It reads on from the saved cursors and receipts, so nothing written meanwhile is lost or sent twice."""
+    stop.set()
+    deadline = time.monotonic() + HANDOVER_SECONDS
+    for thread in workers.values():
+        thread.join(max(0.0, deadline - time.monotonic()))
+    _drop_pid()
+    lock.close()
+    with contextlib.suppress(OSError):  # the next office command starts one instead
+        ensure_running()
 
 
 def serve(*, scan: float = SCAN_SECONDS) -> int:
@@ -215,6 +309,10 @@ def serve(*, scan: float = SCAN_SECONDS) -> int:
         if time.monotonic() >= deadline:
             return 0
         time.sleep(0.1)
+    from office import root_wake
+    loaded = version.on_disk()
+    probe_at = 0.0
+    stop = threading.Event()
     workers: dict[str, threading.Thread] = {}
     started: dict[str, float] = {}
     restarts: dict[str, tuple[int, float]] = {}  # run -> (consecutive early ends, not before)
@@ -222,7 +320,14 @@ def serve(*, scan: float = SCAN_SECONDS) -> int:
     try:
         while True:
             _claim_pid()
+            if version.on_disk() not in (None, loaded) and time.monotonic() >= probe_at:
+                if root_wake._install_healthy():
+                    leaving, lock = lock, None
+                    _hand_over(leaving, workers, stop)
+                    return 0
+                probe_at = time.monotonic() + UPGRADE_PROBE_SECONDS
             try:
+                _claim_version()
                 runs = armed_runs()
                 failures = 0
             except Exception as exc:  # runs.db unreadable now (a reinstall, a busy disk): keep what runs
@@ -243,7 +348,7 @@ def serve(*, scan: float = SCAN_SECONDS) -> int:
                     del workers[run_id]
                 if now < restarts.get(run_id, (0, 0.0))[1]:
                     continue
-                alive[run_id] = threading.Thread(target=_serve_run, args=(run_id,), daemon=True,
+                alive[run_id] = threading.Thread(target=_serve_run, args=(run_id, stop), daemon=True,
                                                  name=f"office-wake-{run_id[:8]}")
                 alive[run_id].start()
                 started[run_id] = now

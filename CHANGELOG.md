@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.58.2
+
+- An upgrade that replaces the install at the same path no longer stops root wakes (#1786). The running wake supervisor sees that its install changed, finishes the ticks in flight, starts its successor on the new version and exits; the successor reads on from the saved cursors. `office status` prints `wake: not served (<reason>)` instead of `wake: armed` when no supervisor serves the run, and then sends the root to `office wait`.
+
 ## 3.58.1
 
 - In lane repair mode, an ordinary amendment that changes only the checks of a repaired lane's task now reaches the repair (#1784). A repair that already submitted runs the new checks on its own commit and reopens only when one fails; a repair still being worked on is told. Before, a new check ran only on the task's commit from before the repair. Task repair mode is unchanged.

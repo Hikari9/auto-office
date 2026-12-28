@@ -77,6 +77,10 @@ Under normal Herdr availability and low host load, the event-loop plus idle deli
 
 Delivery outcome is **unknown** if Herdr leaves a prompt held, cannot prove it landed, or the supervisor crashes after claiming an intent. The receipt becomes `awaiting_attachment`, not a silent success and **not** an automatically repeated model prompt. Inspect the old root pane first (to avoid duplicate actions), then explicitly `office resume --auto-wake` in a verified root to rearm undelivered intents. Disabling root auto-wake preserves ledger history; manual `office status`, `office context`, and `office wait` always remain available.
 
+**Upgrades (#1786).** The shared supervisor compares the version it started from with the one on disk on every scan. When an install is replaced at the same path and a fresh interpreter can import it, the supervisor ends its loops between ticks (waiting up to 60 seconds for a delivery in flight), releases its locks, starts its successor and exits. The successor reads on from the saved cursors and receipts, so events written meanwhile are neither lost nor sent twice. While the new install is not healthy, the old supervisor keeps serving. A supervisor from before this change cannot do that: it keeps the runs it already holds on its old code until its process ends, and the new version starts its own supervisor beside it for every other run. `office update` builds a separate install, so a supervisor there also keeps its runs until they end.
+
+`office status` prints `wake: not served (<reason>)` for an armed Herdr run when no supervisor is running, or the running one cannot operate the run's version. Receipts stay in the ledger. Use `office wait` until status prints `wake: armed` again.
+
 Unsupported automatic wake mechanisms: Codex and agy Herdr roots, non-Claude/non-Herdr harness roots, suspended/closed terminals, native provider resume-by-session RPC, and operating-system wake after the Office host itself stops. These do not fall back to a fabricated success or shell injection; use Office's normal manual resume/wait path instead. Adding an adapter requires proving live root identity, idle-safe prompt delivery and an unambiguous receipt before expanding support.
 
 ## Cache behavior
@@ -87,6 +91,7 @@ Reusing an existing live session can preserve provider-side cached context while
 
 - `tests/v31/test_wake_coalesce.py` tests coalescing, the no-lost-wake window, the urgent bypass and gate-progress suppression.
 - `tests/v31/test_root_wake_723.py` tests opt-in identity fencing, real worker submission, event coalescing, independent `delivered`/`observed`/`root_activity_observed` receipts, a busy root, reattachment, ambiguous delivery, restart idempotence, and a detached background supervisor that wakes a fake Herdr root and triggers a scripted legal Office dispatch **within five seconds**.
+- `tests/v31/test_issue_1786_supervisor_upgrade.py` replaces a real install under a running supervisor and checks that both an old and a new run get exactly one wake, plus the handover and the `not served` status.
 - `tests/v31/test_wait.py` covers unchanged blocker deduplication, frozen agent spinner vs real worktree progress, and a running reviewer with no output.
 - The simulated Herdr process is a real subprocess boundary, but **not a paid Claude/Herdr live pilot**. A live pilot must be run on a host with an authenticated Herdr + Claude root; if unavailable, the test evidence must not be presented as a live-provider result.
 

@@ -196,7 +196,7 @@ def test_one_process_serves_every_armed_run_in_its_own_thread_and_exits_when_non
     release = threading.Event()
     served: dict[str, str] = {}
 
-    def fake_supervise(run_id):
+    def fake_supervise(run_id, *, stop):
         served[run_id] = threading.current_thread().name
         release.wait(10)
         return 0
@@ -229,7 +229,7 @@ def test_a_run_whose_loop_ends_early_is_restarted_with_backoff_not_every_scan(en
     """A run a legacy _wake_supervise process still holds ends its thread at once; the scan backs off."""
     from office import supervisor
     starts = []
-    monkeypatch.setattr(root_wake, "supervise", lambda run_id: starts.append(time.monotonic()) or 0)
+    monkeypatch.setattr(root_wake, "supervise", lambda run_id, *, stop: starts.append(time.monotonic()) or 0)
     monkeypatch.setattr(supervisor, "armed_runs", lambda: ["held-elsewhere"])
     real_sleep = time.sleep
     scans = []
@@ -363,7 +363,7 @@ def test_an_arm_racing_the_supervisors_exit_is_picked_up(env, monkeypatch):
     answers = [[], ["run-x"], ["run-x"]]
     served = []
     monkeypatch.setattr(supervisor, "armed_runs", lambda: answers.pop(0) if answers else [])
-    monkeypatch.setattr(root_wake, "supervise", lambda run_id: served.append(run_id) or 0)
+    monkeypatch.setattr(root_wake, "supervise", lambda run_id, *, stop: served.append(run_id) or 0)
     assert supervisor.serve(scan=0.01) == 0
     assert served == ["run-x"]
 
@@ -383,7 +383,7 @@ def test_a_failing_scan_keeps_the_runs_it_serves(env, monkeypatch):
         release.set()
         return []
 
-    def fake_supervise(run_id):
+    def fake_supervise(run_id, *, stop):
         starts.append(run_id)
         release.wait(30)
         return 0

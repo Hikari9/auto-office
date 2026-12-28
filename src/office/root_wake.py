@@ -328,7 +328,13 @@ def _session_live(con, binding: dict) -> bool:
 
 def armed(con, run: dict) -> bool:
     binding = _binding(con, run["id"])
-    return binding is not None and _session_live(con, binding)
+    return binding is not None and _session_live(con, binding) and not _unserved(run, binding)
+
+
+def _unserved(run: dict, binding: dict) -> str | None:
+    """Why no supervisor serves this Herdr binding (#1786). The native Claude hook is its own watcher."""
+    from office import supervisor
+    return None if binding["harness"] == "proc" else supervisor.unserved(run)
 
 
 def _off_marker(run_id: str) -> Path:
@@ -934,7 +940,7 @@ def metrics(con, run: dict) -> dict:
     return {"enabled": True, "harness": binding["harness"],
             "transport": "claude-asyncRewake" if binding["harness"] == "proc" else "herdr",
             "listener_active": (bool(binding["supervisor_pid"]) and pid_alive(binding["supervisor_pid"]))
-            if binding["harness"] == "proc" else True,
+            if binding["harness"] == "proc" else _unserved(run, binding) is None,
             "pane": binding["pane_id"],
             "generation": binding["generation"], "last_event_seq": binding["last_event_seq"],
             "last_delivery": last, "last_delivery_ms": delay}
@@ -972,6 +978,9 @@ def lines(con, run: dict) -> list[str]:
         phase = "listener active" if pid and pid_alive(pid) else "arms on next Claude Stop"
         text = (f"wake: armed (Claude native Stop/asyncRewake; {phase}); "
                 f"queued {waiting}, delivered/unobserved {delivered}, awaiting attachment {failed}")
+    elif reason := _unserved(run, binding):
+        text = (f"wake: not served ({reason}); queued {waiting}, delivered/unobserved {delivered}, "
+                f"awaiting attachment {failed}; nothing is lost; use office wait until office status shows wake: armed")
     else:
         text = (f"wake: armed (Claude agent {binding['agent_name']} in Herdr pane {binding['pane_id']}); "
                 f"queued {waiting}, delivered/unobserved {delivered}, awaiting attachment {failed}")
@@ -1079,7 +1088,8 @@ def ensure(run: dict) -> None:
             return  # the native Claude Stop hook is itself the async watcher
         # A run armed before #1460 has no record: the caller's Herdr server, as the per-run process inherited it.
         pid = supervisor.ensure_running(supervisor.record_socket(run["id"], replace=False))
-        if pid and pid != binding["supervisor_pid"]:
+        # One that cannot serve this run is not recorded as serving it; after an upgrade it leaves by itself (#1786).
+        if pid and pid != binding["supervisor_pid"] and not supervisor.unserved(run):
             with db.transaction(con, run["id"]):
                 con.execute("UPDATE root_wake_bindings SET supervisor_pid=? WHERE run_id=? AND generation=?",
                             (pid, run["id"], binding["generation"]))
@@ -1121,8 +1131,8 @@ def _expire_claims(con, run_id: str) -> None:
                     f"last_error='claim lease expired; inspect pane before re-attach' WHERE {expired}", args)
 
 
-def supervise(run_id: str, *, once: bool = False) -> int:
-    """Short, single-owner DB watcher. No model polling or fabricated prompts."""
+def supervise(run_id: str, *, once: bool = False, stop: threading.Event | None = None) -> int:
+    """Short, single-owner DB watcher. No model polling or fabricated prompts. `stop` ends it between ticks."""
     run_dir = paths.run_dir(run_id)
     run_dir.mkdir(parents=True, exist_ok=True)
     lock = (run_dir / "root-wake.lock").open("a+")
@@ -1135,7 +1145,7 @@ def supervise(run_id: str, *, once: bool = False) -> int:
         # the 0.5s completion-wake critical path, with an independent cadence.
         _start_watchdog(run_id)
         failures = 0
-        while True:
+        while not (stop and stop.is_set()):
             try:
                 if not _supervise_tick(run_id):
                     return 0
@@ -1146,7 +1156,11 @@ def supervise(run_id: str, *, once: bool = False) -> int:
                 failures += 1
             if once:
                 return 0
-            time.sleep(_retry_delay(failures))
+            if stop:
+                stop.wait(_retry_delay(failures))
+            else:
+                time.sleep(_retry_delay(failures))
+        return 0
     finally:
         lock.close()
 

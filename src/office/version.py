@@ -140,6 +140,16 @@ def current() -> str:
     return identity
 
 
+def on_disk() -> str | None:
+    """The release version the files at this install's path carry now, read fresh: a long-running process compares it
+    with the one it started from to see that its install was replaced (#1786). None while the file cannot be read."""
+    try:
+        found = re.search(r'^__version__ = "([^"]+)"', (PACKAGE_ROOT / "_version.py").read_text(encoding="utf-8"), re.M)
+    except (OSError, UnicodeDecodeError):
+        return None
+    return found.group(1) if found else None
+
+
 # `uv tool install --force` replaces the package files in place. A process that starts during that
 # replacement fails its imports or its version probe. EX_TEMPFAIL: the caller should retry.
 REBUILD_EXIT_CODE = 75
