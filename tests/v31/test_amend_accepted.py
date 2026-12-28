@@ -276,3 +276,27 @@ def test_717_a_pending_amendment_ack_is_not_reported_as_findings(env):
     action = guide.next_action(con, run)
     assert "requires continuation (no open review findings)" in action, action
     assert "findings on T1" not in action, action
+
+
+def test_1477_an_older_amendment_acknowledged_last_does_not_lower_the_applied_version(env):
+    """A requirements amendment targets the plan version it found, a contract one the next: acked newest first, the
+    submission was stamped below the contract version and no gate ever took it."""
+    approved_run(env, executor=[{}], code_reviewer=[{"reply": "VERDICT: PASS"}],
+                 convergence_reviewer=[{"reply": "VERDICT: APPROVED\nNEXT proceed"}])
+    env.office("dispatch", "T1", env=EXTERNAL, check=0)
+    worker, wt, d = _worker(env, task_row(env)["current_dispatch_id"])
+    env.office("amend", "requirements", "--quote", "log each call", "--", "log each call", env=EXTERNAL, check=0)
+    env.office("approve", "plan", "--quote", "approved", check=0)
+    env.office("amend", "T1", "--", DELTA, env=EXTERNAL, check=0)
+    rows = {r["amendment_id"]: r for r in _deliveries(env)}
+    pending = sorted((r["target_version"], a) for a, r in rows.items() if r["status"] in ("queued", "delivered"))
+    assert len(pending) == 2 and pending[0][0] < pending[1][0], rows
+    for _, amendment in reversed(pending):
+        env.office("ack", amendment, env=worker, check=0)
+    applied = env.con().execute("SELECT applied_plan_version FROM dispatches WHERE id=?", (d["id"],)).fetchone()[0]
+    assert applied == pending[1][0] >= task_row(env)["contract_version"]
+    (wt / "calc.py").write_text(GOOD_ADD)
+    _commit_work(env, wt)
+    env.office("submit", cwd=wt, env=worker, check=0)
+    env.office("resume", check=0)
+    assert task_row(env)["status"] == "accepted", task_row(env)

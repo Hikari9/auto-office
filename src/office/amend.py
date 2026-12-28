@@ -1184,9 +1184,9 @@ def ack(con, run: dict, amendment_id: str) -> Result:
     if not dispatch_id:
         raise Refused("not-a-worker", "office ack is run by the worker that applied the amendment",
                       next_step="the worker runs office ack <id> after applying it")
-    d = state.get_dispatch(con, dispatch_id)
     amendment_id = amendment_id.upper()
     with db.transaction(con, run["id"]):
+        d = state.get_dispatch(con, dispatch_id)
         row = con.execute("SELECT * FROM deliveries WHERE run_id=? AND task_id=? AND amendment_id=? ORDER BY created_at DESC LIMIT 1",
                           (run["id"], d["task_id"], amendment_id)).fetchone()
         if row is None:
@@ -1215,8 +1215,10 @@ def ack(con, run: dict, amendment_id: str) -> Result:
             con.execute("UPDATE deliveries SET dispatch_id=? WHERE id=?", (dispatch_id, row["id"]))
         con.execute("UPDATE deliveries SET status='applied', applied_at=?, delivered_at=COALESCE(delivered_at, ?) WHERE id=?",
                     (now_iso(), now_iso(), row["id"]))
-        con.execute("UPDATE dispatches SET applied_plan_version=? WHERE id=?", (row["target_version"], dispatch_id))
+        # Acks come in any order: an older amendment acknowledged last never lowers what the session applied (#1477).
+        applied = max(d.get("applied_plan_version") or 0, row["target_version"])
+        con.execute("UPDATE dispatches SET applied_plan_version=? WHERE id=?", (applied, dispatch_id))
         state.emit(con, run, "amendment.applied", f"{d['task_id']} applied {amendment_id}", audience="runtime",
                    task_id=d["task_id"])
-    return Result(lines=[f"{amendment_id} applied | task contract now p{row['target_version']}"],
+    return Result(lines=[f"{amendment_id} applied | task contract now p{applied}"],
                   next="continue work; office submit when ready")

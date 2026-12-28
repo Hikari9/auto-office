@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.21
+
+- Acknowledging amendments out of order no longer lowers the plan version a session has applied (#1477). A task could stay "submitted" with no review and no next step.
+
 ## 3.59.20
 
 - `office rerun --fresh --stash-wip` keeps new files that were added with `git add -N` (#1661), also when a name looks like a Git pattern. They used to be deleted without a word.
