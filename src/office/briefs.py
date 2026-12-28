@@ -903,14 +903,16 @@ def convergence_review_brief(run: dict, scope: dict, tasks: list[dict], revision
                              dismissed: list[dict] | None = None, requirements_quote: str | None = None,
                              task_commits: dict | None = None, artifacts: dict | None = None,
                              earlier_requirements_quotes: list[dict] | None = None,
-                             difference: str | None = None, merged: dict | None = None) -> str:
+                             difference: str | None = None, merged: dict | None = None,
+                             later_checks: list[str] | None = None) -> str:
     """One independent convergence review of a composed lane or shared scope (#337).
 
     task_commits maps a task id to {"sha", "message"} of its accepted revision (#360).
     artifacts maps a task id to the executor-captured evidence files of its accepted revision (#1544).
     difference, when given, replaces the full diff (#1719): the moved-base difference a review is limited to, or the
     change since the last reviewed commit, whose verdict still covers the whole composition.
-    merged, when given, is the default-branch commit the diff starts at, and what came with it (#1751)."""
+    merged, when given, is the default-branch commit the diff starts at, and what came with it (#1751).
+    later_checks are the commands integration still runs on the final commit after this review (#1757)."""
     kind = "shared-scope" if scope.get("shared") else "lane"
     out = [
         "ROLE independent convergence reviewer. Change nothing except your reply file. You did not write this change.",
@@ -950,6 +952,12 @@ def convergence_review_brief(run: dict, scope: dict, tasks: list[dict], revision
             "Each executor already ran its checks and a four-lens self-review (security, edge cases, platform/build, "
             "test strength). Judge the composed result: does it meet the acceptance and requirements together, are the "
             "seams between tasks sound, and is anything unsafe."]
+    if later_checks:
+        out += ["RUN-LEVEL CHECKS STILL TO COME: Office runs these itself on the final integrated commit, after this review "
+                "converges, and nothing lands unless they pass. They have no result yet, so a missing result of one of them "
+                "is not a finding. A finding is right when the acceptance needs evidence that none of these commands, nor a "
+                "check above, would give (another runtime version, a command not listed), or when the change would make one "
+                "fail:", *[f"- {c}" for c in later_checks]]
     if carried:
         out.append("OPEN FINDINGS from the previous round (your own when you are the same reviewer) — confirm (repeat the "
                    "FINDING line), RESOLVED, or RETRACT each:")

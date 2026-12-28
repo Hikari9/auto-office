@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.6
+
+- The lane review brief names the run-level checks that Office still runs after the review (#1757), so a reviewer does not block on a result that can only come later. Integration still has to pass them before anything lands.
+
 ## 3.59.5
 
 - When a task merged a newer default branch, its reviewers no longer get the default branch's own changes as the task's work (#1751). The diff starts at the merged default-branch commit, which Office confirms on the remote; conflict resolutions and everything else that differs from that branch stay in it, and the brief lists the files that came with the merge.
