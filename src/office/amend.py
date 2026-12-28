@@ -440,6 +440,7 @@ def _ordinary(con, run: dict, scope: str, scope_ids: list[str], delta: str, plan
     res = Result()
     with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         run = state.get_run(con, run["id"])
+        _refuse_live_detach(con, run, parsed)
         version = run["plan_version"] + 1
         amendment_id = _record(con, run, "ordinary", scope_ids, delta, run["plan_version"], version)
         con.execute("INSERT INTO plans(run_id, version, kind, body, tasks_json, requirements_json, created_by, created_at, "
@@ -597,6 +598,7 @@ def _apply_contract_text(con, run, scope_ids, delta, text, author, redirect: dic
     _require_contract_edit(con, run, scope_ids, delta, text, parsed)
     with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
         run = state.get_run(con, run["id"])
+        _refuse_live_detach(con, run, parsed)
         redirect_lines = []
         if redirect:
             from office import redirect as redirect_mod
@@ -701,6 +703,31 @@ def _task_changed(cur: dict, planned: dict | None) -> bool:
             or cur["title"] != planned["title"])
 
 
+def _refuse_live_detach(con, run: dict, parsed, *, planner: bool = False) -> dict[str, str]:
+    """An amendment never detaches a running executor (#1310): a task it removes would keep a session whose work is
+    refused, and one it adds back would show as ready while dispatch refuses worker-live. Runs inside the transaction that
+    changes the tasks, so no dispatch can start between the check and the change. A submitted plan (`planner`) may remove a
+    task, but may not add one back either. Returns the removed tasks with their live session, read before plan sync
+    revokes the lease, for contract_from_planner to report."""
+    from office import gates
+    planned, running = {p["id"] for p in parsed.tasks}, {}
+    for t in state.tasks(con, run["id"]):
+        removed = t["id"] not in planned and t["status"] not in ("accepted", "cancelled")  # an accepted one has its work in
+        readded = t["id"] in planned and t["status"] == "cancelled"
+        if t["role"] == "planner" or lane_repair.is_repair(t) or not (removed or readded):
+            continue
+        if live := gates.live_task_session(con, run["id"], t["id"]):
+            if planner and removed:  # a planner cannot end an executor, so its revision lands and says so
+                running[t["id"]] = live
+                continue
+            raise Refused("worker-live", f"{t['id']} still has a live executor ({live}), and this {'plan' if planner else 'amendment'} "
+                          + ("removes the task" if removed else "adds the removed task back"), scope=t["id"],
+                          preserved="plan unchanged; the executor keeps working",
+                          next_step=f"let {t['id']} finish, or office revoke {t['id']} (its worktree is kept), then "
+                                    + ("submit the plan again" if planner else "amend again"))
+    return running
+
+
 def _require_contract_edit(con, run: dict, scope_ids: list[str], delta: str, text: str, parsed) -> None:
     """An inline contract amendment is the edited PLAN.md. Without the edit it
     would bump the plan version while the named task keeps its old contract, so
@@ -768,6 +795,9 @@ def contract_from_planner(con, run: dict, amendment_id: str | None, changes: dic
     _deliver(con, run, aid, ripple, f"plan p{version} contract revision {_ripple_note(owners)}",
              version, hold=ripple, owners=owners)
     _tell_repairs(con, run, aid, changes, f"plan p{version} contract revision", version)
+    for tid, live in (changes.get("removed_live") or {}).items():
+        state.emit(con, run, "task.removed_live", f"{tid} was removed in plan p{version} while its executor {live} still "
+                   f"runs; its work is not accepted: office revoke {tid} ends it", task_id=tid, dispatch_id=live)
     _resume_amendment_pauses(con, run)
 
 

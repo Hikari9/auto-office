@@ -928,7 +928,7 @@ def test_the_other_tasks_acceptance_tells_the_waiting_repair(env):
 
 def test_a_wait_ends_without_a_word_when_the_plan_brings_the_work_back(env):
     _held_repair(env)
-    env.write_plan(_chain("T1", "T2", "T3"))
+    env.write_plan(_chain("T1", "T2", "T3") + _task_block("T4", *FILES["T4"], "none"))  # its live executor keeps a task
     env.office("amend", "plan", "--contract", "--", "sub is back", check=0)
 
     status = env.office("status")[1]

@@ -142,7 +142,11 @@ def submit_plan(con, run: dict, plan_path: Path, *, submitter: str, dispatch_id:
                     (run["id"], new_version, kind, text, dumps(parsed.tasks), dumps(parsed.requirements),
                      dispatch_id or submitter, now_iso(), digest, run["plan_version"] or None))
         prior_graph = {t["id"]: t["depends"] for t in state.tasks(con, run["id"])}
-        changes = sync_tasks(con, run, parsed.tasks, new_version)
+        running = {}
+        if new_version > 1:
+            from office import amend
+            running = amend._refuse_live_detach(con, run, parsed, planner=True)
+        changes = {**sync_tasks(con, run, parsed.tasks, new_version), "removed_live": running}
         state.update_run(con, run["id"], plan_version=new_version)
         run = state.get_run(con, run["id"])
         apply_run_checks(con, run, parsed.run_checks)
