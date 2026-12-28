@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from conftest import GOOD_ADD, GOOD_MUL, start_inline
-from office import db, dispatch as office_dispatch, gates, guide, lane_repair, paths, preflight, state, submit
+from office import briefs, db, dispatch as office_dispatch, gates, guide, lane_repair, paths, preflight, state, submit
 from test_convergence_contract import _events, _q, _scope
 from test_lane_repair_landing import (GOOD_NEG, GOOD_SUB, MEMBERS, MERGE, REPAIRED_ADD, REPAIRED_SUB,
                                       _commit_of, _hand_merge, _merges, _plan, _prs, _run, _task, _task_block)
@@ -1250,3 +1250,44 @@ def test_a_rerun_refuses_a_start_commit_that_is_blocked(env, monkeypatch):
     code, out = env.office("rerun", "X1", "--fresh", env=EXTERNAL)
 
     assert code == 4 and "repair-start-blocked" in out and len(_dispatches(env, "X1")) == 1, out
+
+
+# ------------------------------------------------------------------ an acceptance replaced after the finding (#1799)
+
+NEW_RULE = "calc.add keeps its argument order in the source; the sum need not be written to commute"
+
+
+def test_1799_a_finding_raised_before_the_acceptance_changed_is_marked_and_stays_open(env):
+    from office import convergence, lane_repair, state
+    _repaired_open(env)
+    before = [a for a in _task(env, "X1")["accept"] if "F1" in a]
+    assert before and "changed since" not in before[0], before
+
+    env.office("amend", "T1", "--add-accept", NEW_RULE, "--", "replaces the older rule", env=EXTERNAL, check=0)
+
+    con = env.con()
+    run = state.get_run(con, _run(env)["id"])
+    repair = state.get_task(con, run["id"], "X1")
+    (marked,) = [a for a in repair["accept"] if "F1" in a]
+    assert marked.startswith(before[0]) and "the acceptance of T1 changed since" in marked, marked
+    assert "the current acceptance is the rule" in marked and NEW_RULE in repair["accept"], repair["accept"]
+    # Nothing is dropped: the finding is open, still the repair's work, and the reviewer has to answer it.
+    assert _q(env, "SELECT state FROM findings WHERE code='F1' AND scope='L-T1'")[-1]["state"] == "open"
+    assert [f["code"] for f in lane_repair.work_findings(con, run, repair)] == ["F1"]
+    (carried,) = convergence._carried(con, run, "L-T1", "convergence_review")
+    assert carried["code"] == "F1" and "the acceptance of T1 changed since" in carried["note"], carried
+    # The review's start decides, not when its result arrived: one that reports after the amendment read the old rule.
+    (row,) = lane_repair.work_findings(con, run, repair)
+    assert lane_repair.replaced_note(con, run, {**row, "created_at": "2999-01-01T00:00:00+00:00"})
+    # A reviewer sees the finding as work and only the members' criteria as rules.
+    tasks = [state.get_task(con, run["id"], tid) for tid in (*MEMBERS, "X1")]
+    lines = lane_repair.accept_lines(repair, tasks)
+    assert f"repairs an earlier finding (work to do, not an acceptance rule): {marked}" in lines
+    assert f"accept: {NEW_RULE}" in lines and f"accept: {marked}" not in lines
+    brief = briefs.convergence_review_brief(run, {"id": "L-T1"}, tasks, {"id": "L1", "commit_sha": "c" * 40}, "", "PASS",
+                                            [carried], "/checkout", 3)
+    assert f"  accept: {NEW_RULE}" in brief and "accept: L-T1 F1" not in brief, brief
+    assert brief.count("the acceptance of T1 changed since") == 2, "the work item and the open finding both say so"
+    # An amendment of another member leaves the finding as it was.
+    env.office("amend", "T3", "--add-accept", "sub.py has a docstring", "--", "docs", env=EXTERNAL, check=0)
+    assert [a for a in _task(env, "X1")["accept"] if "F1" in a] == [marked]

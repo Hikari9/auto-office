@@ -505,7 +505,8 @@ def test_the_carried_findings_are_the_oldest_row_of_each_code_as_before(findings
     before = findings_db.execute(
         "SELECT code, level, severity, blocking, location, summary FROM findings WHERE run_id=? AND scope=? "
         "AND gate_kind=? AND state='open' GROUP BY code ORDER BY MIN(created_at)", ("r", "s", "k")).fetchall()
-    assert convergence._carried(findings_db, {"id": "r"}, "s", "k") == [dict(r) for r in before]
+    carried = convergence._carried(findings_db, {"id": "r"}, "s", "k")
+    assert [{column: f[column] for column in before[0].keys()} for f in carried] == [dict(r) for r in before]
 
 
 #: Rows of one listed finding can differ in task, state and time (a later review raises and disposes it again).

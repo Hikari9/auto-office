@@ -12,6 +12,7 @@ caller's transaction.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
@@ -192,9 +193,39 @@ def create(con: sqlite3.Connection, run: dict, lane_id: str, member_ids: list[st
     return state.get_task(con, run["id"], tid)
 
 
-def _finding_text(f: dict) -> str:
+def replaced_note(con: sqlite3.Connection, run: dict, f: dict) -> str:
+    """What to add to a finding when an owner's acceptance is no longer the one it was judged by (#1799): the finding
+    stays open, but it quotes an earlier rule. Empty while the acceptance is the same."""
+    owners = [*json.loads(f.get("owners") or "[]"), *([f["task_id"]] if f.get("task_id") else [])]
+    # The review read the acceptance when it started; its result can arrive after an amendment.
+    gate = con.execute("SELECT COALESCE(started_at, created_at) FROM gates WHERE id=?", (f.get("gate_id"),)).fetchone()
+    plan = con.execute("SELECT version, tasks_json FROM plans WHERE run_id=? AND created_at<=? ORDER BY version DESC "
+                       "LIMIT 1", (run["id"], gate[0] if gate else f.get("created_at"))).fetchone()
+    if plan is None:
+        return ""
+    judged = {t["id"]: t.get("accept") or [] for t in json.loads(plan["tasks_json"] or "[]")}
+    changed = [tid for tid in dict.fromkeys(owners) if tid in judged
+               and (now := state.get_task(con, run["id"], tid)) and (now["accept"] or []) != judged[tid]]
+    if not changed:
+        return ""
+    return (f" [raised under plan p{plan['version']}; the acceptance of {', '.join(changed)} changed since. Where the two "
+            "differ, the current acceptance is the rule and this finding's wording is not. What still fails the current "
+            "acceptance stays open]")
+
+
+def _finding_text(f: dict, note: str = "") -> str:
     return (f"{f['scope'] or ''} {f['code']} {f['location'] or ''}: {f['summary']}".strip()
-            + (f" -> {f['action']}" if f["action"] else ""))
+            + (f" -> {f['action']}" if f["action"] else "") + note)
+
+
+def accept_lines(task: dict, tasks: list[dict]) -> list[str]:
+    """`task`'s acceptance as a reviewer reads it. A repair's list starts with the findings it repairs: they are work
+    from earlier rounds, never a rule to judge by, so they are not shown as acceptance (#1799)."""
+    if not is_repair(task):
+        return [f"accept: {a}" for a in task.get("accept") or []]
+    rules = {a for t in tasks if t["id"] in task["depends"] for a in t.get("accept") or []}
+    return [f"accept: {a}" if a in rules else f"repairs an earlier finding (work to do, not an acceptance rule): {a}"
+            for a in task.get("accept") or []]
 
 
 def refresh(con: sqlite3.Connection, run: dict, repair: dict) -> dict:
@@ -207,7 +238,8 @@ def refresh(con: sqlite3.Connection, run: dict, repair: dict) -> dict:
     kept = members(con, run, repair)
     ids = kept + [tid for tid in lane_members(con, run, lane) if tid not in kept and tid not in others]
     rows = [state.get_task(con, run["id"], tid) for tid in ids]
-    made = _contract(run, rows, [_finding_text(f) for f in work_findings(con, run, {**repair, "depends": ids})])
+    made = _contract(run, rows, [_finding_text(f, replaced_note(con, run, f))
+                                 for f in work_findings(con, run, {**repair, "depends": ids})])
     mark = {**marker(repair), "lane": lane["id"]}  # removing its first member renames the lane
     state.update_task(con, run["id"], repair["id"], title=_title(lane["id"], ids), depends=ids, scope=made["scope"],
                       checks=made["checks"], accept=made["accept"], descriptor={**made["descriptor"], MARKER: mark})

@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.9
+
+- A lane repair no longer judges by an acceptance that an amendment replaced (#1799). A finding raised before the acceptance of its task changed says so in the repair's work list and in the next briefs, and stays open. Review briefs show the findings a repair works on as work, not as acceptance rules.
+
 ## 3.59.8
 
 - `office resume` no longer says a lane is running when its composed build was refused and nothing that decides the refusal has changed (#1658). The block and its exact fix stay in `next:` until the run-level checks or the lane's work change; then resume composes again.
