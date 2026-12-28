@@ -80,6 +80,11 @@ def offer(con, run: dict, scope: dict, gate: dict, commit: str) -> dict | None:
     # After a base move the diff between the two commits would carry the default branch's changes too.
     if not judged.get("base") or judged.get("base") != (reviews.get(gate["id"]) or {}).get("base"):
         return None
+    from office import integration
+    tip = integration.default_tip(con, run)  # the repair may have merged a newer default branch itself (#1751)
+    held = [(integration.merged_default(con, run, judged["base"], c, tip) or {}).get("onto") for c in (since, commit)]
+    if held[0] != held[1]:
+        return None
     # A commit git no longer holds gives no output, and a diff that is not UTF-8 cannot be read: no short brief.
     try:
         diff = paths.git(Path(run["repo_root"]), "diff", since, commit, check=False)

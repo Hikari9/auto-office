@@ -925,3 +925,12 @@ office answer defect:<id> -- "follow-up: <tracking issue>"
 
 Use `fixed: <evidence>` for a verified repair or `dismissed: <reason>` if it is not a
 defect. The disposition does not waive the independent review.
+
+## A task that merged the default branch
+
+When the composed commit holds a newer default-branch commit than the run's base, the lane review and the subagent
+audits read the diff from that commit (#1751). Office asks the remote for the branch's tip and uses only a commit that
+tip contains, never a local ref or a commit a task names. The diff shows everything that differs from that branch,
+conflict resolutions included. The brief lists the files that came with the merge and the files both sides changed.
+Work of the run that is already on the default branch stays in the diff. When the remote cannot be read, or no single
+commit separates the two histories, the diff starts at the run's base as before.

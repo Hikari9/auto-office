@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.5
+
+- When a task merged a newer default branch, its reviewers no longer get the default branch's own changes as the task's work (#1751). The diff starts at the merged default-branch commit, which Office confirms on the remote; conflict resolutions and everything else that differs from that branch stay in it, and the brief lists the files that came with the merge.
+
 ## 3.59.4
 
 - A second integration job of an accepted run no longer repeats the whole suite (#1761). Office skips it only when the accepted revisions, the base, the commit and tree, the install step and every check command are the same as the accepted ones; anything else runs again.

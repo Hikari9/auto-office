@@ -277,16 +277,17 @@ def _prepare(con, run: dict, item: dict, checkout: Path, commit: str) -> None:
     _brief(con, run, item, checkout, commit)
 def _brief(con, run: dict, item: dict, checkout: Path, commit: str) -> None:
     """Write the subagent's brief onto `item`."""
-    from office import gates
+    from office import gates, integration
     task, rubric, rid, rev = item["task"], item["rubric"], item["rid"], item["rev"]
-    diff = gates.cap_diff(paths.git(Path(run["repo_root"]), "diff", rev["base_commit"], rev["commit_sha"]))
+    merged = integration.merged_default(con, run, rev["base_commit"], rev["commit_sha"], integration.default_tip(con, run))
+    diff = integration.review_diff(run, rev["base_commit"], rev["commit_sha"], merged)
     checks = con.execute("SELECT summary FROM gates WHERE revision_id=? AND kind='checks' AND status='done' "
                          "ORDER BY created_at DESC LIMIT 1", (rid,)).fetchone()
     item["brief"] = briefs.self_review_subagent_brief(run, task, rev, commit, diff,
                                                       checks["summary"] if checks else "none declared",
                                                       str(checkout), rubric, RUBRICS[rubric] + (
                                                           " Platform/build IS in scope for this task." if rubric == "combined"
-                                                          and _platform_relevant(task) else ""))
+                                                          and _platform_relevant(task) else ""), merged=merged)
 
 
 def _parallel_reviews(pending: list[dict]) -> bool:
