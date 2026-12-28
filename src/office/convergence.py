@@ -2858,6 +2858,9 @@ def _require_current_waiver_target(con, run: dict, scope: dict, st: dict) -> Non
         if (status in HELD or _historical_waiver_stale(con, run, scope, st)
                 or (status in ("pending", "reviewing") and lane_idle(con, run, scope))):
             next_step = f'office decide {scope["id"]} review --quote "<user words>", then office status'
+        elif status == "recheck":
+            next_step = (f'let the routed repairs finish, or the user waives every unmet review of the lane: office decide '
+                         f'{scope["id"]} waive --quote "<user words>"')
         else:
             next_step = "office status for the next action on this lane"
         raise Refused("stale-composition", f"{scope['id']} acceptance changed since its reviewed composition; "
@@ -2893,7 +2896,12 @@ def waive_kinds(con, run: dict, scope_id: str, kinds: list[str] | None, *, actor
         if scope is None:
             raise Usage("unknown-scope", f"no lane or shared scope {scope_id}", next_step="office inspect convergence")
         st = scope_state(run, scope["id"])
-        if _recall_repairs(con, run, scope, lane_only=True):  # a waived finding is not repaired
+        # A RECHECK reopened the owners of its findings. Waiving every unmet review of the lane takes those repairs
+        # back, as `office waive` does; one kind alone leaves the other's repairs with their owners (#1541).
+        now = _latest(con, run, scope["id"], st.get("commit")) if st.get("commit") else {}
+        whole = kinds is None or {k for k, g in now.items()
+                                  if not _satisfied(con, run, scope["id"], g, st["commit"])} <= set(kinds)
+        if _recall_repairs(con, run, scope, lane_only=not (whole and st.get("status") == "recheck")):  # a waived finding is not repaired
             run = state.get_run(con, run["id"])
             scope = find_scope(con, run, scope_id)  # its lane is the members again
         _require_current_waiver_target(con, run, scope, st)

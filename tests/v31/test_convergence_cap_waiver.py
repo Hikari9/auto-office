@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 
 from conftest import GOOD_ADD
-from test_convergence_contract import (APPROVED, _gates, _q, _run_row, _scope, _start, _status, finding, recheck)
+from test_convergence_contract import (APPROVED, PLAN_VISUAL, _fake_capture, _gates, _q, _run_row, _scope, _start,
+                                       _status, finding, recheck)
 
 REASON = "F1 is a comment-level wording gap in calc.add; the risk is cosmetic and tracked as a follow-up"
 
@@ -287,3 +288,45 @@ def test_landing_authority_given_at_intake_is_kept_after_a_waiver(env):
     from office import convergence
     assert convergence.landing_authority(env.con(), _run_row(env), "orchestrator")[0] is True
     assert not _q(env, "SELECT 1 FROM authorizations WHERE kind='merge'"), "no merge authority is inferred from the waiver"
+
+
+@pytest.mark.parametrize("command", [("decide", "L-T1", "waive"), ("approve", "waive", "L-T1:convergence")])
+def test_1541_the_user_waives_a_recheck_that_reopened_its_task(env, command):
+    """The RECHECK itself takes the task out of accepted; nothing else in the composition changed."""
+    _spent(env)
+    assert _q(env, "SELECT status FROM tasks WHERE id='T1'")[0]["status"] == "changes_required"
+    code, out = env.office(*command, "--quote", "ship it as it is", "--reason", "cosmetic")
+    assert code == 0, out
+    assert _scope(env, "L-T1")["status"] == "waived"
+    assert _q(env, "SELECT status, pause_reason FROM tasks WHERE id='T1'")[0] == {"status": "accepted", "pause_reason": None}
+    assert _gates(env, "convergence_review")[-1]["verdict"] == "RECHECK", "never rewritten to APPROVED"
+    waiver = _q(env, "SELECT authorized_by, envelope_json FROM authorizations WHERE kind='waiver'")
+    assert len(waiver) == 1 and waiver[0]["authorized_by"].startswith("user"), waiver
+
+
+def test_1541_a_repair_that_already_submitted_still_refuses_the_users_waiver(env):
+    _spent(env)
+    con = env.con()
+    con.execute("UPDATE tasks SET current_revision_id='R-repair' WHERE id='T1'")
+    con.commit()
+    code, out = env.office("decide", "L-T1", "waive", "--quote", "ship it as it is", "--reason", "cosmetic")
+    assert code == 4 and "repair-in-progress" in out, out
+    assert _scope(env, "L-T1")["status"] == "recheck"
+    assert not _q(env, "SELECT 1 FROM authorizations WHERE kind='waiver'")
+
+
+def test_1541_waiving_one_review_does_not_take_back_the_other_reviews_repairs(env, monkeypatch, tmp_path):
+    _fake_capture(monkeypatch, tmp_path)
+    vis = ("EVIDENCE_STATUS: COMPARABLE\nOBSERVATION desktop-default.png | the page renders its content\n"
+           + recheck(finding("U1", where="header @ desktop", what="clipped")))
+    _start(env, plan=PLAN_VISUAL, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}],
+           convergence_reviewer=[{"reply": recheck(finding("F1"))}], visual_reviewer=[{"reply": vis}],
+           probe=[{"reply": "auto"}])
+    env.office("dispatch", "T1", "--as", "claude/claude-opus-5-5@medium", check=0)
+    code, out = env.office("approve", "waive", "L-T1:visual", "--quote", "the header is fine", "--reason", "cosmetic")
+    assert code == 4 and "stale-composition" in out and "office decide L-T1 waive" in out, out
+    assert "office decide L-T1 review" not in out, out
+    assert _q(env, "SELECT status FROM tasks WHERE id='T1'")[0]["status"] == "changes_required", "F1's repair stays"
+    env.office("decide", "L-T1", "waive", "--quote", "ship both", "--reason", "cosmetic", check=0)
+    assert _scope(env, "L-T1")["status"] == "waived"
+    assert len(_q(env, "SELECT 1 FROM authorizations WHERE kind='waiver'")) == 2, "each review's waiver is recorded"
