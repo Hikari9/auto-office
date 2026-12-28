@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.11
+
+- Pictures that a lane repair captured reach the visual reviewer of the next round (#1804). Before, only the pictures of the lane's own tasks did, so a finding that asked for a picture could not be repaired.
+
 ## 3.59.10
 
 - Approved pictures that a task's acceptance names by path are copied into the visual reviewer's evidence folder (#1800). The reviewer could not open them when they were anywhere else. Pictures that cannot be found are named to the reviewer and in an event. A gate that ends "not comparable" repeats the reviewer's own reason.

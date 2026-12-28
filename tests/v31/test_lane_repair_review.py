@@ -632,3 +632,24 @@ def test_a_run_without_the_lane_pin_writes_the_brief_it_is_given_and_nothing_els
         assert f"{head}\n{rest}" in (brief, gates._retarget_text(brief, kw["cwd"], ddir / "snapshot"))
         _assert_whole(env, gate)
     assert "reviews" not in _scope(env, "L-T1")
+
+def test_1804_pictures_the_repair_captured_reach_the_visual_reviewer(env, monkeypatch, tmp_path):
+    """The visual finding asked for a picture; the repair took it, and the next round must show it to the reviewer."""
+    from office import briefs
+    wanted = finding("U1", owner="T2", where="mul.py:1", what="no picture shows the empty state")
+    _visual_lane(env, monkeypatch, tmp_path, [OK], [recheck(wanted)])
+    env.script(executor=[{"write": {"calc.py": REPAIRED_ADD, f"{briefs.ARTIFACTS_DIR}/empty-390.png": "PNG empty state",
+                                    f"{briefs.ARTIFACTS_DIR}/run.log": "ok"}, "submit": True}],
+               convergence_reviewer=[OK], probe=[{"reply": "auto"}],
+               visual_reviewer=[{"reply": "EVIDENCE_STATUS: COMPARABLE\nOBSERVATION desktop-default.png | renders\n"
+                                          "OBSERVATION X1-executor-empty-390.png | the empty state\n" + APPROVED}])
+    env.office("dispatch", "X1", *CLAUDE, check=0)
+    first, second = _gates(env, "visual")
+    assert "executor-captured" not in _brief_of(env, first)
+    brief, launch = _brief_of(env, second), json.loads((_ddir(env, second) / "launch.json").read_text())
+    assert "X1 executor-captured" in brief and "X1-executor-empty-390.png" in brief, brief
+    assert "the repair of T1, T2, T3: newer than their own pictures" in brief, brief
+    (picture,) = [i for i in launch["images"] if i.endswith("X1-executor-empty-390.png")]
+    assert Path(picture).read_text() == "PNG empty state" and str(Path(picture).parent) in launch["include_dirs"]
+    assert "run.log" not in brief, "only images go to the vision reviewer"
+    assert _scope(env, "L-T1")["status"] == "approved", _status(env)
