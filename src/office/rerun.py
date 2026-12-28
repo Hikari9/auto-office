@@ -820,6 +820,10 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
         raise Refused("worker-live", f"{tid} still has a live worker ({live})", scope=tid,
                       next_step=f'office prompt {tid} -- "<message>" to reach it (an amendment already tells it to '
                                 f"resubmit), or office revoke {tid} to end it first")
+    from office import queuecmd
+    if paused := queuecmd.paused_block(con, run["id"], tid):  # as office dispatch refuses it
+        raise Refused("scheduler-paused", f"{paused['id']} is paused by the operator", scope=tid,
+                      next_step=queuecmd.resume_command(paused))
     parent = _last_ended_executor(con, run, tid)
     if parent is None:
         raise Refused("no-ended-executor", f"{tid} has no ended executor session to rerun", scope=tid,

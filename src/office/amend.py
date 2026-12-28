@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 
 from office import (
-    db, jobs, lane_repair, paths, planfile, planner_eligibility, planpath, plans, portable, routing, state,
+    db, jobs, lane_repair, paths, planfile, planner_eligibility, planpath, plans, portable, queuecmd, routing, state,
     storage_rules,
 )
 from office.result import Result
@@ -332,7 +332,7 @@ def _requirements_change(con, run: dict, delta: str, quote: str | None, drop: li
                                                to=to, with_targets=True,
                                                drop_non_goals=drop_non_goals, add_non_goals=add_non_goals,
                                                deploy=deploy)
-        delivery = _delivery_text(targets, _waiting_on_rerun(con, run, targets))
+        delivery = _delivery_text(targets, _waiting_on_rerun(con, run, targets), _waiting_on_pause(con, run, targets))
         state.emit(con, run, "requirements.changed",
                    f"REQUIREMENTS r{version}: {delta.strip()[:100]}; {delivery}; authorization required")
     jobs.kick(con, run["id"])
@@ -502,11 +502,14 @@ def _ordinary(con, run: dict, scope: str, scope_ids: list[str], delta: str, plan
     if rechecked:
         parts.append(f"checks rerun on {','.join(rechecked)}")
     waiting = _waiting_on_rerun(con, run, delivered)
-    ready = [t for t in delivered if t not in waiting]
+    paused = _waiting_on_pause(con, run, delivered)
+    ready = [t for t in delivered if t not in waiting and t not in paused]
     if ready:
         parts.append(f"delivering to {','.join(ready)}")
     if waiting:
         parts.append(f"{','.join(waiting)} waits for office rerun (lease revoked)")
+    if paused:
+        parts.append(f"{','.join(paused)} {_PAUSED_WAIT}")
     if unstarted:
         parts.append(f"{','.join(unstarted)} not started: its first brief carries this text")
     res.add(" | ".join(parts))
@@ -944,13 +947,25 @@ def _ripple_note(owners: list[str]) -> str:
     return f"({_owners_label(owners)} changed its contract, not yours: adjust only work that relies on what changed)"
 
 
-def _delivery_text(targets: list[str], held: list[str]) -> str:
+def _delivery_text(targets: list[str], held: list[str], paused: list[str] = ()) -> str:
     """What `amend requirements` reports as delivery. A task `office revoke` ended is waiting, not delivered (#1085)."""
-    ready = [t for t in targets if t not in held]
+    ready = [t for t in targets if t not in held and t not in paused]
     text = f"delivered to {', '.join(ready)}" if ready else "not delivered to live tasks"
     if held:
         text += f"; {', '.join(held)} waits for office rerun (lease revoked)"
+    if paused:
+        text += f"; {', '.join(paused)} {_PAUSED_WAIT}"
     return text
+
+
+_PAUSED_WAIT = "waits for office queue resume, then office rerun (paused by the operator)"
+
+
+def _waiting_on_pause(con, run: dict, task_ids: list[str]) -> list[str]:
+    """The tasks with no live session that the operator paused: no executor opens for them until the resume (#1755)."""
+    from office import dispatch, gates
+    return [t for t in task_ids if queuecmd.paused_block(con, run["id"], t)
+            and not gates.live_task_session(con, run["id"], t) and not dispatch.revoked_without_live_lease(con, run["id"], t)]
 
 
 def _waiting_on_rerun(con, run: dict, task_ids: list[str]) -> list[str]:
@@ -1036,6 +1051,14 @@ def _deliver(con, run: dict, amendment_id: str, task_ids: list[str], text: str, 
             # next launch takes it over (dispatch.request_launch). A relaunch here would take a fresh lease on the
             # task's scope and block overlapping tasks in this same amendment (#1085).
             state.emit(con, run, "delivery.waiting", f"{amendment_id} waits for office rerun: {tid} lease revoked",
+                       task_id=tid, dispatch_id=d["id"])
+        elif held := queuecmd.paused_block(con, run["id"], tid):
+            # The operator holds this task or run: no path opens an executor until the resume (#1755). The delivery
+            # stays queued on the ended dispatch until the next launch takes it over.
+            state.update_task(con, run["id"], tid, status="changes_required" if task["status"] == "accepted" else task["status"],
+                              pause_reason=f"{amendment_id} waits: {held['id']} is paused by the operator; "
+                              f"{queuecmd.resume_command(held)}, then office rerun {tid}")
+            state.emit(con, run, "delivery.waiting", f"{amendment_id} waits for {queuecmd.resume_command(held)}: {tid} is paused",
                        task_id=tid, dispatch_id=d["id"])
         elif repair := _held_by_repair(con, run, task):
             # A second writer on the repair's files is refused, and the amendment with it: the task waits instead.

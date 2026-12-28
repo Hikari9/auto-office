@@ -105,3 +105,26 @@ def test_rerun_carries_the_requirements_delivery_under_convergence(env):
     assert f"AMENDMENT {waiting} (plan -> p" in brief and "R9: log each call" in brief, brief
 
 
+
+
+def test_1755_an_amendment_opens_no_executor_for_a_task_the_operator_paused(env):
+    _convergence_both_unaccepted(env)
+    run_id = env.con().execute("SELECT id FROM runs").fetchone()[0]
+    pause = ("--run", run_id[:8], "--task", "T1")
+    env.office("queue", "pause", *pause, check=0)
+    before = task_row(env, "T1")["current_dispatch_id"]
+    code, out = env.office(*AMEND, env=EXTERNAL)
+    assert code == 0 and "T1 waits for office queue resume, then office rerun" in out, out
+    row = task_row(env, "T1")
+    assert row["current_dispatch_id"] == before and row["status"] == "changes_required", row
+    assert f"office queue resume --run {run_id[:8]} --task T1" in row["pause_reason"], row
+    env.office("approve", "plan", "--quote", "approved", check=0)
+    code, out = env.office("rerun", "T1", "--fresh", env=EXTERNAL)
+    assert code == 4 and "scheduler-paused" in out and "office queue resume" in out, out
+    # The amendment is kept, not lost: the first session after the resume gets it.
+    env.office("queue", "resume", *pause, check=0)
+    env.office("revoke", "T2", env=EXTERNAL, check=0)
+    code, out = env.office("rerun", "T1", "--fresh", env=EXTERNAL)
+    assert code == 0, out
+    fresh = task_row(env, "T1")["current_dispatch_id"]
+    assert fresh != before and _queued_t1_dispatches(env) == [fresh]
