@@ -698,8 +698,9 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_lane_repair_landing.py` | keep | added for lane repair mode (#1719): a repaired lane lands as one PR, and runs without the pin do not change |
 | `tests/v31/test_lane_repair_review.py` | keep | added for lane repair mode (#1719): the review after a repair reads the change since the last reviewed commit only when that reviewer is really resumed, else the whole lane diff |
 | `tests/v31/test_lane_repair_routing.py` | keep | added for lane repair mode (#1719): a lane RECHECK goes to one repair task, the lane stays the reviewer's independent subject, and task mode does not change |
+| `tests/v31/test_issue_1786_supervisor_upgrade.py` | keep |  |
 
-Totals: {'keep': 453, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 454, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 
