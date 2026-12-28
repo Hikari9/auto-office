@@ -3,6 +3,7 @@
 Office never picks a package manager. The repo declares one command in
 `.auto-office/config.yaml`, it is pinned into the run policy at `office start`,
 and Office runs it once in each new task, integration, and check worktree.
+`office resume` moves the run to the value the config files state now (#1754).
 """
 from __future__ import annotations
 
@@ -12,6 +13,9 @@ import subprocess
 import time
 from pathlib import Path
 
+import yaml
+
+from office import config as cfg_mod
 from office import db, portable, state
 from office.state import Refused
 from office.util import sha256_bytes
@@ -38,6 +42,42 @@ def settings(run: dict) -> dict:
     inputs = [str(i) for i in inputs if str(i).strip()] if isinstance(inputs, list) else []
     return {"setup": str(raw.get("setup") or "").strip(), "timeout": timeout, "applies_to": applies,
             "inputs": inputs}
+
+
+def _stated(files: dict[str, str | None]) -> str | None:
+    """The `worktree.setup` the config files state (the repo file over the user file), or None when neither does."""
+    value = None
+    for tier in ("user", "repo"):
+        data = yaml.safe_load(files.get(tier) or "") or {}
+        block = data.get("worktree") if isinstance(data, dict) else None
+        if isinstance(block, dict) and block.get("setup") is not None:
+            if not isinstance(block["setup"], str):
+                raise ValueError(f"worktree.setup in the {tier} config is not a command")
+            value = block["setup"].strip()
+    return value
+
+
+def adopt_current(con, run: dict) -> str | None:
+    """`office resume`: move the run to the `worktree.setup` its repository's config files state now (#1754). Only
+    those files are read, in the run's own repository: never a task worktree or branch, and never for a worker. Files
+    that state no value, or cannot be read, leave the pinned one. Nothing accepted or reviewed is reopened: only later
+    worktrees run the new command. Returns the line to show, or None when nothing moved. Caller holds the tx."""
+    if os.environ.get("OFFICE_DISPATCH_ID") or os.environ.get("OFFICE_ROLE"):
+        return None
+    old = settings(run)["setup"]
+    try:
+        new = _stated(cfg_mod.read_files(Path(run["repo_root"])))
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        why = " ".join(str(exc).split())[:200]
+        return f"worktree.setup could not be read from the config files ({why}); the run keeps {old or 'none'}"
+    if new is None or new == old:
+        return None
+    policy = dict(run.get("policy") or {})
+    policy["worktree"] = {**(policy.get("worktree") or {}), "setup": new}
+    said = f"worktree.setup now {new or 'none'} (was {old or 'none'}), from the config files"
+    state.update_run(con, run["id"], policy=policy)
+    state.emit(con, run, "run.setup_applied", said, payload={"from": old, "to": new})
+    return said
 
 
 def _input_files(wt: Path, patterns: list[str]) -> list[Path]:
@@ -137,11 +177,11 @@ def not_found_refusal(result: dict, task_id: str | None) -> Refused:
     task = task_id or "<task>"
     return Refused("worktree-setup-not-found",
                    "worktree setup command not found (exit 127), so every worktree's setup would fail the same way; "
-                   f"office doctor names the missing program; install it or fix worktree.setup, then office rerun "
-                   f"{task} --fresh; log {result['log']}",
+                   f"office doctor names the missing program; install it or fix worktree.setup (office resume takes the new "
+                   f"value), then office rerun {task} --fresh; log {result['log']}",
                    scope=task_id, preserved="the worktree and setup log; no agent was started",
-                   next_step=f"office doctor; install the program or fix worktree.setup in .auto-office/config.yaml, "
-                             f"then office rerun {task} --fresh")
+                   next_step=f"office doctor; install the program or fix worktree.setup in .auto-office/config.yaml and run "
+                             f"office resume to take it, then office rerun {task} --fresh")
 
 
 def failure_text(result: dict) -> str:

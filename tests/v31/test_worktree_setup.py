@@ -235,3 +235,144 @@ def test_nested_and_extra_lockfiles_count_but_node_modules_does_not(tmp_path):
 def test_editing_the_setup_command_reruns_it(tmp_path):
     assert not _done(_run_dict("true"), tmp_path)
     assert worktree_setup.should_run(_run_dict("true && true"), tmp_path, "task", created=False)
+
+
+# ------------------------------------------------------------------ a resume takes the repo's current setup (#1754)
+
+APPROVE = {"reply": "VERDICT: APPROVED\nNEXT proceed"}
+PLAN_BUILD = PLAN_ONE.replace("blast_radius: repo\n", "blast_radius: repo\nchecks: pnpm run build\n").replace(
+    "scope: calc.py", "scope: calc.py, .auto-office/config.yaml")
+
+
+def _nextjs(env):
+    """A Next.js repo whose `pnpm run build` finds `next` only where worktree.setup installed the packages."""
+    (env.repo / ".gitignore").write_text("node_modules/\n.office/\n")
+    (env.repo / "package.json").write_text(
+        '{"dependencies":{"next":"^15.0.0"},"scripts":{"build":"next build"},"packageManager":"pnpm@10"}\n')
+    env.git("add", ".gitignore", "package.json")
+    env.git("commit", "-qm", "Next.js package")
+    tool = env.bin / "pnpm"
+    tool.write_text("#!/bin/sh\nif [ -f node_modules/marker ]; then echo built; exit 0; fi\n"
+                    "echo 'sh: next: command not found' >&2\nexit 1\n")
+    tool.chmod(0o755)
+
+
+def _write_setup(env, text):
+    (env.repo / ".auto-office").mkdir(exist_ok=True)
+    (env.repo / ".auto-office" / "config.yaml").write_text(text)
+
+
+def _row(env, sql):
+    con = env.con()
+    try:
+        return dict(con.execute(sql).fetchone())
+    finally:
+        con.close()
+
+
+def _lane(env):
+    return json.loads(_row(env, "SELECT landing_json FROM runs")["landing_json"])["convergence"]["L-T1"]
+
+
+def _pinned_setup(env):
+    return json.loads(_row(env, "SELECT policy_json FROM runs")["policy_json"])["worktree"]["setup"]
+
+
+def test_resume_takes_the_current_setup_so_the_review_checkout_is_installed(env):
+    _nextjs(env)
+    # The executor commits its own worktree.setup on the task branch: a resume must never take that one.
+    approved_run(env, plan=PLAN_BUILD, convergence_reviewer=[APPROVE], executor=[
+        {"write": {"calc.py": GOOD_ADD, ".auto-office/config.yaml": "worktree:\n  setup: touch from-task-branch\n"},
+         "submit": True}])
+    env.office("dispatch", "T1", check=0)
+    lane = _lane(env)
+    assert lane["status"] == "blocked", lane
+    # The missing program is explained by the empty setup, not by the check.
+    assert "worktree.setup is empty" in lane["detail"] and ".auto-office/config.yaml" in lane["detail"], lane
+    assert "check command not found" not in lane["detail"], lane
+    accepted = _row(env, "SELECT status, accepted_revision_id FROM tasks WHERE id='T1'")
+    assert accepted["status"] == "accepted"
+
+    env.office("resume", check=0)  # nothing set in the repo yet
+    assert _pinned_setup(env) == "" and not _events(env, "run.setup_applied")
+    assert _lane(env)["status"] == "blocked"
+
+    _write_setup(env, f"worktree:\n  setup: {json.dumps(INSTALL)}\n")
+    code, out = env.office("resume", check=0)
+    assert "worktree.setup" in out and INSTALL in out, out
+    assert _lane(env)["status"] == "approved", _lane(env)
+    checks = [json.loads(e["payload_json"]) for e in _events(env, "setup.done")]
+    assert any(p["kind"] == "check" and p["command"] == INSTALL and "lane-build-" in p["log"] for p in checks), checks
+    applied = _events(env, "run.setup_applied")
+    assert len(applied) == 1 and json.loads(applied[0]["payload_json"]) == {"from": "", "to": INSTALL}, applied
+
+    reviews = "SELECT COUNT(*) AS n FROM gates WHERE kind='convergence_review'"
+    before = _row(env, reviews)
+    _write_setup(env, "worktree:\n  setup: 'true'\n")
+    env.office("resume", check=0)  # a new value after the review keeps the accepted task and the finished review
+    env.office("resume", check=0)  # an unchanged value records nothing
+    assert _pinned_setup(env) == "true" and len(_events(env, "run.setup_applied")) == 2
+    assert _row(env, reviews) == before and _lane(env)["status"] == "approved"
+    assert _row(env, "SELECT status, accepted_revision_id FROM tasks WHERE id='T1'") == accepted
+    assert _row(env, "SELECT COUNT(*) AS n FROM dispatches WHERE kind='executor'") == {"n": 1}
+
+
+@_pytest.mark.parametrize("text, setup, notice", [
+    (None, "npm ci", False),                                   # no config file: the pinned value stays
+    ("review: {}\n", "npm ci", False),                         # a file that does not state the key leaves it alone
+    ("worktree:\n  setup: ''\n", "", True),                    # an explicit empty value clears it
+    ("worktree:\n  setup: pnpm install\n", "pnpm install", True),
+    ("worktree:\n  setup: [npm, ci]\n", "npm ci", True),       # not a command: kept, and said
+    ("worktree: {setup: [\n", "npm ci", True),                  # unreadable: kept, and said
+])
+def test_adopt_current_reads_only_a_stated_command(env, text, setup, notice):
+    from office import db, state
+    _config(env, "npm ci")
+    approved_run(env)
+    config = env.repo / ".auto-office" / "config.yaml"
+    config.unlink() if text is None else config.write_text(text)
+    con = env.con()
+    try:
+        run = state.find_run(con, _row(env, "SELECT id FROM runs")["id"])
+        with db.transaction(con, run["id"]):
+            said = worktree_setup.adopt_current(con, run)
+    finally:
+        con.close()
+    assert _pinned_setup(env) == setup and bool(said) is notice, said
+    assert len(_events(env, "run.setup_applied")) == (setup != "npm ci")
+
+
+def test_a_worker_never_moves_the_setup(env, monkeypatch):
+    from office import db, state
+    approved_run(env)
+    _write_setup(env, "worktree:\n  setup: npm ci\n")
+    monkeypatch.setenv("OFFICE_ROLE", "executor")
+    con = env.con()
+    try:
+        run = state.find_run(con, _row(env, "SELECT id FROM runs")["id"])
+        with db.transaction(con, run["id"]):
+            assert worktree_setup.adopt_current(con, run) is None
+    finally:
+        con.close()
+    assert _pinned_setup(env) == "" and not _events(env, "run.setup_applied")
+
+
+def test_config_names_resume_for_a_moved_setup(env):
+    approved_run(env)
+    _write_setup(env, "worktree:\n  setup: npm ci\n")
+    code, out = env.office("config", "--run", _row(env, "SELECT id FROM runs")["id"][:8], "worktree.setup", check=0)
+    assert "npm ci" in out and "until office resume" in out, out
+
+
+def test_the_block_message_asks_for_an_own_check_item(env):
+    _nextjs(env)
+    chained = PLAN_BUILD.replace("checks: pnpm run build\n", "checks: pnpm install && pnpm run build\n")
+    approved_run(env, plan=chained, executor=EXECUTOR, convergence_reviewer=[APPROVE])
+    env.office("dispatch", "T1", check=0)
+    lane = _lane(env)
+    assert lane["status"] == "blocked" and "own check item" in lane["detail"] and "&&" in lane["detail"], lane
+
+
+def test_submit_help_shows_the_build_as_its_own_check_item(env):
+    code, out = env.office("submit", "--help")
+    assert code == 0 and "own check item" in out and "\n    - pnpm run build\n" in out, out

@@ -466,6 +466,7 @@ def resume(con, target: discovery.Target, *, harness: str | None = None, session
         by_session = discovery.executor_session_dispatch(con, keys)
         if by_session:
             raise discovery.refuse_executor_binding(by_session[0], by_session[1], "this session")
+    setup_note = None
     with root_wake.rebind_fence(con, [] if worker else keys), db.transaction(con, run["id"], rules=storage_rules.DISPATCHING + (storage_rules.REPOSITORY,)):
         # Binding writes repository-local indexes. Verify/recover the Git
         # root before those writes can recreate a deleted directory (#704).
@@ -479,6 +480,9 @@ def resume(con, target: discovery.Target, *, harness: str | None = None, session
             kept = target.source == "session" and bound is not None and bound["id"] == run["id"] and how == "resume"
             discovery.bind(con, run, keys, "resume" if target.source == "flag" or kept else "resume-cwd")
         if not worker:
+            # Before the retries below, so the checkouts they create are installed with the current value.
+            from office import worktree_setup
+            setup_note = worktree_setup.adopt_current(con, run)
             # An explicit resume is the retry for an integration that failed on
             # something fixed outside Office (a stray worktree, missing deps).
             from office import integration
@@ -501,8 +505,7 @@ def resume(con, target: discovery.Target, *, harness: str | None = None, session
     notice = wake(con, state.get_run(con, run["id"])) if wake else None
     from office import guide
     res = guide.status(con, state.get_run(con, run["id"]), resumed=True)
-    if notice:
-        res.notices.append(notice)
+    res.notices += [n for n in (setup_note, notice) if n]
     return res
 
 

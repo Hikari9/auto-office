@@ -75,7 +75,7 @@ For a root Next.js package with a declared `build` script, Office checks the pro
 the exact composed tree before it queues the lane reviewers. It uses the declared package manager,
 or the root lockfile when no manager is declared (npm when there is no lockfile). Before starting the
 build, Office requires the plan to authorize that exact command as a run-level check (for example
-`checks: pnpm run build`). A manifest, even one already present on the pinned base, is not command
+`- pnpm run build`) that is its own check item: a build chained with `&&` does not count. A manifest, even one already present on the pinned base, is not command
 authorization; the underlying source, scripts, and package-manager settings can change.
 The build and check-worktree setup run in a fresh checkout with a temporary home and without
 inheriting credentials from the environment. The build reuses the host pnpm store and metadata cache
@@ -88,7 +88,8 @@ pnpm 10 and pnpm 11 read the same directories. Both are shared with the host's o
 The store holds package files and the cache holds index metadata; neither holds auth tokens or
 `.npmrc` settings, so sharing them passes no credentials. The temporary home still keeps user
 package-manager config out. A failed build or setup blocks the lane and leaves a log; fix the cause
-and use `office resume` to retry. A passing build is reused for the same tree in that scope, and
+and use `office resume` to retry. The checkout has only what `worktree.setup` installs; a resume takes
+the value the repo's config files state now, so a run started without one can recover. A passing build is reused for the same tree in that scope, and
 does not change per-task or final integration checks. Nested apps and other custom build layouts
 should keep their explicit run-level checks.
 

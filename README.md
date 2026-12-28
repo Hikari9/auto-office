@@ -254,7 +254,7 @@ worktree:
   applies_to: [task, integration, check]
 ```
 
-Use the equivalent command for your stack (`pnpm install --frozen-lockfile`, etc.). A new worktree runs the declared setup before agent/check work; reused worktrees rerun it when the setup command or watched inputs change.
+Use the equivalent command for your stack (`pnpm install --frozen-lockfile`, etc.). A new worktree runs the declared setup before agent/check work; reused worktrees rerun it when the setup command or watched inputs change. A running run takes a changed `worktree.setup` at its next `office resume`.
 
 ---
 

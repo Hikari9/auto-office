@@ -194,6 +194,14 @@ Checks (task `checks:` and the run-level `checks:` under Requirements):
   (node_modules, a virtualenv) are absent, so a check needing them must install
   them itself, e.g. `pnpm install --frozen-lockfile && pnpm lint`. Otherwise
   it reports "command not found" and integration stops UNAVAILABLE.
+- A root Next.js package with a `build` script needs its build as its own check
+  item in the run-level checks. A build chained with `&&` does not count, and
+  the lane review does not start without it:
+    checks:
+    - pnpm install --frozen-lockfile && pnpm lint
+    - pnpm run build
+  That review checkout is installed only by `worktree.setup` in
+  .auto-office/config.yaml; office resume takes a value set after the start.
 - Inline planning: to change a task's contract, edit its entry in
   the run's PLAN.md first, then office amend <T> --contract; an amendment whose
   PLAN.md does not change the named task is refused.
