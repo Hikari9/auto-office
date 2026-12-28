@@ -542,3 +542,31 @@ def test_a_live_job_is_never_reported_as_no_job_running(env, monkeypatch):
         holder.wait()
     (stall,) = guide.stalls(con, run)
     assert "worker is gone" in stall
+
+
+# ------------------------------------------------------------------ #1781: a refused job keeps the refusal's next step
+
+STEP = "office rerun T1 --fresh, after moving the branch another worktree holds: " + "y" * 600 + " the end"
+
+
+@pytest.mark.parametrize("module, handler, status", [
+    ("dispatch", "job_launch_agent", "blocked"), ("gates", "job_run_checks", "blocked"),
+    ("convergence", "job_convergence_review", "accepted")])
+def test_a_refused_job_shows_the_refusals_next_step_in_status(env, monkeypatch, module, handler, status):
+    import importlib
+    from office import state
+
+    def refuse(con, run, job):
+        raise state.Refused("held", "the branch is held " + "x" * 300, next_step=STEP)
+
+    approved_run(env)
+    env.script(executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}])
+    monkeypatch.setattr(importlib.import_module(f"office.{module}"), handler, refuse)
+    env.office("dispatch", "T1", check=None)
+
+    con = env.con()
+    assert con.execute("SELECT status FROM tasks WHERE id='T1'").fetchone()[0] == status
+    payload = json.loads(con.execute("SELECT payload_json FROM events WHERE kind='job.failed'").fetchone()[0])
+    assert payload["next_step"] == STEP
+    code, out = env.office("status", check=0)
+    assert STEP in out, out

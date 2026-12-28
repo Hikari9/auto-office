@@ -187,3 +187,17 @@ def loads(text: str | None, default: Any = None) -> Any:
     if text is None or text == "":
         return default
     return json.loads(text)
+
+
+NEXT_MARK = "; next: "
+
+
+def cut_reason(text: str | None, limit: int) -> str:
+    """`text` shortened to `limit` characters, but never the next step a refusal gave after its reason (#1781)."""
+    reason, mark, step = (text or "").partition(NEXT_MARK)
+    return reason[:limit] + mark + step
+
+
+def with_next(reason: str, step: str | None) -> str:
+    """`reason` with the next step a refusal gave, once, where `cut_reason` finds it."""
+    return reason + NEXT_MARK + step if step and step not in reason else reason

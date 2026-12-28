@@ -1317,6 +1317,33 @@ def test_a_recovery_job_that_fails_for_good_blocks_the_task_and_settles_the_tria
     assert cold.kinds(attempt)[-1] == "trial-abandoned"
 
 
+@pytest.mark.parametrize("where", ["inside the recovery", "before it starts", "at a gate", "at the launch"])
+def test_a_refused_recovery_names_the_refusals_next_step(cold, monkeypatch, where):
+    """#1781: a refusal the recovery catches, and one that fails its job, both leave their next step on the task."""
+    step = "office rerun T1 --fresh, after moving the branch another worktree holds"
+    refusal = state.Refused("held", "the branch is held " + "x" * 400, next_step=step)
+    d, wt, ddir = in_flight(cold)
+    if where == "at a gate":
+        monkeypatch.setattr(plans, "require_scope_clear", lambda *a, **kw: (_ for _ in ()).throw(refusal))
+        recover(cold, d["id"])
+    elif where == "at the launch":  # the launch was refused, and then the recovery blocks for a reason of its own
+        launch = {"kind": "launch_agent", "run_id": "run-A", "payload": {"task_id": "T1", "dispatch_id": d["id"]}}
+        with db.transaction(cold.con):
+            jobs.on_permanent_failure(cold.con, state.get_run(cold.con, "run-A"), launch, "Refused: held", step)
+        (wt / "half_done.py").write_text("x = 1\n")
+        assert jobs.execute(cold.con, cold.con.execute("SELECT id FROM outbox WHERE kind='trial_recovery'").fetchone()[0]) == 0
+        assert "work had started" in task_row(cold)["pause_reason"]
+    elif where == "inside the recovery":
+        monkeypatch.setattr(dispatch, "request_launch", lambda *a, **kw: (_ for _ in ()).throw(refusal))
+        recover(cold, d["id"])
+    else:
+        with db.transaction(cold.con):
+            assert dispatch._queue_trial_recovery(cold.con, state.get_run(cold.con, "run-A"), d, "worker died")
+        monkeypatch.setattr(dispatch, "job_trial_recovery", lambda *a: (_ for _ in ()).throw(refusal))
+        assert jobs.execute(cold.con, cold.con.execute("SELECT id FROM outbox WHERE kind='trial_recovery'").fetchone()[0]) == 1
+    assert task_row(cold)["status"] == "blocked" and task_row(cold)["pause_reason"].endswith(f"; next: {step}")
+
+
 def test_a_recovery_that_crashes_after_the_worker_is_gone_ends_the_dispatch(cold, monkeypatch):
     d, wt, ddir = in_flight(cold)
     monkeypatch.setattr(dispatch, "request_launch", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("scope-held")))

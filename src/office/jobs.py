@@ -55,7 +55,8 @@ from pathlib import Path
 
 from office import db, frontdoor, paths, portable, state, storage_rules, version
 from office import config as cfg
-from office.util import ALIVE, DEAD, UNKNOWN, claim_identity, claim_liveness, dumps, now_iso, process_start
+from office.util import (ALIVE, DEAD, UNKNOWN, claim_identity, claim_liveness, dumps, now_iso, process_start,
+                         with_next)
 
 KICK_THROTTLE_SECONDS = 10
 LOCK_FD_ENV = "OFFICE_JOB_LOCK_FD"
@@ -359,8 +360,12 @@ def reclaim(con, run_id: str | None = None) -> int:
     return n
 
 
-def on_permanent_failure(con, run: dict, job: dict, err: str) -> None:
-    """A job that cannot complete must leave a visible blocker, never a pass."""
+def on_permanent_failure(con, run: dict, job: dict, err: str, next_step: str | None = None) -> None:
+    """A job that cannot complete must leave a visible blocker, never a pass. `next_step` is what the refusal that ended
+    it says to do: every blocker names it, whole, after the shortened reason (#1781)."""
+    def why(limit: int) -> str:
+        return with_next(err[:limit], next_step)
+
     from office import gates
     gate_id = job["payload"].get("gate_id")
     if gate_id and job["kind"] == "run_checks":
@@ -368,27 +373,27 @@ def on_permanent_failure(con, run: dict, job: dict, err: str) -> None:
         # reason `office resume` recognizes and re-runs (#404).
         gates.ingest_task_gate(con, run, gate_id, {
             "verdict": "UNAVAILABLE",
-            "summary": f"checks could not run ({err[:200]}); office resume re-runs them"})
+            "summary": f"checks could not run ({why(200)}); office resume re-runs them"})
     elif gate_id:
-        gates.mark_unavailable(con, run, gate_id, f"{job['kind']} could not run: {err[:200]}")
+        gates.mark_unavailable(con, run, gate_id, f"{job['kind']} could not run: {why(200)}")
     task_id = job["payload"].get("task_id")
     if job["kind"] == "trial_recovery":
         from office import dispatch
-        dispatch.trial_recovery_failed(con, run, job, err)
+        dispatch.trial_recovery_failed(con, run, job, err, next_step)
         return
     if job["kind"] == "route_fallback" and task_id:
         task = state.get_task(con, run["id"], task_id)
         if (task is None or task["current_dispatch_id"] != job["payload"].get("dispatch_id")
                 or task["status"] not in ("running", "launching")):
             return  # the task moved on (a reroute, a new dispatch): this stale fallback blocks nothing
-        state.update_task(con, run["id"], task_id, status="blocked", pause_reason=f"route fallback failed: {err[:200]}")
-        state.emit(con, run, "task.blocked", f"{task_id} route fallback could not run: {err[:120]}; "
+        state.update_task(con, run["id"], task_id, status="blocked", pause_reason=f"route fallback failed: {why(200)}")
+        state.emit(con, run, "task.blocked", f"{task_id} route fallback could not run: {why(120)}; "
                    f"office dispatch {task_id} --reroute", task_id=task_id)
         return
     if job["kind"] == "route_wait" and task_id:
         # The wait ended in a refusal: the task is ready again, and the orchestrator dispatches it as usual.
         state.emit(con, run, "route.wait_ended", f"{task_id} waited for a route but its dispatch was refused: "
-                   f"{err[:160]}; office dispatch {task_id} when ready", task_id=task_id)
+                   f"{why(160)}; office dispatch {task_id} when ready", task_id=task_id)
         return
     if job["kind"] == "rotate_executor":
         did = job["payload"].get("dispatch_id")
@@ -396,22 +401,22 @@ def on_permanent_failure(con, run: dict, job: dict, err: str) -> None:
         task = state.get_task(con, run["id"], d["task_id"]) if d else None
         if task and task["current_dispatch_id"] == did and task["status"] in ("running", "launching"):
             state.update_task(con, run["id"], task["id"], status="blocked",
-                              pause_reason=f"context rotation failed: {err[:180]}")
+                              pause_reason=f"context rotation failed: {why(180)}")
             handoff = json.loads(d.get("context_handoff_json") or "{}")
             if handoff:
-                handoff["phase"], handoff["error"] = "blocked", err[:300]
+                handoff["phase"], handoff["error"] = "blocked", why(300)
                 con.execute("UPDATE dispatches SET context_handoff_json=? WHERE id=?",
                             (dumps(handoff), did))
             state.emit(con, run, "executor.handoff_blocked",
-                       f"{task['id']} context rotation failed: {err[:120]}; no replacement launched",
+                       f"{task['id']} context rotation failed: {why(120)}; no replacement launched",
                        task_id=task["id"], dispatch_id=did)
         return
     if job["kind"] == "launch_agent" and task_id:
         from office import dispatch
-        if dispatch.trial_launch_failed(con, run, job["payload"].get("dispatch_id"), f"launch failed: {err}"):
+        if dispatch.trial_launch_failed(con, run, job["payload"].get("dispatch_id"), f"launch failed: {err}", next_step):
             return  # a trial's failed launch is recovered (fallback, or a blocker with a next step), not just blocked
-        state.update_task(con, run["id"], task_id, status="blocked", pause_reason=f"launch failed: {err[:200]}")
-        state.emit(con, run, "task.blocked", f"{task_id} could not launch: {err[:120]}", task_id=task_id)
+        state.update_task(con, run["id"], task_id, status="blocked", pause_reason=f"launch failed: {why(200)}")
+        state.emit(con, run, "task.blocked", f"{task_id} could not launch: {why(120)}", task_id=task_id)
 
 
 # ------------------------------------------------------------------ a terminal run's outstanding jobs (#836)
@@ -687,9 +692,10 @@ def _run_attempt(con, job_id: str, token: str) -> int:
                                       (err[:2000], now_iso(), job_id, token))
                     if cur.rowcount == 0:
                         raise db.StaleAttempt(f"job {job_id} attempt {token} lost its claim")
+                    step = getattr(exc, "next_step", None)
                     state.emit(con, run, "job.failed", f"{job['kind']} failed: {err[:160]}",
-                               payload={"job": job_id, "claim": token, "traceback": tb})
-                    on_permanent_failure(con, run, job, err)
+                               payload={"job": job_id, "claim": token, "traceback": tb, "next_step": step})
+                    on_permanent_failure(con, run, job, err, step)
                 else:
                     backoff = (datetime.now(timezone.utc) + timedelta(seconds=15 * row["attempts"])).isoformat()
                     cur = con.execute("UPDATE outbox SET status='queued', error=?, not_before=?, claimed_pid=NULL, "

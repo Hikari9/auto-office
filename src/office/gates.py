@@ -38,7 +38,7 @@ from office import (
 )
 from office.result import Result
 from office.state import Refused, Usage
-from office.util import atomic_write_json, dumps, now_iso, pid_alive, sha256_bytes, sha256_obj
+from office.util import atomic_write_json, cut_reason, dumps, now_iso, pid_alive, sha256_bytes, sha256_obj
 
 TASK_GATES = ("checks", "code_review", "visual")
 ATTEMPT_FILE = "review-attempt.json"  # what a launched reviewer dispatch leaves for the job that settles it
@@ -529,10 +529,10 @@ def mark_unavailable(con, run: dict, gate_id: str, reason: str) -> None:
         # settled), so waive and the fallback see the same gate (#453).
         from office import convergence
         convergence.ingest(con, state.get_run(con, run["id"]), gate_id,
-                           {"status": contract.UNAVAILABLE, "summary": reason[:500]})
+                           {"status": contract.UNAVAILABLE, "summary": cut_reason(reason, 500)})
         return
     con.execute("UPDATE gates SET status='done', verdict='UNAVAILABLE', summary=?, finished_at=? WHERE id=?",
-                (reason[:500], now_iso(), gate_id))
+                (cut_reason(reason, 500), now_iso(), gate_id))
     if g["task_id"] and g["subject"] == "task":
         state.emit(con, run, "gate.unavailable", f"{g['task_id']} {g['kind']} UNAVAILABLE: {reason[:140]}; "
                    "valid unrelated results are preserved", task_id=g["task_id"])
@@ -3237,7 +3237,7 @@ def _ingest_checks_convergence(con, run: dict, gate: dict, task: dict, outcome: 
         state.emit(con, run, "gate.unavailable", f"{task['id']} checks UNAVAILABLE (not a verdict): "
                    f"{outcome.get('summary', '')[:400]}", task_id=task["id"])
         state.update_task(con, run["id"], task["id"], status="blocked",
-                          pause_reason=f"checks gate unavailable: {outcome.get('summary', '')[:400]}")
+                          pause_reason=f"checks gate unavailable: {cut_reason(outcome.get('summary'), 400)}")
         return
     parsed = outcome["parsed"]
     old = [f for f in parsed.findings if not f["blocking"]]
@@ -3354,7 +3354,7 @@ def ingest_task_gate(con, run: dict, gate_id: str, outcome: dict) -> None:
             con.execute("UPDATE gates SET status='cancelled', stale_reason='checks unavailable' WHERE revision_id=? "
                         "AND status='waiting'", (gate["revision_id"],))
         state.update_task(con, run["id"], task["id"], status="blocked",
-                          pause_reason=f"{kind_label} gate unavailable: {outcome.get('summary', '')[:400]}")
+                          pause_reason=f"{kind_label} gate unavailable: {cut_reason(outcome.get('summary'), 400)}")
         return
     elif verdict == "BRIEF_DEFECT":
         state.update_task(con, run["id"], task["id"], status="paused", pause_reason=f"brief defect from {kind_label} review")
