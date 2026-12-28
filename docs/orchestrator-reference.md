@@ -323,6 +323,10 @@ always (`office approve plan --quote`, `office amend ...`). `office card status`
   - A run without the pin (started before this release, or with `review.rebase_carry: false`) gets one full review of the
     rebase, and a conflict refuses and prints the steps to compose by hand.
   - Rules and limits: `docs/review-convergence.md` section 13.
+- A run started with `--set review.repair_mode=lane` lands a repaired lane as one PR from its repair task, pinned to
+  that head, and closes the lane's task PRs after it merges. Office refuses before any merge when the lane review does not
+  cover the repair's commit, a task's commit is missing from it, or the PR head moved. It needs merge commits or squash
+  merging; rebase-only repositories repair task by task. Rules and limits: `docs/review-convergence.md` section 8.
 - At land, a pinned run merges a head GitHub's update-branch made only after Office proves the same patch, checks and screens
   on it (`approval-not-carried` otherwise, with nothing merged; `office land --rebase` decides it).
 - A task PR GitHub reports `CONFLICTING`/`DIRTY` (a branch-policy refusal is not a conflict and is not recovered) gets one recovery attempt per

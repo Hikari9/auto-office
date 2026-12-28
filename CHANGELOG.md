@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.58.0
+
+- A lane review RECHECK can be repaired on the composed lane branch instead of task by task (#1719). Start a run with `--set review.repair_mode=lane`: the lane's tasks stay accepted, one repair task takes every blocking finding, the resumed reviewer reads only the change since the commit it judged (the whole lane when the run was moved onto a newer default branch between the two compositions or the earlier base is unknown; the moved-base difference review is unchanged), and the lane lands as one PR pinned to the repaired head. The default stays `task`, and runs already started do not change. A repository that only merges by rebase keeps repairing task by task. GitHub's branch protection, merge queue, head-pin enforcement, marking of the task PRs and update-branch on a lane PR are not proven by the tests. Rules: `docs/review-convergence.md` section 8.
+
 ## 3.57.0
 
 - Gemini Helium is admitted to Hydrogen's three reviewer roles (`code_reviewer` and `plan_reviewer` at `high`, `visual_reviewer` at `low`) behind the same exact-allow and fresh-probe gate, with no automatic reviewer discovery (#1774). `integration_reviewer`, `worker`, `planner`, `xhigh` and XL execution remain hard denies. Hydrogen stays unchanged as the way back. Because `adapters/seed/agy.yaml`'s `reviewer.routes` gains `gemini-helium-high@high`, the `agy` adapter hash changes and every `agy` exact probe and vision proof must be rerun after installing.

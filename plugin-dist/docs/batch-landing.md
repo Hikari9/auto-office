@@ -37,7 +37,10 @@ office land --batch release.json
 Every lane contains **either** one PR number (pr) **or** one accepted Office
 run ID (run). A run lane lands its accepted task PRs in Office's dependency
 order. Such runs need an approved merge end state; batch landing never
-implicitly deploys an e2e run. Plain PR lanes rely on GitHub's required checks
+implicitly deploys an e2e run. Where a run repaired one
+of its Office lanes (`review.repair_mode: lane`, `docs/review-convergence.md`
+section 8), that lane's one lane PR takes the place of its task PRs, and its proof
+runs before the suite. Plain PR lanes rely on GitHub's required checks
 and merge policy; the operator must have approved and reviewed those PRs
 beforehand.
 

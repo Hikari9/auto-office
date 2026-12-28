@@ -21,13 +21,14 @@ detail) and takes a question to the user only when it hints at a user decision
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
 import time
 
-from office import db, dispatch, paths, state
+from office import db, dispatch, lane_repair, paths, state
 from office.result import Result
 from office.state import Refused, Usage
 from office.util import atomic_write_text, now_iso, parse_iso
@@ -278,9 +279,18 @@ def answer_command(d: dict, q: dict) -> str:
     if q.get("ended"):
         # The session has ended: the answer is recorded for the next session's brief, or travels as an amendment.
         t = d.get("task_id") or target
+        amend = f"office amend {t} --contract"
+        ordinary = f' (else office amend {t} --no-review --reason "answer" -- "<answer>")'
+        if t.startswith("X"):  # a lane repair (plan tasks are T<n>): its contract is its members' (#1719)
+            # `dispatch` passes no connection and calls this inside its write transaction, so this reads on a second
+            # one that cannot write and takes no write lock.
+            with contextlib.closing(db.connect_readonly()) as con:
+                run = state.get_run(con, d["run_id"])
+                first, scope = lane_repair.amend_step(con, run, state.get_task(con, run["id"], t))
+            amend = f"{first}office amend {scope} --contract"
+            ordinary = ""  # `X1` is refused, and naming its members reopens them
         return (f'office answer {t} -- "<answer>"; if the answer changes scope or acceptance: '
-                f'office amend {t} --contract -- "<delta>" instead (else office amend {t} --no-review --reason "answer" '
-                f'-- "<answer>"); then office rerun {t} --resume|--fresh')
+                f'{amend} -- "<delta>" instead{ordinary}; then office rerun {t} --resume|--fresh')
     if q["kind"] == "select" and q["options"]:
         return f'office answer {target} <1-{len(q["options"])}> (or office answer {target} -- "<text>")'
     return f'office answer {target} -- "<text>"'
@@ -448,9 +458,10 @@ def _answer_ended(con, run: dict, d: dict, who: str, text: str) -> Result | None
                             "taken": True, "delivery": "pending-rerun"})
         state.update_task(con, run["id"], tid, pause_reason=f"question answered but {d['id']} ended: "
                           f"office rerun {tid} --resume|--fresh")
+    first, scope = lane_repair.amend_step(con, run, task)
     return Result(lines=[f"{tid} {d['id']}: answer recorded; the worker has ended, so nothing was delivered"],
                   next=f"office rerun {tid} --resume|--fresh (the new session's brief carries the answer); "
-                       f'a scope or acceptance change needs office amend {tid} --contract -- "<delta>"')
+                       f'a scope or acceptance change needs {first}office amend {scope} --contract -- "<delta>"')
 
 
 def answer(con, run: dict, target: str | None, text: str, *, keys: str | None = None, choice: int | None = None,
