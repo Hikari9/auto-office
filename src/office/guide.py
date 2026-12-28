@@ -443,6 +443,9 @@ def status(con, run: dict, *, resumed: bool = False, verbose: bool = False,
         res.add(" | ".join(parts))
         for line in _preexisting_accept_lines(con, run, tasks):
             res.add(line)
+        if record := (run.get("landing") or {}).get("main_preexisting"):
+            from office import land
+            res.add(land.preexisting_line(record))
     routes = effective_routes(con, run, tasks)
     if routes:
         res.add("routes: " + ", ".join(f"{tid} {r}" for tid, r in routes.items()))

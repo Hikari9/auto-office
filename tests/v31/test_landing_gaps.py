@@ -52,7 +52,7 @@ def test_executor_notes_in_the_pr_body_survive_the_next_sync(env, monkeypatch):
 # ------------------------------------------------------------------ rebase
 
 def _advance_main(env, bare, path: str, text: str) -> None:
-    clone = env.tmp / "advance"
+    clone = env.tmp / f"advance-{path}"
     subprocess.run(["git", "clone", "-q", "--branch", "main", str(bare), str(clone)], check=True)
     (clone / path).write_text(text)
     for args in (("add", path), ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "main moved"),
@@ -208,3 +208,185 @@ def test_1659_land_goes_on_from_the_merges_after_a_main_check_timed_out(env, mon
     finally:
         con.close()
     assert sum(c[:2] == ["pr", "merge"] for c in gh(env)["calls"]) == merges, "nothing is merged twice"
+
+
+# ------------------------------------------------------------------ run checks on merged main (#1517)
+
+def _py(code: str) -> str:
+    return f'python3 -c "{code}"'
+
+
+GREEN = _py("print('ok')")
+OLD_LINT = _py("print('FAILED lint: old.py:1 unused name'); raise SystemExit(1)")
+BOTH = "import os; both = os.path.exists('NOTES.md') and os.path.exists('calc.py') and 'return' in open('calc.py').read(); "
+
+
+def _landing(env) -> dict:
+    con = env.con()
+    try:
+        return json.loads(con.execute("SELECT landing_json FROM runs").fetchone()[0])
+    finally:
+        con.close()
+
+
+def _land_on_a_moved_main(env, monkeypatch, *checks):
+    """Integration accepted the run; main then gained NOTES.md, so its merged tree gets the run checks again."""
+    listed = "checks:\n" + "".join(f"- {c}\n" for c in checks)
+    bare, _, _ = _run(env, monkeypatch, PLAN_STACKED.replace(
+        "blast_radius: repo\n", f"blast_radius: repo\nend_state: merge\n{listed}"))
+    assert _landing(env)["integration"]["status"] == "accepted", _landing(env)
+    _advance_main(env, bare, "NOTES.md", "unrelated\n")
+    before = env.git("--git-dir", str(bare), "rev-parse", "main").strip()
+    return before, *env.office("land")
+
+
+def test_1517_a_failure_proven_on_main_before_the_first_merge_lands_and_is_shown_as_not_green(env, monkeypatch):
+    before, code, out = _land_on_a_moved_main(env, monkeypatch, GREEN, OLD_LINT)
+    assert code == 0, out
+    landing = _landing(env)
+    record = landing["main_preexisting"]
+    assert record["base"] == before == landing["premerge"]["commit"] and record["commit"] == landing["merged"]["commit"]
+    assert [c["command"] for c in record["checks"]] == [OLD_LINT], record
+    said = f"pre-existing, not green: `{OLD_LINT}`"
+    assert said in out, out
+    assert said in env.office("status", check=0)[1]
+    comments = [c for c in gh(env)["calls"] if c[:2] == ["pr", "comment"] and said in " ".join(c)]
+    assert len(comments) == 1 and comments[0][2] == "2", "one comment, on the run's last merged PR"
+    assert said in env.office("close", check=0)[1]
+
+
+@pytest.mark.parametrize("name, check", [
+    ("new", _py(BOTH + "print('FAILED new') if both else None; raise SystemExit(1 if both else 0)")),
+    ("changed", _py(BOTH + "print('FAILED old'); print('FAILED new') if both else None; raise SystemExit(1)")),
+    ("other exit", _py(BOTH + "print('FAILED old'); raise SystemExit(3 if both else 1)")),
+    ("no output", _py("raise SystemExit(1)")),
+    ("runner timeout", _py("import os; print('Test timed out in 5000ms') if os.path.exists('NOTES.md') else print('ok'); "
+                           "raise SystemExit(1 if os.path.exists('NOTES.md') else 0)")),
+    ("names a changed file", _py("import os; print('FAILED calc.py:1') if os.path.exists('NOTES.md') else print('ok'); "
+                                 "raise SystemExit(1 if os.path.exists('NOTES.md') else 0)")),
+], ids=["new", "changed", "exit", "silent", "runner-timeout", "changed-file"])
+def test_1517_a_failure_without_that_proof_still_blocks(env, monkeypatch, name, check):
+    # OLD_LINT is proven each time: one unproven failure next to it is enough to block.
+    _, code, out = _land_on_a_moved_main(env, monkeypatch, GREEN, OLD_LINT, check)
+    assert code == 4 and "main-checks-failed" in out and "not green" not in out, out
+    assert "not proven to fail the same way" in out, out
+    landing = _landing(env)
+    assert not landing.get("merged") and not landing.get("main_preexisting"), landing
+
+
+def test_1517_a_tip_that_could_not_be_fetched_before_the_first_merge_is_no_base(env, monkeypatch):
+    from office import land
+    real, fetches = land._git, []
+
+    def git(repo, *args, **kw):
+        if args == ("fetch", "-q", "origin", "main"):
+            fetches.append(args)
+            if len(fetches) > 1 and not any(c[:2] == ["pr", "merge"] for c in gh(env)["calls"]):  # only the conflict check could read it
+                return subprocess.CompletedProcess(args, 128, "", "no route to host")
+        return real(repo, *args, **kw)
+
+    monkeypatch.setattr(land, "_git", git)
+    _, code, out = _land_on_a_moved_main(env, monkeypatch, GREEN, OLD_LINT)
+    assert code == 4 and "before the first merge is not proven" in out, out
+    assert not _landing(env).get("premerge") and not _landing(env).get("merged")
+
+
+def test_1517_the_base_is_read_again_when_the_first_merge_is_tried_again(env, monkeypatch):
+    """The default branch moved between the two tries: the proof is about the tip the merge that worked landed on."""
+    from office import land
+    real, tips = land._merge_pinned, []
+
+    def behind_once(con, run, *args):
+        if not tips:
+            bare = env.git("remote", "get-url", "origin").strip()
+            _advance_main(env, bare, "MORE.md", "moved again\n")
+            tips.append(env.git("--git-dir", bare, "rev-parse", "main").strip())
+            return subprocess.CompletedProcess(args, 1, "", "head branch is not up to date with the base branch")
+        return real(con, run, *args)
+
+    monkeypatch.setattr(land, "_merge_pinned", behind_once)
+    monkeypatch.setattr(land, "_update_branch", lambda con, run, task, pr: pr)
+    before, code, out = _land_on_a_moved_main(env, monkeypatch, GREEN, OLD_LINT)
+    assert code == 0 and tips[0] != before, out
+    assert _landing(env)["premerge"]["commit"] == _landing(env)["main_preexisting"]["base"] == tips[0]
+
+
+def test_1517_a_missing_program_is_no_failure_to_compare(env, monkeypatch):
+    missing = _py("import os; raise SystemExit(127 if os.path.exists('NOTES.md') else 0)")
+    _, code, out = _land_on_a_moved_main(env, monkeypatch, GREEN, missing)
+    assert code == 4 and "main-checks-unavailable" in out and "is missing" in out, out
+    assert not _landing(env).get("merged")
+
+
+def test_1517_nothing_green_or_no_recorded_base_blocks(env, monkeypatch):
+    """With no passing run check nothing verifies main, and a land that did not record the tip has no base."""
+    from office import land
+    only_with_notes = _py("import os; bad = os.path.exists('NOTES.md'); print('FAILED notes' if bad else 'ok'); raise SystemExit(bad)")
+    _, code, out = _land_on_a_moved_main(env, monkeypatch, only_with_notes)
+    assert code == 4 and "every run check fails" in out, out
+    con = env.con()
+    try:
+        run = state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
+        land._record(con, run, premerge=None, run_checks=[GREEN, only_with_notes])
+    finally:
+        con.close()
+    code, out = env.office("land")
+    assert code == 4 and "before the first merge is not proven" in out, out
+
+
+@pytest.mark.parametrize("field, first_merge_in_it", [("rollback", False), ("rollback", True), ("premerge", True)],
+                         ids=["older-exact", "older-read-after-the-first-merge", "read-after-a-merge-by-hand"])
+def test_1517_the_base_counts_only_when_github_proves_the_first_merge_landed_on_it(
+        env, monkeypatch, field, first_merge_in_it):
+    from office import land
+    from office.state import Refused
+
+    def older(con, run, main, *args):
+        raise Refused("main-checks-failed", "an older Office stops here")
+
+    with pytest.MonkeyPatch.context() as patch:  # it recorded no premerge and blocked on any failure
+        patch.setattr(land, "_record_premerge", lambda *a: None)
+        patch.setattr(land, "_settle_main_failures", older)
+        before, code, out = _land_on_a_moved_main(env, monkeypatch, GREEN, OLD_LINT)
+    assert code == 4 and "an older Office stops here" in out, out
+    assert "premerge" not in _landing(env) and _landing(env)["rollback"] == before
+    if first_merge_in_it:  # the second merge did land on this commit, but it holds the run's first one
+        con = env.con()
+        try:
+            run = state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
+            first = gh(env)["prs"][0]["merge_commit"]
+            land._record(con, run, **{field: first if field == "rollback" else {"commit": first}})
+        finally:
+            con.close()
+    code, out = env.office("land")
+    if first_merge_in_it:
+        assert code == 4 and "before the first merge is not proven" in out, out
+        assert not _landing(env).get("merged")
+    else:
+        assert code == 0 and _landing(env)["main_preexisting"]["base"] == before, out
+
+
+@pytest.mark.parametrize("retry", ["land", "close"])
+def test_1517_a_comment_that_could_not_be_posted_is_tried_again(env, monkeypatch, retry):
+    from office import land
+    real = land._gh
+
+    def gh_down(run, *args, **kw):
+        if args[:2] == ("pr", "comment") and "not green" in args[-1]:
+            return subprocess.CompletedProcess(args, 1, "", "HTTP 502")
+        return real(run, *args, **kw)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(land, "_gh", gh_down)
+        _, code, out = _land_on_a_moved_main(env, monkeypatch, GREEN, OLD_LINT)
+    assert code == 0 and "could not be posted" in out, out
+
+    def comments():
+        return [c for c in gh(env)["calls"] if c[:2] == ["pr", "comment"] and "not green" in " ".join(c)]
+
+    assert not comments()
+    env.office(retry, check=0)
+    assert len(comments()) == 1
+    if retry == "land":
+        env.office("close", check=0)
+        assert len(comments()) == 1, "posted once"
