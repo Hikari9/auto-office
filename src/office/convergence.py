@@ -1621,6 +1621,7 @@ def job_convergence_review(con, run: dict, job: dict) -> dict:
             if precheck["reports"]:
                 tail += "\nPRE-CONVERGENCE SUBAGENT AUDITS (advisory; verify and deduplicate in your one verdict):\n"
                 tail += "\n".join(str(r) for r in precheck["reports"])
+                tail += self_review_subagents.owed_text(self_review_subagents.blocking_findings(con, run, gate))
 
             def finish(text: str) -> str:
                 text += tail
@@ -1666,6 +1667,20 @@ def _lane_review_result(con, run: dict, gate: dict, job: dict, commit: str, chec
                           "correction": f"{problem}. Review again ONLY the checkout at {checkout} (commit "
                                         f"{commit}); checkout paths named in earlier rounds are stale. Begin your "
                                         f"reply with REVIEWED_COMMIT {commit}."})
+        return {"fallback": queued}
+    from office import self_review_subagents as audits
+    parsed = outcome.get("parsed")
+    if (not problem and outcome.get("status") == contract.COMPLETED and outcome.get("dispatch_id")
+            and getattr(parsed, "verdict", None) == "APPROVED"
+            and fallback.get("commit_retries", 0) < int((run.get("gates") or {}).get("review_reprompt_max", 3))
+            and (missing := audits.unanswered(audits.blocking_findings(con, run, gate), parsed))):
+        # #1789: an approval that is silent about a blocking audit finding is asked again; ingest refuses it for good.
+        queued = gates.queue_review_fallback(
+            con, run, gate, job, audits.unanswered_problem(missing), dispatch_id=outcome["dispatch_id"],
+            commit_retry={"resume_from": outcome["dispatch_id"],
+                          "correction": "your APPROVED leaves these blocking audit findings unanswered. "
+                                        f"{audits.ANSWER_RULE} Send the whole review again, for the checkout at "
+                                        f"{checkout} (commit {commit}).\n" + "\n".join(audits.finding_lines(missing))})
         return {"fallback": queued}
     return None
 
@@ -2093,6 +2108,13 @@ def ingest(con, run: dict, gate_id: str, outcome: dict, *, independence: str = c
             # A review of another commit is no review of this one: no verdict, no finding, no round spent (#706).
             outcome = {**outcome, "status": contract.INVALID_RESULT, "verdict": None, "parsed": None,
                        "summary": f"{problem}; the reply was not ingested"}
+    if (gate["kind"] == "convergence_review" and outcome.get("status") == contract.COMPLETED
+            and outcome.get("parsed") is not None and outcome.get("verdict") == "APPROVED"):
+        from office import self_review_subagents as audits
+        if missing := audits.unanswered(audits.blocking_findings(con, run, gate), outcome["parsed"]):
+            # #1789: an approval silent about a blocking audit finding is no verdict on it: the finding stays named.
+            outcome = {**outcome, "status": contract.INVALID_RESULT, "verdict": None, "parsed": None,
+                       "summary": f"{audits.unanswered_problem(missing)}; the reply was not ingested"}
     status = outcome.get("status") or contract.UNAVAILABLE
     verdict = outcome.get("verdict") if status == contract.COMPLETED else None
     parsed = outcome.get("parsed")
@@ -2120,6 +2142,9 @@ def ingest(con, run: dict, gate_id: str, outcome: dict, *, independence: str = c
     if scope is None:
         return
     if status == contract.COMPLETED and parsed is not None:
+        if gate["kind"] == "convergence_review":
+            from office import self_review_subagents
+            self_review_subagents.settle_findings(con, run, gate, parsed)
         where, params = "run_id=? AND scope=? AND gate_kind=?", (run["id"], scope["id"], gate["kind"])
         foreign = gates.finding_codes(con, "run_id=? AND scope=? AND gate_kind!=?", (run["id"], scope["id"], gate["kind"]))
         parsed.findings[:] = gates.stable_codes(con, run, where, params, parsed.findings, foreign=foreign)
@@ -3469,6 +3494,12 @@ def fallback_review(con, run: dict, spec: str, report: Path, *, inspected: list[
                               f"screenshot ({', '.join(sorted(needed - seen)) or 'none were captured'} not inspected); "
                               "no visual verdict is recorded", scope=scope["id"],
                               next_step="a capable reviewer (office resume retries the chain) or a waiver with landing authority")
+        if kind == "convergence_review" and parsed.verdict == "APPROVED":
+            from office import self_review_subagents as audits
+            if missing := audits.unanswered(audits.blocking_findings(con, run, g), parsed):
+                raise Refused("audit-findings-unanswered", audits.unanswered_problem(missing), scope=scope["id"],
+                              next_step="answer each in the report: a FINDING line under its code, or RETRACT <code> | "
+                                        "<evidence>, then retry")
         # #423: independence is a different agent/session from the producer (see independence_of_orchestrator).
         how = independence_of_orchestrator(con, run, scope) if contract.has_cap_waiver(run) else contract.DEGRADED
         independent = how == contract.INDEPENDENT_ORCHESTRATOR
@@ -3885,6 +3916,10 @@ def inspect_lines(con, run: dict, scope_id: str | None = None) -> list[str]:
             lines.append(f"  {g['id']} {g['kind']} r{g['round']} {g['status']} {g['verdict'] or '-'} "
                          f"status={g.get('review_status') or '-'} {g.get('independence') or ''} {g.get('route') or ''}"
                          + (f" | {lane_delta.note(change)}" if change else ""))
+            if g["kind"] == "convergence_review":
+                from office import self_review_subagents
+                lines += [f"    audit finding {self_review_subagents.answer_text(a)}"
+                          for a in self_review_subagents.answers_of(con, run, g["id"])]
         for f in con.execute("SELECT code, MIN(level) AS level, MIN(blocking) AS blocking, MIN(state) AS state, "
                              "GROUP_CONCAT(task_id) AS owners, MIN(summary) AS summary, MIN(action) AS action, MIN(disposition) AS disposition "
                              "FROM findings WHERE run_id=? AND scope=? AND state IN ('open','nonblocking') GROUP BY code",
