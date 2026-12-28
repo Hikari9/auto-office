@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.16
+
+- The user can waive a lane whose RECHECK reopened its task (#1541). The waiver takes back the repairs that have not started, as `office waive` does. The verdict stays RECHECK. A waiver of one review alone does not take back the other review's repairs, and the refusal names the way on.
+
 ## 3.59.15
 
 - A contract revision lands while the task it paused still has a live session (#1543). A changed task that needs that session's files waits for it instead of blocking the revision. When two live sessions would share a file, the refusal names a step that can be done.
