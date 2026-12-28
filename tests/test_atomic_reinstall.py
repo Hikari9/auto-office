@@ -381,3 +381,39 @@ echo "end" >> {log}
     assert log.read_text().split() == ["start", "end"] * 3  # one build at a time
     target = self_update.launcher_target(host["entry"])
     assert target.exists() and _run_office(host["entry"]) == "new-office --version"
+
+
+def test_1803_prune_keeps_a_root_a_process_still_runs_from(host, monkeypatch):
+    from office import self_update
+    roots = self_update.install_roots()
+    used, idle = roots / "20260101000000-used", roots / "20260102000000-idle"
+    for r in (used, idle):
+        (r / "bin").mkdir(parents=True)
+    os.symlink("/bin/sleep", used / "bin" / "sleeper")
+    monkeypatch.setattr(self_update, "_protected_roots", lambda: set())
+    process = subprocess.Popen([str(used / "bin" / "sleeper"), "60"])
+    try:
+        assert self_update._prune(set()) == [idle] and used.is_dir()
+    finally:
+        process.kill()
+        process.wait()
+    monkeypatch.setattr(self_update, "_running_roots", lambda base: None)
+    assert self_update._prune(set()) == [] and used.is_dir(), "without a process list nothing is removed"
+    monkeypatch.undo()
+
+
+def test_1803_the_replaced_install_is_recorded_before_the_swap_and_counts_only_after_it(host, monkeypatch):
+    from office import self_update
+    monkeypatch.setattr(self_update, "_protected_roots", lambda: set())
+    old_python = str(host["old"].parent / "python")
+    swap, seen = self_update._swap, []
+
+    def checked(entry, target):
+        seen.append(json.loads(self_update.current_path().read_text())["office"] == str(target))
+        assert self_update.replaced_by(old_python) is None, "the entry point still runs the old install"
+        swap(entry, target)
+
+    monkeypatch.setattr(self_update, "_swap", checked)
+    root, _, _ = self_update.atomic_install(host["uv"], "spec")
+    assert seen == [True]
+    assert self_update.replaced_by(old_python) == str(Path(os.path.realpath(root / "bin" / "office")).with_name("python"))
