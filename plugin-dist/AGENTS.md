@@ -16,6 +16,15 @@ Every PR that lands on `main` bumps the release version in that same PR, followi
 - The bump is part of the change, not a separate release step. Do not skip it, and do not stop on a classifier block: report the exact command that was blocked.
 - **Batch exception:** for an explicitly planned office land --batch release, member PRs defer their bump to the **one** designated version-owner lane/PR. The batch manifest and final SHA enforce one version change and one changelog version heading. See docs/batch-landing.md.
 
+## Review status (mandatory)
+
+A PR to `main` merges only with the commit status `independent-review` = `success` on its exact head. A GitHub rule enforces it.
+
+- The status states a fact: an independent reviewer, who did not write the change, approved exactly that commit. Set it only after that review exists, never before and never for a waived review.
+- A new push is a new head. It needs a new review and a new status.
+- First post `REVIEW: APPROVED head <full sha>` with the reviewer's name on the PR. Then: `gh api --method POST repos/Hikari9/auto-office/statuses/<full sha> -f state=success -f context=independent-review -f description="<reviewer>"`.
+- `office land` posts the approval comment, but it sets the status only when the commit its independent review approved is the PR head itself. Office normally reviews the commit it composed from a lane, not the PR head, and then sets no status. Land refuses that merge with `review-status-missing`: review that exact head, then set the status, then run the same land again.
+
 ## Validation
 
 For an ordinary PR, run `scripts/validate.sh --pr`: it always runs `tests/contracts/`, the named safety-smoke set and tests selected for changed files. Use `scripts/validate.sh --full` for test infrastructure changes, deleted or renamed tests, release work, or when the task requires full regression coverage. It leaves out the slow and end-to-end tests listed in `tests/slow_tests.txt`; `VALIDATE_SLOW=1` adds them. See `docs/validation.md`.

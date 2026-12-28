@@ -45,6 +45,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import urllib.parse
 from pathlib import Path
 
 from office import (closeout, contract, db, gates, integration, lane_delta, lane_repair, paths, portable, prs, state,
@@ -738,6 +739,8 @@ def _require_run_coverage(run: dict, commit: str, *, con=None) -> None:
 
 
 APPROVAL_PREFIX = "REVIEW: APPROVED head "
+REVIEW_STATUS = "independent-review"  # the commit status a repository can require on its default branch
+_RULES_REFUSED = re.compile(r"polic(y|ies)|required status|rule violation|independent-review", re.I)
 _REVIEW_KINDS = {"code_review": "code review", "convergence_review": "convergence review"}
 
 
@@ -839,8 +842,9 @@ def _pr_head(run: dict, number: int) -> str | None:
 
 
 def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base: str, res: Result,
-                   gh=None, carried: dict | None = None) -> None:
-    """Post "REVIEW: APPROVED head <sha>" on the PR that lands on the default branch, before it merges.
+                   gh=None, carried: dict | None = None) -> str | None:
+    """Post "REVIEW: APPROVED head <sha>" on the PR that lands on the default branch, before it merges, and set the
+    commit status `independent-review` on that head. Returns why the status was not set, else None.
 
     Office's own review is the PR's one independent review, so the landing PR needs no separate /review.
     The comment names the exact head the merge is pinned to (--match-head-commit). No approving review
@@ -858,7 +862,7 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
             state.emit(con, run, "pr.no_approval_comment",
                        f"{task['id']} #{pr['number']}: no approving Office review gate; "
                        "no REVIEW: APPROVED comment posted", task_id=task["id"])
-        return
+        return "no Office review approved it"
     line = APPROVAL_PREFIX + head
     kind = _REVIEW_KINDS.get(gate["kind"], gate["kind"])
     difference, moved, moved_waivers, newer = None, None, [], ""
@@ -936,12 +940,69 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
             if view.returncode == 0 else []
     except (ValueError, AttributeError, TypeError):
         posted = []
-    if any(b.strip() == body.strip() for b in posted):
-        return
-    if gh("pr", "comment", str(pr["number"]), "--body", body).returncode != 0:
-        raise Refused("approval-comment-failed", f"could not post {line[:30]}... on #{pr['number']}",
-                      preserved="no merge by this step", next_step="office land again")
-    res.add(f"{task['id']} #{pr['number']} {line[:30]}")
+    if not any(b.strip() == body.strip() for b in posted):
+        if gh("pr", "comment", str(pr["number"]), "--body", body).returncode != 0:
+            raise Refused("approval-comment-failed", f"could not post {line[:30]}... on #{pr['number']}",
+                          preserved="no merge by this step", next_step="office land again")
+        res.add(f"{task['id']} #{pr['number']} {line[:30]}")
+    why = _set_review_status(run, task, dict(gate), head, gh)
+    res.add(f"{task['id']} #{pr['number']} {REVIEW_STATUS} status " + (f"not set: {why}" if why else f"set on {head[:12]}"))
+    return why
+
+
+def _set_review_status(run: dict, task: dict, gate: dict, head: str, gh) -> str | None:
+    """Set the commit status `independent-review` on `head`, or return why not. The status claims that an independent
+    review approved exactly this commit, so only a review of the PR head itself sets it: not a review of a composition
+    that contains the head, a waiver, a degraded orchestrator review or an approval carried to another commit."""
+    if not _reviewed_exactly(gate, head):
+        return f"no independent review approved exactly {head[:12]}"
+    proc = gh("api", "--method", "POST", f"repos/{{owner}}/{{repo}}/statuses/{head}", "-f", "state=success",
+              "-f", f"context={REVIEW_STATUS}", "-f",
+              f"description=Office run {run['id'][:8]} {task['id']}: independent review approved this head (gate {gate['id']})")
+    return None if proc.returncode == 0 else f"GitHub did not take it: {(proc.stderr or proc.stdout).strip()[:120]}"
+
+
+def _reviewed_exactly(gate: dict, head: str) -> bool:
+    """Whether `gate` is an approving independent review of the commit `head` itself. A carried gate's input key moves
+    to the recomposed commit, but its revision id keeps naming the commit the reviewer read, so both must name `head`.
+    A v3.1 task review records no independence and never counts."""
+    from office import convergence
+    return gate.get("independence") in (contract.INDEPENDENT, contract.INDEPENDENT_ORCHESTRATOR) \
+        and gate.get("verdict") in ("PASS", "APPROVED") and gate.get("input_key") == f"{gate.get('scope')}:{head}" \
+        and gate.get("revision_id") == convergence._rev(gate["scope"], head)["id"]
+
+
+def _merge_head(run: dict, task: dict, pr: dict, method: str, head: str, unset: str | None, base: str):
+    """Merge pinned to `head`. When the repository's rules refuse it and Office could not set the review status, say so."""
+    proc = _gh(run, "pr", "merge", str(pr["number"]), prs.MERGE_FLAGS[method], "--match-head-commit", head)
+    refuse_missing_status(proc, f"#{pr['number']} ({task['id']})", head, unset, base, lambda *a: _gh(run, *a))
+    return proc
+
+
+def _status_required(said: str, base: str, gh) -> bool:
+    """Whether `base` requires the review status. gh words every rule's refusal alike, so ask for the rules in force."""
+    if REVIEW_STATUS in said:
+        return True
+    proc = gh("api", f"repos/{{owner}}/{{repo}}/rules/branches/{urllib.parse.quote(base, safe='')}")
+    try:
+        rules = json.loads(proc.stdout) if proc.returncode == 0 else []
+        return any(check["context"] == REVIEW_STATUS for rule in rules if rule["type"] == "required_status_checks"
+                   for check in rule["parameters"]["required_status_checks"])
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+def refuse_missing_status(proc, what: str, head: str, unset: str | None, base: str, gh) -> None:
+    """Raise when GitHub's rules refused this merge, `base` requires the review status and it is unset. Any other
+    failure is the caller's."""
+    said = (proc.stderr or proc.stdout or "").strip()
+    if proc.returncode != 0 and unset and _RULES_REFUSED.search(said) and _status_required(said, base, gh):
+        raise Refused("review-status-missing", f"{what} did not merge: {said[:200]}; Office did not set "
+                      f"the {REVIEW_STATUS} status: {unset}", preserved="PRs merged before this one stay merged; this one is unchanged",
+                      next_step=f"have an independent reviewer review exactly {head}. Only once it approves, set the status: "
+                                f"gh api --method POST repos/{{owner}}/{{repo}}/statuses/{head} -f state=success "
+                                f"-f context={REVIEW_STATUS} -f description=<reviewer>. Then run the same land again "
+                                "(merged PRs are skipped)")
 
 
 def _office_heads(con, task: dict, pr: dict) -> set:
@@ -977,8 +1038,8 @@ def _merge_pinned(con, run: dict, task: dict, pr: dict, base: str, method: str, 
         carried = rebase_carry.prove_head(con, run, {**task, "pr": pr}, head, base)
     if lane_repair.is_repair(task) and carried is None:
         _require_lane_head(con, run, {**task, "pr": pr}, head, base)
-    _post_approval(con, run, task, pr, head, base, res, carried=carried)
-    return _gh(run, "pr", "merge", str(pr["number"]), prs.MERGE_FLAGS[method], "--match-head-commit", head)
+    unset = _post_approval(con, run, task, pr, head, base, res, carried=carried)
+    return _merge_head(run, task, pr, method, head, unset, base)
 
 
 def _merge_order(con, run: dict, covered: dict[str, str]) -> list[dict]:
@@ -1124,9 +1185,9 @@ def _merge_all(con, run: dict, res: Result) -> str:
             _await_head(run, pr["number"], new_head)
             _wait_checks(run, pr["number"])
             # Pinned: a push to the branch after the proof must not be merged on its strength.
-            _post_approval(con, run, t, pr, new_head, base, res)
+            unset = _post_approval(con, run, t, pr, new_head, base, res)
             _record_premerge(con, run, repo, base)
-            proc = _gh(run, "pr", "merge", str(pr["number"]), prs.MERGE_FLAGS[method], "--match-head-commit", new_head)
+            proc = _merge_head(run, t, pr, method, new_head, unset, base)
         if proc.returncode != 0:
             raise Refused("merge-failed", f"#{pr['number']} ({t['id']}) did not merge: "
                           f"{(proc.stderr or proc.stdout).strip()[:200]}", preserved=f"merged so far: "

@@ -1244,3 +1244,21 @@ def test_suite_log_and_run_snapshot_survive_a_real_red_then_retry(tmp_path):
     manifest = {"id": "logs2", "timeout_seconds": 60, "full_suite": ["sh", str(script)]}
     _, log = batch._run_full(repo, sha, manifest, tmp_path / "batches")
     assert log.read_text().endswith("red\n") and (os.name == "nt" or log.stat().st_mode & 0o777 == 0o600)  # Windows has no mode bits
+
+
+@pytest.mark.parametrize("said, unset, category", [
+    ('Required status check "independent-review" is expected.', "no independent review", "review-status-missing"),
+    ("X Pull request has merge conflicts.", "no independent review", "batch-merge-failed"),
+    ("X the base branch policy prohibits the merge.", None, "batch-merge-failed"),
+])
+def test_a_batch_merge_names_the_missing_review_status_only_when_a_rule_refused_it(tmp_path, monkeypatch, said, unset, category):
+    repo, prs, events, m = setup_two(tmp_path, monkeypatch)
+    info = batch._pr_info(repo, 1, "main", allow_merged=True)
+    hub = batch._github
+    monkeypatch.setattr(batch, "_github", lambda repo, *argv, **kw: subprocess.CompletedProcess(argv, 1, "", said)
+                        if argv[:2] == ("pr", "merge") else hub(repo, *argv, **kw))
+    with pytest.raises(Refused) as refused:
+        batch._merge_pr(repo, 1, info, "merge", "main", git(repo, "rev-parse", "origin/main"), approve=lambda head: unset)
+    assert refused.value.category == category and said in str(refused.value)
+    assert ("Office did not set" in str(refused.value)) == (category == "review-status-missing")
+    assert prs[1]["state"] == "OPEN"
