@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.7
+
+- A root whose turn ended while a background agent still runs gets its wake (#1748). Herdr reports such a pane as `working`; Office now reads the pane and delivers when Claude Code says it only waits for background agents, the prompt box is empty and no turn can be interrupted. A running turn or unsent text still holds the wake.
+
 ## 3.59.6
 
 - The lane review brief names the run-level checks that Office still runs after the review (#1757), so a reviewer does not block on a result that can only come later. Integration still has to pass them before anything lands.

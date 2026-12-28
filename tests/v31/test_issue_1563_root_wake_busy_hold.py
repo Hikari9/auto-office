@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
+
 from conftest import approved_run
 from office import db, dispatch, root_wake, state
 from office.util import now_iso, parse_iso
@@ -120,3 +122,38 @@ def test_the_bound_is_configurable_and_a_bad_value_falls_back(env, monkeypatch):
     _age(con, run, 5)
     assert root_wake.poll(con, run) == "busy"
     assert events(con, run)[0]["last_error"].startswith(root_wake.BUSY_STALL_REASON)
+
+
+# ------------------------------------------------------------------ #1748: only a background agent runs
+
+RULE = "─" * 60
+FOOTER = "  Opus 5.6 (low)\n  ⏵⏵ auto mode on · ← 1 agent · ↓ to manage"
+
+
+def _screen(above="✻ Waiting for 1 background agent to finish", box="❯", footer=FOOTER):
+    """A real Claude Code 2.1.358 pane, read while Herdr 0.9.5 reported it as `working`."""
+    return f"⏺ Agent(Run sleep 90)\n  ⎿  Backgrounded agent\n\n⏺ launched\n\n{above}\n\n{RULE}\n{box}\n{RULE}\n{footer}\n"
+
+
+@pytest.mark.parametrize("screen, delivered", [
+    (_screen(), True),
+    (_screen("✻ Waiting for 2 background agents to finish"), True),
+    (_screen("✻ Levitating… (21m 26s · ↓ 4.4k tokens)", footer=FOOTER + " · esc to interrupt"), False),  # a turn runs
+    (_screen("✻ Levitating… (2s)"), False),
+    (_screen(footer=FOOTER + " · esc to interrupt"), False),  # the next turn has just begun
+    (_screen(box="❯ half a sentence"), False),  # unsent text
+    (_screen(box="❯ two\n  rows"), False),
+    ("✻ Waiting for 1 background agent to finish\n" + _screen("⏺ later output"), False),  # an old line, scrolled up
+    (None, False),  # the pane could not be read
+])
+def test_1748_a_background_agent_alone_does_not_hold_the_wake(env, monkeypatch, screen, delivered):
+    real = root_wake._agent_in_pane
+    con, run, _, sent = _setup(env, monkeypatch, "working")
+    monkeypatch.setattr(root_wake, "_agent_in_pane", real)
+    pane = root_wake._binding(con, run["id"])["pane_id"]
+    agent = {"pane_id": pane, "agent": "claude", "name": "root-claude", "agent_status": "working"}
+    monkeypatch.setattr(dispatch, "_herdr_json", lambda args: {"agents": [agent]} if args[1] == "list" else {"agent": agent})
+    monkeypatch.setattr(dispatch, "_herdr_agent_text", lambda name, *extra: screen)
+    block(con, run, "one")
+    assert root_wake.poll(con, run) == ("delivered" if delivered else "busy")
+    assert len(sent) == int(delivered)
