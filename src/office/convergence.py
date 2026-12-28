@@ -1538,12 +1538,14 @@ def job_convergence_review(con, run: dict, job: dict) -> dict:
     checkout = _checkout(run, commit, f"converge-{gate['id']}")
     outcome, waiting = None, False
     try:
-        diff, only = "", None
+        diff, only, merged = "", None, None
         if found := _difference_of(st):
             from office import rebase_carry
             only = rebase_carry.difference_text(run, {**found, "commit": commit})
         else:
-            diff = gates.cap_diff(paths.git(Path(run["repo_root"]), "diff", _base(run), commit))
+            from office import integration
+            merged = integration.merged_default(con, run, _base(run), commit, integration.default_tip(con, run))
+            diff = integration.review_diff(run, _base(run), commit, merged)
         build = st.get("production_build") or {}
         checks = ([f"{build['command']} PASS on composed tree"]
                   if build.get("command") and build.get("tree") == st.get("tree") else [])
@@ -1591,7 +1593,8 @@ def job_convergence_review(con, run: dict, job: dict) -> dict:
             requirements_quote=requirements.get("quote"),
             dismissed=_dismissed(con, run, scope["id"]),
             earlier_requirements_quotes=_earlier_requirements_quotes(con, run, requirements["version"]),
-            used_codes=gates.finding_codes(con, "run_id=? AND scope=?", (run["id"], scope["id"])))
+            used_codes=gates.finding_codes(con, "run_id=? AND scope=?", (run["id"], scope["id"])),
+            merged=merged)
         brief, security = build_brief(difference=only), ""
         if sensitive_lane(con, run, scope):
             security = ("\nSECURITY: this lane changes a security-sensitive path and the executors did not review security. "

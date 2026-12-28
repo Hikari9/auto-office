@@ -232,6 +232,64 @@ def moved_base(con, run: dict) -> str | None:
     return new if ahead.returncode == 0 else None
 
 
+def default_tip(con, run: dict) -> str | None:
+    """The default branch's commit as the remote itself names it now, fetched. A local origin/<branch> is never trusted:
+    every task worktree shares it and could move it. None when the remote cannot be read."""
+    settings = (run.get("landing") or {}).get("prs") or {}  # pinned at the first dispatch
+    if settings.get("transient"):
+        return None  # GitHub did not answer yet, so the branch's name is a guess
+    branch = settings.get("base_branch") or "main"
+    repo = str(run["repo_root"])
+    try:
+        listed = subprocess.run(["git", "-C", repo, "ls-remote", "origin", f"refs/heads/{branch}"], capture_output=True,
+                                text=True, timeout=120)
+        tip = listed.stdout.split()[0] if listed.returncode == 0 and listed.stdout.strip() else None
+        if tip is None or subprocess.run(["git", "-C", repo, "fetch", "-q", "origin", branch], capture_output=True,
+                                         timeout=120).returncode != 0:
+            return None
+    except subprocess.TimeoutExpired:
+        return None
+    return tip if paths.git(repo, "cat-file", "-t", tip, check=False) == "commit" else None
+
+
+def merged_default(con, run: dict, base: str, commit: str, tip: str | None) -> dict | None:
+    """What a task merged from the default branch into `commit` since `base` (#1751): {base, onto, came, both, own}, or None.
+
+    `onto` is the newest commit of the default branch (whose tip is `tip`) that `commit` holds. A diff from it shows all
+    that differs from that branch, so the tasks' work and every conflict resolution stay in it. `came` are the files only
+    the merge changed; `own` are identical to that branch although the run's own commits changed them (work that already
+    landed there, say), so `review_diff` still shows them from `base`; `both` changed on the default branch and still differ from it here."""
+    if not tip:
+        return None
+    repo = Path(run["repo_root"])
+    found = paths.git(repo, "merge-base", "--all", tip, commit, check=False).split()
+    if len(found) != 1 or found[0] == base or not paths.is_ancestor(str(repo), base, found[0]):
+        return None  # several merge bases: no single commit separates the two, so the whole diff stays
+    revisions = con.execute("SELECT commit_sha, base_commit FROM revisions WHERE run_id=?", (run["id"],)).fetchall()
+    if any(r[0] != r[1] and paths.is_ancestor(str(repo), r[0], found[0]) for r in revisions):
+        return None  # the run's own commits are on the default branch already: a diff from there would hide them
+
+    def files(old: str, new: str) -> set[str]:
+        return set(paths.git(repo, "diff", "--name-only", "--no-renames", "-z", old, new).split("\0")) - {""}
+    theirs, ours = files(base, found[0]), files(found[0], commit)
+    touched = set(paths.git(repo, "log", "--no-merges", "--no-renames", "--name-only", "--format=", "-z", f"{tip}..{commit}")
+                  .replace("\n", "\0").split("\0"))
+    return {"base": base, "onto": found[0], "came": sorted(theirs - ours - touched), "both": sorted(theirs & ours),
+            "own": sorted((theirs - ours) & touched)}
+
+
+def review_diff(run: dict, base: str, commit: str, merged: dict | None) -> str:
+    """The diff a reviewer reads: from `base`, or from the merged default-branch commit plus what `merged_default` says
+    that commit would hide."""
+    repo = Path(run["repo_root"])
+    if not merged:
+        return gates.cap_diff(paths.git(repo, "diff", base, commit))
+    diff = paths.git(repo, "diff", merged["onto"], commit)
+    if merged["own"]:
+        diff += "\n" + paths.git(repo, "--literal-pathspecs", "diff", base, commit, "--", *merged["own"])
+    return gates.cap_diff(diff)
+
+
 def _failed_check_logs(outcome: dict) -> str:
     """Surface the precise failed check and its recorded evidence path (#577)."""
     failures = [(i, row) for i, row in enumerate(outcome.get("results") or [], start=1)

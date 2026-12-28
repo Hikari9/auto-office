@@ -820,7 +820,7 @@ def code_review_brief(run: dict, task: dict, revision: dict, diff: str, checks_s
 
 
 def self_review_subagent_brief(run: dict, task: dict, revision: dict, commit: str, diff: str, checks_summary: str,
-                               checkout: str, rubric: str, rubric_text: str) -> str:
+                               checkout: str, rubric: str, rubric_text: str, merged: dict | None = None) -> str:
     """One runtime self-review subagent (#809): an advisory read of one task revision, stamped with the
     commit it examined. Its role line is a code reviewer's; its verdict is not the convergence verdict."""
     out = [
@@ -840,7 +840,8 @@ def self_review_subagent_brief(run: dict, task: dict, revision: dict, commit: st
         out.append("PRODUCER SELF-REVIEW (not an approval; try to falsify it): "
                    + submit.describe_receipt(json.loads(revision["self_review_json"])))
     out += ["Your verdict is ADVISORY evidence for the one authoritative convergence review.",
-            "", CONVERGENCE_REVIEW_FORMAT, "", f"DIFF (base -> revision {revision['commit_sha'][:12]}):", diff]
+            "", CONVERGENCE_REVIEW_FORMAT, *merged_default_lines(merged), "",
+            f"DIFF ({'merged default branch' if merged else 'base'} -> revision {revision['commit_sha'][:12]}):", diff]
     return "\n".join(out) + "\n"
 
 
@@ -871,6 +872,29 @@ def lane_decision_lines(requirements: dict | None, *, version=None, quote: str |
     return out
 
 
+MERGED_FILES_SHOWN = 60
+
+
+def merged_default_lines(merged: dict | None) -> list[str]:
+    """What a reviewer is told when the work holds a newer default branch than the run started from (#1751)."""
+    if not merged:
+        return []
+
+    def named(files: list[str]) -> str:
+        more = len(files) - MERGED_FILES_SHOWN
+        return (", ".join(files[:MERGED_FILES_SHOWN]) + (f" and {more} more" if more > 0 else "")) or "none"
+    every = (f" `git diff --name-only --no-renames {merged['base']} {merged['onto']}` lists every file the default branch changed."
+             if len(merged["came"]) > MERGED_FILES_SHOWN or len(merged["both"]) > MERGED_FILES_SHOWN else "")
+    return ["", f"MERGED DEFAULT BRANCH: the work merged default-branch commit {merged['onto']}, which Office confirmed on "
+            "the remote. The diff below starts at that commit, so it shows everything here that differs from the default "
+            "branch, conflict resolutions included. These files changed only on the default branch and are identical to it "
+            f"here: they are no task's work and no ownership finding: {named(merged['came'])}.{every}",
+            f"Changed on the default branch and still different from it here, so judge how they were combined: "
+            f"{named(merged['both'])}.",
+            *([f"The tasks' own commits changed these, and the default branch now holds the same content, so the diff shows "
+               f"them from the run's base: {named(merged['own'])}."] if merged["own"] else [])]
+
+
 def convergence_review_brief(run: dict, scope: dict, tasks: list[dict], revision: dict, diff: str,
                              checks_summary: str, carried: list[dict], checkout: str, round_no: int,
                              requirements: dict | None = None, evidence: dict | None = None,
@@ -879,13 +903,14 @@ def convergence_review_brief(run: dict, scope: dict, tasks: list[dict], revision
                              dismissed: list[dict] | None = None, requirements_quote: str | None = None,
                              task_commits: dict | None = None, artifacts: dict | None = None,
                              earlier_requirements_quotes: list[dict] | None = None,
-                             difference: str | None = None) -> str:
+                             difference: str | None = None, merged: dict | None = None) -> str:
     """One independent convergence review of a composed lane or shared scope (#337).
 
     task_commits maps a task id to {"sha", "message"} of its accepted revision (#360).
     artifacts maps a task id to the executor-captured evidence files of its accepted revision (#1544).
     difference, when given, replaces the full diff (#1719): the moved-base difference a review is limited to, or the
-    change since the last reviewed commit, whose verdict still covers the whole composition."""
+    change since the last reviewed commit, whose verdict still covers the whole composition.
+    merged, when given, is the default-branch commit the diff starts at, and what came with it (#1751)."""
     kind = "shared-scope" if scope.get("shared") else "lane"
     out = [
         "ROLE independent convergence reviewer. Change nothing except your reply file. You did not write this change.",
@@ -951,7 +976,9 @@ def convergence_review_brief(run: dict, scope: dict, tasks: list[dict], revision
         out += ["", f"EXECUTOR SELF-REVIEW LEDGER for {tid} (untrusted producer evidence, not an independent verdict; "
                 "verify mutation/test assertions against code):", ledger]
     out += ["", CONVERGENCE_REVIEW_FORMAT, "",
-            *([difference] if difference else ["DIFF (base -> composed revision):", diff])]
+            *([difference] if difference else [*merged_default_lines(merged),
+                                               f"DIFF ({'merged default branch' if merged else 'base'} -> composed "
+                                               "revision):", diff])]
     return "\n".join(out) + "\n"
 
 

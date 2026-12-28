@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from office import convergence, integration, jobs, land, paths, routing, state
-from conftest import GOOD_ADD, GOOD_MUL, PLAN_TWO, start_inline
+from conftest import GOOD_ADD, GOOD_MUL, PLAN_ONE, PLAN_TWO, start_inline
 from test_task_prs import PLAN_STACKED, gh, github, remote_head
 
 try:
@@ -1203,3 +1203,77 @@ def test_a_conflict_commit_leaves_out_a_task_that_still_holds_removed_work(env, 
     assert "def add" not in _show(env, recorded, "calc.py") and "def add" not in (worktree / "calc.py").read_text()
     assert not _has(env, recorded, removed) and _has(env, recorded, base)
     assert _show(env, recorded, "div.py") == GOOD_DIV  # a live task without removed work is still part of it
+
+
+# ------------------------------------------------------------------ a task that merged the default branch itself (#1751)
+
+def _merging_task(env, monkeypatch, theirs: dict[str, str], resolved: str, *, fake_ref: bool = False) -> tuple[str, str]:
+    """T1 merges a commit that changes `theirs` and submits `resolved` as calc.py. The commit is the default branch's on
+    the remote, or (`fake_ref`) only a local origin/main says so. Returns (that commit, the lane review's brief)."""
+    (env.repo / "calc.py").write_text(PADDING)
+    _git(env.repo, "add", "calc.py")
+    _git(env.repo, "commit", "-qm", "calc exists")
+    bare = github(env, monkeypatch)
+    env.trust()
+    env.script(convergence_reviewer=[APPROVE])
+    start_inline(env, plan=PLAN_ONE.replace("scope: calc.py", "scope: calc.py, other.py"), extra=("--issue", "7"))
+    env.office("approve", "plan", "--quote", "go end to end", check=0)
+    env.office("dispatch", "T1", env={"OFFICE_WORKER_LAUNCHER": "external"}, check=0)
+    did, worktree = _sql(env, "SELECT id, worktree FROM dispatches WHERE task_id='T1'")[0]
+    wt = Path(worktree)
+    (wt / "calc.py").write_text(PADDING + GOOD_ADD)
+    _git(wt, "commit", "-qam", "work")
+    before = remote_head(bare, "main")
+    moved = _move_main(env, bare, theirs)
+    _git(env.repo, "fetch", "-q", "origin", "main")
+    if fake_ref:
+        _git(bare, "update-ref", "refs/heads/main", before)
+        _git(env.repo, "update-ref", "refs/remotes/origin/main", moved)
+    subprocess.run(["git", "-C", str(wt), "merge", "--no-edit", moved], capture_output=True)
+    (wt / "calc.py").write_text(resolved)
+    _git(wt, "add", "calc.py")
+    subprocess.run(["git", "-C", str(wt), "commit", "-qm", "merge main"], capture_output=True)
+    lenses = "".join(f"LENS {n} reviewed\n" for n in ("security", "edge-cases", "platform", "test-strength"))
+    (wt / "OFFICE_SELF_REVIEW.md").write_text(f"COMMIT {_git(wt, 'rev-parse', 'HEAD')}\nROUND 1\n{lenses}")
+    env.office("submit", cwd=wt, env={"OFFICE_DISPATCH_ID": did}, check=0)
+    assert _tasks(env) == {"T1": "accepted"}, env.office("status")[1]
+    reviewer = _sql(env, "SELECT reviewer_dispatch_id FROM gates WHERE scope='L-T1' AND kind='convergence_review'")[0][0]
+    return moved, next(env.state.rglob(f"{reviewer}/brief.md")).read_text()
+
+
+def test_1751_files_a_merge_brought_are_not_shown_as_the_tasks_work(env, monkeypatch):
+    moved, brief = _merging_task(env, monkeypatch, {"other.py": "OTHER = 1\n"}, PADDING + GOOD_ADD)
+    head, _, diff = brief.partition("DIFF (merged default branch -> composed revision):")
+    assert "+def add" in diff and "other.py" not in diff, diff
+    assert f"merged default-branch commit {moved}" in head and "no ownership finding: other.py." in head, head
+
+
+def test_1751_a_conflict_resolution_stays_in_the_diff(env, monkeypatch):
+    theirs = PADDING + CONFLICT
+    _, brief = _merging_task(env, monkeypatch, {"calc.py": theirs}, PADDING + GOOD_ADD + "# dropped neg\n")
+    head, _, diff = brief.partition("DIFF (merged default branch -> composed revision):")
+    assert "-def neg(a):" in diff and "+# dropped neg" in diff, diff
+    assert "judge how they were combined: calc.py." in head, head
+
+
+def test_1751_a_commit_only_a_local_ref_calls_the_default_branch_is_no_base(env, monkeypatch):
+    _, brief = _merging_task(env, monkeypatch, {"other.py": "OTHER = 1\n"}, PADDING + GOOD_ADD, fake_ref=True)
+    head, sep, diff = brief.partition("DIFF (base -> composed revision):")
+    assert sep and "+OTHER = 1" in diff and "MERGED DEFAULT BRANCH" not in brief, brief[-3000:]
+
+
+def test_1751_work_of_the_run_that_already_landed_is_still_shown(env, monkeypatch):
+    """A squash of the task's own change on the default branch must not take that change out of the review."""
+    same = PADDING + GOOD_ADD
+    _, brief = _merging_task(env, monkeypatch, {"calc.py": same, "other.py": "OTHER = 1\n"}, same)
+    head, _, diff = brief.partition("DIFF (merged default branch -> composed revision):")
+    assert "+def add" in diff and "other.py" not in diff, brief[-3000:]
+    assert "from the run's base: calc.py." in head, head
+
+
+def test_1751_a_long_file_list_names_the_command_that_shows_all_of_it():
+    from office import briefs
+    merged = {"base": "b" * 40, "onto": "c" * 40, "came": [f"f{i}.py" for i in range(61)], "both": [], "own": []}
+    text = "\n".join(briefs.merged_default_lines(merged))
+    assert "f59.py and 1 more" in text and f"git diff --name-only --no-renames {'b' * 40} {'c' * 40}" in text
+    assert "git diff" not in "\n".join(briefs.merged_default_lines({**merged, "came": ["f0.py"]}))
