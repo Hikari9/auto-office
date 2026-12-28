@@ -16,7 +16,7 @@ With no armed run left the supervisor exits, so an idle host runs nothing. A cra
 lock with its process, and the next `office status`, `office wait` or arm starts a new one, which adopts every armed run.
 
 An in-place upgrade (`uv tool install --force`) keeps the Python path, so old and new code share one lock. A supervisor
-therefore compares the version it started from with the one on disk on every scan. When they differ and the new install
+therefore compares the version its code was loaded from with the one on disk on every scan. When they differ and the new install
 is healthy it ends its loops between ticks, releases its locks, starts its successor and exits (#1786). It also records
 the version it runs next to its pid, so `unserved` can tell a run it cannot operate from one it serves.
 
@@ -310,7 +310,6 @@ def serve(*, scan: float = SCAN_SECONDS) -> int:
             return 0
         time.sleep(0.1)
     from office import root_wake
-    loaded = version.on_disk()
     probe_at = 0.0
     stop = threading.Event()
     workers: dict[str, threading.Thread] = {}
@@ -320,7 +319,7 @@ def serve(*, scan: float = SCAN_SECONDS) -> int:
     try:
         while True:
             _claim_pid()
-            if version.on_disk() not in (None, loaded) and time.monotonic() >= probe_at:
+            if version.on_disk() not in (None, version.LOADED) and time.monotonic() >= probe_at:
                 if root_wake._install_healthy():
                     leaving, lock = lock, None
                     _hand_over(leaving, workers, stop)

@@ -18,6 +18,9 @@ import re
 import subprocess
 from pathlib import Path
 
+# The release this process's code was loaded from. Bound at import: a later read may see a replaced install (#1786).
+from office._version import __version__ as LOADED
+
 PACKAGE_ROOT = Path(__file__).resolve().parent
 SOURCE_ROOT = PACKAGE_ROOT.parents[1]
 
@@ -142,7 +145,7 @@ def current() -> str:
 
 def on_disk() -> str | None:
     """The release version the files at this install's path carry now, read fresh: a long-running process compares it
-    with the one it started from to see that its install was replaced (#1786). None while the file cannot be read."""
+    with `LOADED` to see that its install was replaced (#1786). None while the file cannot be read."""
     try:
         found = re.search(r'^__version__ = "([^"]+)"', (PACKAGE_ROOT / "_version.py").read_text(encoding="utf-8"), re.M)
     except (OSError, UnicodeDecodeError):

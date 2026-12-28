@@ -259,6 +259,7 @@ def upgrade(env, monkeypatch):
         fh.close()
         box["successors"] += 1
 
+    monkeypatch.setattr(version, "LOADED", OLD, raising=False)
     monkeypatch.setattr(version, "on_disk", lambda: box["disk"])
     monkeypatch.setattr(root_wake, "_install_healthy", healthy)
     monkeypatch.setattr(supervisor, "ensure_running", successor)
@@ -271,6 +272,15 @@ def serve_in_thread() -> threading.Thread:
     thread = threading.Thread(target=lambda: supervisor.serve(scan=0.01), daemon=True)
     thread.start()
     return thread
+
+
+def test_an_install_replaced_before_the_lock_is_taken_is_still_left_for_the_successor(upgrade, monkeypatch):
+    """The supervisor's code was loaded from the old install, so what is on disk when it gets the lock is not its own."""
+    monkeypatch.setattr(root_wake, "supervise", lambda run_id, *, stop: stop.wait(30))
+    upgrade["disk"] = NEW
+    thread = serve_in_thread()
+    thread.join(10)
+    assert not thread.is_alive() and upgrade["successors"] == 1
 
 
 def test_a_tick_in_flight_finishes_before_the_successor_starts(upgrade, monkeypatch):
