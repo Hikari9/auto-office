@@ -700,8 +700,9 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_lane_repair_routing.py` | keep | added for lane repair mode (#1719): a lane RECHECK goes to one repair task, the lane stays the reviewer's independent subject, and task mode does not change |
 | `tests/v31/test_issue_1786_supervisor_upgrade.py` | keep |  |
 | `tests/v31/test_issue_1659_main_verify_timeout.py` | keep |  |
+| `tests/v31/test_issue_1533_conflict_lane.py` | keep |  |
 
-Totals: {'keep': 455, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 456, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

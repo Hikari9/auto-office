@@ -2697,7 +2697,9 @@ def next_action(con, run: dict, *, dispositions: bool = False) -> str | None:
                     f"(for example its start: command or missing assets) via office amend <task> --contract -- "
                     f"\"<capture setup correction>\", then office resume re-captures. "
                     f"The degraded fallback is not available without inspectable evidence{launch_note}; a waiver needs landing authority")
-        if s["status"] in ("attention", "conflict", "blocked"):
+        if s["status"] in UNCOMPOSED:  # nothing was composed, so nothing can be waived (#1533)
+            return f"{sid} {s['status']}: {s['detail']}; {_uncomposed_next(s['status'])}"
+        if s["status"] == "attention":
             return (f"{sid} {s['status']}: {s['detail']}; fix the cause, then office resume (a waiver needs landing "
                     f"authority: office approve waive {sid}:<convergence|visual> ...)")
     if held_rechecks:
@@ -2845,6 +2847,17 @@ def _close_reviewerless(con, run: dict, latest: dict[str, dict]) -> bool:
     return closed
 
 
+UNCOMPOSED = ("conflict", "blocked")  # the accepted revisions gave no composition to review
+
+
+def _uncomposed_next(status: str) -> str:
+    """The step out of a lane that did not compose. A waiver or a review decision has nothing to act on there (#1533)."""
+    step = "fix the cause, then office resume composes the lane again"
+    if status == "conflict":
+        step += '; to put one of its tasks after another: office amend <task> --set depends=<other task> -- "<why>"'
+    return step
+
+
 def _require_current_waiver_target(con, run: dict, scope: dict, st: dict) -> None:
     """Never bind a waiver to a previous accepted-set composition (#530).
 
@@ -2853,6 +2866,12 @@ def _require_current_waiver_target(con, run: dict, scope: dict, st: dict) -> Non
     a waiver of the old commit cannot authorize the new tree or permit landing.
     """
     key = _key(con, run, scope)
+    if st.get("status") in UNCOMPOSED and key is not None:
+        # There is no reviewed commit a waiver could bind and no review to decide on (#1533).
+        raise Refused("nothing-composed", f"{scope['id']} is {st['status']}: {cut_reason(st.get('detail'), 300)}; a waiver "
+                      "covers a reviewed composition, and there is none", scope=scope["id"],
+                      preserved="waiver authority unchanged; every accepted revision is kept",
+                      next_step=_uncomposed_next(st["status"]))
     if key is None or st.get("key") != key or not st.get("commit"):
         status = st.get("status")
         if (status in HELD or _historical_waiver_stale(con, run, scope, st)
@@ -3121,7 +3140,8 @@ def decide(con, run: dict, scope_id: str, choice: str, *, quote: str | None, rea
         idle = choice == "review" and st.get("status") not in HELD and lane_idle(con, run, scope)
         if st.get("status") not in HELD and not idle:
             raise Refused("no-decision-pending", f"{scope['id']} is {st.get('status') or 'waiting'}; nothing waits on "
-                          "an operator decision", next_step="office status")
+                          "an operator decision",
+                          next_step=_uncomposed_next(st["status"]) if st.get("status") in UNCOMPOSED else "office status")
         con.execute("INSERT INTO authorizations(id, run_id, kind, target, requirements_version, authorized_by, quote, "
                     "created_at) VALUES(?,?,?,?,?,?,?,?)", ("Z" + uuid.uuid4().hex[:8], run["id"], "decision",
                                                             f"{scope['id']}:{choice}", run["requirements_version"], "user",

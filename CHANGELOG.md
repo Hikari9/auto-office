@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.26
+
+- A lane that conflicted while Office composed it no longer sends `office waive` and `office decide` to each other (#1533). Status and both refusals name what resolves it: the conflicting task. Nothing can be waived there, because no commit was reviewed.
+
 ## 3.59.25
 
 - `office rerun P1 --fresh` relaunches a planner whose session ended while a contract amendment waited for it (#1540). `office dispatch P1` and `office rerun P1` pointed at each other, so the run could not go on.
