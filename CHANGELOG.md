@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.17
+
+- Run checks on the merged default branch use the run's own check limit (#1659). A check that does not finish gives a refusal that says so and can be resumed with `office land`, instead of a crash after the merge.
+
 ## 3.59.16
 
 - The user can waive a lane whose RECHECK reopened its task (#1541). The waiver takes back the repairs that have not started, as `office waive` does. The verdict stays RECHECK. A waiver of one review alone does not take back the other review's repairs, and the refusal names the way on.
