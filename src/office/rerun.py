@@ -804,6 +804,10 @@ def _rerun_locked(con, run: dict, tid: str, *, resume: bool, fresh: bool, rerout
         # A stale accepted dependent is the exception: status already recommends rerun.
         # The next launch preserves accepted evidence, with one writer and one lease (#856).
         raise Refused("task-done", f"{tid} is {task['status']}; nothing to rerun", scope=tid)
+    if task["role"] == "planner":
+        return _rerun_planner(con, run, tid, resume=resume, fresh=fresh,
+                              ignored=[f"--{f}" for f, on in (("reroute", reroute), ("as", as_model), ("cli", cli), ("external", external),
+                                                              ("review-as", review_as), ("stash-wip", stash_wip)) if on])
     if review_as is not None and gates.unavailable_review_block(con, run, task):
         # The revision is final and only its review is missing: the rerun is the review, never an executor.
         res = gates.review_only(con, run, tid, review_as=review_as, review_cli=review_cli, review_external=review_external,
@@ -1010,6 +1014,37 @@ def _rerun_task_guard(run: dict, tid: str, *, blocking: bool = True):
             yield True
         finally:
             portable.unlock(fd.fileno())
+
+
+def _rerun_planner(con, run: dict, tid: str, *, resume: bool, fresh: bool, ignored: list[str]) -> Result:
+    """Relaunch a planner whose session ended without a plan (#1540): it never was an executor to rerun nor a plan task
+    to dispatch. Its brief is built at launch from every contract request no revision has taken."""
+    if ignored:
+        raise Usage("planner-rerun", f"{', '.join(ignored)} does not apply to the planner", next_step=f"office rerun {tid} --fresh")
+    if resume == fresh:
+        raise _mode_required(tid)
+    from office import queuecmd
+    with db.transaction(con, run["id"], rules=storage_rules.DISPATCHING):
+        run = state.get_run(con, run["id"])
+        if state.is_terminal(run):
+            raise Refused("run-terminal", f"run is {run['phase']}")
+        if paused := queuecmd.paused_block(con, run["id"], tid):  # as office dispatch refuses it
+            raise Refused("scheduler-paused", f"{paused['id']} is paused by the operator", scope=tid,
+                          next_step=queuecmd.resume_command(paused))
+        if live := gates.live_task_session(con, run["id"], tid):
+            raise Refused("planner-live", f"{tid} still has a live planner ({live})", scope=tid,
+                          next_step=f'office prompt {tid} -- "<message>" to reach it, or office revoke {tid} to end it first')
+        # Read under the lock: a planner that just finished may have taken the last request.
+        waiting = [r[0] for r in con.execute("SELECT 'A' || seq FROM amendments WHERE run_id=? AND class='contract' "
+                                             "AND to_plan_version IS NULL ORDER BY seq", (run["id"],))]
+        if run["plan_version"] and not waiting:
+            raise Refused("task-done", f"{tid} has no contract amendment left to plan", scope=tid, next_step="office status")
+        did = dispatch.create_planner_task(con, run, fresh=fresh)
+        state.emit(con, run, "task.rerun", f"{tid} planner rerun as {did}", task_id=tid, dispatch_id=did)
+    jobs.kick(con, run["id"])
+    return Result(lines=[f"{tid} -> {did} planner {'fresh session' if fresh else 'resuming its session when it can'} launching"
+                         + (f" | plans {', '.join(waiting)}" if waiting else "")],
+                  next="no action; the revised plan returns here (unaffected work continues)")
 
 
 def rerun(con, run: dict, tid: str, *, resume: bool, fresh: bool, reroute: bool = False,

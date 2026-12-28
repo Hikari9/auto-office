@@ -413,6 +413,7 @@ The move and `verify` times grow with the database: they read every row. A move 
 | `raising` | `report` | `run['id']` | `run` | 1 |
 | `raising` | `resolve_defect` | `run['id']` | `run + session-binding` | 1 |
 | `rerun` | `_rerun_locked` | `run['id']` | `run + DISPATCHING` | 1 |
+| `rerun` | `_rerun_planner` | `run['id']` | `run + DISPATCHING` | 1 |
 | `review_submit` | `record_fallback` | `run['id']` | `run` | 1 |
 | `review_submit` | `submit` | `run['id']` | `run` | 1 |
 | `root_wake` | `_attach_native` | `run['id']` | `run + session-binding` | 1 |
