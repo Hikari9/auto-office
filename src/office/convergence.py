@@ -1538,12 +1538,12 @@ def job_convergence_review(con, run: dict, job: dict) -> dict:
     checkout = _checkout(run, commit, f"converge-{gate['id']}")
     outcome, waiting = None, False
     try:
+        from office import integration
         diff, only, merged = "", None, None
         if found := _difference_of(st):
             from office import rebase_carry
             only = rebase_carry.difference_text(run, {**found, "commit": commit})
         else:
-            from office import integration
             merged = integration.merged_default(con, run, _base(run), commit, integration.default_tip(con, run))
             diff = integration.review_diff(run, _base(run), commit, merged)
         build = st.get("production_build") or {}
@@ -1594,7 +1594,7 @@ def job_convergence_review(con, run: dict, job: dict) -> dict:
             dismissed=_dismissed(con, run, scope["id"]),
             earlier_requirements_quotes=_earlier_requirements_quotes(con, run, requirements["version"]),
             used_codes=gates.finding_codes(con, "run_id=? AND scope=?", (run["id"], scope["id"])),
-            merged=merged)
+            merged=merged, later_checks=integration.check_commands(run, commit))
         brief, security = build_brief(difference=only), ""
         if sensitive_lane(con, run, scope):
             security = ("\nSECURITY: this lane changes a security-sensitive path and the executors did not review security. "

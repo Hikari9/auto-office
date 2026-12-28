@@ -114,6 +114,21 @@ def _roles(env):
     return [c["role"] for c in env.calls()]
 
 
+# ------------------------------------------------------------------ what the reviewer is told still runs (#1757)
+
+def test_1757_the_lane_review_brief_names_the_run_level_checks_integration_runs_later(env, monkeypatch):
+    from office import verification_coverage
+    monkeypatch.setattr(verification_coverage, "supplemental_checks", lambda repo, commit, checks: ["pytest --all"])
+    plan = PLAN_ONE.replace("blast_radius: repo\n", "blast_radius: repo\nchecks:\n- python3 -c \"import calc\"\n", 1)
+    _start(env, plan=plan, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}],
+           convergence_reviewer=[{"reply": APPROVED}])
+    env.office("dispatch", "T1", check=0)
+    (gate,) = _gates(env, "convergence_review")
+    brief = next(env.state.rglob(f"{gate['reviewer_dispatch_id']}/brief.md")).read_text()
+    told = brief.partition("RUN-LEVEL CHECKS STILL TO COME")[2]
+    assert 'fail:\n- python3 -c "import calc"\n- pytest --all\n' in told and "a missing result of one of them is not a finding" in told, brief
+
+
 # ------------------------------------------------------------------ parser (1, 2, 4, 10, 11)
 
 def test_parser_contract_rules():
