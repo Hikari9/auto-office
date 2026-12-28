@@ -901,7 +901,7 @@ def check_removed(con, run: dict) -> dict:
         for task in state.tasks(con, run["id"]):
             if task["status"] == "cancelled" and task["accepted_revision_id"]:
                 state.update_task(con, run["id"], task["id"], accepted_revision_id=None)
-        integration.maybe_queue(con, state.get_run(con, run["id"]))
+        convergence.progress(con, state.get_run(con, run["id"]))  # integration, once every scope converged
     if failed:  # the job is retried, and then reads as failed
         raise paths.GitError(("removed-work check", *failed), 1, "; ".join(f"{t}: {w}" for t, w in failed.items()))
     return {"removed": removed, "reopened": reopened}

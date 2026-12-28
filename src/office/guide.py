@@ -324,6 +324,8 @@ def _next_action(con, run: dict) -> str:
             if convergence.is_running(con, run):
                 return f"no action; lane convergence is running ({integ.get('detail', '')})"
             return "office resume checks convergence; office inspect convergence shows unresolved scopes"
+        if integration.unqueued(con, run):
+            return "the integration check is due but nothing is running it: office resume queues it"
         return "no action; integration verification is running"
     if ((run.get("landing") or {}).get("prs") or {}).get("enabled"):
         from office import land

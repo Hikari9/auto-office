@@ -183,9 +183,16 @@ def branch_holder(repo: Path, branch: str, *, exclude: Path | None = None) -> st
     return None
 
 
+def unqueued(con, run: dict) -> bool:
+    """The integration check waits, but no job will run it (#1767)."""
+    return status(con, run)["status"] == "pending" and not con.execute(
+        "SELECT 1 FROM outbox WHERE run_id=? AND kind IN ('integrate','auto_rebase') AND status IN ('queued','claimed') "
+        "LIMIT 1", (run["id"],)).fetchone()
+
+
 def retry_failed(con, run: dict) -> bool:
     """`office resume`: re-run a blocked or unavailable integration (or one
-    whose job failed outright) on the current accepted set once its cause has
+    whose job failed outright or was never queued) on the current accepted set once its cause has
     been fixed outside Office. A conflict needs a plan change, not a retry.
     Caller holds the tx."""
     from office import rebase_carry
@@ -198,10 +205,7 @@ def retry_failed(con, run: dict) -> bool:
                    (run["id"],)).fetchone():
         return False
     s = status(con, run)
-    failed_job = con.execute("SELECT status FROM outbox WHERE run_id=? AND kind='integrate' ORDER BY rowid DESC LIMIT 1",
-                             (run["id"],)).fetchone()
-    if s["status"] not in ("blocked", "unavailable") and not (failed_job and failed_job["status"] == "failed"
-                                                              and s["status"] == "pending"):
+    if s["status"] not in ("blocked", "unavailable") and not unqueued(con, run):
         return False
     state.emit(con, run, "integration.retry", f"integration {s['status']}; retry queued")
     return retrigger(con, run)

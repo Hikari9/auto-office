@@ -637,6 +637,8 @@ def _apply_contract_text(con, run, scope_ids, delta, text, author, redirect: dic
         if contract.is_convergence(run):
             # #1554: re-laning accepted tasks accepts nothing, so only this queues the new lane's composition.
             convergence.reconsider_lanes(con, state.get_run(con, run["id"]))
+            if sync["cancelled"]:  # #1767: the lanes left may all be approved already: nothing else queues their landing
+                convergence.progress(con, state.get_run(con, run["id"]))
         state.emit(con, run, "plan.amended", f"plan p{version} ({amendment_id}, contract)", audience="runtime")
     jobs.kick(con, run["id"])
     lines = [f"plan p{version} | {amendment_id} contract | affected {','.join(affected) or 'none'}", *recaptured,

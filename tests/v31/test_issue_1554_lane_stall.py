@@ -205,6 +205,45 @@ def test_inflight_compose_cannot_publish_after_relaning(env, monkeypatch):
     assert json.loads(_gates(env, "convergence_review")[-1]["members_json"]) == ["T1", "T2"]
 
 
+# ------------------------------------------------------------------ #1767: removing a task from an approved run
+
+
+@pytest.mark.parametrize("carry", ["true", "false"])
+def test_1767_removing_a_task_queues_integration_for_the_approved_rest(env, carry):
+    work = {"T1": {"calc.py": GOOD_ADD}, "T2": {"mul.py": GOOD_MUL}}
+    _start(env, plan=PLAN_TWO, extra=("--set", f"review.rebase_carry={carry}"),
+           executor=[{"write_by_task": work, "submit": True}], convergence_reviewer=[{"reply": APPROVED}] * 3)
+    env.office("dispatch", "T1", "T2", "--parallel", check=0)
+    assert _scope(env, "L-T1")["status"] == _scope(env, "L-T2")["status"] == "approved"
+    before = len(_q(env, "SELECT 1 FROM outbox WHERE kind='integrate'"))
+    head, _, rest = PLAN_TWO.partition("### T1:")
+    env.write_plan(head + "### T2:" + rest.partition("### T2:")[2])
+
+    env.office("amend", "plan", "--contract", "--", "remove the add task", check=0)
+
+    assert (task_row(env, "T1")["status"], task_row(env, "T2")["status"]) == ("cancelled", "accepted")
+    assert len(_gates(env, "convergence_review")) == 2, "the approved lane is not reviewed again"
+    assert len(_q(env, "SELECT 1 FROM outbox WHERE kind='integrate'")) == before + 1
+    assert _run_row(env)["landing"]["integration"]["status"] == "accepted"
+
+
+def test_1767_a_check_nobody_queued_is_not_called_running_and_resume_queues_it(env):
+    work = {"T1": {"calc.py": GOOD_ADD}}
+    _start(env, executor=[{"write_by_task": work, "submit": True}], convergence_reviewer=[{"reply": APPROVED}])
+    env.office("dispatch", "T1", check=0)
+
+    def lose(con, run):  # as a run left it that lost the job before this fix
+        from office import state
+        con.execute("DELETE FROM outbox WHERE kind='integrate'")
+        state.update_run(con, run["id"], landing={k: v for k, v in run["landing"].items() if k != "integration"})
+    _with(env, lose)
+    assert "nothing is running it" in _next(env) and "office resume" in _next(env)
+    env.office("resume", env=MANUAL, check=0)
+    assert _next(env) == "no action; integration verification is running"
+    env.office("resume", check=0)
+    assert _run_row(env)["landing"]["integration"]["status"] == "accepted"
+
+
 # ------------------------------------------------------------------ stuck states, detection and recovery
 
 
