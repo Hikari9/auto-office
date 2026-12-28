@@ -478,12 +478,21 @@ def rerun_accepted_checks(con, run: dict, task_id: str, amendment_id: str) -> bo
 
 def rerun_repair_checks(con, run: dict, repair_id: str, amendment_id: str) -> bool:
     """Run a lane repair's amended checks on the commit it already submitted (#1784). A checks gate still open there
-    may have started with the old checks, so its result no longer counts. Returns False for a repair with no finished
-    commit: its worker is told, or its next brief carries the checks. Caller holds the tx."""
+    may have started with the old checks, so its result no longer counts. A commit reopened only by its checks counts as
+    finished: the amendment may have corrected the check. Returns False for any other repair: its worker is told, or
+    its next brief carries the checks. Caller holds the tx."""
     from office import gates
     repair = state.get_task(con, run["id"], repair_id)
-    if repair["status"] not in ("accepted", "submitted") or not repair["current_revision_id"]:
+    if not repair["current_revision_id"]:
         return False
+    if repair["status"] not in ("accepted", "submitted"):
+        last = con.execute("SELECT verdict FROM gates WHERE run_id=? AND revision_id=? AND kind='checks' "
+                           "AND status='done' ORDER BY created_at DESC LIMIT 1",
+                           (run["id"], repair["current_revision_id"])).fetchone()
+        if (repair["status"] != "changes_required" or last is None or last["verdict"] == "APPROVED"
+                or any(f["gate_kind"] != "checks" for f in lane_repair.work_findings(con, run, repair))
+                or gates.worker_live(con, repair["current_dispatch_id"])):
+            return False
     con.execute("UPDATE gates SET status='cancelled', stale_reason=? WHERE run_id=? AND task_id=? AND revision_id=? "
                 "AND kind='checks' AND status IN ('queued','running')",
                 (f"{amendment_id} changed the checks", run["id"], repair_id, repair["current_revision_id"]))

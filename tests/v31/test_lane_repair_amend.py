@@ -188,6 +188,8 @@ def test_a_running_repair_is_accepted_only_after_it_acks_the_new_checks(env):
     env.office("amend", "T2", "--add-check", "test -f mul.py", "--", "also the file", check=0)
     (told,) = _q(env, "SELECT * FROM deliveries WHERE task_id='X1'")
     assert "the checks of T2 changed" in told["content"], told["content"]
+    (prompt,) = _q(env, "SELECT payload_json FROM outbox WHERE kind='notify_worker'")
+    assert "T2" in json.loads(prompt["payload_json"])["text"], prompt
 
     out = _by_hand(env, "X1", {"calc.py": REPAIRED_ADD})
 
@@ -202,6 +204,89 @@ def test_a_running_repair_is_accepted_only_after_it_acks_the_new_checks(env):
 def _x1_worker(env) -> dict:
     d = _dispatches(env, "X1")[-1]
     return {"OFFICE_RUN_ID": d["run_id"], "OFFICE_DISPATCH_ID": d["id"], "OFFICE_TASK_ID": "X1", "OFFICE_ROLE": "executor"}
+
+
+MANUAL = {"OFFICE_JOBS": "manual"}
+LATER = "test -f later.py"  # fails on every commit, the base included
+
+
+def test_a_new_check_stays_new_through_a_second_amendment(env):
+    _repaired(env)
+    env.office("amend", "T1", "--add-check", LATER, "--", "one", env=MANUAL, check=0)
+    env.office("amend", "T2", "--add-check", "test -f mul.py", "--", "two", env=MANUAL, check=0)
+
+    env.office("resume", check=0)
+
+    assert _status(env)["tasks"]["X1"] == "changes_required", _status(env)
+    assert [g["status"] for g in _check_gates(env)] == ["done", "cancelled", "done"]
+    assert "later.py" in str(_open_check_findings(env))
+
+
+def test_a_second_new_check_reaches_the_repair_when_its_member_adds_no_commit(env):
+    """T2's first re-check is still open, so the second amendment redoes T2, which has nothing to change."""
+    _repaired(env, {"ack": "A2", "submit": True})
+    env.office("amend", "T2", "--add-check", "test -f mul.py", "--", "one", env=MANUAL, check=0)
+    # True for the member's own commit, false for the repaired one.
+    env.office("amend", "T2", "--add-check", "grep -q 'a + b' calc.py", "--", "two", env=MANUAL, check=0)
+
+    env.office("resume", check=0)
+    if _status(env)["tasks"]["T2"] != "accepted":
+        env.office("rerun", "T2", "--fresh", check=0)
+
+    assert _commit_of(env, "T2") and _status(env)["tasks"]["T2"] == "accepted", _status(env)
+    assert _status(env)["tasks"]["X1"] == "changes_required", _status(env)
+    assert "a + b" in str(_open_check_findings(env))
+
+
+def test_correcting_a_bad_check_settles_the_repair_without_an_executor(env):
+    _repaired(env)
+    bad = "grep -q 'a + b' calc.py"
+    env.office("amend", "T2", "--add-check", bad, "--", "too strict", check=0)
+    assert _status(env)["tasks"]["X1"] == "changes_required", _status(env)
+
+    env.office("amend", "T2", "--drop-check", bad, "--", "wrong check", check=0)
+
+    assert _status(env)["tasks"] == dict.fromkeys([*MEMBERS, "X1"], "accepted"), _status(env)
+    assert len(_dispatches(env, "X1")) == 1 and not _open_check_findings(env)
+    _converged(env)
+
+
+def test_a_repair_with_open_review_findings_is_not_accepted_by_a_checks_rerun(env):
+    _repaired_open(env)
+    ran = len(_check_gates(env))
+
+    env.office("amend", "T2", "--add-check", "test -f mul.py", "--", "also the file", check=0)
+
+    assert _status(env)["tasks"]["X1"] == "changes_required" and len(_check_gates(env)) == ran, _status(env)
+    assert "test -f mul.py" in _task(env, "X1")["checks"]  # its next brief carries it
+
+
+def test_a_submitted_repair_whose_session_is_still_open_runs_the_checks_and_is_not_told(env):
+    _lane(env, [_reply(F1), OK, OK], FIX)
+    env.office("dispatch", "X1", env=EXTERNAL, check=0)
+    _by_hand(env, "X1", {"calc.py": REPAIRED_ADD})
+    revision = _task(env, "X1")["accepted_revision_id"]
+    con = env.con()  # a hand-started session that has not ended
+    con.execute("UPDATE dispatches SET status='running', ended_at=NULL WHERE task_id='X1'")
+    con.commit()
+    con.close()
+
+    env.office("amend", "T2", "--add-check", "test -f mul.py", "--", "also the file", check=0)
+
+    assert not _q(env, "SELECT 1 FROM deliveries WHERE task_id='X1'")
+    assert _status(env)["tasks"]["X1"] == "accepted" and _task(env, "X1")["accepted_revision_id"] == revision
+    assert len(_check_gates(env)) == 2
+
+
+def _open_check_findings(env) -> list[dict]:
+    return _q(env, "SELECT * FROM findings WHERE task_id='X1' AND gate_kind='checks' AND state='open'")
+
+
+def _repaired_open(env) -> None:
+    """The repair was accepted, and the second lane review sent it back."""
+    _lane(env, [_reply(F1), _reply(F1)], FIX)
+    env.office("dispatch", "X1", check=0)
+    assert _status(env)["tasks"]["X1"] == "changes_required", _status(env)
 
 
 def test_a_dropped_check_another_member_still_has_leaves_the_repair_alone(env):
@@ -250,6 +335,7 @@ def test_a_member_redone_for_the_new_check_restacks_the_repair(env):
     env.office("amend", "T2", "--add-check", "! grep -q 'a + b' calc.py || grep -q zero mul.py", "--", "it", check=0)
     data = _status(env)
     assert data["tasks"]["T2"] == "changes_required" and "office rerun T2" in data["next"], data
+    assert data["tasks"]["X1"] == "submitted" and _check_gates(env)[-1]["verdict"] == "APPROVED", data
     env.office("rerun", "T2", "--fresh", check=0)
 
     assert _status(env)["tasks"] == dict.fromkeys([*MEMBERS, "X1"], "accepted"), _status(env)

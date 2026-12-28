@@ -574,14 +574,13 @@ def job_run_checks(con, run: dict, job: dict) -> dict:
             newer = frozenset()
             if ":amend:" in (gate.get("input_key") or ""):
                 from office import lane_repair
-                repair = lane_repair.is_repair(task)
-                version = _judged_plan_version(con, rev, gate) if repair else int(gate["plan_version"]) - 1
-                prior = state.get_plan(con, run["id"], version)
-                # No plan lists a lane repair: its checks are its members' (#1784).
-                held = task["depends"] if repair else [task["id"]]
-                # If the old version is unavailable, fail closed: no baseline waiver.
-                newer = frozenset(task["checks"]) - frozenset(
-                    c for t in (prior or {}).get("tasks", []) if t["id"] in held for c in t["checks"])
+                if lane_repair.is_repair(task):
+                    newer = unjudged_repair_checks(con, run, task, but=gate["id"])
+                else:
+                    prior = state.get_plan(con, run["id"], int(gate["plan_version"]) - 1)
+                    old = next((t for t in (prior or {}).get("tasks", []) if t["id"] == task["id"]), None)
+                    # If the old version is unavailable, fail closed: no baseline waiver.
+                    newer = frozenset(task["checks"]) - frozenset(old["checks"] if old else [])
             outcome["preexisting"] = preexisting_failures(
                 con, run, rev, gate, outcome, exclude_commands=newer)
         except Exception:  # a failure to classify must not lose the checks result: it counts against the task
@@ -596,13 +595,19 @@ def job_run_checks(con, run: dict, job: dict) -> dict:
     return {"verdict": outcome["verdict"]}
 
 
-def _judged_plan_version(con, rev: dict, gate: dict) -> int:
-    """The plan version whose checks a repair's commit last passed, or was first submitted with: a check amended in
-    since then is new, however many amendments followed (#1784)."""
-    rows = con.execute("SELECT plan_version, verdict FROM gates WHERE revision_id=? AND kind='checks' AND id!=? "
-                       "ORDER BY created_at", (rev["id"], gate["id"])).fetchall()
-    passed = [r["plan_version"] for r in rows if r["verdict"] == "APPROVED"]
-    return int(passed[-1] if passed else rows[0]["plan_version"] if rows else gate["plan_version"] - 1)
+def unjudged_repair_checks(con, run: dict, repair: dict, but: str = "") -> frozenset[str]:
+    """The checks of a lane repair that were amended in since its commit last passed, or since it was submitted if it
+    never did, however many amendments that took (#1784). `but` is the gate being judged now. Without it, a gate still
+    open counts as passed: its result is on the way."""
+    rows = con.execute("SELECT plan_version, verdict, status FROM gates WHERE run_id=? AND revision_id=? AND kind='checks' "
+                       "AND id!=? ORDER BY created_at", (run["id"], repair["current_revision_id"], but)).fetchall()
+    counts = [r["plan_version"] for r in rows
+              if r["verdict"] == "APPROVED" or (not but and r["status"] in ("queued", "running"))]
+    known = counts[-1:] or [r["plan_version"] for r in rows][:1]
+    prior = state.get_plan(con, run["id"], known[0]) if known else None
+    # No plan lists a repair: its checks are its members'. An unavailable plan fails closed: every check is new.
+    return frozenset(repair["checks"]) - frozenset(
+        c for t in (prior or {}).get("tasks", []) if t["id"] in repair["depends"] for c in t["checks"])
 
 
 # ------------------------------------------------------------------ pre-existing failures
@@ -3758,6 +3763,9 @@ def reopen_stale_dependents(con, run: dict, task_id: str, rev) -> None:
             continue
         built = con.execute("SELECT commit_sha FROM revisions WHERE id=?", (t["accepted_revision_id"],)).fetchone()
         if built is None or _is_ancestor(run, rev["commit_sha"], built["commit_sha"]):
+            if built and lane_repair.is_repair(t) and unjudged_repair_checks(con, run, t):
+                from office import plans  # the member came back with no new commit, so no restack runs its new checks
+                plans.rerun_repair_checks(con, run, t["id"], f"p{run['plan_version']}")
             continue
         state.update_task(con, run["id"], t["id"], status="changes_required", pause_reason=reason)
         reopened.append(t)
