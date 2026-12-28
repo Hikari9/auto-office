@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.15
+
+- A contract revision lands while the task it paused still has a live session (#1543). A changed task that needs that session's files waits for it instead of blocking the revision. When two live sessions would share a file, the refusal names a step that can be done.
+
 ## 3.59.14
 
 - The text of an amendment made before a task's first dispatch is in every brief of that task (#1792). Before, it was stored and shown to nobody. `office amend` says when the first brief carries it. Requirements changes reach tasks that have not started in the same way.

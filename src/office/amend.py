@@ -893,8 +893,11 @@ def _sync_leases(con, run: dict, task_ids: list[str]) -> None:
         if holder:
             raise Refused("scope-held", f"{tid}'s new scope overlaps {holder}, which holds a live lease",
                           scope=tid, preserved="plan unchanged",
-                          next_step=f"wait for {holder}'s session to end (submit, accept, or office revoke {holder}), "
-                                    f"or order {tid} after it with depends")
+                          next_step=f"give {tid} and {holder} scopes that do not overlap and submit the revision again: "
+                                    f"{holder} is paused until a revision lands, so its session cannot end first (#1543)"
+                                    if _amendment_paused(con, run, holder) else
+                                    f"wait for {holder}'s session to end (submit, accept, or office revoke {holder}), "
+                                    f"or keep {tid}'s scope off its files")
         con.execute("UPDATE leases SET scope=? WHERE id=?", (dumps(task["scope"]), lease["id"]))
 
 
@@ -1039,6 +1042,11 @@ def _deliver(con, run: dict, amendment_id: str, task_ids: list[str], text: str, 
             state.update_task(con, run["id"], tid, status="changes_required",
                               pause_reason=f"waiting for the amended files {repair} holds: rerun once its session ends "
                               f"({amendment_id})")
+        elif holder := _held_by_paused(con, run, task):
+            # That session waits for this very revision, so refusing until it ends would never end (#1543).
+            state.update_task(con, run["id"], tid, status="changes_required",
+                              pause_reason=f"waiting for the amended files {holder} holds: rerun once its session ends "
+                              f"({amendment_id})")
         else:
             # The worker is gone. The relaunched session starts from the current contract, but an ordinary
             # delta is not in the contract and a reopened task has no findings: hand the delivery to the new
@@ -1064,6 +1072,19 @@ def _in_brief(con, run: dict, amendment_id: str) -> list[str]:
     """The tasks with no session yet whose briefs carry this amendment's text (#1792)."""
     return [r[0] for r in con.execute("SELECT task_id FROM deliveries WHERE run_id=? AND amendment_id=? "
                                       "AND status='in_brief' ORDER BY task_id", (run["id"], amendment_id))]
+
+
+def _amendment_paused(con, run: dict, task_id: str) -> bool:
+    """Whether a queued contract amendment paused this task: it stays paused until a plan revision lands."""
+    task = state.get_task(con, run["id"], task_id) or {}
+    return task.get("status") == "paused" and (task.get("pause_reason") or "").startswith("contract amendment")
+
+
+def _held_by_paused(con, run: dict, task: dict) -> str | None:
+    """The task a contract amendment paused whose live session holds `task`'s files, or None (#1543)."""
+    from office import dispatch
+    holder = dispatch.scope_holder(con, run, task)
+    return holder if holder and _amendment_paused(con, run, holder) else None
 
 
 def _held_by_repair(con, run: dict, task: dict) -> str | None:

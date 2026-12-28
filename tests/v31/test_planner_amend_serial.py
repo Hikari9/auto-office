@@ -128,3 +128,51 @@ def test_no_follow_up_planner_on_a_terminal_run(env, tmp_path, monkeypatch):
     con2 = env.con()
     assert con2.execute("SELECT COUNT(*) FROM dispatches WHERE role='planner'").fetchone()[0] == 2
     assert con2.execute("SELECT ended_at FROM dispatches WHERE id=?", (did,)).fetchone()[0]
+
+
+def _paused_with_a_live_session(env, tmp_path, monkeypatch, *, t2_ended):
+    """T1 runs and a contract request pauses it; the planner's packet is ready. T2 has worked before."""
+    con, run = _dedicated_existing_plan(env)
+    env.office("approve", "plan", "--quote", "approved", check=0)
+    env.office("dispatch", "T1", "T2", "--parallel", env={"OFFICE_WORKER_LAUNCHER": "external"}, check=0)
+    if t2_ended:
+        con.execute("UPDATE dispatches SET status='success', ended_at=started_at WHERE task_id='T2'")
+        con.execute("UPDATE tasks SET status='changes_required' WHERE id='T2'")
+        con.commit()
+    env.office("amend", "T1", "--contract", "--", "T2 also needs calc.py", env=MANUAL, check=0)
+    assert state.get_task(con, run["id"], "T1")["status"] == "paused"
+    did = state.get_task(con, run["id"], "P1")["current_dispatch_id"]
+    packet_path = tmp_path / "packet.json"
+    packet_path.write_text(json.dumps(dispatch.build_packet(con, run, state.get_dispatch(con, did), "planner", {})))
+    con.execute("UPDATE dispatches SET packet_path=? WHERE id=?", (str(packet_path), did))
+    con.commit()
+    monkeypatch.setenv("OFFICE_JOBS", "manual")
+    draft = tmp_path / "PLAN.md"
+    draft.write_text(PLAN_TWO.replace("scope: mul.py", "scope: mul.py, calc.py"))
+    return con, run, did, draft
+
+
+def test_1543_a_revision_lands_while_the_task_it_paused_still_holds_its_lease(env, tmp_path, monkeypatch):
+    con, run, did, draft = _paused_with_a_live_session(env, tmp_path, monkeypatch, t2_ended=True)
+    before = state.get_task(con, run["id"], "T1")["current_dispatch_id"]
+    plans.submit_plan(con, state.get_run(con, run["id"]), draft, submitter=did, dispatch_id=did)
+    t1, t2 = (state.get_task(con, run["id"], t) for t in ("T1", "T2"))
+    assert t1["status"] == "running" and t1["current_dispatch_id"] == before and not t1["pause_reason"], t1
+    # One writer per file still holds: T2 waits for T1 instead of launching beside it.
+    assert t2["status"] == "changes_required" and "calc.py" in t2["scope"], t2
+    assert t2["pause_reason"].startswith("waiting for the amended files T1 holds"), t2
+    assert con.execute("SELECT COUNT(*) FROM dispatches WHERE task_id='T2'").fetchone()[0] == 1
+
+
+def test_1543_two_live_sessions_on_one_file_are_refused_with_a_step_that_can_be_done(env, tmp_path, monkeypatch):
+    import pytest
+    from office.state import Refused
+    con, run, did, draft = _paused_with_a_live_session(env, tmp_path, monkeypatch, t2_ended=False)
+    with pytest.raises(Refused) as refused:
+        plans.submit_plan(con, state.get_run(con, run["id"]), draft, submitter=did, dispatch_id=did)
+    assert refused.value.category == "scope-held"
+    assert "scopes that do not overlap" in refused.value.next_step and "office revoke" not in refused.value.next_step
+    # The named step works, and the paused session goes on.
+    draft.write_text(PLAN_TWO.replace("scope: mul.py", "scope: mul.py, mul_helpers.py"))
+    plans.submit_plan(con, state.get_run(con, run["id"]), draft, submitter=did, dispatch_id=did)
+    assert state.get_task(con, run["id"], "T1")["status"] == "running"
