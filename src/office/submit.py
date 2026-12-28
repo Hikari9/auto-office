@@ -18,7 +18,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from office import (
-    briefs, contract, db, discovery, dispatch as dispatch_mod, gates, jobs, paths, planpath, plans, portable, state, storage_rules, version,
+    briefs, contract, db, discovery, dispatch as dispatch_mod, gates, jobs, lane_repair, paths, planpath, plans, portable,
+    state, storage_rules, version,
 )
 from office.result import Result
 from office.state import Refused, Usage
@@ -126,8 +127,9 @@ def signal_refused(con, run: dict, d: dict, reason: str) -> None:
     if reason.startswith("superseded-dispatch"):  # a stale session ended itself; the current holder continues
         nxt = f"none: {tid} has a newer session; office status shows it"
     else:
+        task = state.get_task(con, run["id"], tid)
         nxt = (f"office status; then office rerun {tid} --resume|--fresh, office revoke {tid}, "
-               f"or office amend {tid} -- \"<change>\"")
+               f"or office amend {lane_repair.amend_scope(con, run, task) if task else tid} -- \"<change>\"")
     state.signal_orchestrator(con, run, source="submit refused", task_id=d.get("task_id"), dispatch_id=d["id"],
                               reason=reason, next_step=nxt)
 
@@ -244,8 +246,9 @@ def request_scope_change(con, run: dict, *, cwd: Path, files: list[str], reason:
     check_holder(con, run, task, d, "request")
     hunk = _scope_hunk(wt, files, d.get("base_commit") or "HEAD")
     # Executor-controlled text reaches a command the orchestrator copies: one quoted argument.
-    amend_cmd = ("office amend " + shlex.quote(task["id"]) + " --contract -- "
-                 + shlex.quote(f'add {", ".join(files)} to {task["id"]} scope: {reason.strip()[:80]}'))
+    amend_ids = lane_repair.amend_scope(con, run, task)  # a repair's scope grows by amending a member
+    amend_cmd = ("office amend " + shlex.quote(amend_ids) + " --contract -- "
+                 + shlex.quote(f'add {", ".join(files)} to {amend_ids} scope: {reason.strip()[:80]}'))
     summary = f"{task['id']} requests scope {', '.join(files)}: {reason.strip()}"
     with db.transaction(con, run["id"]):
         _record_block(con, run, task, d, f"scope requested: {', '.join(files)}: {reason.strip()}",
@@ -632,11 +635,12 @@ def submit_revision(con, run: dict, d: dict, cwd: Path, *, exempt: str | None = 
             _record_block(con, run, task, d, f"submit refused: {msg}", "submit_refused", {"files": outside[:20]})
             state.emit(con, run, "submit.refused", msg,
                        audience="runtime", task_id=task["id"], dispatch_id=d["id"], payload={"code": "outside-scope"})
+            amend_ids = lane_repair.amend_scope(con, run, task)
             state.emit(con, run, "task.blocked", f"{task['id']} submit refused ({msg}); amend the scope "
-                       f"(office amend {task['id']} --contract -- ...) or tell the worker to revert; work is preserved "
+                       f"(office amend {amend_ids} --contract -- ...) or tell the worker to revert; work is preserved "
                        "in its worktree", task_id=task["id"], dispatch_id=d["id"])
             state.signal_orchestrator(con, run, source="submit refused", task_id=task["id"], dispatch_id=d["id"],
-                                      reason=f"outside-scope: {msg}", next_step=f'office amend {task["id"]} --contract -- '
+                                      reason=f"outside-scope: {msg}", next_step=f'office amend {amend_ids} --contract -- '
                                       f'"<add the file to SCOPE>", or office prompt {d["id"]} -- "revert <file>"')
         raise Refused("outside-scope", f"{task['id']} changed files outside its scope: {', '.join(outside[:6])}",
                       scope=task["id"], preserved="your worktree (nothing was submitted)",
@@ -668,6 +672,12 @@ def submit_revision(con, run: dict, d: dict, cwd: Path, *, exempt: str | None = 
                           scope=task["id"], preserved="your worktree", next_step="stop and wait; the orchestrator is resolving it")
         if evidence and evidence[2] in _ingested_digests(con, run, task["id"]):
             raise _stale_evidence(task)  # a concurrent submit ingested the same file first
+        if contract.has_lane_repair(run) and dispatch_mod.is_inline(d):
+            # #1719: the orchestrator is this revision's producer, so it can never review the lane. The dispatch's
+            # own session id is only the one Office assigned before a launch that never happened.
+            own = next((s for h, s in discovery.fast_session_keys() if h != "herdr"), None)
+            state.emit(con, run, "submit.inline", f"{task['id']} submitted inline by the orchestrator",
+                       audience="runtime", task_id=task["id"], dispatch_id=d["id"], payload={"session": own})
         seq = con.execute("SELECT COUNT(*) FROM revisions WHERE run_id=?", (run["id"],)).fetchone()[0] + 1
         # revisions.id is a GLOBAL primary key shared by every run in runs.db; a bare
         # per-run "R{seq}" collides with the first revision of any earlier run.

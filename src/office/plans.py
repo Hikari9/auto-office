@@ -42,7 +42,8 @@ import uuid
 from pathlib import Path
 
 from office import (
-    briefs, candidates, contract, db, jobs, planfile, planpath, review_parse, risk, routing, state, storage_rules,
+    briefs, candidates, contract, db, jobs, lane_repair, planfile, planpath, review_parse, risk, routing, state,
+    storage_rules,
 )
 from office.result import Result
 from office.state import Refused, Usage
@@ -429,11 +430,17 @@ def sync_tasks(con, run: dict, planned: list[dict], plan_version: int, *, rerun_
                                         "and put the comment-only work in a new task with `scope: none`")
         state.update_task(con, run["id"], p["id"], **fields)
     for tid, cur in existing.items():
-        if tid not in seen and cur["status"] != "cancelled":
+        if tid not in seen and cur["status"] != "cancelled" and not lane_repair.is_repair(cur):  # no plan lists one
             state.update_task(con, run["id"], tid, status="cancelled", pause_reason=f"removed in plan p{plan_version}")
             con.execute("UPDATE leases SET revoked_at=?, revoke_reason='task removed' WHERE run_id=? AND task_id=? "
                         "AND released_at IS NULL AND revoked_at IS NULL", (now, run["id"], tid))
             changes["cancelled"].append(tid)
+    for repair in lane_repair.repairs(con, run):  # it follows its members; with none left it is cancelled
+        if lane_repair.members(con, run, repair):
+            lane_repair.refresh(con, run, repair)
+        else:
+            lane_repair.cancel(con, run, repair, f"every member was removed in plan p{plan_version}")
+            changes["cancelled"].append(repair["id"])
     if changes["cancelled"]:
         from office import rebase_carry
         rebase_carry.queue_removal_check(con, run)

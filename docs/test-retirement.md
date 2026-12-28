@@ -694,8 +694,9 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_pg_exclusions.py` | keep | added for the Postgres backend: the list of tests the Postgres run leaves out: what it lets through and what fails |
 | `tests/test_storage_bench.py` | keep | added for the Postgres backend: scripts/storage_bench.py puts each wait down to its cause |
 | `tests/v31/test_lane_repair_landing.py` | keep | added for lane repair mode (#1719): a repaired lane lands as one PR, and runs without the pin do not change |
+| `tests/v31/test_lane_repair_routing.py` | keep | added for lane repair mode (#1719): a lane RECHECK goes to one repair task, the lane stays the reviewer's independent subject, and task mode does not change |
 
-Totals: {'keep': 449, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 450, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

@@ -13,7 +13,8 @@ import os
 from pathlib import Path
 
 from office import (
-    amend, contract, paths, planner_eligibility, planpath, plans, portable, route_learning, state, storage_rules,
+    amend, contract, lane_repair, paths, planner_eligibility, planpath, plans, portable, route_learning, state,
+    storage_rules,
 )
 from office import oversize as oversize_signal
 from office import hermes_access
@@ -115,6 +116,15 @@ def next_action(con, run: dict) -> str:
         advice = convergence.takeover_advice(con, run)
         if advice:
             action = f"{action}; {advice}"
+    return _name_repairs(con, run, action)
+
+
+def _name_repairs(con, run: dict, action: str) -> str:
+    """Say which lane and members a lane repair named in a `next:` line stands for (#1719)."""
+    for repair in lane_repair.repairs(con, run):
+        label = lane_repair.label(con, run, repair)
+        if label not in action and re.search(rf"\b{repair['id']}\b", action):
+            action = f"{action}; {label}"
     return action
 
 
@@ -241,9 +251,7 @@ def _next_action(con, run: dict) -> str:
                 return (f"{t['id']} awaits amendment {awaiting_ack['amendment_id']} ack; "
                         f"{rerun.refused_route_next(con, run, t['id']) or rerun.recovery_hint(con, run, t['id'])} "
                         "to deliver/ack it")
-            outstanding = con.execute("SELECT 1 FROM findings WHERE run_id=? AND task_id=? AND "
-                                      + contract.TASK_WORK_FINDINGS + " LIMIT 1",
-                                      (run["id"], t["id"])).fetchone()
+            outstanding = lane_repair.work_findings(con, run, t)
             if not outstanding:
                 return (f"{t['id']} requires continuation (no open review findings); "
                         f"office inspect task {t['id']}, then {rerun.recovery_hint(con, run, t['id'])}")
@@ -426,6 +434,11 @@ def status(con, run: dict, *, resumed: bool = False, verbose: bool = False,
     live_tasks = [t for t in tasks if t["status"] != "cancelled" and t["id"] != PLANNER_TASK]
     if live_tasks:  # #1363: every task's planned size, so a route can be read against it
         res.add("sizes: " + ", ".join(f"{t['id']} {state.task_size(t)}" for t in live_tasks))
+    for t in live_tasks:
+        if lane_repair.is_repair(t):
+            res.add(f"lane repair: {lane_repair.label(con, run, t)} [{t['status']}]")
+    if contract.has_lane_repair(run) and (why := lane_repair.off_reason(run)) and not state.is_terminal(run):
+        res.add(f"lane repair off: {why}")
     from office import economics
     usage, usage_verbose = economics.status_lines(con, run, [t["id"] for t in tasks if t["status"] != "cancelled"])
     for line in usage:
@@ -562,6 +575,7 @@ def status(con, run: dict, *, resumed: bool = False, verbose: bool = False,
             break
     if push_recovery and push_recovery not in res.next:
         res.next = f"{res.next}; pending task PR push recovery: {push_recovery}"
+    res.next = _name_repairs(con, run, res.next)
     res.data = {"run_id": run["id"], "phase": run["phase"], "office_version": run["office_version"],
                 "requirements_version": run["requirements_version"], "plan_version": run["plan_version"],
                 "tasks": {t["id"]: t["status"] for t in tasks}, "routes": routes, "plan_review": {k: v for k, v in rs.items() if k != "open_defects"},
@@ -1316,8 +1330,9 @@ def worker_status(con, run: dict, dispatch_id: str) -> Result:
         return Result(lines=[f"{short(run['id'])} {run['phase']}"], next="no action")
     res = Result()
     res.add(f"{task['id']} {task['status']} | rev {task.get('current_revision_id') or '-'} | plan p{run['plan_version']}")
-    findings = con.execute("SELECT code, severity, location, summary, action FROM findings WHERE run_id=? AND task_id=? "
-                           "AND " + contract.TASK_WORK_FINDINGS + " ORDER BY created_at NULLS FIRST", (run["id"], task["id"])).fetchall()
+    if lane_repair.is_repair(task):
+        res.add(f"lane repair: {lane_repair.label(con, run, task)}")
+    findings = lane_repair.work_findings(con, run, task)
     for f in findings[:8]:
         res.add(f"{f['code']} {f['severity']} {f['location'] or ''} — {f['summary'][:140]}"
                 + (f" -> {f['action'][:80]}" if f["action"] else ""))

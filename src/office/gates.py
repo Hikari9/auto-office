@@ -3173,8 +3173,10 @@ def _ingest_checks_convergence(con, run: dict, gate: dict, task: dict, outcome: 
     if int(gate["round"] or 1) >= contract.MAX_ROUNDS:
         # Deterministic checks are the producer's job, not a reviewer's: at the
         # cap the operator decides, nothing escalates on its own.
+        from office import lane_repair
+        amend = (f"amend {lane_repair.amend_scope(con, run, task)}" if lane_repair.is_repair(task) else "amend the task")
         _pause(con, run, task, f"checks still failing after {contract.MAX_ROUNDS} rounds; the operator decides "
-                               f"(office rerun {task['id']} --fresh, amend the task, or stop it)")
+                               f"(office rerun {task['id']} --fresh, {amend}, or stop it)")
         return
     deliver_findings(con, run, task, gate)
 

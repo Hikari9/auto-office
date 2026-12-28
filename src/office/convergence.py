@@ -25,7 +25,9 @@ the same composed revision. Both answer APPROVED | RECHECK | INTAKE_GAP.
               APPROVED cleanup: recomposed, never re-reviewed.
   RECHECK     every blocking finding of the pass is routed at once to the tasks
               that own it (in parallel); when they are re-accepted the scope
-              recomposes and the same reviewer reviews round n+1. The run's round cap
+              recomposes and the same reviewer reviews round n+1. A run pinned to
+              `review.repair_mode: lane` routes a multi-task lane's findings to one
+              repair task instead (office.lane_repair). The run's round cap
               (default 3) still RECHECK stops: the orchestrator waives with a
               recorded reason (office waive, #423) or escalates to the user
               (office decide).
@@ -50,7 +52,8 @@ import time
 import uuid
 from pathlib import Path
 
-from office import briefs, candidates, contract, db, gates, jobs, paths, planfile, review_parse, state, storage_rules
+from office import (briefs, candidates, contract, db, gates, jobs, lane_repair, paths, planfile, review_parse, state,
+                    storage_rules)
 from office import risk as risk_mod
 from office.result import Result
 from office.state import Refused, Usage
@@ -311,7 +314,7 @@ def _visual_digest(con, run: dict, scope: dict) -> str:
     """The visual specs of a scope's tasks as they stand now: part of what a visual review judged (#1183)."""
     from office import visual
     return sha256_obj({tid: visual.spec_digest(state.get_task(con, run["id"], tid) or {})
-                       for tid in sorted(scope["tasks"], key=_tid_key)})
+                       for tid in sorted(lane_repair.producers(con, run, scope["tasks"]), key=_tid_key)})
 
 
 def _visual_moved(con, run: dict, scope: dict, st: dict, gate: dict | None = None) -> bool:
@@ -389,7 +392,7 @@ def visual_tasks(con, run: dict, scope: dict) -> list[tuple[dict, dict]]:
         return visual_carry.targets(con, run, scope)  # #1719: only S-rebase of a pinned run, else none
     from office import visual
     out = []
-    for tid in scope["tasks"]:
+    for tid in lane_repair.producers(con, run, scope["tasks"]):  # a repair's members declare what is seen
         t = state.get_task(con, run["id"], tid)
         app = visual.applicability(con, run, t, [])
         if app["status"] in ("required", "probe"):
@@ -447,8 +450,14 @@ def _consider(con, run: dict, scope: dict) -> None:
     approved = st.get("approved") or {}
     # #1719: a pinned run decides S-rebase again on each new base: carried over an identical patch, else reviewed.
     new_base = scope["id"] == "S-rebase" and contract.has_rebase_carry(run) and approved.get("base") != _base(run)
-    if (st.get("status") == "approved" and approved and not new_base and approved.get("tasks") == scope["tasks"]
-            and approved.get("versions") == _contract_versions(con, run, scope)
+    # A lane repair added for a shared-scope finding or an APPROVED cleanup is no new member: its members' contracts
+    # decide whether the approval still holds (#1719).
+    members = lane_repair.producers(con, run, scope["tasks"])
+    versions = _contract_versions(con, run, scope)
+    if (st.get("status") == "approved" and approved and not new_base
+            and lane_repair.producers(con, run, approved.get("tasks") or []) == members
+            and {t: v for t, v in (approved.get("versions") or {}).items() if t in members}
+            == {t: v for t, v in versions.items() if t in members}
             and not _has_unreviewed_clean_restack(con, run, scope, approved.get("commit"))
             and not _visual_redone(con, run, scope, st, _latest(con, run, scope["id"], st.get("commit")),
                                    st.get("commit"), st.get("tree"))):
@@ -456,6 +465,7 @@ def _consider(con, run: dict, scope: dict) -> None:
         # it is recomposed at integration but never re-reviewed (#337). A waived
         # scope gets no such pass: its waiver bound the earlier composition only.
         _set_scope(con, run, scope["id"], key=key)
+        _carry_to_repair(con, run, scope, st, versions)
         fixed = _close_fixes(con, run, scope)
         state.emit(con, run, "convergence.cleanup", f"{scope['id']}: APPROVED cleanup accepted without re-review"
                    + (f" (fixed {', '.join(fixed)})" if fixed else ""), audience="runtime")
@@ -480,12 +490,31 @@ def _consider(con, run: dict, scope: dict) -> None:
                       dedup_key=f"{dedup}:again:{uuid.uuid4().hex[:6]}", max_attempts=2)
 
 
+def _carry_to_repair(con, run: dict, scope: dict, st: dict, versions: dict) -> None:
+    """APPROVED cleanup made by a lane repair: the lane's commit becomes the repair's accepted commit, which holds the
+    reviewed composition, so the lane PR lands on the approval as a repaired task's own PR does. Caller holds tx."""
+    repair = None if scope.get("shared") else lane_repair.repair_in(con, run, scope)
+    approved = st["approved"]
+    if repair is None or (approved.get("revisions") or {}).get(repair["id"]) == repair["accepted_revision_id"]:
+        return
+    rev = con.execute("SELECT commit_sha, tree_sha FROM revisions WHERE id=?",
+                      (repair["accepted_revision_id"],)).fetchone()
+    old = st.get("commit")
+    _set_scope(con, run, scope["id"], commit=rev["commit_sha"], tree=rev["tree_sha"],
+               carried_commits=list(st.get("carried_commits") or []) + ([old] if old else []),
+               detail=f"{repair['id']}'s cleanup commit {rev['commit_sha'][:10]} carries the approval of "
+                      f"{(approved.get('commit') or '')[:10]}: no new review",
+               approved={**approved, "tasks": scope["tasks"], "versions": versions,
+                         "revisions": _revisions(con, run, scope)})
+
+
 def _close_fixes(con, run: dict, scope: dict) -> list[str]:
     rows = con.execute("SELECT id, code, task_id FROM findings WHERE run_id=? AND scope=? AND disposition='fix'",
                        (run["id"], scope["id"])).fetchall()
     out = []
+    covered = lane_repair.covered(con, run)
     for r in rows:
-        t = state.get_task(con, run["id"], r["task_id"]) or {}
+        t = state.get_task(con, run["id"], covered.get(r["task_id"], r["task_id"])) or {}
         con.execute("UPDATE findings SET disposition='fixed', disposition_note=?, disposition_at=? WHERE id=?",
                     (f"repaired in {t.get('accepted_revision_id')}; APPROVED cleanup, no re-review", now_iso(), r["id"]))
         out.append(r["code"])
@@ -812,6 +841,8 @@ def _compose(con, run: dict, scope: dict, *, base: str | None = None, detached: 
     genv = dict(os.environ, **paths.commit_identity_env(repo))
     from office import integration
     tasks = integration._topo([state.get_task(con, run["id"], tid) for tid in scope["tasks"]])
+    # A lane repair holds its members' commits: merged first, the composed tree is the repair's own (#1719).
+    tasks.sort(key=lambda t: not lane_repair.is_repair(t))
     try:
         previous = []
         for t in tasks:
@@ -1889,7 +1920,8 @@ def _file_location(location: str, *, visual: bool = False) -> bool:
 def _visual_owners(con, run: dict, scope: dict) -> list[str]:
     """The lane tasks whose `visual:` block the visual gate captures: they own a visual finding no file locates (#1409)."""
     specced = [t["id"] for t, _ in visual_tasks(con, run, scope) if t.get("visual") and not t["visual"].get("none")]
-    return sorted(specced or [t["id"] for t, _ in visual_tasks(con, run, scope)] or scope["tasks"], key=_tid_key)
+    return sorted(specced or [t["id"] for t, _ in visual_tasks(con, run, scope)]
+                  or lane_repair.producers(con, run, scope["tasks"]), key=_tid_key)
 
 
 def _owners(con, run: dict, scope: dict, f: dict, *, visual: bool = False) -> list[str]:
@@ -1898,24 +1930,25 @@ def _owners(con, run: dict, scope: dict, f: dict, *, visual: bool = False) -> li
     # scope gap. Reviewer-declared owners cannot grant write authority (#720).
     # A visual finding that names no file has no scope to leave: the visual spec's tasks own it (#1409).
     path, file_path = _location_path(location, visual=visual)
-    hit = [tid for tid in scope["tasks"]
+    tasks = lane_repair.producers(con, run, scope["tasks"])  # a repair never owns a finding (#1719)
+    hit = [tid for tid in tasks
            if planfile.path_in_scope(path, (state.get_task(con, run["id"], tid) or {}).get("scope") or [])] if path else []
-    other_owner = any(t["status"] != "cancelled" and t["id"] not in scope["tasks"]
+    other_owner = any(t["status"] != "cancelled" and t["id"] not in scope["tasks"] and not lane_repair.is_repair(t)
                       and planfile.path_in_scope(path, t.get("scope") or []) for t in state.tasks(con, run["id"])) if path else False
     if not hit and (file_path or other_owner):
         return []
-    named = [o for o in (f.get("owners") or []) if o in scope["tasks"]]
+    named = [o for o in (f.get("owners") or []) if o in tasks]
     if named and (not file_path or any(o in hit for o in named)):
         return named
     named = [t for t in re.findall(r"\bT\d+\b", (f.get("location") or "") + " " + (f.get("summary") or ""))
-             if t in scope["tasks"]]
+             if t in tasks]
     if named and (not file_path or any(o in hit for o in named)):
         return sorted(set(named), key=_tid_key)
     if hit:
         return hit
     if visual and not file_path:
         return _visual_owners(con, run, scope)
-    return list(scope["tasks"])  # nobody can tell: every producer in the scope repairs it
+    return tasks  # nobody can tell: every producer in the scope repairs it
 
 
 def reattribute_gaps(con, run: dict, task_ids) -> list[str]:
@@ -1967,6 +2000,7 @@ def _attribution(con, run: dict, members: list[str] | None, f: dict, owned: dict
     (its scope or accepted revision). `unique-path`: exactly one member owns that path. Anything
     else, including a gate with no frozen membership, is `unassigned`."""
     path = (f.get("location") or "").split(":")[0].strip()
+    members = lane_repair.producers(con, run, members or [])
     if not path or not members:
         return UNASSIGNED, None
     for tid in members:
@@ -1992,9 +2026,13 @@ def _record_finding(con, run: dict, scope: dict, gate: dict, f: dict, reviewer: 
     fp = gates._fingerprint(f)
     carried = _duplicate_user_dismissal(con, run, gate, f)
     first = None
+    covered = lane_repair.covered(con, run)
     for tid in owners or [None]:
         t = (state.get_task(con, run["id"], tid) or {}) if tid else {}
-        producer = con.execute("SELECT dispatch_id FROM revisions WHERE id=?", (t.get("accepted_revision_id"),)).fetchone()
+        # Once a lane repair was accepted, the composition under review is its work, not the member's (#1719).
+        made = (state.get_task(con, run["id"], covered[tid]) or {}).get("accepted_revision_id") if tid in covered else None
+        producer = con.execute("SELECT dispatch_id FROM revisions WHERE id=?",
+                               (made or t.get("accepted_revision_id"),)).fetchone()
         fid = "F" + uuid.uuid4().hex[:10]
         con.execute("INSERT INTO findings(id, dispatch_id, reviewer_dispatch_id, status, severity, summary, evidence_hash, "
                     "created_at, run_id, task_id, gate_id, revision_id, gate_kind, code, fingerprint, location, category, "
@@ -2190,14 +2228,18 @@ def settle(con, run: dict, scope: dict) -> None:
                    + f"; recommendation: {esc['recommendation']}", payload=esc)
         return
     owners = route_repairs(con, run, scope, blocking)
+    held = [t for t in (state.get_task(con, run["id"], tid) for tid in owners) if lane_repair.is_repair(t)]
+    note = _off_note(con, run, owners)
     _set_scope(con, run, scope["id"], status="recheck", round=round_no + 1, fallback_available=False,
-               detail=f"round {round_no} RECHECK: repairs routed to {', '.join(owners)}")
+               detail=f"round {round_no} RECHECK: repairs routed to {', '.join(owners)}{note}")
     who = "; ".join(dict.fromkeys(gates.recheck_continuity(con, run, g.get("reviewer_dispatch_id"),
                                                           "vision" if g["kind"] == "visual" else "reviewer")
                                   for g in rechecks))
+    how = ("; ".join(lane_repair.label(con, run, t) for t in held) + "; office status names the command" if held else
+           "repair each when its scope is free (office rerun <task> --resume|--fresh)")
     state.emit(con, run, "convergence.recheck", f"{scope['id']} RECHECK (round {round_no}/{cap}): "
-               f"{len(blocking)} blocking finding(s) routed to {', '.join(owners)}; repair each when its scope is free "
-               f"(office rerun <task> --resume|--fresh), then the scope recomposes; next round: {who}",
+               f"{len(blocking)} blocking finding(s) routed to {', '.join(owners)}; {how}{note}, then the scope "
+               f"recomposes; next round: {who}",
                payload={"scope": scope["id"], "owners": owners, "findings": [f["code"] for f in blocking]})
 
 
@@ -2214,33 +2256,75 @@ def _gap_from_gate(con, g: dict) -> dict:
 
 def route_repairs(con, run: dict, scope: dict, blocking: list[dict]) -> list[str]:
     """Send every open blocking finding to the tasks that own it, at once, so
-    independent repairs run in parallel. Caller holds tx."""
+    independent repairs run in parallel. In lane repair mode the owners of one
+    lane are served by that lane's one repair task. Returns the task ids routed
+    to. Caller holds tx."""
     owners = sorted({f["task_id"] for f in blocking if f.get("task_id")}, key=_tid_key)
+    solo, grouped = [], {}
     for tid in owners:
+        lane = lane_repair.lane_for(con, run, tid)
+        if lane is None:
+            solo.append(tid)
+        else:
+            grouped.setdefault(lane["id"], (lane, []))[1].append(tid)
+    routed = list(solo)
+    for lane, tids in grouped.values():
+        repair = _lane_repair(con, run, lane)
+        text = "; ".join(dict.fromkeys(f"{f['code']} {f.get('location') or ''} {f['summary'][:100]}" for f in blocking
+                                       if f.get("task_id") in tids))
+        _reopen(con, run, scope["id"], repair, text, f"RECHECK {scope['id']} for {repair['id']}: {text}")
+        routed.append(repair["id"])
+    for tid in solo:
         task = state.get_task(con, run["id"], tid)
         if task is None or task["status"] == "cancelled":
             continue
         text = "; ".join(f"{f['code']} {f.get('location') or ''} {f['summary'][:100]}" for f in blocking
                          if f.get("task_id") == tid)
-        state.update_task(con, run["id"], tid, status="changes_required",
-                          pause_reason=f"{scope['id']} RECHECK: repair {text[:160]}")
-        state.emit(con, run, "gate.recheck", f"RECHECK {scope['id']} for {tid}: {text}", audience=f"task:{tid}",
-                   task_id=tid)
-        if gates.worker_live(con, task.get("current_dispatch_id")):
-            from office import dispatch as dispatch_mod
-            dispatch_mod.relet_released_lease(con, run, task)  # #1318: its repair submit must not be lease-lost
-            cur = state.get_dispatch(con, task["current_dispatch_id"]) or {}
-            if dispatch_mod.live_lease(con, run["id"], cur.get("lease_id")) is None:
-                # No lease to submit under (an overlapping live scope kept it from being re-let): telling the session
-                # to fix and submit would end in lease-lost, so the findings wait for the orchestrator.
-                state.emit(con, run, "task.findings_queued", f"{tid} {scope['id']} findings are waiting for you: its live "
-                           f"session {cur.get('id')} holds no lease; office revoke {tid}, then office rerun {tid} --fresh",
-                           task_id=tid)
-                continue
-            state.enqueue(con, run, "notify_worker", {"dispatch_id": task["current_dispatch_id"], "task_id": tid,
-                          "text": f"{scope['id']} convergence findings for you: run office status, fix, then office submit."},
-                          dedup_key=f"notify:{scope['id']}:{tid}:{uuid.uuid4().hex[:6]}", max_attempts=1)
-    return owners
+        _reopen(con, run, scope["id"], task, text, f"RECHECK {scope['id']} for {tid}: {text}")
+    return sorted(routed, key=_tid_key)
+
+
+def _lane_repair(con, run: dict, lane: dict) -> dict:
+    """The lane's one repair task, made if it has none, holding the findings open now. Caller holds tx."""
+    run = state.get_run(con, run["id"])
+    repair = lane_repair.repair_in(con, run, lane) or lane_repair.create(
+        con, run, lane["id"], lane_repair.lane_members(con, run, lane))
+    if joined := [tid for tid in lane_repair.lane_members(con, run, lane) if tid not in repair["depends"]]:
+        state.update_task(con, run["id"], repair["id"], depends=[*repair["depends"], *joined])  # tasks added since
+        repair = state.get_task(con, run["id"], repair["id"])
+    return lane_repair.refresh(con, run, repair)
+
+
+def _reopen(con, run: dict, scope_id: str, task: dict, text: str, summary: str) -> None:
+    """Hand `scope_id`'s RECHECK findings to `task`. A repair that has not started stays planned. Caller holds tx."""
+    tid = task["id"]
+    unstarted = lane_repair.is_repair(task) and task["status"] in ("planned", "queued")
+    state.update_task(con, run["id"], tid, status=task["status"] if unstarted else "changes_required",
+                      pause_reason=f"{scope_id} RECHECK: repair {text[:160]}")
+    state.emit(con, run, "gate.recheck", summary, audience=f"task:{tid}", task_id=tid)
+    if gates.worker_live(con, task.get("current_dispatch_id")):
+        from office import dispatch as dispatch_mod
+        dispatch_mod.relet_released_lease(con, run, task)  # #1318: its repair submit must not be lease-lost
+        cur = state.get_dispatch(con, task["current_dispatch_id"]) or {}
+        if dispatch_mod.live_lease(con, run["id"], cur.get("lease_id")) is None:
+            # No lease to submit under (an overlapping live scope kept it from being re-let): telling the session
+            # to fix and submit would end in lease-lost, so the findings wait for the orchestrator.
+            state.emit(con, run, "task.findings_queued", f"{tid} {scope_id} findings are waiting for you: its live "
+                       f"session {cur.get('id')} holds no lease; office revoke {tid}, then office rerun {tid} --fresh",
+                       task_id=tid)
+            return
+        state.enqueue(con, run, "notify_worker", {"dispatch_id": task["current_dispatch_id"], "task_id": tid,
+                      "text": f"{scope_id} convergence findings for you: run office status, fix, then office submit."},
+                      dedup_key=f"notify:{scope_id}:{tid}:{uuid.uuid4().hex[:6]}", max_attempts=1)
+
+
+def _off_note(con, run: dict, owners: list[str]) -> str:
+    """Why a lane-mode RECHECK of a multi-task lane was still routed task by task, or ""."""
+    why = lane_repair.off_reason(state.get_run(con, run["id"])) if contract.has_lane_repair(run) else None
+    if not why or not any(set(lane["tasks"]) & set(owners) and len(lane_repair.lane_members(con, run, lane)) > 1
+                          for lane in lanes(con, run)):
+        return ""
+    return f"; no lane repair: {why}"
 
 
 def _escalation(con, run: dict, scope: dict, blocking: list[dict], latest: dict) -> dict:
@@ -2443,8 +2527,13 @@ def next_action(con, run: dict, *, dispositions: bool = False) -> str | None:
                     and (gates.worker_live(con, t.get("current_dispatch_id")) or bool(gates.live_task_session(con, run["id"], t["id"])))]
             waiting = [t for t in tasks_in_scope if t and t["status"] == "changes_required"
                        and not (gates.worker_live(con, t.get("current_dispatch_id")) or bool(gates.live_task_session(con, run["id"], t["id"])))]
+            waiting += [t for t in tasks_in_scope if lane_repair.is_repair(t) and t["status"] == "planned"]  # not started
             ready, held = [], []
             for t in waiting:
+                if lane_repair.is_repair(t) and (unmet := [d for d in lane_repair.members(con, run, t)
+                                                           if state.get_task(con, run["id"], d)["status"] != "accepted"]):
+                    held.append(f"{t['id']} waits for {', '.join(unmet)} to be accepted")
+                    continue
                 owner = dispatch.scope_holder(con, run, t)
                 if not owner:
                     # Two overlapping fixes are individually legal now, but become
@@ -2462,7 +2551,11 @@ def next_action(con, run: dict, *, dispositions: bool = False) -> str | None:
                 what = " in parallel" if len(ready) > 1 else ""
                 note = f"; {'; '.join(held)}" if held else ""
                 live_prompts = [f'office prompt {t["id"]} -- "fix findings, then office submit"' for t in live]
-                parts = [*live_prompts, *(rerun.recovery_hint(con, run, t['id']) for t in ready)]
+                unstarted = [t["id"] for t in ready if t["status"] == "planned"]  # a lane repair's first launch
+                launch = ([f"office dispatch {' '.join(unstarted)}" + (" --parallel" if len(unstarted) > 1 else "")]
+                          if unstarted else [])
+                parts = [*live_prompts, *launch,
+                         *(rerun.recovery_hint(con, run, t['id']) for t in ready if t["status"] != "planned")]
                 return (f"{sid} RECHECK repairs ready{what}: "
                         + " ; ".join(parts) + note)
             if held:
@@ -2728,6 +2821,9 @@ def waive_kinds(con, run: dict, scope_id: str, kinds: list[str] | None, *, actor
         if scope is None:
             raise Usage("unknown-scope", f"no lane or shared scope {scope_id}", next_step="office inspect convergence")
         st = scope_state(run, scope["id"])
+        if _recall_repairs(con, run, scope, lane_only=True):  # a waived finding is not repaired
+            run = state.get_run(con, run["id"])
+            scope = find_scope(con, run, scope_id)  # its lane is the members again
         _require_current_waiver_target(con, run, scope, st)
         commit = st.get("commit")
         latest = _latest(con, run, scope["id"], commit) if commit else {}
@@ -2795,6 +2891,9 @@ def cap_waive(con, run: dict, scope_id: str, *, reason: str | None) -> Result:
                           next_step="office status")
         # The routed repairs reopened their owners, so the acceptance key is checked once they are recalled.
         recalled = _recall_repairs(con, run, scope) if st.get("status") == "recheck" else []
+        if recalled:
+            run = state.get_run(con, run["id"])
+            scope = find_scope(con, run, scope_id)  # a cancelled lane repair is no longer one of its tasks
         _require_current_waiver_target(con, run, scope, st)
         commit = st.get("commit") or ""
         unmet = {k: g for k, g in _latest(con, run, scope["id"], commit).items() if not _satisfied(con, run, scope["id"], g, commit)}
@@ -2827,37 +2926,64 @@ def cap_waive(con, run: dict, scope_id: str, *, reason: str | None) -> Result:
                          "this is not landing authority"], next="exceptions only; office status")
 
 
-def _recall_repairs(con, run: dict, scope: dict) -> list[str]:
+def _release(con, run: dict, task: dict) -> None:
+    """Take back a repair routed to `task`: it returns to its accepted revision, and a lane repair that never produced
+    one is cancelled, so its lane is its members again. Caller holds tx."""
+    if lane_repair.is_repair(task) and not task.get("accepted_revision_id"):
+        lane_repair.cancel(con, run, task, "waived or dismissed before it produced a revision")
+    else:
+        state.update_task(con, run["id"], task["id"], status="accepted", pause_reason=None)
+
+
+def _recall_repairs(con, run: dict, scope: dict, *, lane_only: bool = False) -> list[str]:
     """#1228: an orchestrator waiver before the round cap takes back the repairs its RECHECK routed (route_repairs),
     returning each untouched owner to its accepted revision. A repair that is running or has submitted a new
-    revision is refused: it would change the composition the waiver binds. Caller holds tx."""
+    revision is refused: it would change the composition the waiver binds. A lane repair is recalled in any
+    unfinished state (`lane_only`: recall nothing else). Caller holds tx."""
     from office import gates as gates_mod
     recalled = []
     for tid in scope["tasks"]:
         t = state.get_task(con, run["id"], tid)
-        if not t or t["status"] != "changes_required" \
-                or not (t.get("pause_reason") or "").startswith(f"{scope['id']} RECHECK"):
+        if not t:
+            continue
+        reason = t.get("pause_reason") or ""
+        if lane_repair.is_repair(t):
+            # Only a repair whose findings are all this scope's: a lane waiver never drops a shared scope's repair.
+            if t["status"] in ("accepted", "cancelled") or reason.startswith("APPROVED cleanup") \
+                    or {f["scope"] for f in lane_repair.work_findings(con, run, t) if f["scope"]} != {scope["id"]}:
+                continue
+        elif lane_only or t["status"] != "changes_required" or not reason.startswith(f"{scope['id']} RECHECK"):
             continue
         if gates_mod.worker_live(con, t.get("current_dispatch_id")) or gates_mod.live_task_session(con, run["id"], tid) \
                 or t.get("current_revision_id") != t.get("accepted_revision_id"):
             raise Refused("repair-in-progress", f"{tid} is already repairing {scope['id']}'s findings; a waiver now "
                           "would be voided by its next revision", scope=scope["id"],
                           next_step=f"let {tid}'s repair finish and its review return, then office waive {scope['id']} again")
-        state.update_task(con, run["id"], tid, status="accepted", pause_reason=None)
+        _release(con, run, t)
         recalled.append(tid)
     return recalled
 
 
 def producer_sessions(con, run: dict, scope: dict) -> tuple[set[str], bool]:
     """Harness session ids of every dispatch that produced a revision of the scope's
-    tasks, and whether every one of them has a recorded id (False: unknown producer)."""
+    tasks, or of a lane repair over any of them (cancelled ones included), and whether
+    every one of them has a recorded id (False: unknown producer)."""
     ids: set[str] = set()
     complete = True
+    tasks = set(scope["tasks"])
+    tasks |= {t["id"] for t in state.tasks(con, run["id"]) if lane_repair.is_repair(t) and set(t["depends"]) & tasks}
     for r in con.execute("SELECT d.session_id FROM revisions r LEFT JOIN dispatches d ON d.id=r.dispatch_id "
-                         "WHERE r.run_id=? AND r.task_id IN (%s)" % ",".join("?" * len(scope["tasks"])),
-                         (run["id"], *scope["tasks"])):
+                         "WHERE r.run_id=? AND r.task_id IN (%s)" % ",".join("?" * len(tasks)),
+                         (run["id"], *sorted(tasks, key=_tid_key))):
         if r["session_id"]:
             ids.add(r["session_id"])
+        else:
+            complete = False
+    for r in con.execute("SELECT payload_json FROM events WHERE run_id=? AND kind='submit.inline' AND task_id IN (%s)"
+                         % ",".join("?" * len(tasks)), (run["id"], *sorted(tasks, key=_tid_key))):
+        session = (json.loads(r["payload_json"] or "{}") or {}).get("session")
+        if session:
+            ids.add(session)
         else:
             complete = False
     return ids, complete
@@ -2957,11 +3083,15 @@ def decide(con, run: dict, scope_id: str, choice: str, *, quote: str | None, rea
                        exclude_routes=exclude, escalation=None, intake_gap=None, decision=choice, carry_from=None,
                        fallback_available=False, fallback_kind=None, detail=f"operator chose {choice}: cycle {cycle}")
             owners = route_repairs(con, run, scope, blocking) if repair else []
-            reopened = [tid for tid in owners if (state.get_task(con, run["id"], tid) or {}).get("status") == "changes_required"]
+            reopened = [tid for tid in owners
+                        if (state.get_task(con, run["id"], tid) or {}).get("status") in ("changes_required", "planned")]
+            repairing = [t for t in (state.get_task(con, run["id"], tid) for tid in reopened) if lane_repair.is_repair(t)]
+            labels = [lane_repair.label(con, run, t) for t in repairing]
             if not repair:
                 _consider(con, state.get_run(con, run["id"]), scope)
             state.emit(con, run, "convergence.decided", f"{scope['id']}: operator chose {choice}; cycle {cycle} of up to "
                        f"{contract.round_cap(run)} rounds" + (f"; reopens {', '.join(reopened)} for repair" if reopened else "")
+                       + (f" ({'; '.join(labels)})" if labels else "")
                        + ("; the next review excludes the earlier reviewer routes" if choice == "escalate" else ""))
     jobs.kick(con, run["id"])
     if idle:
@@ -2969,7 +3099,9 @@ def decide(con, run: dict, scope_id: str, choice: str, *, quote: str | None, rea
     line = f"{scope['id']}: {choice} recorded (cycle {cycle})"
     if reopened:
         codes = sorted({f["code"] for f in blocking})
-        line += (f"; reopens {', '.join(reopened)} (accepted, now changes_required) to repair {', '.join(codes)}. To "
+        how = ("; ".join(labels) + f"; it repairs {', '.join(codes)}" if labels else
+               f"reopens {', '.join(reopened)} (accepted, now changes_required) to repair {', '.join(codes)}")
+        line += (f"; {how}. To "
                  f"review again without reopening them: office decide {scope['id']} review --quote \"<words>\"; to "
                  f"dismiss a reviewer defect: office disposition {scope['id']}:<code> dismissed --quote \"<words>\"")
     elif choice == "review":
@@ -2977,7 +3109,11 @@ def decide(con, run: dict, scope_id: str, choice: str, *, quote: str | None, rea
     else:
         line += "; reopens no task"
     if choice == "escalate":
-        line += "; for a stronger producer: office rerun <task> --fresh --reroute"
+        unstarted = repairing and repairing[0].get("current_dispatch_id") is None
+        line += (f"; for a stronger producer: office dispatch {repairing[0]['id']} --as <harness>/<model>[@effort]"
+                 if unstarted else
+                 f"; for a stronger producer: office rerun {repairing[0]['id'] if repairing else '<task>'} --fresh "
+                 "--reroute")
     return Result(lines=[line], next="exceptions only; office status")
 
 
@@ -3400,8 +3536,9 @@ def disposition(con, run: dict, spec: str, how: str, note: str, *, quote: str | 
             raise Usage("unknown-finding", f"no non-blocking finding {spec}", next_step="office inspect convergence")
         blocking = [r for r in rows if r["state"] == "open" and not owned]
         coowner_fix = _coowner_accepted_fix(con, run, blocking) if blocking and how == "fixed" else []
+        covered = lane_repair.covered(con, run)  # member -> its lane repair, which does its fixing
         if blocking and how == "fixed" and not coowner_fix:
-            owner = next((r["task_id"] for r in blocking if r.get("task_id")), "<owner>")
+            owner = next((covered.get(r["task_id"], r["task_id"]) for r in blocking if r.get("task_id")), "<owner>")
             owner_live = False
             if owner != "<owner>":
                 otask = state.get_task(con, run["id"], owner)
@@ -3416,7 +3553,7 @@ def disposition(con, run: dict, spec: str, how: str, note: str, *, quote: str | 
                                     "only if the user chooses to waive it")
         if blocking and how == "fix":
             names = ", ".join(sorted({r["code"] for r in blocking}))
-            owners = sorted({r["task_id"] for r in blocking if r["task_id"]}, key=_tid_key)
+            owners = sorted({covered.get(r["task_id"], r["task_id"]) for r in blocking if r["task_id"]}, key=_tid_key)
             repair = " | ".join(f"office rerun {o} --resume|--fresh" for o in owners) or "office amend (no owner yet)"
             raise Usage("user-quote-required", f"{spec} names blocking finding(s) {names}: `fix` is for non-blocking "
                         "findings. A blocking finding is repaired by its owner and verified by the lane recheck; "
@@ -3456,12 +3593,18 @@ def disposition(con, run: dict, spec: str, how: str, note: str, *, quote: str | 
                         state.update_task(con, run["id"], tid, status="accepted", pause_reason=None)
         reopened = []
         if how == "fix":
+            targets: dict[str, dict] = {}
             for tid in sorted({r["task_id"] for r in rows if r.get("task_id")}, key=_tid_key):
-                t = state.get_task(con, run["id"], tid)
+                lane = lane_repair.lane_for(con, run, tid)
+                t = _lane_repair(con, run, lane) if lane else state.get_task(con, run["id"], tid)
                 if t:
-                    if t["status"] == "accepted":
-                        state.update_task(con, run["id"], tid, status="changes_required",
-                                          pause_reason=f"APPROVED cleanup: fix {', '.join(codes)} (no re-review)")
+                    targets.setdefault(t["id"], t)
+            for tid, t in targets.items():
+                if t:
+                    reason = f"APPROVED cleanup: fix {', '.join(codes)} (no re-review)"
+                    if t["status"] == "accepted" or (lane_repair.is_repair(t) and t["status"] == "planned"):
+                        state.update_task(con, run["id"], tid, pause_reason=reason,
+                                          status="planned" if t["status"] == "planned" else "changes_required")
                     is_live = gates.worker_live(con, t.get("current_dispatch_id")) or bool(gates.live_task_session(con, run["id"], tid))
                     if is_live and t.get("current_dispatch_id"):
                         state.enqueue(con, run, "notify_worker", {
@@ -3501,6 +3644,8 @@ def disposition(con, run: dict, spec: str, how: str, note: str, *, quote: str | 
             is_live = task and (gates.worker_live(con, task.get("current_dispatch_id")) or bool(gates.live_task_session(con, run["id"], tid)))
             if is_live:
                 nxt_parts.append(f'office prompt {tid} -- "fix {", ".join(codes)}, then office submit"')
+            elif lane_repair.is_repair(task) and not task.get("current_dispatch_id"):
+                nxt_parts.append(f"office dispatch {tid}")
             else:
                 from office import rerun
                 nxt_parts.append(rerun.refused_route_next(con, run, tid) or f"office rerun {tid} --resume|--fresh")
@@ -3533,10 +3678,18 @@ def _settle_dismissed(con, run: dict, scope_id: str, codes: list[str], *, note: 
         return None
     for tid in scope["tasks"]:
         t = state.get_task(con, run["id"], tid)
-        if (t and t["status"] == "changes_required" and (t.get("pause_reason") or "").startswith(f"{scope_id} RECHECK")
-                and not con.execute(f"SELECT 1 FROM findings WHERE run_id=? AND task_id=? AND {contract.TASK_WORK_FINDINGS}",
-                                    (run["id"], tid)).fetchone()):
-            state.update_task(con, run["id"], tid, status=gates.derive_status(con, run, t), pause_reason=None)
+        waiting = ("changes_required", "planned") if lane_repair.is_repair(t) else ("changes_required",)
+        if (t and t["status"] in waiting and (t.get("pause_reason") or "").startswith(f"{scope_id} RECHECK")
+                and not lane_repair.work_findings(con, run, t)):
+            if (lane_repair.is_repair(t) and t.get("current_revision_id") == t.get("accepted_revision_id")
+                    and not gates.live_task_session(con, run["id"], tid)):
+                _release(con, run, t)  # nothing left for the lane repair to do
+            else:
+                state.update_task(con, run["id"], tid, status=gates.derive_status(con, run, t), pause_reason=None)
+        elif lane_repair.is_repair(t) and t["status"] not in ("accepted", "cancelled"):
+            lane_repair.refresh(con, run, t)  # its ACCEPT lines drop what the user dismissed
+    run = state.get_run(con, run["id"])
+    scope = find_scope(con, run, scope_id)
     latest = _latest(con, run, scope_id, commit)
     queued = _queue_dismissal_review(con, state.get_run(con, run["id"]), scope)
     if queued:
@@ -3679,6 +3832,8 @@ def inspect_lines(con, run: dict, scope_id: str | None = None) -> list[str]:
             continue
         lines.append(f"{s['id']} [{s['status']}] tasks {', '.join(s['tasks'])} round {s['round']} cycle {s['cycle']}"
                      + (f" | shared: {s['why']}" if s["shared"] else "") + (f" | {s['detail']}" if s.get("detail") else ""))
+        if not s["shared"] and (repair := lane_repair.repair_in(con, run, s)):
+            lines.append(f"  lane repair: {lane_repair.label(con, run, repair)} [{repair['status']}]")
         record = scope_state(run, s["id"]).get("carry")
         if record:
             approvals = ", ".join(f"{a['commit'][:10]} (gate {a['gate']})" for a in record["approved"])

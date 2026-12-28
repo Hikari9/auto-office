@@ -27,7 +27,7 @@ import shlex
 import subprocess
 from pathlib import Path, PurePosixPath
 
-from office import contract, briefs, db, discovery, paths, planfile, state, submit
+from office import contract, briefs, db, discovery, lane_repair, paths, planfile, state, submit
 from office.result import Result
 
 EXIT = {"ready": 0, "fix": 1, "stop": 4, "wait": 75}
@@ -549,13 +549,15 @@ def _repair_next(dispatch_id: str, item: str) -> str:
     return prompt("repair the ledger line the reason names")
 
 
-def _signal_next(task_id: str, dispatch_id: str, reason: str) -> str:
-    """The command the orchestrator runs for a stopped worker, by what stopped it."""
+def _signal_next(task_id: str, dispatch_id: str, reason: str, amend_ids: str | None = None) -> str:
+    """The command the orchestrator runs for a stopped worker, by what stopped it. `amend_ids` is the scope an
+    amendment names when it is not the task: a lane repair's members."""
+    amend = amend_ids or task_id
     if reason.startswith("contract-conflict"):
-        return (f'office amend {task_id} --contract -- "<change the ACCEPT line>", or office prompt {dispatch_id} -- '
+        return (f'office amend {amend} --contract -- "<change the ACCEPT line>", or office prompt {dispatch_id} -- '
                 '"<decision>" if the finding is wrong')
     if reason.startswith("findings:"):  # a fix round with nothing to fix: a prompt records neither findings nor a delta
-        return (f'office amend {task_id} -- "<what to fix>" (delivered to the session), or office revoke {task_id} '
+        return (f'office amend {amend} -- "<what to fix>" (delivered to the session), or office revoke {task_id} '
                 f"then office rerun {task_id} --fresh once findings are recorded")
     if reason.startswith("superseded"):  # a stale session ended itself; the current holder continues
         return f"none: {task_id} has a newer session; office status shows it"
@@ -579,9 +581,12 @@ def _signal(con, run: dict, task_id: str | None, d: dict, verdict: str, reasons:
     """Preflight's one side effect: an orchestrator event per distinct reason it stopped for. The
     worktree is never touched."""
     with db.transaction(con, run["id"]):
+        task = state.get_task(con, run["id"], task_id) if task_id else None
+        amend_ids = lane_repair.amend_scope(con, run, task) if task else None
         for reason in reasons:
             state.signal_orchestrator(con, run, source=f"preflight {verdict}", task_id=task_id, dispatch_id=d["id"],
-                                      reason=reason, next_step=_signal_next(task_id or "<task>", d["id"], reason))
+                                      reason=reason,
+                                      next_step=_signal_next(task_id or "<task>", d["id"], reason, amend_ids))
 
 
 def preflight(con, run: dict, cwd: Path) -> Result:
