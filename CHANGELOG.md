@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.18
+
+- `office land` checks before the first merge that every open task PR still merges with a default branch that moved during the run (#1624). On a conflict nothing is merged and `office land --rebase` works.
+
 ## 3.59.17
 
 - Run checks on the merged default branch use the run's own check limit (#1659). A check that does not finish gives a refusal that says so and can be resumed with `office land`, instead of a crash after the merge.

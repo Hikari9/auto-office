@@ -9,9 +9,10 @@ from pathlib import Path
 import pytest
 
 from office import prs
-from test_land import _integration_tree, _main_tree, _plan, _run
+from conftest import start_inline
+from test_land import SCRIPT, _integration_tree, _main_tree, _plan, _run
 from test_landing_gaps import _advance_main
-from test_task_prs import PLAN_STACKED, _accepted_commit, gh, remote_head
+from test_task_prs import PLAN_STACKED, _accepted_commit, gh, github, remote_head
 
 pytestmark = pytest.mark.skipif(
     tuple(int(n) for n in subprocess.run(["git", "--version"], capture_output=True, text=True).stdout.split()[2].split(".")[:2])
@@ -166,7 +167,7 @@ def test_a_real_conflict_refuses_naming_files_and_pushes_nothing(env, monkeypatc
     main = remote_head(bare, "main")
     _conflict(env, 1, t1_head)
     code, out = env.office("land")
-    assert code == 4 and "merge-conflict" in out and "calc.py" in out and "compose by hand" in out, out
+    assert code == 4 and "merge-conflict" in out and "calc.py" in out and "office land --rebase" in out, out
     assert _head_of(env, bare, "T1") == t1_head and remote_head(bare, "main") == main
     assert "recovered" not in _task_pr(env, "T1") and not _events(env, "pr.recovered")
 
@@ -208,13 +209,33 @@ def test_ask_mode_never_recovers_or_pushes(env, monkeypatch):
 
 # ------------------------------------------------------------------ mid-land state
 
-def _stall_t2_on_a_real_conflict(env, monkeypatch):
-    """T1 merges; T2 is reported unmergeable and really conflicts with main."""
-    bare, _, _ = _run(env, monkeypatch, _plan("merge"))
+def _stall_t2_on_a_real_conflict(env, monkeypatch, method="merge"):
+    """T1 merges; main moves only then, and T2 is reported unmergeable and really conflicts with it."""
+    from office import land
+    if method == "merge":
+        bare, _, _ = _run(env, monkeypatch, _plan("merge"))
+    else:  # T2 must not build on T1, by `depends:` or by one dispatch of both: a squashed parent's child is restacked
+        bare = github(env, monkeypatch, repo=SQUASH_ONLY)
+        env.trust()
+        env.script(**SCRIPT)
+        start_inline(env, plan=_plan("merge").replace("depends: T1", "depends: none"), extra=("--issue", "7"))
+        env.office("approve", "plan", "--quote", "go end to end", check=0)
+        env.office("dispatch", "T1", check=0)
+        env.office("dispatch", "T2", check=0)
+        assert env.ojson("status")[1]["data"]["tasks"] == {"T1": "accepted", "T2": "accepted"}
     t2_head = _head_of(env, bare, "T2")
-    _advance_main(env, bare, "mul.py", "def mul(a, b):\n    return b * a  # main\n")
-    _conflict(env, 2, t2_head)
-    code, out = env.office("land")
+    real = land._merge_pinned
+
+    def main_moves_after_t1(con, run, task, *args):
+        proc = real(con, run, task, *args)
+        if task["id"] == "T1":
+            _advance_main(env, bare, "mul.py", "def mul(a, b):\n    return b * a  # main\n")
+            _conflict(env, 2, t2_head)
+        return proc
+
+    with monkeypatch.context() as patch:
+        patch.setattr(land, "_merge_pinned", main_moves_after_t1)
+        code, out = env.office("land")
     assert code == 4 and "merge-conflict" in out and "mul.py" in out, out
     assert "merged so far: T1" in out, out  # the refusal names what the land already merged
     return bare, t2_head
@@ -520,3 +541,84 @@ def test_a_git_without_merge_tree_write_tree_refuses_with_the_by_hand_steps(monk
     with pytest.raises(Refused) as exc:
         land._merge_tree(tmp_path, "a" * 40, "b" * 40)
     assert exc.value.category == "recovery-failed" and "git >= 2.38" in exc.value.message and "compose by hand" in exc.value.next_step
+
+
+def test_1624_a_conflict_of_a_later_pr_refuses_before_the_first_merge_and_rebase_goes_on(env, monkeypatch):
+    """main moved during the run and only T2 conflicts with it: T1 must not be merged first."""
+    bare, _, _ = _run(env, monkeypatch, _plan("merge"))
+    _advance_main(env, bare, "mul.py", "def mul(a, b):\n    return b * a  # main\n")
+    main = remote_head(bare, "main")
+    _conflict(env, 2, _head_of(env, bare, "T2"))
+    code, out = env.office("land")
+    assert code == 4 and "merge-conflict" in out and "T2 conflicts" in out and "mul.py" in out, out
+    assert "nothing was merged" in out and "office land --rebase" in out, out
+    assert [p["state"] for p in gh(env)["prs"]] == ["open", "open"] and remote_head(bare, "main") == main
+    code, out = env.office("land", "--rebase")
+    assert "already-merging" not in out and code == 0, out
+
+
+def test_1624_a_moved_default_branch_without_a_conflict_still_lands(env, monkeypatch):
+    bare, _, _ = _run(env, monkeypatch, _plan("merge"))
+    _advance_main(env, bare, "NOTES.md", "unrelated\n")
+    code, out = env.office("land")
+    assert code == 0 and "T1 #1 merged" in out and "T2 #2 merged" in out, out
+
+
+@pytest.mark.parametrize("method", ["merge", "squash"])
+def test_1624_a_partly_landed_run_stops_before_the_next_merge_when_a_later_pr_conflicts(env, monkeypatch, method):
+    bare, _ = _stall_t2_on_a_real_conflict(env, monkeypatch, method)
+    merges = [c for c in gh(env)["calls"] if c[:2] == ["pr", "merge"]]
+    code, out = env.office("land")
+    assert code == 4 and "merge-conflict" in out and "nothing more was merged" in out and "compose by hand" in out, out
+    assert "office land --rebase" not in out, "it is refused once a PR is merged"
+    assert [c for c in gh(env)["calls"] if c[:2] == ["pr", "merge"]] == merges
+
+
+def test_1624_a_pr_merged_outside_office_does_not_hide_the_conflict_of_a_later_one(env, monkeypatch):
+    from office import land
+    bare, _, _ = _run(env, monkeypatch, _plan("merge"))
+    t1 = _head_of(env, bare, "T1")
+    clone = env.tmp / "outside"
+    subprocess.run(["git", "clone", "-q", "--branch", "main", str(bare), str(clone)], check=True)
+    for args in (("config", "user.name", "t"), ("config", "user.email", "t@t"), ("merge", "-q", "--no-ff", "-m", "by hand", t1)):
+        subprocess.run(["git", "-C", str(clone), *args], check=True)
+    (clone / "mul.py").write_text("def mul(a, b):\n    return b * a  # main\n")
+    for args in (("add", "mul.py"), ("commit", "-qm", "main moved"), ("push", "-q", "origin", "main")):
+        subprocess.run(["git", "-C", str(clone), *args], check=True)
+    view = land._view_pr
+    monkeypatch.setattr(land, "_view_pr", lambda run, number: {"state": "MERGED", "base": "main", "head": t1} if number == 1
+                        else view(run, number))
+    code, out = env.office("land")
+    assert code == 4 and "merge-conflict" in out and "T2 conflicts" in out and "nothing more was merged" in out, out
+    assert not [c for c in gh(env)["calls"] if c[:2] == ["pr", "merge"]]
+
+
+def test_1624_a_default_branch_that_cannot_be_read_stops_the_land_before_any_merge(env, monkeypatch):
+    from office import land
+    _run(env, monkeypatch, _plan("merge"))
+    real = land._git
+    monkeypatch.setattr(land, "_git", lambda repo, *args, **kw: subprocess.CompletedProcess(args, 128, "", "no route to host")
+                        if args == ("fetch", "-q", "origin", "main") else real(repo, *args, **kw))
+    code, out = env.office("land")
+    assert code == 4 and "fetch-failed" in out and "nothing was merged" in out, out
+    assert [p["state"] for p in gh(env)["prs"]] == ["open", "open"]
+
+
+@pytest.mark.parametrize("old_git", [False, True])
+def test_1624_only_a_git_too_old_for_the_check_goes_on_without_it(env, monkeypatch, old_git):
+    from office import land
+    bare, _, _ = _run(env, monkeypatch, _plan("merge"))
+    _advance_main(env, bare, "NOTES.md", "unrelated\n")
+    real = land._git
+
+    def git(repo, *args, **kw):
+        if args[:2] == ("merge-tree", "--write-tree") and (old_git or len(set(args[-2:])) == 2):
+            return subprocess.CompletedProcess(args, 129 if old_git else 128, "", "it failed")
+        return real(repo, *args, **kw)
+
+    monkeypatch.setattr(land, "_git", git)
+    code, out = env.office("land")
+    if old_git:
+        assert code == 0 and "T2 #2 merged" in out, out
+    else:
+        assert code == 4 and "git merge-tree" in out and [p["state"] for p in gh(env)["prs"]] == ["open", "open"], out
