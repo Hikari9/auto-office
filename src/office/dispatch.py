@@ -38,9 +38,9 @@ from office import (
 from office import config as office_config
 from office.result import Result
 from office.state import Refused, Usage
-from office.util import (DEAD, atomic_write_json, atomic_write_text, claim_signalable, dumps, now_iso, parse_iso,
+from office.util import (DEAD, atomic_write_json, atomic_write_text, claim_signalable, cut_reason, dumps, now_iso, parse_iso,
                          pid_alive, pid_gone, pid_state,
-                         process_is, process_start, sha256_obj, short, loads)
+                         process_is, process_start, sha256_obj, short, loads, with_next)
 
 LEASE_TTL_SECONDS = 4 * 3600
 # A harness session id lands in a resume argv: plain id characters only, never a leading dash.
@@ -6790,19 +6790,20 @@ def job_route_wait(con, run: dict, job: dict) -> dict:
 
 
 
-def trial_launch_failed(con, run: dict, dispatch_id: str | None, why: str) -> bool:
+def trial_launch_failed(con, run: dict, dispatch_id: str | None, why: str, next_step: str | None = None) -> bool:
     """A trial dispatch whose launch job failed for good: queue its recovery instead of a bare blocker.
     False when the dispatch is not a live trial. Caller holds the transaction."""
-    return _queue_trial_recovery(con, run, state.get_dispatch(con, dispatch_id) if dispatch_id else None, why)
+    return _queue_trial_recovery(con, run, state.get_dispatch(con, dispatch_id) if dispatch_id else None, why, next_step)
 
 
-def _queue_trial_recovery(con, run: dict, d: dict | None, why: str) -> bool:
+def _queue_trial_recovery(con, run: dict, d: dict | None, why: str, next_step: str | None = None) -> bool:
+    """`next_step` is what the refusal that ended the launch says to do; a recovery that blocks shows it (#1781)."""
     trial = open_trial(con, (d or {}).get("id"))
     if not trial:
         return False
     # The mark keeps `_close_trial` from abandoning a trial whose recovery is on its way.
     con.execute("UPDATE route_trials SET outcome=?, updated_at=? WHERE id=?",
-                (dumps({"recovery": "queued", "why": why[:300]}), now_iso(), trial["id"]))
+                (dumps({"recovery": "queued", "why": why[:300], "next_step": next_step}), now_iso(), trial["id"]))
     state.enqueue(con, run, "trial_recovery", {"dispatch_id": d["id"], "task_id": d["task_id"], "why": why[:300]},
                   dedup_key=f"trial-recovery:{d['id']}", max_attempts=2)
     state.emit(con, run, "trial.recovering", f"{d['task_id']} trial route {trial['route']} did not run to a submission "
@@ -7216,14 +7217,15 @@ def _recovery_blocked(con, run: dict, d: dict, trial: dict, status: str, reason:
     """Stop here: the worktree and the lease stay as they are, the trial is settled and the task blocks with
     a next step. Nothing is launched and no lease moves. A dispatch whose worker is confirmed gone is ended,
     so it does not stay a live session for the next dispatch to refuse on; one whose exit is not confirmed is
-    left as it is."""
+    left as it is. The task keeps every next step a refusal gave: the one in `reason`, and the failed launch's (#1781)."""
+    reason = with_next(reason, (loads(trial.get("outcome"), None) or {}).get("next_step"))
     with db.transaction(con, run["id"], rules=storage_rules.TRIAL_EVENTS):
         task = state.get_task(con, run["id"], d["task_id"])
         if exited:
             _end_failed_dispatch(con, run, d["id"], "launch_failed")
         set_trial_status(con, trial, status, origin="recovery", detail=reason, outcome={"recovery": "blocked", "why": reason})
         if task and task["current_dispatch_id"] == d["id"] and task["status"] in ("running", "launching"):
-            state.update_task(con, run["id"], task["id"], status="blocked", pause_reason=f"trial {trial['route']}: {reason}"[:300])
+            state.update_task(con, run["id"], task["id"], status="blocked", pause_reason=cut_reason(f"trial {trial['route']}: {reason}", 300))
             state.emit(con, run, "task.blocked", f"{d['task_id']} trial route {trial['route']} failed: {reason}; no fallback "
                        f"was started. {next_step}", task_id=d["task_id"], dispatch_id=d["id"])
     return {"recovery": "blocked", "reason": reason}
@@ -7251,7 +7253,7 @@ def _recovery_fallback(con, run: dict, task: dict, d: dict, trial: dict) -> tupl
         fresh = candidates.route_role(con, state.pinned_config(run), run, "executor", task_id=task["id"], exact=route,
                                       dispatch_kind="fix" if task.get("current_dispatch_id") else "fresh")
     except Refused as refused:  # e.g. policy-unreadable: the fallback cannot be shown to be permitted
-        return None, f"the recorded fallback {route} cannot be confirmed ({refused.message})"
+        return None, with_next(f"the recorded fallback {route} cannot be confirmed ({refused.message})", refused.next_step)
     if fresh.get("status") != "selected" or fresh.get("selected") != route:
         why = "; ".join(f"{r['candidate']}: {r['reason']}" for r in (fresh.get("rejected") or [])[:2]) or fresh.get("status")
         return None, f"the recorded fallback {route} no longer qualifies ({why})"
@@ -7269,29 +7271,30 @@ def job_trial_recovery(con, run: dict, job: dict) -> dict:
         raise
     except Exception as exc:
         return _recovery_crashed(con, run, job["payload"]["dispatch_id"], f"{type(exc).__name__}: {exc}",
-                                 exited=progress["exited"]) or _reraise(exc)
+                                 exited=progress["exited"], refused_next=getattr(exc, "next_step", None)) or _reraise(exc)
 
 
 def _reraise(exc: BaseException):
     raise exc
 
 
-def _recovery_crashed(con, run: dict, dispatch_id: str, err: str, *, exited: bool = False) -> dict | None:
+def _recovery_crashed(con, run: dict, dispatch_id: str, err: str, *, exited: bool = False,
+                      refused_next: str | None = None) -> dict | None:
     """The recovery failed (an exception in it, or its job failed for good): block the task and settle the
     trial, so neither waits for a recovery that is not coming. None when there is no open trial."""
     d = state.get_dispatch(con, dispatch_id)
     trial = open_trial(con, dispatch_id) if d else None
     if not trial:
         return None
-    return _recovery_blocked(con, run, d, trial, "abandoned", f"the recovery itself failed ({err[:200]})",
+    return _recovery_blocked(con, run, d, trial, "abandoned", with_next(f"the recovery itself failed ({err[:200]})", refused_next),
                              f"The worktree is preserved; office rerun {d['task_id']} --fresh, or office dispatch "
                              f"{d['task_id']} --reroute", exited=exited)
 
 
-def trial_recovery_failed(con, run: dict, job: dict, err: str) -> None:
+def trial_recovery_failed(con, run: dict, job: dict, err: str, refused_next: str | None = None) -> None:
     """A trial_recovery job that failed for good (killed twice, a version mismatch): the same block. Caller holds
     the transaction."""
-    _recovery_crashed(con, run, job["payload"].get("dispatch_id"), err)
+    _recovery_crashed(con, run, job["payload"].get("dispatch_id"), err, refused_next=refused_next)
 
 
 def _trial_recovery(con, run: dict, job: dict, progress: dict) -> dict:
@@ -7349,7 +7352,7 @@ def _trial_recovery(con, run: dict, job: dict, progress: dict) -> dict:
             if cur.get("lease_id") and not fresh_lease:
                 raise Refused("lease-lost", f"{cur['lease_id']} is no longer this dispatch's live lease")
         except Refused as refused:
-            reason = f"a gate no longer allows the fallback ({refused.message})"
+            reason = with_next(f"a gate no longer allows the fallback ({refused.message})", refused.next_step)
         else:
             reason = None
             now = now_iso()

@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.59.1
+
+- A task that a refused background job blocks now shows what the refusal says to do next (#1781). `office status` prints the refusal's next step in full after the shortened reason, for every job kind, and the `job.failed` event keeps it. Before, only the reason was recorded, so the task was blocked with no recovery command.
+
 ## 3.59.0
 
 - A run started with an empty `worktree.setup` can now recover (#1754). `office resume` takes the value the repo's config files state now, before it retries a blocked lane, and records the old and new value as `run.setup_applied`; accepted tasks and finished reviews stay. The build block message, the plan format and `office submit --help` say the Next.js build must be its own check item, and a build that fails for a missing program with an empty `worktree.setup` says so instead of "check command not found".

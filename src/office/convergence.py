@@ -58,7 +58,7 @@ from office import (briefs, candidates, contract, db, gates, jobs, lane_delta, l
 from office import risk as risk_mod
 from office.result import Result
 from office.state import Refused, Usage
-from office.util import dumps, now_iso, sha256_obj, short
+from office.util import cut_reason, dumps, now_iso, sha256_obj, short
 
 CONVERGED = ("approved", "waived", "not_required")
 # A scope in one of these never carries a whole review; only its code review carries when just the visual spec moved.
@@ -2242,7 +2242,7 @@ def settle(con, run: dict, scope: dict) -> None:
         exhausted = g.get("review_status") in FALLBACK_STATUSES
         _set_scope(con, run, scope["id"], status="unavailable" if g.get("review_status") in contract.NO_ANSWER
                    else "evidence_blocked" if g.get("review_status") == contract.EVIDENCE_BLOCKED else "attention",
-                   detail=f"{g['kind']} {g.get('review_status')}: {(g.get('summary') or '')[:200]}",
+                   detail=f"{g['kind']} {g.get('review_status')}: {cut_reason(g.get('summary'), 200)}",
                    fallback_available=bool(exhausted), fallback_kind=g["kind"])
         return
     # RECHECK on at least one gate: one consolidated repair set.
@@ -2632,7 +2632,7 @@ def next_action(con, run: dict, *, dispositions: bool = False) -> str | None:
             kind = "visual" if fb["kind"] == "visual" else "convergence"
             inspect = " --inspected <every screenshot>, only if you can view them" if kind == "visual" else ""
             return (f"{sid}: no specialist reviewer returned a verdict (runtime status, not a verdict, no round spent). "
-                    f"Reason: {(fb.get('summary') or 'not recorded')[:520]}. Re-run "
+                    f"Reason: {cut_reason(fb.get('summary') or 'not recorded', 520)}. Re-run "
                     f"only the review on a fallback reviewer: office review {sid}:{kind} [--as <harness>/<model>[@effort]]; or, "
                     f"as the orchestrator you are authorized to review on the reviewer's behalf (independent only if you did "
                     f"not produce the work; else it is refused or recorded as degraded): office review {sid}:{kind} --report "
