@@ -1863,12 +1863,18 @@ def job_lane_visual(con, run: dict, job: dict) -> dict:
             if f.get("reference_screenshot"):
                 images.append(Path(f["reference_screenshot"]))
                 lines.append(f"{f['task']} reference {f['viewport']} state {f['state']}: {Path(f['reference_screenshot']).name}")
-        # #1544: what the executor captured itself (other roles, widths, before/after) reaches the reviewer too.
-        for tid, files in _executor_artifacts(con, run, [t for t, _ in targets]).items():
-            for p in files:
-                if p.suffix.lower() in briefs.ARTIFACT_IMAGE_SUFFIXES:
-                    images.append(p)
-                    lines.append(f"{tid} executor-captured (from {briefs.ARTIFACTS_DIR}/, producer evidence): {p.name}")
+    # #1544: what the executor captured itself (other roles, widths, before/after) reaches the reviewer too.
+    # #1804: a lane repair declares no screen, yet it is who captures what a visual finding asked for. Its pictures are
+    # shown also when only the screens that differ on a moved base are.
+    fixed = [t for tid in scope["tasks"] if (t := state.get_task(con, run["id"], tid)) and lane_repair.is_repair(t)
+             and t["status"] == "accepted"]
+    for tid, files in _executor_artifacts(con, run, [*([] if screens else (t for t, _ in targets)), *fixed]).items():
+        repairs = next((f", the repair of {', '.join(t['depends'])}: newer than their own pictures of the same state"
+                        for t in fixed if t["id"] == tid), "")
+        for p in files:
+            if p.suffix.lower() in briefs.ARTIFACT_IMAGE_SUFFIXES:
+                images.append(p)
+                lines.append(f"{tid} executor-captured (from {briefs.ARTIFACTS_DIR}/, producer evidence{repairs}): {p.name}")
     shown = frames if not screens else [d["new"] for d in screens.differing if d["new"]]
     measurements = [m for f in shown for m in (f.get("measurements") or [])]
     requirements = state.current_requirements(con, run["id"])
