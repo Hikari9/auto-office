@@ -388,6 +388,111 @@ def _audit_scope_job(con, run: dict, plan: list[dict], checkout: Path, commit: s
             return {"status": WAITING, "reports": [], "reason": "the subagent reviews are running"}
     return _compose(con, run, plan, retry=retry, ran=ran,
                     fresh=set(collected or ()) | {i["gate"]["id"] for i in pending if "gate" in i})
+# ------------------------------------------------------------------ what the lane review owes the audits (#1789)
+
+RESTATED, REFUTED, ADDED = "restated", "refuted", "added"
+
+
+def blocking_findings(con, run: dict, gate: dict) -> list[dict]:
+    """The blocking findings the subagents reported on the commit lane review `gate` judges, each under the code the lane
+    reviewer answers it by. The codes depend only on the composition, so its brief, its corrections and its result agree,
+    and a later composition of the scope never reuses one."""
+    from office import gates, review_parse
+    commit = gate["input_key"].partition(":")[2]
+    if not commit:
+        return []
+    rows = {}
+    for row in con.execute("SELECT * FROM gates WHERE run_id=? AND kind='self_review_subagent' AND review_status=? "
+                           "AND instr(input_key, ?) > 0 ORDER BY rowid",
+                           (run["id"], contract.COMPLETED, f":{commit}:")).fetchall():
+        rows[row["input_key"]] = row
+    if not any(r["verdict"] != "APPROVED" for r in rows.values()):
+        return []
+    earlier = con.execute(
+        "SELECT COUNT(DISTINCT input_key) FROM gates WHERE run_id=? AND scope=? AND kind='convergence_review' "
+        "AND rowid < (SELECT MIN(rowid) FROM gates WHERE run_id=? AND scope=? AND kind='convergence_review' AND input_key=?)",
+        (run["id"], gate["scope"], run["id"], gate["scope"], gate["input_key"])).fetchone()[0]
+    out = []
+    for row in rows.values():
+        reply = paths.run_dir(run["id"]) / "dispatches" / row["reviewer_dispatch_id"] / "reply.txt"
+        try:
+            found = [f for f in review_parse.parse(gates._last_block(reply.read_text(encoding="utf-8", errors="replace")),
+                                                   contract=contract.of(run)).findings if f.get("blocking")]
+        except OSError:  # its verdict is on record, so what it blocked on must not vanish with the file
+            found = [{"code": "", "severity": "high", "level": "high", "blocking": True, "location": "", "action": "",
+                      "summary": f"the subagent answered {row['verdict']}, but its reply {reply} cannot be read"}] \
+                if row["verdict"] != "APPROVED" else []
+        for f in found:
+            out.append({**f, "code": f"A{(earlier + 1) * 100 + len(out) + 1}", "audit_code": f["code"],
+                        "task": row["task_id"], "owners": f.get("owners") or [row["task_id"]]})
+    return out
+
+
+def unanswered(findings: list[dict], parsed) -> list[dict]:
+    """The audit findings a lane reply neither restates under their code nor retracts with evidence."""
+    said = {f["code"] for f in parsed.findings} | {r["code"] for r in parsed.retracted if r.get("evidence")}
+    return [f for f in findings if f["code"] not in said]
+
+
+def finding_lines(findings: list[dict]) -> list[str]:
+    return [f"- {f['code']} [{f.get('severity')}, blocking] {f['task']} {f.get('location') or ''} {f['summary']}"
+            + (f" | proposed fix: {f['action']}" if f.get("action") else "") for f in findings]
+
+
+ANSWER_RULE = ("Check each against the code and answer it by its code: repeat it as a FINDING line under that code (blocking, "
+               "or non-blocking when it need not hold the work), or write RETRACT <code> | <evidence from the code that it is "
+               "wrong>. APPROVED is not accepted while one is unanswered.")
+
+
+def owed_text(findings: list[dict]) -> str:
+    """The brief's list of audit findings the lane reviewer must answer."""
+    return "\n".join(["", "OPEN BLOCKING AUDIT FINDINGS. " + ANSWER_RULE, *finding_lines(findings)]) if findings else ""
+
+
+def unanswered_problem(findings: list[dict]) -> str:
+    """Codes first: `office status` cuts long reasons, and the codes are what the next review has to answer."""
+    return (f"blocking audit findings {', '.join(f['code'] for f in findings)} are unanswered by the approving review: "
+            + "; ".join(f"{f['code']} ({f['task']} {f.get('location') or ''} {f['summary'][:100]})" for f in findings))
+
+
+def settle_findings(con, run: dict, gate: dict, parsed) -> list[dict]:
+    """Add the audit findings a RECHECK or INTAKE_GAP reply left unanswered to it, still blocking, and record how each one
+    was answered. An APPROVED that leaves one unanswered never gets here. Caller holds the transaction."""
+    findings = blocking_findings(con, run, gate)
+    if not findings:
+        return []
+    missing = {f["code"] for f in unanswered(findings, parsed)}
+    evidence = {r["code"]: r["evidence"] for r in parsed.retracted}
+    restated = {f["code"]: f for f in parsed.findings}
+    parsed.findings.extend({k: v for k, v in f.items() if k not in ("task", "audit_code")}
+                           for f in findings if f["code"] in missing)
+    answers = [{"code": f["code"], "task": f["task"], "location": f.get("location"), "summary": f["summary"],
+                "how": ADDED if f["code"] in missing else RESTATED if f["code"] in restated else REFUTED,
+                "blocking": f["code"] in missing or bool((restated.get(f["code"]) or {}).get("blocking")),
+                "evidence": evidence.get(f["code"]) if f["code"] not in restated else None} for f in findings]
+    state.emit(con, run, "self_review.findings_answered", f"{gate['scope']} audit findings: "
+               + "; ".join(answer_text(a) for a in answers), payload={"gate": gate["id"], "answers": answers})
+    return answers
+
+
+def answer_text(a: dict) -> str:
+    how = {ADDED: "not answered by the lane reviewer, so it stays blocking",
+           RESTATED: "confirmed, " + ("blocking" if a["blocking"] else "non-blocking"),
+           REFUTED: f"refuted by the lane reviewer: {a['evidence']}"}[a["how"]]
+    return f"{a['code']} {a['task']} {a.get('location') or ''} {a['summary'][:120]} ({how})"
+
+
+def answers_of(con, run: dict, gate_id: str) -> list[dict]:
+    """How the lane review `gate_id` answered the audit findings, as recorded."""
+    out = []
+    for row in con.execute("SELECT payload_json FROM events WHERE run_id=? AND kind='self_review.findings_answered' "
+                           "ORDER BY seq", (run["id"],)).fetchall():
+        payload = json.loads(row["payload_json"] or "{}")
+        if payload.get("gate") == gate_id:
+            out = payload["answers"]
+    return out
+
+
 def collected_gates(job: dict) -> list[str] | None:
     """The subagent gates a compose job composes, or None for a job that launches them. A compose job belongs to the chain
     it was queued in: a redispatch (a later epoch) launches the subagents anew rather than composing the failed ones."""

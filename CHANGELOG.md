@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.58.3
+
+- A lane review can no longer approve past a blocking finding of an Office subagent audit without saying so (#1789). The reviewer answers each one by code: it repeats it as a finding or retracts it with evidence. An `APPROVED` that leaves one out is asked again and then recorded as no verdict, and `office status` names the open codes and the next command; a `RECHECK` that leaves one out keeps it blocking. `office inspect convergence` shows every answer. Before, the audits were only text in the reviewer's brief, and an audit that was reused lost its findings.
+
 ## 3.58.2
 
 - An upgrade that replaces the install at the same path no longer stops root wakes (#1786). The running wake supervisor sees that its install changed, finishes the ticks in flight, starts its successor on the new version and exits; the successor reads on from the saved cursors. `office status` prints `wake: not served (<reason>)` instead of `wake: armed` when no supervisor serves the run, and then sends the root to `office wait`.

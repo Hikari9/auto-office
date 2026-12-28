@@ -7,6 +7,7 @@ revision, commit and rubric. A missing, invalid or wrong-commit report blocks co
 #1233: a new run funds these audits on XL only (`review.self_review_audit_gears`). These tests exercise the audit
 machinery on S, M and L runs, so their config funds every gear, as a run started before #1233 does.
 """
+import json
 import os
 from pathlib import Path
 
@@ -219,7 +220,6 @@ def test_a_task_with_no_accepted_revision_blocks(env):
 def test_a_queued_self_review_gate_is_owned_by_its_lane_convergence_job(env):
     """#961: the convergence review job runs a self-review gate inline but names the lane gate in its payload, so a
     just-queued self-review gate read as 'no job is queued or running' and fired a false stall."""
-    import json
     from conftest import approved_run
     from office import gates, state
     approved_run(env)
@@ -241,3 +241,75 @@ def test_a_queued_self_review_gate_is_owned_by_its_lane_convergence_job(env):
                 (run["id"], json.dumps({"gate_id": "Glane", "scope": "L-T1"}), run["office_version"]))
     con.commit()
     assert gates.owner_state(con, run, gate)[0] == "queued"
+
+
+# ------------------------------------------------------------------ the lane review answers the audits (#1789)
+
+AUDIT = ("VERDICT: RECHECK\nFINDING F1 | medium | blocking | calc.py:1 | add drops the carry | keep it | owner: T1\n"
+         "FINDING F2 | low | non-blocking | calc.py:2 | naming | rename | owner: T1\nNEXT fix F1")
+REFUTES = "VERDICT: APPROVED\nRETRACT A101 | calc.py:2 adds both operands\nNEXT proceed"
+
+
+def _audited_run(env, *replies):
+    _s_run(env, gear="L", code_reviewer=[{"reply": AUDIT}], convergence_reviewer=[{"reply": r} for r in replies])
+
+
+def _lane(env):
+    return _gates(env, "convergence_review")[-1]
+
+
+def _findings(env):
+    return _q(env, "SELECT * FROM findings WHERE gate_kind='convergence_review' ORDER BY created_at")
+
+
+def test_an_approval_silent_about_a_blocking_audit_finding_is_asked_again(env):
+    _audited_run(env, APPROVED, REFUTES)
+    assert _roles(env).count("convergence_reviewer") == 2
+    gate = _lane(env)
+    assert gate["verdict"] == "APPROVED" and gate["round"] == 1
+    first, second = [(paths.run_dir(gate["run_id"]) / "dispatches" / d["id"] / "brief.md").read_text() for d in _q(
+        env, "SELECT id FROM dispatches WHERE gate_id=? ORDER BY rowid", (gate["id"],))]
+    assert "OPEN BLOCKING AUDIT FINDINGS" in first and "- A101 [medium, blocking] T1 calc.py:1 add drops the carry" in first
+    assert "A102" not in first, "a non-blocking audit finding needs no answer"
+    assert "CORRECTION: your APPROVED leaves these blocking audit findings unanswered" in second
+    code, out = env.office("inspect", "convergence", check=0)
+    assert "A101 T1 calc.py:1 add drops the carry (refuted by the lane reviewer: calc.py:2 adds both operands)" in out
+
+
+def test_an_approval_that_never_answers_is_no_verdict_and_status_names_the_finding(env):
+    _audited_run(env, APPROVED)
+    assert _roles(env).count("convergence_reviewer") == 4  # the first ask plus review_reprompt_max (3) more
+    gate = _lane(env)
+    assert gate["review_status"] == contract.INVALID_RESULT and gate["verdict"] is None
+    code, out = env.office("status", check=0)
+    assert "A101" in out and "office review L-T1:convergence" in out, out
+    report = env.tmp / "report.txt"
+    report.write_text(APPROVED)
+    code, out = env.office("review", "L-T1:convergence", "--report", str(report))
+    assert code != 0 and "A101" in out
+    report.write_text(REFUTES)
+    env.office("review", "L-T1:convergence", "--report", str(report), check=0)
+    assert _lane(env)["verdict"] == "APPROVED"
+
+
+@pytest.mark.parametrize("retract", ["RETRACT A101", "RESOLVED A101"])
+def test_a_retraction_without_evidence_is_no_answer(env, retract):
+    _audited_run(env, f"VERDICT: APPROVED\n{retract}\nNEXT proceed", REFUTES)
+    assert _roles(env).count("convergence_reviewer") == 2
+
+
+def test_a_recheck_that_leaves_an_audit_finding_out_keeps_it_blocking(env):
+    _audited_run(env, "VERDICT: RECHECK\nFINDING F1 | high | blocking | calc.py:1 | other | fix | owner: T1\nNEXT fix")
+    rows = {f["code"]: f for f in _findings(env)}
+    assert set(rows) == {"F1", "A101"} and rows["A101"]["blocking"] and rows["A101"]["task_id"] == "T1"
+    assert _roles(env).count("convergence_reviewer") == 1
+    event = _q(env, "SELECT payload_json FROM events WHERE kind='self_review.findings_answered'")[0]
+    assert [a["how"] for a in json.loads(event["payload_json"])["answers"]] == ["added"]
+
+
+def test_a_finding_confirmed_as_non_blocking_needs_a_disposition(env):
+    _audited_run(env, "VERDICT: APPROVED\nFINDING A101 | medium | non-blocking | calc.py:1 | carry | keep it | owner: T1\nNEXT go")
+    (f,) = _findings(env)
+    assert f["code"] == "A101" and f["state"] == "nonblocking" and _lane(env)["verdict"] == "APPROVED"
+    code, out = env.office("status", check=0)
+    assert "L-T1:A101" in out
