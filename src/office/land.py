@@ -240,6 +240,7 @@ def _land_merge(con, run: dict, mode: str, snap: dict, deploy: dict, *, redeploy
     _require_head_approvals(con, run)
     if lane_repair.repairs(con, run) and (s := prs.settings(con, run)).get("enabled"):
         prove_lane_prs(con, run, method=s["merge_method"], base=s["base_branch"], integrated=commit)
+    _require_clean_merges(con, run)
     before = _merge_all(con, run, res)
     before = landing.get("rollback") or before  # a rerun's `before` already holds the merges
     _record(con, run, rollback=before)
@@ -266,6 +267,55 @@ def _land_merge(con, run: dict, mode: str, snap: dict, deploy: dict, *, redeploy
     _record(con, run, merged={"commit": main, "integration_commit": commit, "rollback": before, "at": now_iso()})
     res.next = closeout.DOCS_STEP + "office close"
     return res
+
+
+def _require_clean_merges(con, run: dict) -> None:
+    """Before any merge of this land: every open task PR still merges with a default branch that moved during the run
+    (#1624). A conflict found after some PRs are merged leaves a half-landed run that `office land --rebase` refuses."""
+    s = prs.settings(con, run)
+    if not s.get("enabled"):
+        return
+    merged = {t["id"] for t in integration.accepted_set(con, run) or [] if (t.get("pr") or {}).get("merged")}
+    base, repo = s["base_branch"], Path(run["repo_root"])
+    if (fetched := _git(repo, "fetch", "-q", "origin", base)).returncode != 0:
+        raise Refused("fetch-failed", f"cannot read {base} from origin to check the task PRs against it: "
+                      f"{fetched.stderr.strip()[:160]}; nothing {'more ' if merged else ''}was merged",
+                      preserved="every task PR and the accepted integration", next_step="office land, once origin answers")
+    tip = paths.git(repo, "rev-parse", f"origin/{base}")
+    if _git(repo, "merge-base", "--is-ancestor", tip, integration.compose_base(run)).returncode == 0:
+        return
+    tasks = [t for t in integration._topo(_landing_tasks(con, run)) if prs.has_pr(t)]
+    commits = {t["id"]: _accepted_commit(con, t) for t in tasks}
+
+    def still_open(done: set[str]) -> list[tuple[str, str]]:
+        # A squashed or rebased parent conflicts here with its own child, which the merge loop restacks: only the tasks
+        # that do not hold a merged one are tried then.
+        gone = [commits[d] for d in done if d in commits] if s["merge_method"] != "merge" else []
+        return [(tid, commit) for tid, commit in commits.items() if tid not in done
+                and not any(_git(repo, "merge-base", "--is-ancestor", g, commit).returncode == 0 for g in gone)]
+
+    try:
+        _, conflict = _fold(repo, run, tip, still_open(merged))
+    except Refused:
+        if _git(repo, "merge-tree", "--write-tree", tip, tip).returncode == 0:
+            raise
+        return  # git is too old to try it: the merges themselves decide, as before
+    if conflict is None:
+        return
+    adopted = {t["id"] for t in tasks if t["id"] not in merged and (t.get("pr") or {}).get("number")
+               and (_view_pr(run, t["pr"]["number"]) or {}).get("state") == "MERGED"}
+    if adopted:  # merged outside Office: the merge loop adopts it, and only the others can still conflict
+        merged |= adopted
+        _, conflict = _fold(repo, run, tip, still_open(merged))
+        if conflict is None:
+            return
+    uid, files = conflict
+    raise Refused("merge-conflict", f"{base} moved to {tip[:12]} during the run and {uid} conflicts with it on "
+                  f"{', '.join(files) or 'files'}; nothing {'more ' if merged else ''}was merged",
+                  preserved="every task PR and the accepted integration",
+                  next_step=COMPOSE_BY_HAND.format(base=base) if merged else "office land --rebase" + (f" (reopens {uid} to resolve it on the new base)"
+                                                      if contract.has_rebase_carry(run) else
+                                                      f"; if that refuses, {COMPOSE_BY_HAND.format(base=base)}"))
 
 
 def _require_tree(deployed: str, expected: str, what: str) -> None:
