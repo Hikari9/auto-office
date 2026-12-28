@@ -573,7 +573,7 @@ def _accept_composed(con, run: dict, ctx: dict, review: tuple[str, dict] | None 
 MISSING_DEPS_HINT = ("the composed worktree is a fresh checkout with no installed dependencies (anything not in git, "
                      "such as node_modules or a virtualenv, is absent and is recreated on every compose); declare the "
                      "repo's install once as `worktree.setup` in .auto-office/config.yaml (Office runs it in every new "
-                     "worktree), or make the plan's run-level `checks:` install them first, e.g. "
+                     "worktree; office resume takes it into a running run), or make the plan's run-level `checks:` install them first, e.g. "
                      "`pnpm install --frozen-lockfile && pnpm lint`, then office amend plan")
 
 

@@ -686,7 +686,7 @@ def run_get(con, run_arg: str, key: str, origin: bool, cwd: Path) -> Result:
                if top == "verification" and leaf in VERIFICATION_REPIN
                else f"office config --run {short} --apply-routing --quote \"<user's words>\""
                if top in ("roles", "routing") else f"office config --run {short} --apply-quota --quote \"<user's words>\""
-               if top == "quota" else None)
+               if top == "quota" else "office resume" if key == "worktree.setup" else None)
         res.notices.append(f"note: the config files now say {_show(key, live_value)} ({live_where}); the run keeps its "
                            "pinned value" + (f" until {how}" if how else ""))
         res.data["live"] = {"value": live_value, "origin": live_where}
@@ -706,7 +706,8 @@ def run_set(con, run_arg: str, key: str, raw: str, quote: str | None) -> Result:
     kind = RUN_SETTABLE.get(key)
     if kind is None:
         raise _usage(f"a run's pinned {key} is read-only; only {', '.join(sorted(RUN_SETTABLE))} can be set on a run",
-                     next_step="office config --run <id> --apply-routing, --apply-quota or --apply-verification re-pins from the config files")
+                     next_step="office config --run <id> --apply-routing, --apply-quota or --apply-verification re-pins from the config files; "
+                               "office resume takes the current worktree.setup")
     run = state.find_run(con, run_arg)
     if run is None:
         raise _usage(f"no run {run_arg!r}", next_step="office list shows run ids")

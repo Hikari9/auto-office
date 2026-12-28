@@ -62,7 +62,7 @@ non_goals:
 - <explicitly out of scope>
 actions:
 - <irreversible or external action> | preconditions: <a>; <b>
-checks: <command run on the composed result: a fresh checkout, so install deps in it>   (optional)
+checks: <command run on the composed result: a fresh checkout, so install deps in it>   (optional; a list of `- ` items works too, and a Next.js build must be its own check item, never chained)
 end_state: ask | preview | merge | e2e   (the user's intake answer; default ask)
 deploy_preview: <command>   (needed by preview; the user confirmed it at intake)
 deploy_prod: <command>      (needed by e2e)

@@ -184,7 +184,7 @@ file, or a declared shared interface). Conflicts and failures are surfaced; `off
 until integration is accepted and a landing is recorded (`--handoff <pr>` or the commit reachable
 from the default branch). The integration worktree is recreated from git on every compose, so it
 holds no installed dependencies. The repo declares its install once as `worktree.setup` in
-`.auto-office/config.yaml` (pinned into the run policy at `office start`, with `setup_timeout_s` and
+`.auto-office/config.yaml` (pinned into the run policy at `office start`; `office resume` moves the run to the `worktree.setup` the config files state now and records `run.setup_applied` with the old and new value, #1754; with `setup_timeout_s` and
 `applies_to`, default task, integration, and check); Office runs that command once in each new task,
 integration, and check worktree and logs it to `setup.log`. A failed task setup is a notice and the agent still launches, except exit 127 (the command is not on PATH), which stops the dispatch with an `office doctor` hint because it fails the same way in every worktree (#364). Without it, run-level checks install in
 the command (`pnpm install --frozen-lockfile && pnpm lint`). A check that is not found reports

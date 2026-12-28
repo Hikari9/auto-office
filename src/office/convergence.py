@@ -932,7 +932,8 @@ def _build_authority(run: dict, repo: Path, commit: str) -> str | None:
             return form
     # Even the same package.json script can run different code through wrappers, manager config, or dependencies.
     # Neither the candidate nor a matching manifest on main is authority to launch a new check.
-    raise ValueError(f"authorize `{command}` explicitly in the plan's run-level checks before running the "
+    raise ValueError(f"authorize `{command}` explicitly as its own check item in the plan's run-level checks (a line "
+                     f"`- {command}` under `checks:`; a command chained with && does not count) before running the "
                      "composed Next.js build, then office resume")
 
 
@@ -1035,7 +1036,13 @@ def _check_production_build(con, run: dict, scope: dict, composed: dict, job_id:
             outcome = gates.run_commands(con, run, [command], checkout, rev, {"id": None}, environment=environment)
         logs = [r["log"] for r in outcome.get("results", []) if r.get("log")]
         if outcome["verdict"] != "PASS":
-            detail = f"composed Next.js build: {outcome['summary']}" + (f"; log {logs[0]}" if logs else "")
+            why = outcome["summary"]
+            if (outcome["verdict"] == "UNAVAILABLE" and why.startswith("check command not found")
+                    and not worktree_setup.settings(run)["setup"]):
+                why = (f"`{command}` needs a program the review checkout does not have, and worktree.setup is empty, so "
+                       "nothing was installed there; set worktree.setup in .auto-office/config.yaml to the repo's "
+                       "install command, then office resume takes it")
+            detail = f"composed Next.js build: {why}" + (f"; log {logs[0]}" if logs else "")
             return {"status": "blocked", "detail": detail}
         return {**composed, "production_build": {"tree": composed["tree"], "command": command,
                                                 "log": logs[0] if logs else None}}
@@ -1076,7 +1083,7 @@ def job_converge(con, run: dict, job: dict) -> dict:
         receipt = composed.get("production_build")
         if receipt and receipt["command"] not in _approved_build_checks(run):
             composed = {"status": "blocked", "detail": "the approved Next.js build check was removed while composing; "
-                        "authorize it in the plan's run-level checks, then office resume"}
+                        "authorize it as its own check item in the plan's run-level checks, then office resume"}
         if composed["status"] != "composed":
             _set_scope(con, run, scope["id"], status=composed["status"], detail=composed["detail"])
             state.emit(con, run, f"convergence.{composed['status']}", f"{scope['id']} {composed['status'].upper()}: "
