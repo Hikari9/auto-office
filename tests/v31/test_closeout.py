@@ -295,3 +295,26 @@ def test_merge_record_for_another_integration_keeps_the_handoff(env, monkeypatch
     stored = state.get_run(con, rid)["landing"]
     assert stored["handoff"] == HANDOFF_PR and stored.get("status") != "landed", stored
     assert _office_worktrees(env) == []
+
+
+def test_1709_an_amendment_queued_for_a_removed_task_does_not_block_the_close(env):
+    from conftest import PLAN_ONE, task_row
+    from office import gates, state
+    from test_issue_1085_amend_after_revoke import AMEND, EXTERNAL, _convergence_both_unaccepted
+    _convergence_both_unaccepted(env)
+    env.office("revoke", "T2", env=EXTERNAL, check=0)
+    env.office(*AMEND, env=EXTERNAL, check=0)
+
+    def unapplied():
+        con = env.con()
+        run = state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
+        return [b for b in gates.close_blockers(con, run) if "not applied" in b]
+
+    assert any("(T2)" in b for b in unapplied()), "a task still in the plan keeps blocking"
+    env.write_plan(PLAN_ONE)
+    env.office("amend", "plan", "--contract", "--", "T2 is not needed", env=EXTERNAL, check=0)
+    assert task_row(env, "T2")["status"] == "cancelled"
+    assert env.con().execute("SELECT status FROM deliveries WHERE task_id='T2'").fetchone()[0] == "queued"
+    left = unapplied()
+    assert not any("(T2)" in b for b in left), left
+    assert any("(T1)" in b for b in left), "T1 has not applied it: that still blocks"

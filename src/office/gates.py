@@ -3956,8 +3956,10 @@ def close_blockers(con, run: dict) -> list[str]:
     for t in state.tasks(con, run["id"]):
         if t["status"] not in ("accepted", "cancelled"):
             out.append(f"{t['id']} is {t['status']}")
+    # A task a later plan removed never gets another session, so nobody is left to apply its amendment (#1709).
     pending = con.execute("SELECT amendment_id, task_id FROM deliveries WHERE run_id=? AND status IN ('queued','delivered') "
-                          "ORDER BY amendment_id, task_id", (run["id"],)).fetchall()
+                          "AND task_id NOT IN (SELECT id FROM tasks WHERE run_id=? AND status='cancelled') "
+                          "ORDER BY amendment_id, task_id", (run["id"], run["id"])).fetchall()
     if pending:
         named = ", ".join(f"{r['amendment_id']} ({r['task_id']})" for r in pending[:4])
         out.append(f"{UNAPPLIED_PREFIX} not applied: {named}" + (f" and {len(pending) - 4} more" if len(pending) > 4 else ""))
