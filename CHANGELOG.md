@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.61.3
+
+- The README and the docs it links to match the code again. They now say how run storage is chosen between SQLite and Postgres and how to move it, and they correct outdated commands, options, defaults, routing examples, hooks, version pinning, and cleanup, review and landing rules. Docs only, no change in behavior.
+
 ## 3.61.2
 
 - `office gc` compares the size with the cap and says when it is still over, by how much, and how much of it unfinished runs hold (#1824). It said "under cap" whenever it had removed nothing. Past the cap it no longer sweeps and counts the same run twice. The rows `office doctor --probe-vision` records are not listed as runs with a missing close receipt, and a run that does miss it is named with its end reason. A file that is not UTF-8 no longer stops the cleanup of its run, and saved patches keep the exact bytes and line endings.

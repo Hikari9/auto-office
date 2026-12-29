@@ -7,8 +7,8 @@ This is the **first, deliberately reviewable slice** of
 The [Wayfinder #601](https://github.com/Hikari9/auto-office/issues/601)
 and its decision tickets #602–#606 remain authoritative. This work does not
 yet implement the full catalog publish/rollback transaction, bound per-task
-routing envelopes, soft shared quota reservations, first-Run prompt or the
-approved desktop/mobile registry interface.
+routing envelopes, soft shared quota reservations or first-Run prompt.
+The web UI shows the registry in Settings, under Models & Routing.
 
 The canonical lineage map at `catalog/lineages.yaml` separates a **named
 model series** (e.g. `openai/gpt-sol`) from the broader
@@ -37,7 +37,7 @@ runs pinning earlier versions remain under their older runtime contract.
 
 ## Global user-owned version ceilings
 
-A global user-level key, independent of `catalog/seed.yaml` and current
+A global user-level key, independent of the shipped catalog and current
 quota/benchmark/conformance, expresses an *inclusive* maximum denied
 version for a specific lineage:
 
@@ -107,7 +107,7 @@ This code does not change those legacy rules.
   passed.
 - All unknown future versions must be staged with provenance before being
   promoted by a later atomic publication transaction.
-- `catalog/seed.yaml` and existing historical rows are not rewritten.
+- Existing historical catalog rows are not rewritten.
   No default dispatchability, reviewer/plan trust, benchmark index, telemetry
   setting, or live quota threshold changed.
 - The default telemetry policy remains opt-in/off. New code never launches

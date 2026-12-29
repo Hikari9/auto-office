@@ -146,6 +146,7 @@ Runtime or evidence status is separate from both. Only `COMPLETED` carries a ver
 | `REVOKED` | The orchestrator stopped the reviewer (`office revoke`). Not a reviewer failure: no route is excluded and no fallback runs. | No |
 | `EVIDENCE_BLOCKED` | The evidence the review needs could not be produced (for example a visual capture). | No |
 | `INVALID_RESULT` | The reviewer answered but left no readable reply. | No |
+| `DEFERRED` | The host was too busy for the reviewer to start in time (section 12). `office resume` retries it. | No |
 
 Visual capture comparability (`COMPARABLE | INVALID_COMPARISON | NOT_APPLICABLE | CAPTURE_BLOCKED`)
 stays evidence state, as before.
@@ -330,8 +331,9 @@ Plan waves are never review boundaries, and having several planners adds no extr
 When every task of a lane is accepted, Office composes their accepted revisions onto the run base into
 one composed commit and runs, on that same commit and in parallel:
 
-- one independent convergence review, when the gear funds independent code review
-  (`independent_code_review` in the gear preset, recorded on the run as `code_review`);
+- one independent convergence review, on a run with a pinned fastlane policy, on a lane that changes a
+  security-sensitive path, or when the gear funds independent code review (`independent_code_review` in the gear
+  preset, recorded on the run as `code_review`);
 - one specialist visual review, when a task in the lane has user-visible acceptance. Shared scopes
   get no visual review, except `S-rebase` on a run that carries approvals over a moved default branch
   ([section 13](#13-integration-rebase-landing-and-receipts)).
@@ -357,8 +359,8 @@ composed commit of the lanes involved. It is required when lanes share:
 - an interface (`interfaces: provides X` in one lane, `consumes X` in another),
 - a cross-lane acceptance dependency (`accept_needs: T2` on a task whose acceptance needs another lane's result),
 - a shared outcome (`converge:`) or a `shared:` registry,
-- or high integration risk: the run's recorded high risk (`risk.high`: production blast radius, L/XL size,
-  irreversible) or a task declaring `integration_risk: high`. Office reads these markers as they are
+- or high integration risk: the run's recorded signal (`risk.integration`: production blast radius or
+  irreversible) or a task declaring `integration_risk: high`. Size is not integration risk. Office reads these markers as they are
   and adds no new classification. Absence of a marker is never risk.
 
 Lanes that merely ran in the same wave, with none of these, add no review. When a prior independent
@@ -617,8 +619,9 @@ office waive <scope> --reason "<why the open findings are acceptable>"
 ```
 
 The reason must be substantive (at least four words, twenty characters, not a placeholder such as `ok` or
-`ship it`) or the command is refused. It works only on a scope that spent its cap, never from a dispatched
-agent, and only on runs that pinned a cap at start. The reviewer verdict stays `RECHECK`; it is never rewritten to
+`ship it`) or the command is refused. It works only on a scope whose latest round returned `RECHECK`,
+at the cap or before it. Before the cap it recalls the routed repairs, and a repair that is running or has submitted
+a revision refuses it. It never works from a dispatched agent, and only on runs that pinned a cap at start. The reviewer verdict stays `RECHECK`; it is never rewritten to
 `APPROVED`. Each waived gate gets a receipt bound to the scope, the gate kind and the composed tree that records
 the reason, the underlying verdict, the unresolved findings (code, level, location, owners), the round and cap, and
 the orchestrator session that exercised it. A recomposition to a different tree voids it; one with the same tree
@@ -639,7 +642,7 @@ office decide <scope> escalate|continue|waive|stop|review --quote "<user's words
 | `escalate` | A new bounded cycle that excludes the earlier reviewer routes. For a stronger producer, also `office rerun <task> --fresh --reroute` (a lane repair: `office rerun X1 --fresh --reroute`, or `office dispatch X1 --as <route>` before it has run). |
 | `continue` | A new bounded cycle on the same routes. The open blocking findings are routed to their owners, which reopen as `changes_required`, and the command prints which tasks it reopens. In lane repair mode they go to the lane's repair task. |
 | `review` | A new bounded cycle that reviews the composed lane again and reopens no accepted producer. The open findings go to the reviewer, which resolves or restates them. On a stalled lane (section on lane review recovery: queued or reviewing with nothing composing or reviewing it), it recomposes the lane in the same round and cycle, because no verdict was recorded. |
-| `waive` | Land despite the unmet gate. Needs landing authority (section 11); it records a user waiver of each unmet gate. Every kind is checked before any is waived, so a gate that cannot be waived stops the whole command. |
+| `waive` | Accept the unmet gate. Needs landing authority (section 11); it records a user waiver of each unmet gate. It does not replace an approving code review at land (section 11). Every kind is checked before any is waived, so a gate that cannot be waived stops the whole command. |
 | `stop` | Pause the lane: its tasks are paused and nothing from it lands. |
 
 Round exhaustion is never turned into `INTAKE_GAP`. `office decide` is refused for workers and needs
@@ -653,8 +656,10 @@ orchestrator records their words instead of sending the finding to a producer wi
 office disposition <scope>:<code>[,<code>] dismissed --quote "<user's words>"
 ```
 
-Without `--quote` a blocking finding is refused and the message names `--quote`; `fixed`, `follow-up` and `fix`
-never apply to a blocking finding. With it, the quote is recorded as the user's authority (the note defaults to it),
+Without `--quote` a blocking finding is refused and the message names `--quote`; `follow-up` and `fix`
+never apply to a blocking finding. `fixed` applies only when one of its owners has an accepted revision newer than the
+finding, and the finding has several owners or is a visual finding that names no file; the lane recheck still verifies
+it. With `--quote`, the quote is recorded as the user's authority (the note defaults to it),
 the finding stops holding work (state `nonblocking`, disposition `dismissed` by the user), and any repair the finding had
 routed is released. When the scope is already in `recheck`, dismissing its last open finding queues the next
 independent review in the remaining authorized round or cycle, even when the composition is unchanged. It does
@@ -707,9 +712,13 @@ dismissed only with the user's `--quote` (section 9, Dismissing a blocking findi
 
 ## 11. Waivers and landing authority
 
-Required convergence and visual reviews are hard landing gates. Outside the round cap, waiver authority is
-landing authority for the run, never a role. The round-cap waiver of section 9 is the one exception: the
+Required convergence and visual reviews are hard landing gates. Except for `office waive`, waiver authority is
+landing authority for the run, never a role. `office waive` (section 9) is the one exception: the
 orchestrator exercises it without landing authority, and it never grants any.
+
+A waiver settles the scope, but it is not an approving code review. `office land` refuses a task PR whose lane or
+shared scope converged on a waiver when no current code review approved its work (`no-approving-review`). A waived
+visual review alone does not cause that refusal.
 
 | Actor | Holds waiver authority | Command |
 |---|---|---|
@@ -865,6 +874,12 @@ identity, then what ran there: nothing new, a review of only the difference, a f
 approval. A degraded orchestrator fallback is named as not independent. It never says it is the PR's independent
 review. An unmoved run, and a run without the pin, post the same comment as before.
 
+**Review status.** With that comment Office sets the commit status `independent-review` on the PR head, but only when
+an independent review approved that head, or a combined version that contains it. In the second case the head must hold
+all of the task's accepted work; only the merges of a restack may be missing. A waiver, a degraded orchestrator review, a `v3.1` task review and a head made after the
+approval do not set it. Office then says why the status is not set. When the default branch requires the status and
+GitHub refuses the merge, land refuses with `review-status-missing`.
+
 A head that update-branch made gets the same statement about the reviewed base. When the default branch moved past
 that base again, the comment also names the newest base and says no new review ran on it. An updated head never
 carries a degraded review: that land refuses.
@@ -909,7 +924,7 @@ Runs pinned to `v3.1` keep these semantics; Office never converts them.
 | Plan review | Rolling: after `CHANGES_REQUIRED`, dispatch while the amendment is re-reviewed; a defect blocks its scope until cleared | Initial plan only: `RECHECK` holds only named tasks; same reviewer; once closed, no amendment is re-reviewed |
 | Requirement problems | `PLAN_DEFECT` + `office amend plan --contract --redirect ...` / `office submit --redirect ...` | `INTAKE_GAP` + `office amend requirements --quote ...` |
 | Round budget | Gear `*_max_rounds` | 3 substantive rounds per RECHECK sequence (lane cap configurable), then `office waive` or `office decide` (lanes) or orchestrator-owned findings (plan; cap user-overridable) |
-| Waivers | `office approve waive T2:<gate> --quote ...` (user) | Lane gates; landing authority; bound to the composed commit |
+| Waivers | `office approve waive T2:<gate> --quote ...` (user) | Lane gates; landing authority, except `office waive` on a `RECHECK`; bound to the composed tree |
 
 ### Out-of-scope defects from executors
 

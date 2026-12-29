@@ -1,6 +1,6 @@
 # Storage locking
 
-Every write transaction on runs.db says which run it writes and which cross-run rules it relies on:
+Every write transaction on the Office database says which run it writes and which cross-run rules it relies on:
 
 ```python
 with db.transaction(con, run["id"], rules=(storage_rules.ROUTE_COOLDOWNS,)):
@@ -198,7 +198,6 @@ If waits pass 1 s again, start from what the failed test prints.
 | Module | Function | Why it needs every writer to wait | Hold time on SQLite |
 |---|---|---|---|
 | `storage.sqlite` | `SqliteBackend.migrate` | X12: it changes the schema every run reads and writes. It takes the lock only when the schema is behind. | 110 ms median, 437 ms worst of 20 opens of a new database, timed around the whole connect (2026-12-22, load average 32) |
-
 | `storage.commands` | `_verify` | It reads every table and has to see one state. | SQLite 129 to 180 ms median, 215 ms worst; Postgres 209 to 265 ms median, 365 ms worst (on 100,000 events (15 MB), two series of 5, 2026-12-23, load average 18 to 23) |
 | `storage.move` | `_to_postgres` | X12: no row may change while the database is backed up, copied and fenced. One transaction on each engine. | SQLite side 1213 to 1746 ms median, 2589 ms worst; Postgres side 1012 to 1505 ms median, 2094 ms worst (on 100,000 events (15 MB), two series of 5, 2026-12-23, load average 18 to 23) |
 | `storage.move` | `_copy_to_sqlite` | X12: the same, on the way back. | Postgres side 729 to 1092 ms median, 3491 ms worst; SQLite side 28 to 43 ms median, 235 ms worst (on 100,000 events (15 MB), two series of 5, 2026-12-23, load average 18 to 23) |
@@ -206,7 +205,7 @@ If waits pass 1 s again, start from what the failed test prints.
 | `storage.move` | `_undo` | X12: it lifts the fence of a move that did not finish. | under 1 ms median and worst (on 100,000 events (15 MB), two series of 5, 2026-12-23, load average 18 to 23) |
 | `storage.postgres` | `PostgresBackend.migrate` | X12: it creates the schema. It takes the lock only when the schema is behind. | 392 to 603 ms median, 825 ms worst for a new database (on 100,000 events (15 MB), two series of 5, 2026-12-23, load average 18 to 23) |
 
-The move and `verify` times grow with the database: they read every row. A move is refused while a run is active, so it holds up no run. `office db verify` is not: on a large database, every writer waits, or gives up at its time limit, until it has read all of it.
+The move and `verify` times grow with the database: they read every row. A move is refused while a job is claimed or a task lease is active, but other open runs wait until it ends. `office db verify` is not refused: on a large database, every writer waits, or gives up at its time limit, until it has read all of it.
 
 ## Inventory
 

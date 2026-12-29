@@ -9,7 +9,7 @@ The goal is simple: take a human intent and turn it into a reviewable, resumable
 - **Distribution:** `auto-office`
 - **Python package:** `office`
 - **CLI:** `office`
-- **State authority:** SQLite `runs.db` (WAL)
+- **State authority:** one database. SQLite `runs.db` (WAL) is the default. For Postgres, `office db setup` creates a database and login role on a local server that already runs, and `office db move` switches to it ([docs/storage.md](docs/storage.md))
 - **Core rule:** agents decide; the runtime records, isolates, routes, verifies, and resumes
 
 Auto Office is deliberately not a generic multi-agent chat framework. It has a lifecycle, hard invariants, role-specific routing, isolated worktrees, immutable submissions, independent review, integration gates, version-pinned runs, and explicit landing authority.
@@ -84,7 +84,7 @@ Auto Office turns those into runtime behavior rather than hoping every agent rem
 
 ### Install the skills as a plugin
 
-This repo is a plugin marketplace for both Claude Code and Codex / ChatGPT. The plugin ships the skills only; you still need the CLI above.
+This repo is a plugin marketplace for both Claude Code and Codex / ChatGPT. The plugin ships the skills only; you still need the CLI ([step 1](#1-install-the-cli)).
 
 ```bash
 # Claude Code
@@ -99,7 +99,7 @@ Both marketplaces install the generated `./plugin-dist` package, which exposes *
 
 `disable-model-invocation: true` (Claude Code) keeps the full hub, Lean, Intake and Takeover manual-only. `/auto-review` sets it too: it stays explicitly invocable, and model auto-invocation is disabled. Codex may not honor this flag; that is untested.
 
-Without the CLI, the root skill asks once whether to install it or use Lean. It hands off to Lean only on the user's choice, and saves that choice until reset.
+Without the CLI, the root skill asks once whether to install it or use Lean. It hands off to Lean only on the user's choice, and saves only "Lean, don't ask again", until reset.
 
 The repo-root `SKILL.md` and `skills/` are canonical. `python3 scripts/build_plugin_distribution.py --sync` regenerates `plugin-dist/`, the marketplace source; `--check` and `scripts/check_ecosystem.py` fail when it drifts. Eight retired skills keep their source paths for pinned runs but are not in the plugin.
 
@@ -138,16 +138,17 @@ office install
 office doctor
 ```
 
-`office install` is idempotent. It registers the current runtime and installs the harness integrations that Auto Office can verify safely. Existing config is backed up before Office-managed entries are changed. `office install --only <harness>` limits it to one harness, `--item <id>` (repeatable: `session.start`, `prompt.submit`, `tool.pre`, `read-rules`) to the integration items you accept, and `--no-hooks` registers the runtime without writing any harness config. The separately installed `/auto-office` skill offers `office install --no-hooks` during its explicit first-run onboarding. `office install` registers the CLI runtime and optional harness hooks, **not plugin skills**.
+`office install` is idempotent. It registers the current runtime and installs the harness integrations that Auto Office can verify safely. On macOS it also schedules a daily `office gc`, even with `--no-hooks`, which removes the worktrees of older finished runs after saving unmerged work (`office gc --schedule remove` turns it off). Existing config is backed up before Office-managed entries are changed. `office install --only <harness>` limits it to one harness, `--item <id>` (repeatable: `session.start`, `prompt.submit`, `tool.pre`, `turn.stop`, `read-rules`, and `herdr-hermes` for Hermes) to the integration items you accept, and `--no-hooks` registers the runtime without writing any harness config. The separately installed `/auto-office` skill offers `office install --no-hooks` during its explicit first-run onboarding. `office install` registers the CLI runtime and optional harness hooks, **not plugin skills**.
 
-On macOS, `office install` (and the first worktree Office creates) also writes an empty `.metadata_never_index` file in Office's state home and its worktrees root (`~/.local/state/auto-office` and `~/.local/state/auto-office/worktrees` by default), so Spotlight never indexes task worktrees and their dependency trees. It is idempotent and needs no sudo. `office doctor` warns when the marker is missing and prints the one-line fix.
+On macOS, `office install` (and the first worktree Office creates) also writes an empty `.metadata_never_index` file in Office's state home, its worktrees root and its data home (`~/.local/state/auto-office`, `~/.local/state/auto-office/worktrees` and `~/.local/share/auto-office` by default), and in the existing linked-worktree folders of repositories it has runs in, so Spotlight never indexes task worktrees and their dependency trees. It is idempotent and needs no sudo. `office doctor` warns when the marker is missing and prints the one-line fix.
 
 | Agent / harness | After `office install` |
 |---|---|
-| **Claude Code** | Installs managed `SessionStart`, `UserPromptSubmit`, and write-guard `PreToolUse` hooks in `~/.claude/settings.json`. |
+| **Claude Code** | Installs managed `SessionStart`, `UserPromptSubmit`, `Stop`, and write-guard `PreToolUse` hooks, and read-only reviewer rules in `permissions.allow`, in `~/.claude/settings.json`. |
 | **Codex** | No config is written; explicit `office` commands are the contract. |
 | **agy / Antigravity** | No session-start hook is available; the agent uses explicit `office` commands/status. |
 | **Hermes** | No automatic hook installation; use explicit `office` commands. |
+| **OpenCode, Kilo, Pi** | No hooks are written; use explicit `office` commands. |
 | **Herdr** | When running inside Herdr, dispatches can open real agent panes and Office tracks/reclaims them. |
 
 ### Minimal CLI runtime lookup (TSV)
@@ -190,7 +191,7 @@ checks remain authoritative. See `skills/auto-adapter/SKILL.md` for registration
 
 `office doctor` verifies the installed runtime, hook state, pinned runtimes, visual prerequisites, and known harness defects. If it reports `install: STALE`, reinstall the checkout rather than trusting the version string alone. `office doctor --fix` repairs Office-managed integration drift while preserving and backing up unrelated configuration.
 
-`office update --check` checks the release on GitHub `main` and, for source installs, compares the checkout with its tracked upstream without installing updates. `office update` pulls a clean Auto Office source checkout and reinstalls it (for an editable install it first builds and starts the new commit from a temporary worktree, and puts the checkout back if the final build fails), or upgrades the `auto-office` tool when installed from GitHub, then refreshes the runtime registration and runs `office doctor`.
+`office update --check` compares a source install's checkout with its tracked upstream, or any other install with the release on GitHub `main`, without installing updates. `office update` pulls a clean Auto Office source checkout and reinstalls it (for an editable install it first builds and starts the new commit from a temporary worktree, and puts the checkout back if the final build fails), or upgrades the `auto-office` tool when installed from GitHub, then refreshes the runtime registration and runs `office doctor`.
 
 > **For coding agents:** do not silently install or rewrite global harness configuration. If `office` is missing, ask the human before running `uv tool install ...` or `office install`; once installed, use the CLI contract below.
 
@@ -203,7 +204,7 @@ An agent operating Auto Office should:
 1. run `office --version` and `office doctor` when bootstrapping a machine/session;
 2. use `office start` or `office resume` rather than inventing lifecycle state;
 3. follow `next:` instead of editing Office state directly;
-4. never edit `runs.db`, generated run views, receipts, or telemetry by hand;
+4. never edit the database, generated run views, receipts, or telemetry by hand;
 5. submit plans and implementation through `office submit`;
 6. let the runtime dispatch reviewers and evaluate acceptance;
 7. use `office inspect ...` or `--verbose` when it needs more detail.
@@ -220,7 +221,7 @@ uv tool install --editable .
 uv venv && uv pip install -e '.[visual,test]'
 ```
 
-To put a checkout on your PATH as the installed runtime:
+To reinstall the checkout that your installed `office` came from:
 
 ```bash
 office update --no-pull     # atomic: builds a new install root, then swaps the office link in one rename
@@ -228,7 +229,7 @@ office update --no-pull     # atomic: builds a new install root, then swaps the 
 
 `office update` runs `office install` and `office doctor` itself. A plain `uv tool install --force` deletes the
 `office` link and tool environment before rebuilding them, so hooks that fire meanwhile skip with one line on stderr.
-For a first install, or when `office` cannot start:
+For a first install, to switch to a checkout, or when `office` cannot start:
 
 ```bash
 uv tool install --force --reinstall-package auto-office "auto-office[visual] @ <checkout>"
@@ -238,7 +239,7 @@ office doctor
 
 Why `--reinstall-package auto-office`? `uv` can otherwise reuse a cached wheel from an older commit with the same release number. This rebuilds only the Auto Office package and keeps dependencies such as playwright cached. `--reinstall` or `--no-cache` would re-download every dependency. `office doctor` should report that the install matches its source checkout and commit.
 
-> **Cross-release note:** runs are pinned to their Auto Office MAJOR.MINOR line. A PATCH upgrade is served by the newest registered patch on that line. Crossing a MAJOR/MINOR is explicit with `office upgrade`; do not overwrite the runtime environment for active runs on an older line without pinning that runtime first.
+> **Cross-release note:** runs are pinned to their Auto Office MAJOR.MINOR line. A PATCH upgrade is served by the newest registered patch on that line. A later MINOR of the same MAJOR also serves the run, and Office moves the run to it when nothing is in flight and no migration or plan review stands in the way. Crossing a MAJOR, or a MINOR marked breaking, is explicit with `office upgrade`; do not overwrite the runtime environment for active runs that the new runtime does not serve without pinning the old runtime first.
 
 ### 4. Make the repository worktree-safe
 
@@ -283,7 +284,7 @@ office dispatch T1 T2 --parallel
 # Act when work, findings, stalls, or decisions arrive.
 office wait
 
-# Once all tasks are accepted, compose + verify the integrated result.
+# Office composes and verifies the integrated result itself. Then follow the end state.
 office land
 
 # For end-state=ask, choose merge/preview/e2e or hand off the ready PRs.
@@ -291,15 +292,15 @@ office land
 office close
 ```
 
-`office close` is a cleanup sweep, not just a state change. After a real merge it fast-forwards the local base branch to `origin/<base>` (a dirty checkout of it is left alone and the user is asked), removes only the worktrees and `office/<run>/` branches Office created for the run (`git branch -d`, never `-D`), and runs `git worktree prune`. A `--handoff` close marks a PR Office opened ready (a PR it did not open keeps its draft state) and keeps everything for after the user merges. It warns (non-blocking) when the diff changes code but no CHANGELOG/README the repo keeps, and every path ends with one `office close done — <summary>` line.
+`office close` is a cleanup sweep, not just a state change. After a real merge it fast-forwards the local base branch to `origin/<base>` (a dirty checkout of it is left alone and the user is asked), removes only the worktrees and `office/<run>/` branches Office created for the run (local branches only, each after a merge proof that also covers squash merges), and runs `git worktree prune`. A `--handoff` close marks a PR Office opened ready (a PR it did not open keeps its draft state) and leaves the base sync for after the user merges; the run's worktrees are removed after unmerged work is saved. It warns (non-blocking) when the diff changes code but no CHANGELOG/README the repo keeps, and every path ends with one `office close done — <summary>` line.
 
 ### Safe worktree cleanup and recovery
 
-Closeout cleanup is independently recorded in `runs.db` as a `cleanup_runs` receipt. A crash after the run is marked **closed** does not strand cleanup: run `office close --run <id>` again to retry only the unfinished tail. A close that hands a PR to the user **retains** its checkouts until landing is verified; after an external merge use `office close --landed-externally <merged-PR-URL> --run <id>` (also supported for already-closed handoffs).
+Closeout cleanup is independently recorded in the database as a `cleanup_runs` receipt. A crash after the run is marked **closed** does not strand cleanup: run `office close --run <id>` again to retry only the unfinished tail. A close that hands a PR to the user also removes the run's worktrees, after saving unmerged work; after an external merge use `office close --landed-externally <merged-PR-URL> --run <id>` (also supported for already-closed handoffs).
 
-Removal is conservative: Office checks its run-owned or recorded worktree, same Git repository identity, live Git worktree registration and locks, live agents/Herdr panes, local staged and unstaged edits, and a current **online origin** ref containing the actual worktree commit (not merely an identical tree). Before deletion it verifies an archive of all untracked and ignored files, including private environment files, outside the prunable run directory. Unproven commits, changes, pane attachments, missing archive proof, and pinned runtimes are **retained with a reason**. The close report gives removed/retained counts and approximate bytes reclaimed; a terminal run remains closed even when cleanup is incomplete.
+Removal is conservative: Office checks its run-owned or recorded worktree, same Git repository identity, live Git worktree registration and locks, other active runs, and live agents/Herdr panes. Unmerged or unverifiable commits and tracked edits are first saved as patch and diff files outside the prunable run directory. Before deletion it also verifies an archive there of untracked and ignored files, including private environment files; a run worktree's regenerable dependency and build caches are not archived. Locked worktrees, pane attachments, live agents, identity mismatches, failed saves, and pinned runtimes are **retained with a reason**. The close report gives removed/retained counts and approximate bytes reclaimed; a terminal run remains closed even when cleanup is incomplete.
 
-The separate opt-in path for older finished runs is:
+Every close also sweeps older finished runs under a time budget, and `office gc` does it on demand (`--dry-run` previews). To inspect, clean or keep one older run:
 
 ```bash
 office cleanup --older                  # preview old run/version, refs, dates, GB and blockers; no deletion
@@ -375,7 +376,7 @@ flowchart TB
 
 ### 5. Submission captures an immutable revision
 
-`office submit` captures the executor's worktree exactly as it exists—including uncommitted edits—into an immutable revision. Replays are deduplicated. Files outside the task's declared scope are refused.
+`office submit` captures the executor's worktree exactly as it exists—including uncommitted edits—into an immutable revision. Replays are deduplicated. Tracked edits outside the task's declared scope are refused. New files outside it are left out of the revision, and edits there to harness config files (such as `.claude/`) are not captured.
 
 The runtime then evaluates the current revision through the gates funded by the run:
 
@@ -384,7 +385,7 @@ The runtime then evaluates the current revision through the gates funded by the 
 - once every task of its lane is accepted, one independent convergence review of the composed lane, plus visual capture + visual review when the acceptance contract is user-visible;
 - later, run-level integration checks.
 
-There is no routine per-task independent code review under the current review contract.
+There is no routine per-task independent code review under the current review contract. XL tasks also get an advisory self-review audit by a separate session (`review.self_review_audit_gears`).
 
 ### 6. Review converges; it does not rubber-stamp
 
@@ -401,7 +402,7 @@ APPROVED | RECHECK | INTAKE_GAP
 - A repair that would move a hard seam (requirements, authority, ownership, dependency, interface, acceptance) is never APPROVED cleanup.
 - Plan review reviews the initial plan only (#418). RECHECK revisions iterate inside that initial review, capped at 3 substantive rounds unless the user sets `office start --plan-review-rounds N`. Once it closes (APPROVED, the cap, or a waiver), later amendments belong to the planner/orchestrator and are never reviewed again; at the cap the orchestrator owns the remaining findings and records a disposition for each. Only the user reopens it: `office review plan --quote "<words>"`.
 
-Review happens per ownership/composition **lane** (tasks joined by `depends` or a shared `lane:`), on the composed result, and once more per **shared scope** where lanes share a `converge:` name, an interface, a `shared:` registry, or changed files. Each lane RECHECK sequence stops after 3 substantive rounds; the user then chooses `escalate`, `continue`, `waive`, or `stop` (`office decide`). Required reviews are hard landing gates that only landing authority can waive, and the waiver keeps the underlying verdict on the receipt.
+Review happens per ownership/composition **lane** (tasks joined by `depends` or a shared `lane:`), on the composed result, and once more per **shared scope** where lanes share a `converge:` name, an interface, a `shared:` registry, or changed files. Each lane RECHECK sequence stops after 3 substantive rounds by default (`review.max_rounds`, or `office start --review-rounds N`); the user then chooses `escalate`, `continue`, `waive`, `stop`, or `review` (`office decide`). After a RECHECK the orchestrator can instead accept the residual risk with `office waive <lane> --reason "<why>"`, which is not landing authority. A waiver keeps the underlying verdict on the receipt, and `office land` merges no PR whose code review was waived without an approving review.
 
 Each run is pinned to the review contract it started with. Runs started before #337 stay on the `v3.1` contract (`PASS | CHANGES_REQUIRED | PLAN_DEFECT | BRIEF_DEFECT | UNAVAILABLE`, per-task review, rolling plan review); `review.contract` in config picks the default for future runs only, and `office start --from-run <run>` moves old work onto the current contract as a new run.
 
@@ -441,7 +442,7 @@ flowchart TD
     S --> D
 
     D --> E{"1 · hard exclusions"}
-    E --> F{"2 · derived adapter trust<br/>for mutable/gate roles"}
+    E --> F{"2 · role policy<br/>allow · neutral · deny"}
     F --> G{"3 · required capabilities"}
     G --> H{"4 · role floor<br/>benchmark · effort · provenance"}
     H --> I{"5 · task-shape support"}
@@ -452,7 +453,7 @@ flowchart TD
     M --> N["Record slate, scores, seed, planner choice, dispatched route"]
 ```
 
-**Figure 3 — Routing and benchmarks.** Cost is deliberately late. A cheap route cannot undercut hard exclusions, derived trust, required capabilities, the role/benchmark floor, task-shape compatibility, or the protected quota reserve. For executors and workers (#300), cost is one weighted term, measured as expected cost to a successful task rather than token price, so a cheap route that needs many retries does not win by default. A route with a `max_concurrent` cap (catalog row, or an adapter's `free_model_max_concurrent` default) counts as quota-exhausted while that many dispatches on it are live across all active runs, and a route that just hit a 429 or usage wall stays exhausted for a short cooldown (#770). Both are refused at stage 6, so a free route that is busy or rate-limited falls to the next candidate instead of being re-picked.
+**Figure 3 — Routing and benchmarks.** Cost is deliberately late. A cheap route cannot undercut hard exclusions, role policy, required capabilities, the role/benchmark floor, task-shape compatibility, or the protected quota reserve. For executors and workers (#300), cost is one weighted term, measured as expected cost to a successful task rather than token price, so a cheap route that needs many retries does not win by default. A route with a `max_concurrent` cap (catalog row, or an adapter's `free_model_max_concurrent` default) counts as quota-exhausted while that many dispatches on it are live across all active runs, and a route that just hit a 429 or usage wall stays exhausted for a short cooldown (#770). Both are refused at stage 6, so a free route that is busy or rate-limited falls to the next candidate instead of being re-picked.
 
 ### Default role policy examples
 
@@ -461,17 +462,17 @@ The shipped config currently expresses preferences such as:
 | Role | Example preference / floor |
 |---|---|
 | Planner | The orchestrator plans by default; a dedicated planner runs only on the user's consent when the orchestrator's model+effort is not an accepted planner. Then prefer `opus@medium`, then `astra@low`; requires planning capability and at least low effort. |
-| Plan reviewer | Prefer `luna@high`, then Claude `opus@low` (only fallback); requires review capability and benchmark index score >= 31. Opus 5.6 has no score on that index yet, so it passes only with your allow: `office route allow claude/claude-opus-5-6@low --role plan_reviewer`. |
-| Executor | Requires builder capability and benchmark index score >= 31; selection is shaped by task evidence, quota, policy, and cost. Preferred order per size follows the executor scoreboard (#1356): XS Haiku 5.5 high > Terra low > Hydrogen low (conditional); S Sonnet medium > Terra medium > Hydrogen medium (conditional); M Sonnet high > Hydrogen high (conditional) > Terra high; L Sonnet high on Claude Code > Hermes Sonnet high > agy Sonnet high > Terra high on codex (no Opus at L); XL Opus high. Opus and Sonnet mean the newest generation each harness serves: 5.6 on Claude Code and Hermes, 5.5 on agy. The role policy denies Haiku, Terra medium, Sonnet medium, GLM and Luna as M/L executors. See `docs/route-discovery.md`. |
-| Code reviewer | Reviews each lane's composed result (per task on `v3.1` runs). Prefer `luna@high`, then Claude `opus@low` (only fallback); independent from the producer's model family; benchmark score >= 31. Opus 5.6 needs your allow here too: `office route allow claude/claude-opus-5-6@low --role code_reviewer`. |
-| Visual reviewer | Prefer agy `gemini-3.8-flash` routes, fallback Sonnet only; also requires a passing image-sensitive conformance proof for that exact route, unless you have allowed the route for the role. |
+| Plan reviewer | Prefer `luna@high`, then opencode `deepseek-v4.1-flash-free@max` (only with free models enabled), then `opus@low` on Claude, then on agy; requires review capability and benchmark index score >= 31. Opus 5.6 has no score on that index yet, so it passes only with your allow: `office route allow claude/claude-opus-5-6@low --role plan_reviewer`. |
+| Executor | Requires builder capability and a benchmark score floor that rises with task size; selection is shaped by task evidence, quota, policy, and cost. The floors and preferred routes per size are in [`catalog/executor-policy.yaml`](catalog/executor-policy.yaml), and the allow and deny rules in [`catalog/role-policy.yaml`](catalog/role-policy.yaml). See `docs/route-discovery.md`. |
+| Code reviewer | Reviews each lane's composed result (per task on `v3.1` runs). Prefer `luna@high`, then Claude `opus@low` (only fallback); always a fresh session, never the producer's; benchmark score >= 31. Opus 5.6 needs your allow here too: `office route allow claude/claude-opus-5-6@low --role code_reviewer`. |
+| Visual reviewer | Prefer agy `gemini-4-hydrogen@low` (only with your exact allow), then codex `gpt-6.1-terra@low`, then Claude `opus@low`; also requires a passing image-sensitive conformance proof for that exact route, unless you have allowed the route for the role. |
 | Closeout verifier | Requires verification capability and at least medium effort. |
 
 ### The allow contract (3.9)
 
-An allow is the whole admission test. `office route allow <route>[,<route>...] --role <role>` (or an exact entry in `roles.<role>.preferred_seed`) makes a route dispatch immediately: no conformance probe, vision proof, trust act or benchmark floor, and it overrides a catalog or user-overlay `dispatchable: false`. Office stores the correct runtime command for each harness (claude, agy, codex, opencode, pi) at each model and effort. If a route fails at runtime (launch error, unsupported model or effort, auth, timeout, transport death) Office logs a `route.failed` event with the route, reason and stderr tail, demotes that route for 30 minutes, and dispatches the next eligible route; `office status` shows the fallback. A route you declared with `--as` is logged but never swapped silently. `office route policy --effective [--role <role>]` shows exactly what dispatches and why, including legacy `denied_models` and the catalog overlay.
+`office route allow <route>[,<route>...] --role <role>` admits a route for that role and overrides a catalog or user-overlay `dispatchable: false`. For planners, reviewers and verifiers it also skips the benchmark floor and the vision proof. An executor allow never skips the floor; a worker allow skips it only when its `--size` names the task's size. Gated Hydrogen and Helium routes still need a fresh exact probe. An exact entry in `roles.<role>.preferred_seed` also overrides `dispatchable: false`, but skips no floor or vision proof. Office stores the correct runtime command for each harness (claude, agy, codex, opencode, pi) at each model and effort. If a route fails at runtime (launch error, unsupported model or effort, auth, timeout, transport death) Office logs a `route.failed` event with the route, reason and stderr tail, demotes that route (for `quota.cooldown_minutes` after a quota wall, otherwise for 30 minutes), and dispatches the next eligible route; `office status` shows the fallback. An auth failure blocks the task instead, with no fallback. A route you declared with `--as` is logged but never swapped silently. `office route policy --effective [--role <role>]` shows exactly what dispatches and why, including legacy `denied_models` and the catalog overlay.
 
-These are policy defaults, not promises that a particular route will always be selected. Installed harnesses, trust evidence, task shape, model-family floors, live quota, benchmark availability, and explicit user overrides can all change the result.
+These are policy defaults, not promises that a particular route will always be selected. Installed harnesses, role policy, task shape, model-family floors, live quota, benchmark availability, and explicit user overrides can all change the result.
 
 ### Example: automatic routing
 
@@ -486,9 +487,9 @@ T2  Implement mul                off base
     ROUTING
     PRIMARY     claude/claude-sonnet-5-6@high  best success/cost/speed fit
                 + strong local evidence (86% success, n=90)   - quota unknown
-    FALLBACK 1  codex/gpt-6-luna@high          cheaper to success than the primary (0.019 behind)
+    FALLBACK 1  codex/gpt-6.2-sol@medium       cheaper to success than the primary (0.019 behind)
                 + lowest expected cost to success   - little local evidence (n=7)
-    FALLBACK 2  agy/gemini-3.8-flash@medium    faster than the primary (0.040 behind)
+    FALLBACK 2  agy/gemini-4-neon@medium       faster than the primary (0.040 behind)
                 + fastest expected completion   - quota unknown
 ```
 
@@ -502,20 +503,20 @@ office inspect learner           # what the router has learned from past runs
 
 ### Example: force a producer and reviewer
 
-When the user names the route, that explicit choice outranks the automatic registry/trust/floor selection for the producer:
+When the user names the route, pass their words with `--quote`: the choice then outranks automatic selection and the benchmark floor for the producer. Without `--quote`, `--as` is the orchestrator's choice and those gates still apply. Neither overrides a deny:
 
 ```bash
 office dispatch T2 \
-  --as agy/gemini-3.8-flash@medium \
-  --review-as claude/sonnet@high
+  --as claude/claude-sonnet-5-6@high --quote "<user words>" \
+  --review-as codex/gpt-6-luna@high
 ```
 
-The runtime still records the override, resolves catalog aliases when possible, and enforces reviewer independence: the reviewer cannot share the producer's model family.
+The runtime still records the override and resolves catalog aliases when possible. The reviewer is always a fresh dispatch and session, never the producer's; it may use the same model family.
 
 ### Example: prepare a task for an externally started agent
 
 ```bash
-office dispatch T2 --as codex/luna@high --external
+office dispatch T2 --as claude/claude-sonnet-5-6@high --external
 ```
 
 Office prepares the task worktree, lease, brief, and environment, but does not launch the agent. It prints the commands required to start the external/Herdr agent against that exact task contract.
@@ -541,10 +542,10 @@ office onboard --skip                         # keep every preference; mark onbo
 ```
 
 - Three questions, in order: default external planner, preferred executor, preferred reviewer. Each offers **Let Office decide** (recommended: clears your user-level preference so the shipped defaults apply), the eligible shipped seed routes, your current preference, or a custom `harness/model@effort`. No orchestrator question: the invoking agent is the orchestrator.
-- Only routes that are eligible here are accepted: the harness is installed and signed in, the catalog has the model and effort, and the role's capabilities, intelligence floor and derived trust allow it. A refused answer writes nothing.
+- Only routes that are eligible here are accepted: the harness is installed and signed in, the catalog has the model and effort, and the role's capabilities, intelligence floor and role policy allow it. A refused answer writes nothing.
 - Answers become ordinary `roles.<role>.preferred_seed` values in the user file (reviewer writes `plan_reviewer` and `code_reviewer`; visual review keeps its own routes). They keep the existing routing semantics: Office favors this route according to its routing policy, but may choose another model or effort when availability, quota, task fit, capability, evidence, or policy calls for it. Repo overrides and `--as` stay higher.
-- Completion is user-level state (`onboarding.schema_version`). Onboarding comes back only when its schema version changes, never on an ordinary release, and then prefills your current preferences. `office config onboarding.schema_version 0` shows it again.
-- Hook setup covers the current harness only: **Install recommended** (`office install --only <harness>`), **Review individually** (`--item`), or **Skip**. Codex, agy, Hermes and other harnesses without a verified hook mapping are reported, not installed.
+- Completion is user-level state (`onboarding.schema_version`). Onboarding comes back when its schema version changes, never on an ordinary release, and then prefills your current preferences. One extra question, which harness to prefer, comes up when installed harnesses newly share a model. `office config onboarding.schema_version 0` shows it again.
+- Hook setup covers the current harness only: **Install recommended** (`office install --only <harness>`), **Review individually** (`--item`), or **Skip**. Codex, agy and other harnesses without a verified hook mapping are reported, not installed. For Hermes, Office installs Herdr's integration when Herdr is available.
 
 Details: [`docs/onboarding.md`](docs/onboarding.md).
 
@@ -554,7 +555,7 @@ Details: [`docs/onboarding.md`](docs/onboarding.md).
 
 ```bash
 office setup                                   # prompts per role, then cost policy; --repo for this repository
-office config roles.code_reviewer.preferred_seed claude/sonnet@high,codex/luna@high
+office config roles.code_reviewer.preferred_seed codex/gpt-6-luna@high,claude/opus@low
 office config roles.code_reviewer.preferred_seed   # read the effective value
 office config cost_policy.default quota_saver --repo
 office config --list [--all] [--show-origin]   # what the files set (--all: every effective value)
@@ -563,11 +564,11 @@ office config --edit | --path                  # open in $EDITOR (validated afte
 ```
 
 - Writes go to the user file by default and to `.auto-office/config.yaml` with `--repo`. Only the keys you set are written, never the shipped defaults.
-- A `preferred_seed` takes the same `[harness/]model[@effort]` form as `office dispatch --as`, most preferred first. Any role can carry one, including `executor`, where it is one soft term in routing.
+- A `preferred_seed` takes the same `[harness/]model[@effort]` form as `office dispatch --as`, most preferred first. Any role can carry one. For `executor`, sized XS-XL tasks use the shipped size slate instead of this list; `roles.executor.preferred_seed_by_size.<size>` replaces the slate for one size.
 - Every edit is resolved and validated before it is written: unknown keys and models (with suggestions), efforts the model lacks, and invalid policy values are refused. `--force` sets a key the shipped config does not define.
 - Rewriting drops YAML comments; a file that had any is copied to `<file>.bak` first.
-- New runs pick the change up. A running run keeps the policy it pinned at `office start`.
-- Preferences are soft: floors, trust, quota, and task shape still apply. To force a route for one task, use `office dispatch --as` / `--review-as`.
+- New runs pick the change up. A running run keeps the settings it pinned at `office start`, except the route rules in `routing.user_policy`, which are read live.
+- Preferences are soft: floors, role policy, quota, and task shape still apply. To force a route for one task, use `office dispatch --as` / `--review-as`.
 
 The shipped cost policies are `money_saver`, `quota_saver`, and `balanced`. The default is `balanced`, with a protected provider quota reserve. Cost only influences candidates that have already cleared the required gates. For executors and workers each policy is a weight set under `routing.adaptive.weights`, and `routing.adaptive.budget_ceiling_usd` is the one cost-based cut-off; `cost_policy.balanced_money_band_percent` now applies only to planner and reviewer routing.
 
@@ -575,19 +576,15 @@ The shipped cost policies are `money_saver`, `quota_saver`, and `balanced`. The 
 
 ## Benchmarks: intelligence floors without online routing
 
-Some roles have an **intelligence floor**, not merely an effort floor. The shipped catalog carries version-pinned scores from the **Artificial Analysis Intelligence Index**. The current catalog index is:
-
-```text
-Artificial Analysis Intelligence Index v4.3.2
-```
+Some roles have an **intelligence floor**, not merely an effort floor. The shipped catalog carries version-pinned scores from two **Artificial Analysis** indexes. Executor and worker floors use the Engineering Index named in `catalog/executor-policy.yaml`, which is also the catalog's own index in `catalog/manifest.yaml`. Plan and code reviewer floors use the Intelligence Index named in `config/config.default.yaml`.
 
 Raw scores from different index versions are not treated as comparable.
 
-For example, executor and code-review routes currently require a score of at least 31 on that exact index version. A candidate with no score for the required index fails closed for that floor; Office does not invent or interpolate one.
+For example, plan-review and code-review routes currently require a score of at least 31 on their exact index version. A candidate with no score for the required index fails closed for that floor; Office does not invent or interpolate one.
 
 ### The shipped catalog is the normal path
 
-Routing itself stays offline. The shipped catalog uses `catalog/routes.tsv`, `catalog/benchmarks.tsv`, `catalog/manifest.yaml` and `catalog/provenance.yaml` for exact model/harness/effort routes, scores and evidence (see `docs/catalog-tables-migration.md`). Every run pins the catalog it started with.
+Routing itself stays offline. The shipped catalog uses `catalog/routes.tsv`, `catalog/benchmarks.tsv`, `catalog/manifest.yaml` and `catalog/provenance.yaml` for exact model/harness/effort routes, scores and evidence (see `docs/catalog-tables-migration.md`). Executor floors and size slates are in `catalog/executor-policy.yaml`, allow and deny rules in `catalog/role-policy.yaml`, and model generations in `catalog/lineages.yaml`. Every run pins the catalog it started with.
 
 Legacy inactive benchmarks are kept in [`catalog/archive/legacy-nonrouting-2026-10-08.yaml`](catalog/archive/legacy-nonrouting-2026-10-08.yaml), outside the active routing catalog. Their historical scores and trust-grant evidence remain inspectable without granting route eligibility. Official model IDs and maintainer-reported model availability alone do not prove that every local harness/effort setting pins the intended model. Disabled concrete rows also disable any dynamic family alias resolving to them.
 
@@ -628,6 +625,8 @@ This lets a long run learn that a newly cataloged route now satisfies an intelli
 
 The database is the lifecycle authority: `runs.db` by default, or Postgres after `office db move` (see [docs/storage.md](docs/storage.md)). JSON under a run directory is a generated view/evidence surface, not writable state.
 
+`storage.json`, beside `runs.db`, names the active engine; without that file it is SQLite. `office db status` shows which engine is active. `office db setup` creates a database and login role on a local Postgres server and moves nothing. `office db move --to postgres|sqlite` prints the plan, and `--yes` does the move. `office db backup --verify` writes a backup and checks it by restoring it. `office db verify` checks the active database, or a backup file you name.
+
 A semantic transition and the outside work it requires are coupled transactionally: the transition writes an **outbox** row in the same transaction; short-lived `office _job` processes claim those rows and record their result. If the process dies after the state transition, the work is delayed—not forgotten.
 
 That design enables:
@@ -641,7 +640,7 @@ That design enables:
 
 ### Version-pinned runs
 
-Every run is pinned to the Office release line that created it. The front door re-executes commands through the registered runtime for that line. A run never silently migrates because a different version of `office` appeared on PATH.
+Every run is pinned to a MAJOR.MINOR release line. The front door re-executes commands through the newest registered patch of that line. A later MINOR of the same MAJOR also serves the run, and moves it to its own line when no dispatch or job is live and no migration or plan review stands in the way. Until then it serves the run on its pinned line. A MAJOR change is never crossed without `office upgrade`.
 
 Use:
 
@@ -652,7 +651,7 @@ office upgrade [run] [--to X.Y]
 office doctor
 ```
 
-A cross-line upgrade is explicit and dry-runs by default.
+`office upgrade` is a dry run by default; `--apply` commits it.
 
 Codex reviews keep the agent-written `reply.txt` separate from the CLI's final
 chat message in `last-message.txt`. Headless reviews read the reply first and
@@ -670,13 +669,13 @@ it cannot verify Codex's hook hashes, and `--fix` never grants hook trust.
 
 Visual acceptance is separate from code review.
 
-When acceptance names user-visible behavior, Office can capture deterministic browser evidence using the local Chrome: requested viewports/states, settled fonts, DOM measurements, and screenshots. Evidence is classified independently of judgment:
+When acceptance names user-visible behavior, Office can capture deterministic browser evidence using the local Google Chrome (or `OFFICE_CHROME`), else Playwright's Chromium headless shell: requested viewports/states, settled fonts, DOM measurements, and screenshots. Evidence is classified independently of judgment:
 
 ```text
 COMPARABLE | INVALID_COMPARISON | NOT_APPLICABLE | CAPTURE_BLOCKED
 ```
 
-A visual reviewer is eligible only after its exact harness/model/effort path passes an image-sensitive conformance probe. Code review and visual judgment are different dispatches. Under `convergence-v1` the visual review runs once per lane, on the same composed commit as the lane's convergence review.
+A visual reviewer needs a passing image-sensitive conformance probe of its exact harness/model/effort path, unless you allowed or named the route. The visual gate runs the probe when none is recorded. Code review and visual judgment are different dispatches. Under `convergence-v1` the visual review runs once per lane, on the same composed commit as the lane's convergence review.
 
 A `visual:` contract can use `states: default; chosen = select #room vip ;; click #continue -> expect main`.
 Within one state, `;;` separates interaction steps without splitting CSS selectors (including `:is(a, b)` or selector
@@ -720,6 +719,8 @@ Install the visual extra when you expect browser/UI work:
 uv tool install 'auto-office[visual] @ git+https://github.com/Hikari9/auto-office'
 office doctor --probe-vision
 ```
+
+If the browser cannot launch, `office doctor` prints the fix.
 
 ---
 
@@ -765,7 +766,7 @@ office wait                           wait until the run has something actionabl
 office dispatch <task>... [--parallel]
 office answer <task|dispatch> <n> | -- "<text>"   answer the question a pane agent is waiting on (wait exits 5)
 office prompt <task|dispatch> -- "<message>"
-office raise [--kind question|blocker|scope-request] [--path P] -- "<text>"   executor: stop for a decision without submitting
+office raise [--kind question|blocker|scope-request|out-of-scope-defect] [--path P] -- "<text>"   executor: stop for a decision without submitting
 office submit                         planner/executor: submit a plan or work
 office revoke <task|dispatch|integration|<scope>:convergence|visual>   end a task's session, or cancel a running lane review
 office rerun <task> --resume|--fresh [--as <harness>/<model>[@effort]] [--review-as <route>]   run a routed repair on a named route
@@ -773,12 +774,12 @@ office amend <scope> -- "<delta>"     ordinary, --contract, or requirements amen
 office amend options --prs|--no-prs --quote "<user approval>" --confirm   amend live task PR publishing
 office amend <T> --add-check|--add-accept|--set ...   edit the task contract (enforced, audited)
 office ack <amendment-id>             worker: confirm delivered amendment is applied
-office land                           compose/verify and follow the run's landing policy
+office land                           follow the run's landing policy once the integrated result has passed
 office land --batch batch.json          ordered run/PR lanes, one version owner, one full suite before any merge
 office close                          finish after acceptance + landing/handoff
 
-office inspect run|plan|task|gate|evidence|events|route|convergence [id]
-office approve plan|merge|trust|waive|visual ... --quote "<user words>"
+office inspect run|plan|task|gate|evidence|amendments|events|route|learner|trust|convergence|economics|efficiency [id]
+office approve plan|merge|waive|visual ... --quote "<user words>"
 office decide <scope> escalate|continue|waive|stop|review --quote "<user words>"
 office review plan --quote "<user words>" [--rounds N]   the user's request for another plan review
 office disposition <scope>:<code> fix|fixed|dismissed|follow-up -- "<note>"   dismissed of a blocking finding: --quote "<user words>"
@@ -790,6 +791,7 @@ office review <scope>:convergence|visual --report <file>   degraded fallback rev
 office benchmarks brief|submit ...
 office list
 office doctor [--fix]
+office db status|setup|move|verify|backup|query   show, set up, move, check, back up or query the database
 office prune [-f]
 office cleanup --older|--run <id> [--apply|--decline]
 ```
@@ -797,7 +799,7 @@ office cleanup --older|--run <id> [--apply|--decline]
 The `--no-prs` choice at `office start` is no longer permanent. If write access arrives while
 an Office run is in progress, the user can explicitly authorize
 `office amend options --prs --quote "<user's exact approval>" --confirm` (omit `--confirm` on an interactive
-terminal to accept the `y/N` prompt). Office records the old/new settings and authorization in `runs.db`
+terminal to accept the `y/N` prompt). Office records the old/new settings and authorization in the database
 (`office inspect events` / `office inspect run`), and queues PR synchronization for work already submitted.
 To switch **off**, use `office amend options --no-prs` with the same confirmation: Office refuses if an
 executor is still working with PR instructions or any PR/PR-sync operation already exists. Other start-only
@@ -817,7 +819,7 @@ uv pip install -e '.[visual,test]'
 # Fast unit smoke run
 .venv/bin/python -m pytest -n 2
 
-# Everything: unit + integration + legacy + slow
+# Unit + integration + legacy (add --slow for the slow and e2e tests)
 .venv/bin/python -m pytest -n 2 --all
 
 # Focused groups
@@ -828,13 +830,14 @@ uv pip install -e '.[visual,test]'
 python3 scripts/check_ecosystem.py
 ```
 
-Tests are tiered. The default `pytest -n 2` is intentionally the in-process smoke suite; repo/subprocess/browser/fake-harness tests live under `integration`, retained v3.0 coverage under `legacy`, and dogfood/real-gate tests under `slow`.
+Tests are tiered. The default `pytest -n 2` is intentionally the in-process smoke suite; repo/subprocess/browser/fake-harness tests live under `integration`, retained v3.0 coverage under `legacy`, long or wall-clock-sensitive tests under `slow`, and full-lifecycle CLI tests under `e2e`.
 
-There is no remote CI. Validation runs locally through the repository pre-push hook:
+There is no remote CI. Validation runs locally; the repository pre-push hook runs the `--pr` gate:
 
 ```bash
 git config core.hooksPath .githooks
-scripts/validate.sh
+scripts/validate.sh --pr   # what the hook runs
+scripts/validate.sh        # full suite without slow and e2e
 
 # Also build the wheel:
 VALIDATE_BUILD=1 scripts/validate.sh
@@ -844,7 +847,7 @@ Tests use isolated homes and scripted fake harness binaries; they do not touch a
 
 ## Deploy this repository checkout
 
-When changing Auto Office itself, reinstall the checkout before dogfooding it:
+When changing Auto Office itself, reinstall the checkout that your installed `office` came from before dogfooding it:
 
 ```bash
 office update --no-pull     # atomic: builds a new install root, then swaps the office link in one rename
@@ -852,7 +855,7 @@ office update --no-pull     # atomic: builds a new install root, then swaps the 
 
 `office update` runs `office install` and `office doctor` itself. A plain `uv tool install --force` deletes the
 `office` link and tool environment before rebuilding them, so hooks that fire meanwhile skip with one line on stderr.
-For a first install, or when `office` cannot start:
+For a first install, to switch to a checkout, or when `office` cannot start:
 
 ```bash
 uv tool install --force --reinstall-package auto-office "auto-office[visual] @ <checkout>"
@@ -862,7 +865,7 @@ office doctor
 
 `office doctor` should report `install: matches its source <checkout> @ <commit>`. If it reports `install: STALE`, the wheel on PATH is not the code you think you are testing.
 
-For a MAJOR/MINOR cross-release install with active older runs, first pin the old release in its own environment:
+For a MAJOR cross-release install with active older runs, first pin the old release in its own environment:
 
 ```bash
 uv venv ~/.local/share/auto-office/pinned/<old-version>
@@ -893,6 +896,6 @@ The README is the developer entrypoint; the detailed contracts live here:
 
 ## Migrating from 3.0
 
-The 3.0 runtime and `office raw` were removed with the 3.0 runtime. The old gear presets (`direct` to `full`) were removed with it: a run pinned to one fails with `gear-removed`, so start a new run with `--gear XS|S|M|L|XL`.
+The 3.0 runtime, `office raw` and the old gear presets (`direct` to `full`) were removed: a run pinned to one fails with `gear-removed`, so start a new run with `--gear XS|S|M|L|XL`.
 
 New runs use the installed current runtime by default. A configured rollback changes **future** runs; it does not rewrite runs that already exist.

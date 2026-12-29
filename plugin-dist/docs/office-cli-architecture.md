@@ -6,15 +6,18 @@
 > - **Distribution**: the package is `auto-office` (import `office`, command `office`), installed with
 >   `uv tool install git+https://github.com/Hikari9/auto-office`, not `office-skills`.
 > - **State authority**: the database (`runs.db`, or Postgres after `office db move`) is the only authority for 3.1 runs. Session bindings, events, cursors,
->   amendments and deliveries are tables in it; `.office/sessions/*.json`, `state.json` and `events.jsonl` are not
->   written for 3.1 runs.
+>   amendments and deliveries are tables in it. `.office/sessions/*.json` is only an index for the hook fast path;
+>   `state.json` and `events.jsonl` are not written for 3.1 runs.
 > - **Command surface (§2.6)**: the canonical CLI is `start`, `resume`, `status`, `dispatch <task>... [--parallel]`,
->   `submit`, `amend`, `ack`, `close`, plus `list`, `inspect`, `doctor`, `prune [-f]`. `office events`, `office spoke`
->   and `office route` are not user commands (routing, spokes and events are runtime-internal; `office inspect`
->   shows them). `dispatch` takes task ids, not a role. There is no `office next`; every command ends with `next:`.
-> - **`office approve`** was a compatibility surface through 3.1.x and was removed in 3.2.0. `office raw` (§2.7) was removed in 3.28.20 with the 3.0 runtime.
+>   `submit`, `amend`, `ack`, `close`, plus `list`, `inspect`, `doctor`, `prune [-f]`. `office events` and
+>   `office spoke` do not exist (`office inspect` shows events). `office route` manages route policy, overrides and
+>   cooldowns, not the per-role routing in §2.6. `office --help` lists the other commands. `dispatch` takes task ids, not a role. There is no `office next`; every command ends with `next:`.
+> - **`office approve`** records the user's authorization and waivers. `office raw` (§2.7) was removed in 3.28.20 with the 3.0 runtime.
 > - **Version pinning**: every run and packet carries `office_version`; the front door runs the pinned runtime and
->   fails with an actionable blocker when it is not installed.
+>   fails with an actionable blocker when no installed runtime can serve the run.
+> - **Not in the code**: `office checkpoint`, `office amend --adopt-version`, `office.api`, `office_shortcut.sh` and
+>   `scripts/office_runtime.py`. Nothing compiles the hook sentinel files of §3.4, and `office install` removes legacy
+>   hooks only with `--migrate-legacy-hooks`.
 
 ## 1. Purpose and Scope
 
@@ -161,7 +164,7 @@ For disabled hooks, absent runs, or unbound sessions, the hook shim executes wit
   - Parses harness configuration files and removes only Office-managed entries whose command argv contains `--office-managed` (R4).
   - Removes Office-managed harness entries; the plugin owns skill delivery, so no skill symlinks exist to remove.
   - Creates a timestamped backup before modifying any configuration.
-  - Retains run state directories and `runs.db` unless `--purge` is passed.
+  - Keeps run state directories and the database. `--purge` deletes nothing: it tells you to remove the data directory yourself.
 
 ### 3.5.1 Reviewer Read Scope
 
@@ -297,7 +300,7 @@ Runtime resources (schemas, catalog seeds, protocol documentation) and skills sh
 - **Upgrade Workflow (D142-4)**:
   Upgrade with `office update`: it builds the new version in a fresh install root under the Office data dir, checks `office --version` there (a source checkout moves to its upstream only after that commit built and started, and moves back if the final build fails), swaps the `office` link on PATH in one rename, and runs `office install` and `office doctor` (#1679). `uv tool upgrade auto-office` still works but leaves `office` missing while it rebuilds.
 - **Uninstallation (D142-5)**:
-  `office uninstall` removes Office-managed harness hook entries and reviewer read rules, and keeps run state and `runs.db`. Remove the package with `uv tool uninstall auto-office`.
+  `office uninstall` removes Office-managed harness hook entries and reviewer read rules, and keeps run state and the database. Remove the package with `uv tool uninstall auto-office`.
 
 ### 5.3 Versioning and Drift Policy (D142-3, D142-4)
 - A single unified version string governs the system: `src/office/_version.py` is the only place it is written; `pyproject.toml` reads it and `plugin.json` carries none.

@@ -18,7 +18,8 @@ Where the earlier [CLI architecture](office-cli-architecture.md) disagrees, the 
 |---|---|
 | Exact version identity | `version.py` |
 | Machine paths, repo identity | `paths.py` |
-| runs.db schema, migrations, transactions | `db.py` |
+| Database access, transactions | `db.py` |
+| Schema, migrations, SQLite and Postgres engines, `office db` | `storage/` |
 | Row access, events, outbox, packets | `state.py` |
 | Config tiers, gears, gates, risk | `config.py` |
 | Routing, trust, reward (ported from v3) | `routing.py`, `scoring.py` |
@@ -91,25 +92,30 @@ later one is a `gate.duplicate_result` audit event and changes nothing.
 - Every run has `office_version`, its MAJOR.MINOR release line (`3.2`); `plugin_commit` keeps
   the exact creating runtime. Runs created before 3.2 hold an exact version (`3.1.0`) and are
   read as its line. Every runtime-owned packet, job, dispatch and event records the exact
-  runtime that wrote it; `state.check_packet` and `jobs.execute` compare release lines only.
+  runtime that wrote it; `state.check_packet` and the job runner accept one whose runtime serves
+  the run's line (`version.serves`).
 - PATCH releases (`3.2.0` → `3.2.1`) are bugfix-only and reach every run on their line with no
-  action. `frontdoor.ensure_runtime` re-executes a command under the newest registered patch of
+  action. `frontdoor.ensure_runtime` runs a command under the newest registered patch of
   the run's line (`~/.local/share/auto-office/runtimes/<version>.json`, written by
-  `office install`), or exits 5 naming the line and `office upgrade`.
-- Crossing a MINOR or MAJOR is explicit: `office upgrade [run] [--to X.Y]` dry-runs by default
-  and `--apply` commits. It refuses, naming them, while dispatches are live or jobs claimed;
-  restamps queued jobs; runs any `upgrade.MIGRATIONS` entry for the pair (the runs.db schema
+  `office install`) or under a later MINOR of the same MAJOR. When neither can serve the run, it
+  exits 5 naming the line and `office upgrade`.
+- Office moves a run to a later MINOR of the same MAJOR by itself when nothing is live, no migration is
+  registered for the pair and no plan review blocks it (`upgrade.auto_adopt`). Otherwise the run stays on its line. Crossing a MAJOR, or a line in `version.BREAKING_LINES`, is explicit:
+  `office upgrade [run] [--to X.Y]` dry-runs by default and `--apply` commits. It refuses, naming them, while dispatches are live or jobs claimed;
+  restamps queued jobs; runs any `upgrade.MIGRATIONS` entry for the pair (the database schema
   itself migrates additively on open); records `run.upgraded` with from/to; and leaves
   requirements, plans, tasks, gates, amendments and authorizations unchanged. Rollback is
   `office upgrade <run> --to <previous line> --apply`, allowed only to a line the run was on.
-  `office doctor` and `office status` print the upgrade command for a run on an older line.
+  `office doctor` prints the upgrade command for a run on an older line. `office status` prints it
+  only when the newest installed line cannot serve the run.
 - The 3.0 runtime (and its `state.json` runs, `office raw`, retained commits) was removed with the 3.0 runtime.
-  Nothing routes a 3.0 run any more; `office list` and `office resume` know only runs.db runs.
+  Nothing routes a 3.0 run any more; `office list` and `office resume` know only runs in the database.
 
 ## 4. Discovery and binding
 
-`--run`/`--state-dir` > `OFFICE_STATE_DIR`/`OFFICE_RUN_ID` > session binding > the sole active run
-in the repository > exit 3 listing candidates. Modification time never selects a run. Session keys
+`--run`/`--state-dir` > `OFFICE_STATE_DIR`/`OFFICE_RUN_ID` > an executor's own open task worktree or
+recorded session > session binding > the sole active run in the repository > exit 3 listing
+candidates. In another repository that has an active run, a binding made by `office start` gives way. Modification time never selects a run. Session keys
 are, in order: explicit `--harness/--session`, `OFFICE_HARNESS/OFFICE_SESSION`, the Herdr pane
 (`HERDR_PANE_ID`, visible to both commands and hooks), and the nearest harness ancestor process.
 `office start` and `office resume` bind; hooks, status, and opening a session never create or bind
@@ -120,8 +126,8 @@ a run. Dispatched workers carry `OFFICE_RUN_ID`/`OFFICE_DISPATCH_ID` and never r
 `office dispatch T1 T2 --parallel` launches both; `office dispatch T1 T2` stacks T2 after T1
 (launched when T1 is accepted, on T1's accepted revision). The runtime checks plan barriers and
 authorization, routes each role (`candidates.route_role` builds the request from the pinned
-catalog, installed adapters, capability proofs, and a live quota probe, then calls the v3 router
-unchanged), takes one fenced lease per task scope (overlapping live scopes are refused), creates
+catalog, installed adapters, capability proofs, and a live quota probe, then calls the router,
+which scores executor and worker routes adaptively), takes one fenced lease per task scope (overlapping live scopes are refused), creates
 the worktree, writes the packet and brief, and queues the launch. Workers launch through
 `office _supervise`, which records every ending: `success`, `nonzero`, `signal`,
 `launch_failed`, `supervisor_error`. Inside Herdr (`HERDR_ENV=1`) the supervisor runs in a pane
@@ -227,7 +233,8 @@ the amendment and its launch are rolled back together, and the refusal names the
   substituted by another route. An external reviewer is ended
   by a watcher once its review file is written and stops growing (no timeout; revoke ends it).
 - A routed reviewer does not exclude the executor's model or family (the `family:<name>` route
-  exclusion was removed); the code reviewer defaults to Luna xhigh, then Sonnet 5.5 high.
+  exclusion was removed); the shipped code reviewer order is
+  `roles.code_reviewer.preferred_seed` in `config/config.default.yaml`.
 
 ## 7. Rolling plan review, amendments, authority
 
@@ -302,11 +309,11 @@ per-run lifecycle rows. Idempotent; locked or unsafe candidates are skipped and 
 ## 10. Hooks, install, doctor
 
 `office install` registers the current runtime and writes
-`--office-managed` hook entries for Claude Code and Gemini CLI (`session.start`, `prompt.submit`,
-`tool.pre`), backing up each config first. Codex, agy and Hermes hooks are not written (their
-schemas or denial paths are unverified); explicit commands cover them. The unbound hook path only
+`--office-managed` hook entries for Claude Code (`session.start`, `prompt.submit`, `tool.pre`,
+`turn.stop`), backing up the config first. Codex, agy, Hermes, opencode and Kilo hooks are not written
+(`install.UNVERIFIED` gives the reasons); explicit commands cover them. The unbound hook path only
 reads the environment and stats files. `tool.pre` denies a bound worker's writes outside its own
-worktree on Claude and Gemini. `office doctor` checks the runtime registry, pinned runtimes for
+worktree on Claude. `office doctor` checks the runtime registry, pinned runtimes for
 every active run, hooks, the known harness defects, adapters, Playwright, vision
 proofs, and hook errors.
 
@@ -317,7 +324,7 @@ The 3.0 helper surface (`scripts/office_runtime.py` and its helpers), `office ra
 
 ## 12. Cutover and rollback
 
-1. Merge with 3.1 as the default for new runs (`runtime.new_runs` defaults to `3.1`).
+1. New runs use the installed runtime's release line unless `runtime.new_runs` pins one.
 2. `uv tool install git+https://github.com/Hikari9/auto-office` (or `--editable` from the checkout), `office install`, `office doctor`.
 3. Rollback to 3.0 is gone: `runtime: {new_runs: "3.0"}` is refused as removed. Pin an earlier 3.1+ line
    with `runtime.new_runs` if needed. An existing run keeps its pinned line unless it is pinned to a removed gear
@@ -333,14 +340,18 @@ bounds. The recapture bound is ratified (#158); the environment bound was left t
 
 ## 14. Superseded parts of the earlier CLI architecture
 
-`office gc` → `office prune` (dry run; `-f`). `office-skills` → `auto-office`. `office spoke`,
-`office events`, `office route`, and the spoke digest ritual are retired; routing is automatic in
-`dispatch` with `--route` and `inspect route` for overrides and diagnosis; delivery is `ack`.
-The `--adopt-version` drift policy is replaced by per-run version pinning with no in-place
-adoption. Session binding keys add the Herdr pane and harness ancestor process to the explicit
+The old `office gc` became `office prune` (dry run; `-f`); today's `office gc` removes finished runs'
+worktrees. `office-skills` → `auto-office`. `office spoke`, `office events`, the old
+`office route <role>`, and the spoke digest ritual are retired; today's `office route` manages route
+policy, overrides and cooldowns. Routing is automatic in `dispatch` with `--route` and `inspect route` for overrides and diagnosis; delivery is `ack`.
+The `--adopt-version` drift policy is replaced by per-run version pinning (§3). Session binding keys add the Herdr pane and harness ancestor process to the explicit
 `--harness/--session` pair.
 
 ## 15. Traceability
+
+This table was written for the first v3.1 release. `test_gates.py`, `test_visual.py`,
+`test_rolling_review.py`, some other tests named here and `legacy.py` have since been removed
+([test-retirement.md](test-retirement.md)).
 
 | Requirement | Code | Test |
 |---|---|---|

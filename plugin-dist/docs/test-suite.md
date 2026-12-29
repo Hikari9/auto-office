@@ -32,7 +32,7 @@ A named example is kept when the example is the contract or the history:
 - a documentary table that a reader consults (which file names count as tests, which sed forms are rewritten);
 - an end-to-end case that shows the pieces are wired together, even when a property covers the rule.
 
-Mock-choreography tests are rare here: 3 uses of `mock` in the whole suite, and the herdr and harness tests
+Mock-choreography tests were rare at the time of this audit: 3 uses of `mock` in the whole suite, and the herdr and harness tests
 drive a fake binary at the real command-line boundary, which is the contract. The audit found little to
 rewrite there.
 

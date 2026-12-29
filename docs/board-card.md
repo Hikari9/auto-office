@@ -70,7 +70,7 @@ and a line says how many are in the run folder.
 ## When it updates
 
 Every run event (`state.emit`) moves a per-run `card` cursor. New events queue one
-`card_publish` outbox job (a queued one is reused), which renders from `runs.db` and sends only
+`card_publish` outbox job (a queued one is reused), which renders from the Office database and sends only
 what changed: an unchanged state sends no `report`, and an unchanged description no `describe`.
 The cursor is read after each `office` command, after each job and on the root-wake supervisor
 tick. Close and abandon publish the final state at once, since a closed run's jobs no longer

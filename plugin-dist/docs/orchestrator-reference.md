@@ -61,7 +61,7 @@ For a trial launch failure before meaningful work, confirm the entire failed wor
 
 ## Route floors
 
-Every executor and worker pick holds to the task size's intelligence floor, including a user allow with no `--size`, a fallback after a runtime failure, `--reroute`, a reused route on `rerun`, best-fit ranking and exploration. An allow skips the floor only for the sizes it names (`office route allow <route> --role executor --size M`). Only the user's own quoted route (`--as ... --quote`, `amend route`) and Hydrogen's own gate are exempt. Reviewer floors, pins and fastlane are listed path by path in [routing floor audit](routing-floor-audit.md). Read it before changing any route-selection code, and add a row and a test for any new path.
+Every executor and worker pick holds to the task size's intelligence floor, including a user allow with no `--size`, a fallback after a runtime failure, `--reroute`, a reused route on `rerun`, best-fit ranking and exploration. A worker allow skips the floor only for the sizes it names (`office route allow <route> --role worker --size M`); an executor allow never skips it (#1555). Only the user's own quoted route (`--as ... --quote`, `amend route`) and Hydrogen's own gate are exempt. Reviewer floors, pins and fastlane are listed path by path in [routing floor audit](routing-floor-audit.md). Read it before changing any route-selection code, and add a row and a test for any new path.
 
 ## Waiting, questions, stalls
 
@@ -140,7 +140,7 @@ Every executor and worker pick holds to the task size's intelligence floor, incl
 
 ## Route audit retention (#1486)
 
-`OFFICE_ROUTE_AUDIT_RETENTION_DAYS` (default 14, or `off`) sets how old a `route_audit` row gets before its `disclosure_json` is compacted. Compaction reuses the freed pages for later rows but does not shrink `runs.db` on disk (there is no VACUUM).
+`OFFICE_ROUTE_AUDIT_RETENTION_DAYS` (default 14, or `off`) sets how old a `route_audit` row gets before its `disclosure_json` is compacted. Compaction reuses the freed pages for later rows but does not shrink the database on disk (there is no VACUUM).
 
 ## Idle-only outcome QA (#904)
 
@@ -409,7 +409,7 @@ states that reason.
 `office context [--json] [--since SEQ]` prints a bounded, read-only snapshot of the run for a root that restarted or compacted: goal,
 requirements and plan versions with hashes, open tasks, pending gates, blocking findings, recent amendments and authorizations,
 referenced evidence with its hash status, the `next:` action, and the event cursor (`--since` lists up to 20 later events). It is
-assembled from runs.db on each call and writes nothing; `office status` stays the lean default. Every `stale:` line is a reference
+assembled from the Office database on each call and writes nothing; `office status` stays the lean default. Every `stale:` line is a reference
 that no longer matches: a PLAN.md draft that differs from the stored plan, evidence that is missing or re-hashes differently, a run
 pinned to another release line, or state that changed while the snapshot was read (rerun it).
 
@@ -418,7 +418,7 @@ pinned to another release line, or state that changed while the snapshot was rea
 Usage collection is off by default (`economics.collect: false`); while off nothing reads session logs or writes usage rows,
 and `office inspect economics` says collection is disabled. `office config economics.collect true` opts in, then
 `office economics ingest` (on demand, never from a hook) reads the token/cache usage each harness recorded in its own transcripts
-for this run's dispatches and the bound root session into runs.db `usage_events`. Root-session turns outside the run's binding
+for this run's dispatches and the bound root session into the database table `usage_events`. Root-session turns outside the run's binding
 window are stored as `outside` and excluded. Input, output, cache-read and cache-write tokens are separate; a field the harness did
 not report is unknown, never 0. Codex input includes its cached input, which is subtracted once. Transcript cost is `unknown`
 (no price table); `--file <jsonl>` imports normalized rows with `cost_kind` actual, estimated-nominal, quota or unknown.
