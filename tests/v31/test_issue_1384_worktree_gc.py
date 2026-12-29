@@ -1,6 +1,9 @@
 """#1384: squash-aware worktree cleanup at closeout and office gc, in real git worktrees."""
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 from office import cleanup
@@ -414,3 +417,116 @@ def test_a_failed_merge_base_diff_proves_nothing_even_with_partial_output(tmp_pa
 
     monkeypatch.setattr(cleanup, "_git", flaky)
     assert cleanup._merged_by_content(repo, head, "main") is None
+
+
+def _other_finished_run(env, monkeypatch) -> tuple[str, Path]:
+    """A finished run with a removable leftover worktree, for the close of another run to find."""
+    rid = _closed(env, monkeypatch)
+    _no_panes(monkeypatch)
+    return rid, _leftover(env, rid, "T7")
+
+
+def test_1823_a_close_leaves_older_runs_to_the_gc_that_is_running(env, monkeypatch):
+    rid, wt = _other_finished_run(env, monkeypatch)
+    real, lines = cleanup._gc_one, []
+
+    def while_gc_runs(con, run, out, **kw):
+        if not lines:  # another run closes while the nightly gc is in its sweep
+            lines.extend(cleanup.auto_gc(env.con(), {"id": "another-run"}, sweep_own=False))
+            assert wt.is_dir(), "the close swept beside the running gc"
+        real(con, run, out, **kw)
+
+    monkeypatch.setattr(cleanup, "_gc_one", while_gc_runs)
+    code, out = env.office("gc")
+    assert code == 0 and not wt.exists(), out
+    assert lines == ["gc: another office gc is running; older finished runs are left to it"]
+    wt = _leftover(env, rid, "T9")
+    env.con().execute("DELETE FROM cleanup_runs").connection.commit()
+    lines = cleanup.auto_gc(env.con(), {"id": "another-run"}, sweep_own=False)
+    assert not wt.exists() and "removed 1 worktree(s)" in lines[0], "the ended gc still holds back later closes"
+
+
+def test_1823_a_close_still_sweeps_its_own_run_beside_a_running_gc(env, monkeypatch):
+    rid, wt = _other_finished_run(env, monkeypatch)
+    with cleanup._gc_mark():
+        lines = cleanup.auto_gc(env.con(), {"id": rid})
+    assert not wt.exists(), lines
+    assert lines[-1] == "gc: another office gc is running; older finished runs are left to it", lines
+
+
+def test_1823_a_gc_that_died_does_not_block_later_sweeps(env, monkeypatch):
+    rid, wt = _other_finished_run(env, monkeypatch)
+    code = "import time\nfrom office import cleanup\nwith cleanup._gc_mark():\n    print('held', flush=True)\n    time.sleep(60)"
+    proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True,
+                            env={**os.environ, "PYTHONPATH": str(Path(cleanup.__file__).parents[1])})
+    try:
+        assert proc.stdout.readline().strip() == "held"
+        assert cleanup._gc_running()
+    finally:
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
+    env.con().execute("DELETE FROM cleanup_runs").connection.commit()
+    lines = cleanup.auto_gc(env.con(), {"id": "another-run"}, sweep_own=False)
+    assert not wt.exists() and "removed 1 worktree(s)" in lines[0], lines
+
+
+def test_1823_a_dry_run_holds_no_close_back(env, monkeypatch):
+    _other_finished_run(env, monkeypatch)
+    real, seen = cleanup._gc_one, []
+    monkeypatch.setattr(cleanup, "_gc_one", lambda *a, **kw: (seen.append(cleanup._gc_running()), real(*a, **kw)))
+    code, out = env.office("gc", "--dry-run")
+    assert code == 0 and seen and not any(seen), out
+
+
+def test_1823_two_closes_do_not_sweep_older_runs_side_by_side(env, monkeypatch):
+    _, wt = _other_finished_run(env, monkeypatch)
+    real, lines = cleanup._gc_one, []
+
+    def while_a_close_sweeps(con, run, out, **kw):
+        if not lines:
+            lines.extend(cleanup.auto_gc(env.con(), {"id": "second-close"}, sweep_own=False))
+            assert wt.is_dir(), "the second close swept beside the first"
+        real(con, run, out, **kw)
+
+    monkeypatch.setattr(cleanup, "_gc_one", while_a_close_sweeps)
+    env.con().execute("DELETE FROM cleanup_runs").connection.commit()
+    first = cleanup.auto_gc(env.con(), {"id": "first-close"}, sweep_own=False)
+    assert lines == ["gc: another office close is sweeping; older finished runs are left to it"]
+    assert not wt.exists() and "removed 1 worktree(s)" in first[0], first
+
+
+def test_1823_a_close_stops_before_the_next_run_when_a_gc_starts(env, monkeypatch):
+    rid, wt = _other_finished_run(env, monkeypatch)
+    con = env.con()
+    row = dict(con.execute("SELECT * FROM runs WHERE id=?", (rid,)).fetchone())
+    row["id"] = "ffffffff" + rid[8:]
+    con.execute(f"INSERT INTO runs ({','.join(row)}) VALUES ({','.join('?' * len(row))})", list(row.values()))
+    con.execute("DELETE FROM cleanup_runs")
+    con.commit()
+    swept = []
+    with cleanup._gc_lock_file() as fd:
+        def gc_starts(con, run, out, **kw):
+            swept.append(run["id"])
+            cleanup.portable.lock_shared(fd)
+
+        monkeypatch.setattr(cleanup, "_gc_one", gc_starts)
+        lines = cleanup.auto_gc(con, {"id": "another-run"}, sweep_own=False)
+    assert len(swept) == 1 and wt.is_dir(), swept
+    assert "1 run(s) left to the office gc that started meanwhile" in lines[0], lines
+
+
+def test_1823_a_gc_inside_the_closing_run_cleans_it_and_the_close_says_so(env, monkeypatch):
+    rid, wt = _other_finished_run(env, monkeypatch)
+    real, lines = cleanup._registered, []
+
+    def close_meanwhile(repo):
+        if not lines:  # the gc holds this run's lock when its close comes to its own sweep
+            lines.extend(cleanup.auto_gc(env.con(), {"id": rid}))
+        return real(repo)
+
+    monkeypatch.setattr(cleanup, "_registered", close_meanwhile)
+    code, out = env.office("gc")
+    assert code == 0 and not wt.exists(), out
+    assert lines == [f"gc: another Office command is cleaning up run {rid[:8]} now",
+                     "gc: another office gc is running; older finished runs are left to it"]

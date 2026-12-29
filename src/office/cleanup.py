@@ -51,6 +51,49 @@ def _lock(run: dict):
             portable.unlock(fd)
 
 
+def _gc_lock_file(name: str = "gc.lock"):
+    root = paths.state_home() / "cleanup-locks"
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return (root / name).open("a")
+
+
+@contextlib.contextmanager
+def _gc_mark():
+    """Show closes that an office gc is running (#1823). Shared, so one gc never waits for another. The lock ends with
+    its process: a gc that died holds nobody back."""
+    with _gc_lock_file() as fd:
+        portable.lock_shared(fd)
+        try:
+            yield
+        finally:
+            portable.unlock(fd)
+
+
+def _gc_running() -> bool:
+    with _gc_lock_file() as fd:
+        try:
+            portable.lock_exclusive(fd, blocking=False)
+        except BlockingIOError:
+            return True
+        portable.unlock(fd)
+        return False
+
+
+@contextlib.contextmanager
+def _close_pass():
+    """Let one close at a time sweep the older runs (#1823). Yields what sweeps them now, or None when this close may."""
+    with _gc_lock_file("close-gc.lock") as fd:
+        try:
+            portable.lock_exclusive(fd, blocking=False)
+        except BlockingIOError:
+            yield "another office close is sweeping"
+            return
+        try:
+            yield "another office gc is running" if _gc_running() else None
+        finally:
+            portable.unlock(fd)
+
+
 def _registered(repo: Path) -> dict[Path, dict]:
     proc = _git(repo, "worktree", "list", "--porcelain")
     if proc.returncode:
@@ -935,8 +978,15 @@ def gc(con, *, dry_run: bool = False, older_than: float | None = None, skip_run:
 
     Only closed or abandoned runs are visited; _safe_candidate still keeps any
     path another live run records or a live Herdr pane sits in. A dry run
-    fetches nothing and writes nothing.
+    fetches nothing and writes nothing. With a `budget` this is the pass at the
+    end of a close, which gives way to an office gc instead of showing as one.
     """
+    with contextlib.nullcontext() if dry_run or budget is not None else _gc_mark():
+        return _gc(con, dry_run=dry_run, older_than=older_than, skip_run=skip_run, budget=budget, max_gb=max_gb)
+
+
+def _gc(con, *, dry_run: bool, older_than: float | None, skip_run: str | None, budget: float | None,
+        max_gb: float | None) -> dict:
     import time
     start = time.monotonic()
     out = {"dry_run": dry_run, "runs": 0, "removed": [], "kept": [], "would_remove": [], "branches": [],
@@ -963,7 +1013,10 @@ def gc(con, *, dry_run: bool = False, older_than: float | None = None, skip_run:
         run = state.get_run(con, row["id"])
         if older_than is not None and ((age := _age_days(run)) is None or age < older_than):
             continue
-        if budget is not None and time.monotonic() - start > budget:
+        # Asked again before every run: a gc can start while this close sweeps.
+        if budget is not None and not out.get("gc_started") and _gc_running():
+            out["gc_started"] = True
+        if out.get("gc_started") or (budget is not None and time.monotonic() - start > budget):
             out["deferred"].append(run["id"])
             continue
         out["runs"] += 1
@@ -1055,7 +1108,9 @@ def _gc_summary(report: dict) -> str:
     if report.get("patches"):
         line += f"; saved {len(report['patches'])} patch file(s) under {paths.state_home() / 'worktree-patches'}"
     if report["deferred"]:
-        line += f"; {len(report['deferred'])} run(s) left for the next close or office gc (time budget)"
+        line += (f"; {len(report['deferred'])} run(s) left "
+                 + ("to the office gc that started meanwhile" if report.get("gc_started")
+                    else "for the next close or office gc (time budget)"))
     if report.get("cap"):
         cap = report["cap"]
         floor = "at least " if cap.get("exact") is False else ""
@@ -1067,22 +1122,31 @@ def _gc_summary(report: dict) -> str:
 
 def auto_gc(con, run: dict, *, sweep_own: bool = True) -> list[str]:
     """End of every close, in any end state: sweep this run (#1393), then older
-    finished runs under a time budget."""
+    finished runs under a time budget. While a gc or another close sweeps, those older runs are left to it (#1823)."""
     if os.environ.get("OFFICE_NO_AUTO_GC") == "1":
         return ["gc: skipped (OFFICE_NO_AUTO_GC=1); run office gc"]
     lines = []
     try:
         current = state.get_run(con, run["id"])
         if sweep_own and current and state.is_terminal(current):
-            own = sweep(con, current)
+            try:
+                own = sweep(con, current)
+            except Refused as exc:
+                if exc.category != "cleanup-running":
+                    raise
+                # Whoever holds this ended run's lock is sweeping it: a gc or a cleanup of the same run.
+                own = {"removed": [], "kept": [], "bytes": 0}
+                lines.append(f"gc: another Office command is cleaning up run {short(run['id'])} now")
             held = [k for k in own["kept"] if k.get("path")]
-            if current["phase"] == "abandoned" or own["removed"] or held:
+            if not lines and (current["phase"] == "abandoned" or own["removed"] or held):
                 lines.append(f"{current['phase']} run cleanup: removed {len(own['removed'])} worktree(s), "
                              f"kept {len(held)}, {'at least ' if own.get('bytes_exact') is False else ''}"
                              f"~{own['bytes']/1e9:.3f} GB reclaimed"
                              + (f", {len(own.get('patches', []))} patch file(s) saved" if own.get("patches") else ""))
             lines.extend(f"kept worktree {k['path']} ({k['reason']})" for k in held)
-        lines.append(_gc_summary(gc(con, skip_run=run["id"], budget=GC_BUDGET_SECONDS)))
+        with _close_pass() as busy:
+            lines.append(f"gc: {busy}; older finished runs are left to it" if busy
+                         else _gc_summary(gc(con, skip_run=run["id"], budget=GC_BUDGET_SECONDS)))
     except Exception as exc:  # a finished close never fails on housekeeping
         lines.append(f"gc: skipped ({str(exc)[:160]}); run office gc")
     return lines

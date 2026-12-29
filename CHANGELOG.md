@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.61.1
+
+- `office close` leaves older finished runs to an `office gc` or another close that already sweeps them, and says so in one line (#1823). It still cleans up its own run. When a `gc` starts in the middle, the close stops before its next run. A `gc` that died does not hold later closes back.
+
 ## 3.61.0
 
 - An approved combined version counts as the review of each PR in it. `office land` now sets the commit status `independent-review` on a PR head when an independent review approved that head or a combined version that contains that exact commit. A commit added to the PR after the approval is not covered and gets no status. Waived and degraded reviews still set none.
