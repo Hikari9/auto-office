@@ -326,6 +326,10 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
     if state.is_terminal(run):
         raise Refused("run-terminal", f"run is {run['phase']}")
     from office import guide, plan_view, plans, prs, queuecmd
+    for tid in task_ids:  # before the plan's own gates: none of their next steps would relaunch a planner (#1540)
+        if (named := state.get_task(con, run["id"], tid)) and named["role"] == "planner":
+            raise Usage("planner-task", f"{tid} is the planner, not a task in plan p{run['plan_version']}",
+                        next_step=f"office rerun {tid} --fresh relaunches it once its session has ended")
     plans.require_dispatchable(con, run)
     for tid in task_ids:
         held = queuecmd.paused_block(con, run["id"], tid)
@@ -339,7 +343,7 @@ def dispatch(con, run: dict, task_ids: list[str], *, parallel: bool = False, rou
     counted = routing.launch_counts(con)
     for index, tid in enumerate(task_ids):
         task = state.get_task(con, run["id"], tid)
-        if task is None or task["role"] == "planner":
+        if task is None:
             raise Usage("unknown-task", f"{tid} is not a task in plan p{run['plan_version']}",
                         next_step="office status lists the ready tasks")
         if lane_repair.is_repair(task):
@@ -2015,7 +2019,7 @@ def _revoke_task(con, run: dict, task_id: str, reason: str, only: str | None = N
     elif status is None:
         nxt = "office status"
     else:
-        nxt = f"office dispatch {task_id} to relaunch"
+        nxt = f"office rerun {task_id} --fresh to relaunch" if task["role"] == "planner" else f"office dispatch {task_id} to relaunch"
     return Result(lines=lines, next=nxt)
 
 

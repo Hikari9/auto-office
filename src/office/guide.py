@@ -135,6 +135,21 @@ def _removal_wait_lines(con, run: dict) -> dict[str, tuple[str, str]]:
             for t, wait, holder in rebase_carry.removal_waits(con, run) if holder}
 
 
+def _stopped_planner(con, run: dict) -> str | None:
+    """A planner that ended or was revoked with a plan still to write holds everything behind it (#1540)."""
+    from office import dispatch, gates
+    t = state.get_task(con, run["id"], dispatch.PLANNER_TASK)
+    if t is None or t["role"] != "planner" or t["status"] not in ("blocked", "paused") \
+            or gates.live_task_session(con, run["id"], t["id"]):
+        return None
+    waiting = [r[0] for r in con.execute("SELECT 'A' || seq FROM amendments WHERE run_id=? AND class='contract' "
+                                         "AND to_plan_version IS NULL ORDER BY seq", (run["id"],))]
+    if run["plan_version"] and not waiting:
+        return None
+    return (f"{t['id']} planner stopped ({t.get('pause_reason') or t['status']}) before it planned "
+            f"{', '.join(waiting) or 'the run'}: office rerun {t['id']} --fresh relaunches it")
+
+
 def _next_action(con, run: dict) -> str:
     if state.is_terminal(run):
         return "none; the run is " + run["phase"]
@@ -145,6 +160,8 @@ def _next_action(con, run: dict) -> str:
             return (f"revise {planpath.display(run)} for the queued contract amendment(s) "
                     f"{', '.join(q[0] for q in queued)} (no planner is dispatched): {queued[-1][1][:120]}; then "
                     'office amend plan --contract -- "<what changed>"')
+    if stopped := _stopped_planner(con, run):
+        return stopped
     if not run["plan_version"]:
         if run.get("planner_mode") == "dedicated":
             return "no action; the planner is working (office status)"

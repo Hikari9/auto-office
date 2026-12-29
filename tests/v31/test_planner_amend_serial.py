@@ -1,9 +1,12 @@
 """#506: contract amendments coalesce; a planner never gets two live dispatches."""
 from pathlib import Path
 import json
+from unittest import mock
+
+import pytest
 
 from conftest import PLAN_TWO
-from office import db, dispatch, plans, state
+from office import db, dispatch, plans, rerun, state
 
 
 MANUAL = {"OFFICE_JOBS": "manual"}
@@ -165,7 +168,6 @@ def test_1543_a_revision_lands_while_the_task_it_paused_still_holds_its_lease(en
 
 
 def test_1543_two_live_sessions_on_one_file_are_refused_with_a_step_that_can_be_done(env, tmp_path, monkeypatch):
-    import pytest
     from office.state import Refused
     con, run, did, draft = _paused_with_a_live_session(env, tmp_path, monkeypatch, t2_ended=False)
     with pytest.raises(Refused) as refused:
@@ -176,3 +178,101 @@ def test_1543_two_live_sessions_on_one_file_are_refused_with_a_step_that_can_be_
     draft.write_text(PLAN_TWO.replace("scope: mul.py", "scope: mul.py, mul_helpers.py"))
     plans.submit_plan(con, state.get_run(con, run["id"]), draft, submitter=did, dispatch_id=did)
     assert state.get_task(con, run["id"], "T1")["status"] == "running"
+
+
+def _next(con, run):
+    from office import guide
+    return guide.next_action(con, state.get_run(con, run["id"]))
+
+
+def _planner_stops(env, con, run, how):
+    did = state.get_task(con, run["id"], "P1")["current_dispatch_id"]
+    if how == "revoked":
+        out = env.office("revoke", "P1", env=MANUAL, check=0)[1]
+        assert "office rerun P1 --fresh" in out and "office dispatch P1" not in out, out
+    else:
+        for _ in range(4):  # Office relaunches a dead planner twice by itself, then stops
+            did = state.get_task(con, run["id"], "P1")["current_dispatch_id"]
+            con.execute("UPDATE dispatches SET status='running' WHERE id=?", (did,))
+            con.commit()
+            with mock.patch.dict("os.environ", MANUAL):  # the end is recorded; no queued job runs in this process
+                dispatch._finish(did, 1, None, "nonzero", 0)
+            if state.get_task(con, run["id"], "P1")["status"] == "blocked":
+                break
+    return did
+
+
+def test_1540_a_stopped_planner_is_named_and_the_named_command_relaunches_it(env):
+    con, run = _dedicated_existing_plan(env)
+    env.office("amend", "T1", "--contract", "--", "widen T1", env=MANUAL, check=0)
+    dead = []
+    for how in ("dead", "revoked"):
+        dead.append(_planner_stops(env, con, run, how))
+        nxt = _next(con, run)
+        assert "P1 planner stopped" in nxt and "A1" in nxt and "office rerun P1 --fresh" in nxt, nxt
+        code, out = env.office("dispatch", "P1", env=MANUAL)
+        assert code != 0 and "office rerun P1 --fresh" in out and "office status lists" not in out, out
+        code, out = env.office("rerun", "P1", "--fresh", env=MANUAL)
+        assert code == 0 and "plans A1" in out, out
+        new = state.get_task(con, run["id"], "P1")["current_dispatch_id"]
+        assert new not in dead
+        packet = dispatch.build_packet(con, run, state.get_dispatch(con, new), "planner", {})
+        assert "widen T1" in packet["contract_request"], "the request is not lost and not asked twice"
+        code, out = env.office("rerun", "P1", "--fresh", env=MANUAL)
+        assert code == 4 and "planner-live" in out, out
+    assert con.execute("SELECT COUNT(*) FROM amendments WHERE run_id=?", (run["id"],)).fetchone()[0] == 1
+
+
+def test_1540_a_planner_that_stops_before_the_first_plan_is_not_called_working(env):
+    env.trust()
+    env.script(planner=[{"plan": PLAN_TWO, "submit": True}])
+    env.office("start", "fixture goal", "--gear", "L", "--planner", "dedicated", "--quote", "use a dedicated planner", env=MANUAL, check=0)
+    con = env.con()
+    run = state.get_run(con, con.execute("SELECT id FROM runs").fetchone()[0])
+    _planner_stops(env, con, run, "dead")
+    assert "P1 planner stopped" in _next(con, run) and "office rerun P1 --fresh" in _next(con, run)
+    env.office("rerun", "P1", "--fresh", env=MANUAL, check=0)
+    assert "the planner is working" in _next(con, run)
+
+
+def test_1540_a_planner_with_nothing_to_plan_is_not_relaunched(env):
+    con, run = _dedicated_existing_plan(env)
+    code, out = env.office("rerun", "P1", "--fresh", env=MANUAL)
+    assert code == 4 and "no contract amendment left to plan" in out, out
+
+
+def test_1540_a_planner_is_not_relaunched_while_paused_or_after_the_run_ended(env):
+    con, run = _dedicated_existing_plan(env)
+    env.office("amend", "T1", "--contract", "--", "widen T1", env=MANUAL, check=0)
+    _planner_stops(env, con, run, "revoked")
+    count = "SELECT COUNT(*) FROM dispatches WHERE role='planner'"
+    before = con.execute(count).fetchone()[0]
+    env.office("queue", "pause", "--run", run["id"], env=MANUAL, check=0)
+    code, out = env.office("rerun", "P1", "--fresh", env=MANUAL)
+    assert code == 4 and "scheduler-paused" in out and "office queue resume" in out, out
+    env.office("queue", "resume", "--run", run["id"], env=MANUAL, check=0)
+    con.execute("UPDATE runs SET phase='abandoned' WHERE id=?", (run["id"],))
+    con.commit()
+    with pytest.raises(state.Refused) as refused:
+        rerun.rerun(con, state.get_run(con, run["id"]), "P1", resume=False, fresh=True)
+    assert refused.value.category == "run-terminal"
+    assert con.execute(count).fetchone()[0] == before
+
+
+def test_1540_a_request_planned_just_before_the_relaunch_is_not_planned_again(env, monkeypatch):
+    con, run = _dedicated_existing_plan(env)
+    env.office("amend", "T1", "--contract", "--", "widen T1", env=MANUAL, check=0)
+    _planner_stops(env, con, run, "revoked")
+    before = con.execute("SELECT COUNT(*) FROM dispatches WHERE role='planner'").fetchone()[0]
+    real = db.transaction
+
+    def after_another_planner(c, *args, **kwargs):
+        c.execute("UPDATE amendments SET to_plan_version=1 WHERE run_id=?", (run["id"],))
+        c.commit()
+        return real(c, *args, **kwargs)
+
+    monkeypatch.setattr(rerun.db, "transaction", after_another_planner)
+    with pytest.raises(state.Refused) as refused:
+        rerun.rerun(con, state.get_run(con, run["id"]), "P1", resume=False, fresh=True)
+    assert refused.value.category == "task-done"
+    assert con.execute("SELECT COUNT(*) FROM dispatches WHERE role='planner'").fetchone()[0] == before
