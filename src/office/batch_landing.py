@@ -446,10 +446,10 @@ def _merge_pr(repo: Path, number: int, info: dict, method: str, base: str, expec
         if proc.returncode:
             raise Refused("batch-retarget-failed",
                           f"#{number}: cannot retarget to {base}: {(proc.stderr or proc.stdout).strip()[:200]}")
-    if approve is not None:
-        approve(info["headRefOid"])
+    unset = approve(info["headRefOid"]) if approve is not None else None
     proc = _github(repo, "pr", "merge", str(number), prs.MERGE_FLAGS[method],
                    "--match-head-commit", info["headRefOid"])
+    land.refuse_missing_status(proc, f"#{number}", info["headRefOid"], unset, base, lambda *a: _github(repo, *a))
     if proc.returncode:
         raise Refused("batch-merge-failed", f"#{number}: {(proc.stderr or proc.stdout).strip()[:200]}")
 

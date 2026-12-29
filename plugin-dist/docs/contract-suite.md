@@ -567,3 +567,4 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_issue_1786_supervisor_upgrade.py` | keep |
 | `tests/v31/test_issue_1659_main_verify_timeout.py` | keep |
 | `tests/v31/test_issue_1533_conflict_lane.py` | keep |
+| `tests/v31/test_land_review_status.py` | keep |

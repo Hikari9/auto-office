@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.60.0
+
+- `office land` sets the commit status `independent-review` on a PR head before it merges, but only when the commit an independent review approved is that head itself. A review of a composed commit that contains the head sets no status, nor does a waived, degraded or carried one, and land says why. When the repository requires the status, such a merge is refused with `review-status-missing`: review that exact head, set the status, then land again. `AGENTS.md` states the rule for work outside Office.
+
 ## 3.59.26
 
 - A lane that conflicted while Office composed it no longer sends `office waive` and `office decide` to each other (#1533). Status and both refusals name what resolves it: the conflicting task. Nothing can be waived there, because no commit was reviewed.
