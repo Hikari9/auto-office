@@ -32,11 +32,12 @@ For an ordinary PR, run `scripts/validate.sh --pr`: it always runs `tests/contra
 ## Owner-approved experimental exception (#1143)
 
 `gemini-4-hydrogen` and `gemini-helium` are explicit narrow exceptions to generic #845 role-allow activation:
-no automatic use outside the independent disabled-by-default S/M canary; no XS/L
-without a manually named route and a fresh exact conformance receipt; never XL
+as executor, automatic use only in the independent disabled-by-default S/M canary or under the
+user's exact executor allow at the size's one effort (XS `low`, S `medium`, M and L `high`); any other
+XS-L use needs a manually named route; every one of these needs a fresh exact conformance receipt; never XL
 (`xhigh` is also held for Helium); and code/plan review at `high` and visual review at `low` only under the
 user's exact allow for the role and a fresh exact probe (never `integration_reviewer`, `worker` or `planner`;
-no automatic reviewer discovery for Helium; #1774). A verified account-level quota exhaustion demotes the verified
+no automatic reviewer discovery for either model; #1774). A verified account-level quota exhaustion demotes the verified
 shared pool. Hard authorization/security errors **block** instead of falling
 back, while ordinary provider failure may use a qualified fallback. Legacy
 flat-seed receipts remain byte compatible; new seeds support equal adaptive rungs.
@@ -46,6 +47,6 @@ flat-seed receipts remain byte compatible; new seeds support equal adaptive rung
 - **A user allow is sufficient.** `office route allow <route>[,<route>...] --role <role>` (or an exact entry of a role's `preferred_seed`) makes the route dispatchable at once. No conformance probe, vision proof, trust act or benchmark floor gates it, and it outranks a catalog or user-overlay `dispatchable: false`. Only a deny, quota, review independence, the adapter's own capabilities and a launch profile for the role still apply. For a visual route the allow stands in for the per-route `vision` proof (the adapter must still have a vision launch profile), per the #845 mandate.
 - **Executor floor scope (#1555).** The older #845 allow rule above does not waive automatic executor role or size floors, including when an allow names the task size. Preserve the explicit named floor exceptions and Hydrogen specialist gate; worker and non-executor allow behavior is unchanged. An ideal size preference is not a conformance receipt or trust grant.
 - **Office owns the invocation.** The adapter and catalog row give the command for each harness (claude, agy, codex, opencode, pi) at each model and effort. A row with no `invocation_model_id` launches its `model_id`. `tests/v31/test_issue_845_invocation_table.py` pins the commands: change them there when an adapter changes.
-- **Runtime failure falls back.** A launch failure, timeout, unsupported model or effort, auth failure or transport death logs a `route.failed` event (route, reason, stderr tail), demotes that route for `ROUTE_FAILURE_TTL_MINUTES` (never permanently; an auth failure demotes the harness) and dispatches the next eligible route (`route.fallback`, `route.changed` kind `runtime-fallback`). A route the user declared with `--as` is logged and demoted but blocks the task instead of being swapped.
+- **Runtime failure falls back.** A launch failure, timeout, unsupported model or effort, or transport death of an executor's route logs a `route.failed` event (route, reason, stderr tail), demotes that route for `ROUTE_FAILURE_TTL_MINUTES` (never permanently) and dispatches the next eligible route (`route.fallback`, `route.changed` kind `runtime-fallback`). A route declared with `--as` falls back the same way. An auth failure is logged too, but it demotes the whole harness and blocks the task: nothing is dispatched in its place.
 - **No hidden overlays.** `office route policy --effective [--role <role>]` shows what dispatches and why, and lists legacy `denied_models` and the user catalog overlay. A role allow overrides both.
 

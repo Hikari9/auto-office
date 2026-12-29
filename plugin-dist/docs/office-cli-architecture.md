@@ -80,17 +80,21 @@ This replaces legacy `ls -t | head -1` patterns in `office_shortcut.sh` and `ses
 
 ### 2.5 Output Formats and Exit Codes (D138-5)
 The CLI supports three output formats:
-- **Terse (default)**: Single-line output containing essential decision fields.
-- **JSON (`--json`)**: Complete structured JSON payload matching the command schema.
-- **Verbose (`--verbose`)**: Human-readable prose output with diagnostics.
+- **Terse (default)**: Short lines, then any notices and one `next:` action.
+- **JSON (`--json`)**: One object with `ok`, `lines`, `notices`, `next` and `data`; a refused command prints `ok: false` and an `error` object.
+- **Verbose (`--verbose`)**: The terse output plus the extra detail lines a command has, if any.
 
 | Exit Code | Name | Semantic Meaning |
 |---|---|---|
 | `0` | OK | Command completed successfully. |
-| `1` | Fail | Execution failure, validation error, or unhandled runtime error. |
+| `1` | Fail | The command failed, a check it ran found problems, or an unhandled runtime error. |
 | `2` | Usage | Invalid CLI arguments, unknown flags, or syntax errors. |
-| `3` | Ambiguous / No Run | Multiple active candidate runs without binding, or no active run found. |
-| `4` | Gate Refused | Safety gate check blocked, verification failed, or lease lock conflict. |
+| `3` | Ambiguous / No Run | Multiple active candidate runs without binding, or no active run found. From `office wait`: a stall, or an action already reported while no work is in flight. |
+| `4` | Refused | Office refused the operation, for example because a gate has not passed, another task holds the scope, or a lock is busy. |
+| `5` | Runtime Unavailable | No installed runtime can serve the run. From `office wait`: an agent asked a question. |
+| `75` | Retry | The install is being rebuilt; run the command again. |
+| `124` | Timeout | `office wait` ended with nothing new. |
+| `130` | Interrupted | The command was stopped with Ctrl-C. |
 
 ### 2.6 Semantic Commands (D138-6, R6)
 Semantic commands replace direct calls to `office_runtime.py` subcommands:
@@ -168,10 +172,10 @@ For disabled hooks, absent runs, or unbound sessions, the hook shim executes wit
 
 ### 3.5.1 Reviewer Read Scope
 
-Reviewers and vision checks read Office state (the state and data homes) and global guidance (`~/AGENTS.md`, `~/CLAUDE.md`, `~/.claude/*.md`, `~/.claude/rules`, `~/.claude/skills`, `~/.codex/AGENTS.md`). `src/office/read_scope.py` is the single definition.
+Reviewers and vision checks may read Office state and global guidance (`~/AGENTS.md`, `~/CLAUDE.md`, `~/.claude/*.md`, `~/.claude/rules`, `~/.claude/skills`, `~/.codex/AGENTS.md`). `src/office/read_scope.py` is the single definition. The context-mode rules cover the whole state and data homes; a launch is given only its own run's state directory.
 
 - **context-mode** (`ctx_execute_file`) refuses paths outside the project root unless a `permissions.allow` `Read(<glob>)` rule in Claude settings covers them. `office install` adds those rules to `~/.claude/settings.json`, each in both absolute spellings (`Read(//abs/**)` for Claude Code, `Read(/abs/**)` for context-mode's literal match). Rules Office added are recorded in `<data home>/read-rules.json`, so re-install and `office uninstall` remove exactly those and never a rule the user wrote. The settings file is backed up first, like the hook edits. `office doctor` reports `N/M` rules present and counts a shortfall as a problem.
-- **Launch flags**: reviewer and vision argv get the existing read roots through each profile's `include_arg` (claude and agy `--add-dir`, gemini `--include-directories`). Workers are never widened. Codex's `workspace-write` sandbox already reads the whole filesystem, so it needs no flag.
+- **Launch flags**: a reviewer or vision launch gets its own run's state directory, `~/.claude/rules` and `~/.claude/skills`, where they exist. agy gets them through its profile's `include_arg` (`--add-dir`), claude through `permissions.additionalDirectories` in `--settings`, and opencode through `external_directory` rules in its per-dispatch agent file. Workers are never widened. Codex's `workspace-write` sandbox already reads the whole filesystem, so it needs no flag.
 
 Write access of a reviewer:
 
@@ -179,7 +183,10 @@ Write access of a reviewer:
 |---|---|---|
 | codex | dispatch dir only (`--cd <dispatch dir>`, no `--add-dir`; also the tmp dirs codex always allows) | yes, by the sandbox |
 | claude | its dispatch dir only: `--permission-mode dontAsk` with a single `Edit(<dispatch dir>/**)` allow (Claude Code checks only `Edit(path)` rules for writes, and one covers the Write tool). `--restricted` ignores the user, project and local settings files, so an allow rule the operator already has cannot widen the fence (managed settings still apply). Everything else is denied, including other runs' dispatch dirs. Explicit `Edit(...)` denies cover the checkout, the worktrees dir, the data home and the read-only guidance roots (`~/.claude`, `~/.codex`, `~/.agents`, `~/AGENTS.md`, `~/CLAUDE.md`); a deny is skipped when it would contain the dispatch dir, since deny beats allow | yes, by the permission rules and, where Claude Code's OS sandbox runs (macOS, Linux with bubblewrap and socat), by the sandbox: the profile names its tools with `--tools` (`--restricted` drops Bash otherwise, #1186) and passes `--settings` turning the sandbox on with no network, no unsandboxed retry and `denyWrite` over the checkout, include dirs, data home, worktrees and guidance roots (around the dispatch dir). Bash then runs Claude Code's built-in read-only commands, the targeted test runners in `review_submit.REVIEWER_TEST_BASH` and the exact `office review submit` (the only command outside the sandbox); `REVIEWER_BASH_DENY` names mutating commands as defence in depth. Without a sandbox the reviewer gets only the submit command |
-| agy | `--dangerously-skip-permissions`, no scoping flag exists | no |
+| agy | nothing: `--mode plan` is its read-only mode, no permission bypass is passed, and Office captures its stdout as the reply | by plan mode, not by a sandbox. After a code or plan review Office also compares the worktree with its state before, and fails the review if it changed |
+| opencode | the exact reply file only | yes, by the permissions in the per-dispatch agent file |
+| pi | headless: nothing (read tools only). In a pane it also has the `write` tool, for its reply file | the tool list is enforced, but no path limit exists for `write`. Office fails the review if the worktree changed |
+| hermes | not limited (`--yolo`) | no. Office fails the review if the worktree changed, but cannot prevent the write |
 
 ### 3.6 Legacy Migration (D139-6, D142-6)
 - `office install` scans for and removes legacy `install_hooks.sh` entries and local `.office/hooks/` directories (backing them up first). Both are officially deprecated.
@@ -396,29 +403,29 @@ The following unknowns were identified during research and review, and are carri
 
 ## 9. Decision Index
 
-Every decision code from `decisions-all.md` appears exactly once in this index:
+Every decision code (D and R) used in this document has one row in this index:
 
 | Decision Code | Summary | Specification Section Anchor |
 |---|---|---|
 | **D138-1** | Git common-dir repository discovery and worktree resolution | [§2.1 Discovery Algorithm](#21-discovery-algorithm) |
-| **D138-2** | Run context resolution precedence order | [§2.2 Precedence List (D138-2)](#22-precedence-list-d138-2) |
+| **D138-2** | Run context resolution precedence order | [§2.2 Precedence List (D138-2, R2)](#22-precedence-list-d138-2-r2) |
 | **D138-3** | Ambiguity exit code 3 and candidate list formatting | [§2.3 Ambiguity Output Example (D138-3)](#23-ambiguity-output-example-d138-3) |
 | **D138-4** | Active run pointer lifecycle and garbage collection | [§2.4 Active Run Lifecycle (D138-4)](#24-active-run-lifecycle-d138-4) |
 | **D138-5** | Terse, JSON, verbose output formats and exit-code table | [§2.5 Output Formats and Exit Codes (D138-5)](#25-output-formats-and-exit-codes-d138-5) |
-| **D138-6** | High-level semantic command surface and raw escape hatch | [§2.6 Semantic Commands (D138-6)](#26-semantic-commands-d138-6) |
+| **D138-6** | High-level semantic command surface and raw escape hatch | [§2.6 Semantic Commands (D138-6, R6)](#26-semantic-commands-d138-6-r6) |
 | **D138-7** | Child dispatch environment variable export | [§2.8 Dispatch Environment Export (D138-7)](#28-dispatch-environment-export-d138-7) |
-| **D139-1** | User-global idempotent hook installation | [§3.1 Installation Responsibilities (D139-1)](#31-installation-responsibilities-d139-1) |
-| **D139-2** | Bound vs unbound sessions and resume-never-start rule | [§3.2 Bound vs. Unbound Sessions (D139-2, D141-2)](#32-bound-vs-unbound-sessions-d139-2-d141-2) |
+| **D139-1** | User-global idempotent hook installation | [§3.1 Installation Responsibilities (D139-1, R4)](#31-installation-responsibilities-d139-1-r4) |
+| **D139-2** | Bound vs unbound sessions and resume-never-start rule | [§3.2 Bound vs. Unbound Sessions (D139-2, D141-2, R2, R5, R7)](#32-bound-vs-unbound-sessions-d139-2-d141-2-r2-r5-r7) |
 | **D139-3** | Opt-out configuration precedence hierarchy | [§3.3 Opt-Out Precedence (D139-3)](#33-opt-out-precedence-d139-3) |
-| **D139-4** | Fast path latency budget (<50ms) for unbound sessions | [§3.4 Fast Path Budget (D139-4)](#34-fast-path-budget-d139-4) |
-| **D139-5** | `office doctor` verification and `office uninstall` behavior | [§3.5 Doctor and Uninstallation (D139-5)](#35-doctor-and-uninstallation-d139-5) |
+| **D139-4** | Fast path latency budget (<50ms) for unbound sessions | [§3.4 Fast Path Budget (D139-4, R8)](#34-fast-path-budget-d139-4-r8) |
+| **D139-5** | `office doctor` verification and `office uninstall` behavior | [§3.5 Doctor and Uninstallation (D139-5, R4)](#35-doctor-and-uninstallation-d139-5-r4) |
 | **D139-6** | Removal and migration of legacy hooks | [§3.6 Legacy Migration (D139-6, D142-6)](#36-legacy-migration-d139-6-d142-6) |
 | **D141-1** | Portable hook event definitions and post-compact handling | [§4.1 Portable Event Definitions (D141-1)](#41-portable-event-definitions-d141-1) |
-| **D141-2** | Unbound session no-op behavior and single start notice | [§3.2 Bound vs. Unbound Sessions (D139-2, D141-2)](#32-bound-vs-unbound-sessions-d139-2-d141-2) |
-| **D141-3** | Bound session hook authority boundaries | [§4.2 Event Mapping, Authority, and Failure Modes](#42-event-mapping-authority-and-failure-modes) |
-| **D141-4** | Context injection budget (≤12 lines, ≤1 KB) and pointer | [§4.3 Injection Budget (D141-4)](#43-injection-budget-d141-4) |
-| **D141-5** | Fail-open default, tool.pre fail-closed, and 5s timeout | [§4.2 Event Mapping, Authority, and Failure Modes](#42-event-mapping-authority-and-failure-modes) |
-| **D141-6** | Explicit CLI contract and per-harness fallbacks | [§4.5 Fallback Mechanisms per Harness (D141-6)](#45-fallback-mechanisms-per-harness-d141-6) |
+| **D141-2** | Unbound session no-op behavior and single start notice | [§3.2 Bound vs. Unbound Sessions (D139-2, D141-2, R2, R5, R7)](#32-bound-vs-unbound-sessions-d139-2-d141-2-r2-r5-r7) |
+| **D141-3** | Bound session hook authority boundaries | [§4.2 Event Mapping, Authority, and Failure Modes (D141-3, D141-5, R1, R5)](#42-event-mapping-authority-and-failure-modes-d141-3-d141-5-r1-r5) |
+| **D141-4** | Context injection budget (≤12 lines, ≤1 KB) and pointer | [§4.4 Injection Budget and Resume Capsule (D141-4, R5)](#44-injection-budget-and-resume-capsule-d141-4-r5) |
+| **D141-5** | Fail-open default, tool.pre fail-closed, and 5s timeout | [§4.2 Event Mapping, Authority, and Failure Modes (D141-3, D141-5, R1, R5)](#42-event-mapping-authority-and-failure-modes-d141-3-d141-5-r1-r5) |
+| **D141-6** | Explicit CLI contract and per-harness fallbacks | [§4.6 Fallback Mechanisms per Harness (D141-6, R1)](#46-fallback-mechanisms-per-harness-d141-6-r1) |
 | **D142-1** | Package layout and `uv tool install` distribution | [§5.1 Package Layout Tree (D142-1, D142-2, D142-8)](#51-package-layout-tree-d142-1-d142-2-d142-8) |
 | **D142-2** | Modular runtime layout and package data resources | [§5.1 Package Layout Tree (D142-1, D142-2, D142-8)](#51-package-layout-tree-d142-1-d142-2-d142-8) |
 | **D142-3** | Single version identifier and plugin skill delivery | [§5.2 Installation and Upgrade Sequences](#52-installation-and-upgrade-sequences) |
