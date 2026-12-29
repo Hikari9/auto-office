@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.61.15
+
+- `office answer` and `office prompt` no longer report a prompt as held when Claude has answered it and still shows it above its empty prompt box (#1759). The raise is then closed and its task goes on. Text that is still in the box, queued, in a dialog, or on screen before stays held.
+
 ## 3.61.14
 
 - A review verdict that `office status` has shown stays read (#1539). A later event of the run brought it back as unread, again and again. A lane review is named by its lane and no longer called the plan's. A lane that waits for the answer to a defect report no longer logs that its composition was re-queued on every pass (#1682).

@@ -305,7 +305,6 @@ def _agent_in_pane(pane: str) -> tuple[str, str] | None:
 
 # What Claude Code prints right above its prompt box once its turn has ended and only background agents run.
 _WAITING_ON_AGENTS = re.compile(r"^\s*\S\s+Waiting for [1-9]\d* background agents? to finish\s*$")
-_BOX_RULE = re.compile(r"^\s*─{10,}")
 
 
 def _only_background_agents(screen: str | None) -> bool:
@@ -313,13 +312,12 @@ def _only_background_agents(screen: str | None) -> bool:
 
     Herdr reports both alike. The proof is the pane itself: the last line above the prompt box says so, the box is empty
     (nothing unsent would be typed over) and no footer offers to interrupt a turn. Anything else stays busy."""
-    lines = [line for line in (screen or "").splitlines() if line.strip()]
-    rules = [i for i, line in enumerate(lines) if _BOX_RULE.match(line)]
-    if len(rules) < 2:
+    from office import dispatch
+    box = dispatch.claude_box(screen)
+    if box is None:
         return False
-    top, bottom = rules[-2], rules[-1]
-    return (top > 0 and _WAITING_ON_AGENTS.match(lines[top - 1]) is not None
-            and [line.strip() for line in lines[top + 1:bottom]] == ["❯"]
+    lines, top, bottom = box
+    return (top > 0 and _WAITING_ON_AGENTS.match(lines[top - 1]) is not None and dispatch.claude_box_empty(screen)
             and not any("esc to interrupt" in line.lower() for line in lines[bottom + 1:]))
 
 
