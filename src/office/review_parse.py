@@ -191,6 +191,8 @@ def parse(text: str, *, plan_review: bool = False, visual: bool = False, contrac
 CONVERGENCE_VERDICTS = ("APPROVED", "RECHECK", "INTAKE_GAP")
 _BLOCKING = {"blocking": True, "block": True, "non-blocking": False, "nonblocking": False, "non_blocking": False,
              "advisory": False}
+# A summary that opens by calling the finding resolved ("Resolved: ...", "[Resolved] ...", "Resolved (...)"), not "Resolved config is wrong".
+_SAYS_RESOLVED = re.compile(r"^\W*(?:already\s+)?resolved\b\s*(?:[\])(]|[:;,.–—]|-\s|$)", re.I)
 _LABELLED = re.compile(r"^(owner|owners|seam|root[-_ ]?cause|method)\s*:\s*(.*)$", re.I)
 
 
@@ -286,6 +288,10 @@ def parse_convergence(text: str, *, visual: bool = False, screenshots: list[str]
     if out.verdict is not None and not out.next_action:
         out.errors.append("no NEXT line (the recommended next action)")
     blocking = out.blocking
+    for f in blocking:
+        if f["code"] in out.resolved or _SAYS_RESOLVED.match(f["summary"]):  # which of the two is the reviewer's to say (#1622)
+            out.errors.append(f"{f['code']} is marked resolved and blocking: if it is fixed, write only RESOLVED {f['code']}; "
+                              "if it still blocks, say what is still wrong; a different defect needs a new id")
     seams = [f for f in out.findings if f.get("seam")]
     if out.verdict == "APPROVED":
         if blocking:

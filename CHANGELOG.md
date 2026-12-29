@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.61.10
+
+- A review reply that marks one finding both resolved and blocking goes back to the reviewer with a message that says how to write it (#1622). Office recorded it as an open blocking finding, which only the user could dismiss. Office still never clears a finding by itself.
+
 ## 3.61.9
 
 - An executor brief carries the `interfaces:` its task declares, those of the tasks it builds on, and the prose of its own plan block (#1750, #1381). The brief called declared interfaces fixed but never showed them. Plan submit warns about text that reaches no executor: lines under Requirements that are no field, and sections Office does not read.

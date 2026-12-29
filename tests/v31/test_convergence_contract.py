@@ -161,6 +161,23 @@ def test_parser_contract_rules():
     assert blocked.valid and blocked.verdict is None  # evidence state is not a verdict
 
 
+def test_1622_a_finding_marked_resolved_and_blocking_goes_back_to_the_reviewer():
+    """Office does not guess which one holds: reading it as fixed could drop a blocker, keeping it blocks fixed work."""
+    from office import review_parse as rp
+    for said in (*(recheck(finding("F1", severity="high", what=what)) for what in (
+                     "Resolved: the fix is in", "[Resolved] the fix is in", "Resolved (the fix is in)", "Resolved — the fix is in",
+                     "Resolved - the fix is in", "already resolved.")),
+                 recheck(finding("F-1", severity="high")) + "\nRESOLVED F1"):
+        got = rp.parse(said, contract="convergence-v1")
+        assert not got.valid and "F1 is marked resolved and blocking" in " ".join(got.errors), got
+        assert [f["code"] for f in got.blocking] == ["F1"], "the finding itself is never dropped or softened"
+    for said in (recheck(finding("F1", what="Resolved config is wrong")), recheck(finding("F1", what="Unresolved: still open")),
+                 recheck(finding("F2")) + "\nRESOLVED F1",
+                 APPROVED.replace("NEXT", finding("F1", blocking=False, what="Resolved: nothing left to do") + "\nNEXT")):
+        got = rp.parse(said, contract="convergence-v1")
+        assert got.valid, got.errors
+
+
 def test_hyphenated_finding_ids_are_read_not_dropped():
     """A reviewer writing `F-1` (codex did, #479) names the same finding as `F1`: a blocking
     one makes RECHECK valid, a non-blocking one survives APPROVED, and RESOLVED/RETRACT match.
