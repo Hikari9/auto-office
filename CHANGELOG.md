@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.61.11
+
+- The approval comment `office land` posts on a PR says when the review was a degraded one and no longer calls it the independent review (#1762). The commit status was already right.
+
 ## 3.61.10
 
 - A review reply that marks one finding both resolved and blocking goes back to the reviewer with a message that says how to write it (#1622). Office recorded it as an open blocking finding, which only the user could dismiss. Office still never clears a finding by itself.

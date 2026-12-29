@@ -916,10 +916,13 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
                 f"patch identity {moved['identity']}; {ran}. Landing on {base} through office land, merge pinned to "
                 "this head.")
     else:
+        from office import rebase_carry
+        degraded = rebase_carry.degraded_note(dict(gate))
         body = (f"{line}\n\noffice: run {run['id'][:8]} {task['id']} {kind} {gate['verdict']} "
-                f"(gate {gate['id']}, round {gate['round']}) on revision {gate['revision_id'] or '-'}; "
+                f"(gate {gate['id']}, round {gate['round']}{degraded}) on revision {gate['revision_id'] or '-'}; "
                 f"landing on {base} through office land, merge pinned to this head. "
-                "This is the PR's independent review; no separate /review is needed.")
+                + ("It is not an independent review of this PR." if degraded else
+                   "This is the PR's independent review; no separate /review is needed."))
     body += newer
     if change := lane_delta.reviewed_since(con, run, dict(gate)):
         body += f"\n\nThe last review round (gate {gate['id']}) {lane_delta.note(change)}."
