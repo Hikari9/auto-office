@@ -3,6 +3,7 @@ request scope; an amendment tells the live worker to resubmit; hints stay consis
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -453,3 +454,60 @@ def test_request_diff_includes_every_new_file_or_marks_truncation(env):
 def test_plan_review_brief_asks_for_registries_in_scope():
     from office import briefs
     assert "Scope registries" in briefs.PLAN_REVIEW_FORMAT and "gate" in briefs.PLAN_REVIEW_FORMAT
+
+
+def _tracked_file_worker(env, name: str, scope: str):
+    """T1 owns `scope`; `name` is in the repository before the run starts."""
+    path = env.repo / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("x")
+    env.git("add", "-A")
+    env.git("commit", "-qm", "add a file")
+    approved_run(env, plan=PLAN_ONE.replace("scope: calc.py", f"scope: calc.py, {scope}"), executor=[{}],
+                 code_reviewer=[{"reply": "VERDICT: PASS"}])
+    env.office("dispatch", "T1", env=EXTERNAL, check=0)
+    wenv, wt = _worker(env)
+    (wt / "calc.py").write_text(GOOD_ADD)
+    (wt / name).write_text("y")
+    self_reviewed(wt, "calc.py", name)
+    return wenv, wt
+
+
+@pytest.mark.parametrize("name", ["art/x FEATURED GRAPHIC.png", f"art/C{chr(0xF03A)}name.txt"], ids=["spaces", "non-ascii"])
+def test_1447_1515_submit_judges_a_file_name_whole(env, name):
+    wenv, wt = _tracked_file_worker(env, name, "art/")
+    code, out = env.office("submit", cwd=wt, env=wenv)
+    assert code == 0, out
+    changed = json.loads(env.con().execute("SELECT changed_json FROM revisions").fetchone()[0])
+    assert sorted(changed) == sorted([name, "calc.py"])
+
+
+def test_1447_a_file_name_made_of_two_owned_names_is_outside_the_scope(env):
+    wenv, wt = _tracked_file_worker(env, "a.py b.py", "a.py, b.py")
+    code, out = env.office("submit", cwd=wt, env=wenv)
+    assert code == 4 and "outside its scope" in out and "a.py b.py" in out, out
+
+
+def test_1447_a_file_name_that_is_not_utf_8_is_told_from_every_other(env):
+    from office import paths
+    blob = env.git("hash-object", "-w", "calc.py").strip()
+    entry = b"100644 blob " + blob.encode() + b"\ta" + bytes([255]) + b" b.py" + bytes(1)
+    trees = [subprocess.run(["git", "-C", str(env.repo), "mktree", "-z"], input=data, capture_output=True, check=True
+                            ).stdout.decode().strip() for data in (b"", entry)]
+    [name] = paths.diff_names(env.repo, *trees)
+    shown = "a" + chr(92) + "xff b.py"
+    assert paths.undecodable(name) == shown and name != shown, "a file really named like that is another file"
+    assert paths.undecodable(shown) is None and paths.undecodable("caf" + chr(233)) is None
+    with pytest.raises(paths.GitError):
+        paths.diff_names(env.repo, "no-such-commit", trees[0])
+
+
+def test_1447_a_file_whose_name_is_not_utf_8_is_refused_like_one_outside_the_scope(env, monkeypatch):
+    from office import paths
+    wenv, wt = _tracked_file_worker(env, "art/a.txt", "art/")
+    real, bad = paths.diff_names, "art/a" + chr(0xDCFF) + ".txt"  # how Python holds the byte 0xff; macOS makes no such file
+    monkeypatch.setattr(paths, "diff_names", lambda *a: [*real(*a), bad])
+    code, out = env.office("submit", cwd=wt, env=wenv)
+    shown = "art/a" + chr(92) + "xff.txt (its name is not UTF-8)"
+    assert code == 4 and f"outside its scope: {shown}" in out, out
+    assert task_row(env)["pause_reason"].endswith(shown)
