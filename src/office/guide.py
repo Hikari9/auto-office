@@ -242,12 +242,26 @@ def _next_action(con, run: dict) -> str:
         # A lane RECHECK routes one consolidated repair set: name every owner at once.
         from office import convergence
         nxt = convergence.next_action(con, run)
-        if nxt:
+        if nxt and not nxt.startswith("no action"):
             return nxt
+        lane_waits = nxt
+    else:
+        lane_waits = None
     # A rerun is only actionable if its dependency barrier and scope lease will
     # admit it. Otherwise `office wait` would wake to suggest a refused command.
     from office import dispatch, rerun
     by_id = {t["id"]: t for t in tasks}
+
+    def restack(*statuses: str) -> str | None:
+        for t in tasks:
+            if t["status"] in statuses:
+                stale = gates_mod.stale_dependency(con, run, t)
+                if stale and not rerun.restack_hold(con, run, t["id"]):
+                    return f"{t['id']} {stale}"
+        return None
+
+    if lane_waits:
+        return restack("submitted") or lane_waits
     removal_waits = _removal_wait_lines(con, run)
     held_repairs = []
     for t in tasks:
@@ -281,8 +295,9 @@ def _next_action(con, run: dict) -> str:
                 return (f"{t['id']} requires continuation (no open review findings); "
                         f"office inspect task {t['id']}, then {rerun.recovery_hint(con, run, t['id'])}")
             return f"findings on {t['id']} wait for you: {rerun.recovery_hint(con, run, t['id'])}"
-    if held_repairs:
-        return "no action; " + "; ".join(held_repairs) + "; office wait for the holder or dependency to finish"
+    if held_repairs:  # what they wait for may be a submitted task that itself waits for a restack (#1497)
+        return restack("submitted") or (
+            "no action; " + "; ".join(held_repairs) + "; office wait for the holder or dependency to finish")
     live_repairs = [t for t in tasks if t["status"] == "changes_required" and t["id"] not in removal_waits and (
         gates_mod.worker_live(con, t.get("current_dispatch_id")) or bool(gates_mod.live_task_session(con, run["id"], t["id"]))
     )]
@@ -291,11 +306,8 @@ def _next_action(con, run: dict) -> str:
             f'office prompt {t["id"]} -- "' + ("merge the new base, resolve the conflict"
             if (t.get("pause_reason") or "").startswith("rebase conflict:") else "fix findings")
             + ', then office submit"' for t in live_repairs)
-    for t in tasks:
-        if t["status"] in ("submitted", "accepted"):
-            stale = gates_mod.stale_dependency(con, run, t)
-            if stale and not rerun.restack_hold(con, run, t["id"]):
-                return f"{t['id']} {stale}"
+    if stale := restack("submitted", "accepted"):
+        return stale
     ready = ready_tasks(con, run)
     if ready:
         return "choose execution strategy; office dispatch " + " ".join(ready) + (" --parallel" if len(ready) > 1 else "")

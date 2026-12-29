@@ -171,6 +171,25 @@ def test_at_the_cap_next_offers_waive_or_escalate(env):
     assert "office waive L-T1 --reason" in nxt and "office decide L-T1" in nxt and "does not stay blocked" in nxt, nxt
 
 
+@pytest.mark.parametrize("pinned_cap", [True, False])
+def test_1403_next_offers_no_waiver_for_work_accepted_after_the_last_review(env, pinned_cap):
+    _spent(env)
+    if not pinned_cap:
+        _unpin(env)
+    _reach_cap(env)
+    con = env.con()
+    con.execute("UPDATE tasks SET status='changes_required' WHERE id='T1'")
+    con.commit()
+    env.office("rerun", "T1", "--fresh", check=0)
+    assert _scope(env, "L-T1")["status"] == "escalated"
+    nxt = _status(env)["next"]
+    assert "waive" not in nxt.replace("no waiver", "") and "office decide L-T1 review" in nxt, nxt
+    _, shown = env.office("inspect", "convergence", "L-T1")
+    assert "choice: office decide L-T1 review" in shown and "choice: office decide L-T1 waive" not in shown, shown
+    code, out = env.office("waive", "L-T1", "--reason", REASON)
+    assert code == 4 and ("stale-composition" in out or not pinned_cap), out  # the refusal itself stays
+
+
 def test_waiver_needs_a_substantive_reason(env):
     _spent(env)
     _reach_cap(env)

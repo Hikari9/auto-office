@@ -137,6 +137,24 @@ def _chain(env, **script):
     return c1, c2, c3
 
 
+def test_1497_next_names_the_submitted_task_to_restack_while_its_dependent_waits(env, monkeypatch):
+    from office import clean_restack, db, guide, state
+    c1, c2, _ = _chain(env)
+    monkeypatch.setattr(clean_restack, "queue", lambda *args: False)
+    reaccept(env, "T1", _commit_on(env, c1, {"calc.py": GOOD_ADD + "# reviewed\n"}, "t1 again"))
+    con = env.con()
+    run = state.get_run(con, _run_id(env))
+    again = _commit_on(env, c2, {"mul.py": GOOD_MUL + "# again\n"}, "t2 again, still on the old T1")
+    with db.transaction(con):
+        _insert_revision(con, run, state.get_task(con, run["id"], "T2"), again,
+                         env.git("rev-parse", f"{again}^{{tree}}").strip(), accepted=False)
+        con.execute("UPDATE tasks SET status='changes_required' WHERE id='T3'")
+    assert [task_row(env, t)["status"] for t in ("T1", "T2", "T3")] == ["accepted", "submitted", "changes_required"]
+    said = guide.next_action(con, run)
+    assert said.startswith("T2 ") and "office rerun T2" in said, said
+    assert guide._action_signature(con, run), "the orchestrator is woken for it"
+
+
 @pytest.mark.parametrize("contract", CONTRACTS)
 def test_a_reaccepted_upstream_reopens_the_accepted_dependent_and_the_rerun_restacks_it(env, contract, monkeypatch):
     approved_run(env, plan=PLAN_STACK, integration_reviewer=[PASS], code_reviewer=[PASS],
