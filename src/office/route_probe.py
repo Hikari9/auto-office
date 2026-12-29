@@ -177,13 +177,23 @@ def _cache_row(con, probe_key: str) -> dict | None:
     return _row_dict(cur, cur.fetchone())
 
 
+# What a missing Codex banner was recorded as while the check could not read past Codex's own startup lines (#1845). A
+# failure found since says `_NO_METADATA`, so it keeps its full time.
+_MISREAD_CODEX = "no harness-reported invocation metadata, so model and effort are unproven"
+_NO_METADATA = "no harness-reported invocation metadata was found, so model and effort are unproven"
+
+
 def _is_fresh(rec: dict, ttl_days: float, timeout_s: float, now: datetime) -> bool:
     """Whether a cache row still speaks for its exact fingerprint.
 
     A pass, a conformance or isolation failure and (more briefly) a transient or
     auth/quota failure expire. A confirmed `unsupported-model-effort` negative
     never expires by time: only a material fingerprint change (harness version,
-    adapter hash, profile, model or effort) is a new key and so lifts it."""
+    adapter hash, profile, model or effort) is a new key and so lifts it. A Codex
+    failure that may only be the misread banner of #1845 speaks for nothing."""
+    if (rec.get("result"), rec.get("harness"), rec.get("reason_class"), rec.get("detail")) == (
+            "fail", "codex", "conformance-failed", _MISREAD_CODEX):
+        return False
     if rec.get("result") == "fail" and rec.get("reason_class") == "unsupported-model-effort":
         return True
     at = _parsed(rec.get("probed_at"))
@@ -1096,17 +1106,26 @@ _PATTERNS = (
         r"read-only file system|operation not permitted|permission denied|sandbox|approval (?:is )?required|"
         r"requires approval|not allowed to (?:write|run|execute)", re.I)),
 )
+# What codex 0.179.0 itself prints before its banner: each line at most once, whole and in this order. Only the time and
+# the home folder vary. Any other text there proves nothing.
+_CODEX_PREAMBLE = (
+    re.compile(r"Reading additional input from stdin\. Close stdin to start the turn\."),
+    re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z ERROR codex_skills_extension::loader::host: "
+               r"skills scan reached its traversal limit \(root: file:///[^\s()]+/\.agents/skills\)"))
 _FENCE = re.compile(r"^-{4,}\s*$")
 _FIELD = re.compile(r"^\s*([A-Za-z][A-Za-z _-]*?)\s*:\s*(.*?)\s*$")
 
 
 def _codex_header(text: str) -> dict[str, str] | None:
     """The `codex exec` banner: the harness's own record of the invocation it
-    resolved. It is the first thing on the stream, a banner line then a fenced
-    block of `key: value` lines, so nothing a model writes can appear before it.
-    Only that first block is read; a fence, `model:` or `reasoning effort:` line
-    in the reply is ignored."""
+    resolved. It is the first thing on the stream after the harness's own known
+    startup lines, a banner line then a fenced block of `key: value` lines, so
+    nothing a model writes can appear before it. Only that first block is read; a
+    fence, `model:` or `reasoning effort:` line in the reply is ignored."""
     lines = text.lstrip().splitlines()
+    for known in _CODEX_PREAMBLE:
+        if lines and known.fullmatch(lines[0]):
+            del lines[0]
     if len(lines) < 3 or not re.match(r"OpenAI Codex\b", lines[0]) or not _FENCE.match(lines[1]):
         return None
     fields: dict[str, str] = {}
@@ -1498,7 +1517,7 @@ def _evaluate(launch: dict, ws: _Workspace, prompt: str, harness: str, expected_
     reader = _IDENTITY_READBACK.get(harness)
     meta = reader(text, ws) if reader else None
     if meta is None:
-        return "fail", "conformance-failed", "no harness-reported invocation metadata, so model and effort are unproven"
+        return "fail", "conformance-failed", _NO_METADATA
     seen_model, seen_effort = meta.get("model"), meta.get("reasoning effort")
     if not seen_model or not seen_effort:
         return "fail", "conformance-failed", "harness metadata does not report both model and effort"

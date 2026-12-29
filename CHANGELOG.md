@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.61.17
+
+- The route readiness check reads the Codex banner also when codex 0.179.0 prints its two startup lines before it: the stdin line and the timestamped error that the skills scan reached its limit (#1845). Any other text before the banner still proves nothing. A Codex failure stored with the old message no longer blocks a new check for 7 days.
+
 ## 3.61.16
 
 - The remaining outdated places in `AGENTS.md`, `CLAUDE.md`, the CLI architecture page, the execution skill and the plugin description match the code again. The web settings page says `quota.*` and `roles.*` apply to future runs, because a run pins them at its start, and names the routing keys that are read live.
