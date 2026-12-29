@@ -530,3 +530,106 @@ def test_1823_a_gc_inside_the_closing_run_cleans_it_and_the_close_says_so(env, m
     assert code == 0 and not wt.exists(), out
     assert lines == [f"gc: another Office command is cleaning up run {rid[:8]} now",
                      "gc: another office gc is running; older finished runs are left to it"]
+
+
+def test_1824_over_the_cap_is_said_with_what_holds_the_space(env, monkeypatch):
+    rid = _closed(env, monkeypatch)
+    _no_panes(monkeypatch)
+    code, out = env.office("start", "still working", "--planner", "inline")
+    assert code == 0, out
+    live = env.con().execute("SELECT id FROM runs WHERE id<>?", (rid,)).fetchone()[0]
+    wt = _leftover(env, live, "T1", branch=False)
+    (wt / "big.bin").write_bytes(b"x" * 3_000_000)
+    report = cleanup.gc(env.con(), max_gb=0.001)
+    line = cleanup._gc_summary(report)
+    assert wt.is_dir() and "under cap" not in line, line
+    assert "over the cap by ~0.0 GB: unfinished runs hold ~0.0 GB, finished runs and other files ~0.0 GB" in line, line
+    cap = report["cap"]
+    assert cap["unfinished"] >= 3_000_000 and cap["after"] - cap["max_bytes"] >= 1_900_000, cap
+    assert "(under cap)" in cleanup._gc_summary(cleanup.gc(env.con(), max_gb=1))
+
+
+def test_1824_a_run_is_swept_and_counted_once_past_the_cap(env, monkeypatch):
+    rid = _closed(env, monkeypatch)
+    _no_panes(monkeypatch)
+    real, swept = cleanup.sweep, []
+    monkeypatch.setattr(cleanup, "sweep", lambda con, run, **kw: (swept.append(run["id"]), real(con, run, **kw))[1])
+    wt = _leftover(env, rid, "T2", branch=False)
+    env.git("worktree", "lock", str(wt))
+    report = cleanup.gc(env.con(), max_gb=0.0000001)
+    assert swept == [rid] and report["runs"] == 1, (swept, report)
+    assert [k["path"] for k in report["kept"]] == [str(wt)] and wt.is_dir(), report
+    swept.clear()  # a run the age limit left out is still swept for the cap
+    report = cleanup.gc(env.con(), max_gb=0.0000001, older_than=5)
+    assert swept == [rid] and report["runs"] == 1, (swept, report)
+
+
+def test_1824_doctors_probe_rows_are_no_runs_and_a_missing_receipt_names_its_run(env, monkeypatch):
+    rid = _closed(env, monkeypatch)
+    _no_panes(monkeypatch)
+    from office import candidates, doctor
+    monkeypatch.setattr(candidates, "build_candidates", lambda *a, **kw: ([], []))
+    con = env.con()
+    assert doctor._probe_all(con) == ["no visual-capable routes installed"]
+    con.commit()
+    code, out = env.office("gc")
+    assert code == 0 and "1 finished run(s) checked" in out and "receipt" not in out and "kept doctor" not in out, out
+    con.execute("UPDATE runs SET archive_digest=NULL, terminal_reason='cut short' WHERE id=?", (rid,))
+    con.commit()
+    wt = _leftover(env, rid, "T3")
+    code, out = env.office("gc")
+    assert code == 0 and wt.is_dir(), "a run with no receipt keeps its worktrees"
+    assert f"kept {rid[:8]}: close archive receipt is missing (end reason: cut short); retain until recovery" in out, out
+
+
+def test_1824_work_that_is_not_utf8_is_saved_byte_for_byte(env, monkeypatch):
+    rid = _closed(env, monkeypatch)
+    _no_panes(monkeypatch)
+    main = env.tmp / "latin"
+    env.git("worktree", "add", "-q", "--detach", str(main), "origin/main")
+    (main / "base.txt").write_bytes(b"\xd1and\xfa on main\n")
+    env.git("-C", str(main), "add", "base.txt")
+    env.git("-C", str(main), "commit", "-qm", "latin-1 file on main")
+    wt = _leftover(env, rid, "T5")  # before the push: gc reads main's patches since here
+    env.git("-C", str(main), "push", "-q", "origin", "HEAD:refs/heads/main")
+    env.git("worktree", "remove", "--force", str(main))
+    committed, edited = b"ma\xf1ana\r\nsecond\r\n", b"ma\xf1ana\r\nchanged \xd1\r\n"
+    (wt / "note.txt").write_bytes(committed)
+    env.git("-C", str(wt), "-c", "core.autocrlf=false", "add", "note.txt")
+    env.git("-C", str(wt), "commit", "-qm", "T5: latin-1 work")
+    head = env.git("-C", str(wt), "rev-parse", "HEAD").strip()
+    (wt / "note.txt").write_bytes(edited)
+    code, out = env.office("gc")
+    assert code == 0 and "gc error" not in out and not wt.exists(), out
+    saved = env.state / "worktree-patches" / rid[:8]
+    again = env.tmp / "again"
+    env.git("worktree", "add", "-q", "--detach", str(again), head + "^")
+    env.git("-C", str(again), "apply", "--whitespace=nowarn", str(saved / f"T5-{head[:12]}.patch"))
+    assert (again / "note.txt").read_bytes() == committed
+    (wip,) = saved.glob(f"T5-{head[:12]}.wip-*.diff")
+    env.git("-C", str(again), "apply", "--whitespace=nowarn", str(wip))
+    assert (again / "note.txt").read_bytes() == edited
+
+
+def test_1824_a_run_whose_sweep_failed_is_tried_again_for_the_cap(env, monkeypatch):
+    rid = _closed(env, monkeypatch)
+    _no_panes(monkeypatch)
+    wt = _leftover(env, rid, "T2")
+    real, tries = cleanup.sweep, []
+
+    def flaky(con, run, **kw):
+        tries.append(run["id"])
+        if len(tries) <= failures:
+            raise RuntimeError("busy")
+        return real(con, run, **kw)
+
+    monkeypatch.setattr(cleanup, "sweep", flaky)
+    failures = 2  # fails both times: one run, one error line
+    report = cleanup.gc(env.con(), max_gb=0.0000001)
+    assert tries == [rid, rid] and report["runs"] == 1 and wt.is_dir(), (tries, report)
+    assert [k["reason"] for k in report["kept"]] == ["gc error: busy"], report
+    tries.clear()
+    failures = 1  # the second try works: no error line is left
+    report = cleanup.gc(env.con(), max_gb=0.0000001)
+    assert tries == [rid, rid] and report["runs"] == 1 and not wt.exists(), (tries, report)
+    assert report["kept"] == [] and [r["path"] for r in report["removed"]] == [str(wt)], report

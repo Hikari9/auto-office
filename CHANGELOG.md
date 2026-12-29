@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.61.2
+
+- `office gc` compares the size with the cap and says when it is still over, by how much, and how much of it unfinished runs hold (#1824). It said "under cap" whenever it had removed nothing. Past the cap it no longer sweeps and counts the same run twice. The rows `office doctor --probe-vision` records are not listed as runs with a missing close receipt, and a run that does miss it is named with its end reason. A file that is not UTF-8 no longer stops the cleanup of its run, and saved patches keep the exact bytes and line endings.
+
 ## 3.61.1
 
 - `office close` leaves older finished runs to an `office gc` or another close that already sweeps them, and says so in one line (#1823). It still cleans up its own run. When a `gc` starts in the middle, the close stops before its next run. A `gc` that died does not hold later closes back.
