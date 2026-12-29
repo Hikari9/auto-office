@@ -98,11 +98,32 @@ class ParsedPlan:
     # Structured scope problems, so a revision can keep what the accepted plan already had:
     # (task id, entry, error text) and (task a, task b, shared entry, error text).
     entry_problems: list[tuple] = field(default_factory=list)
+    check_problems: list[tuple] = field(default_factory=list)
     pair_problems: list[tuple] = field(default_factory=list)
 
 
 def _is_no_check(value: str) -> bool:
     return value.strip().lower() in ("none", "n/a")
+
+
+_CHECK_PROGRAM = re.compile(
+    r"(?:\S*/)?(?:pytest|python[\d.]*|uv|tox|nox|ruff|mypy|pyright|flake8|black|npm|npx|pnpm|yarn|bunx?|deno|node|tsc|eslint|"
+    r"prettier|jest|vitest|playwright|make|just|cargo|go|git|bash|sh|docker|php|composer|ruby|bundle|rake|gradlew?|mvnw?|"
+    r"dotnet|swift|xcodebuild|[\w-]+\.(?:sh|py|js|mjs))(?=\s|$)")
+_QUOTED = re.compile(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*\"""", re.S)
+
+
+def _joined_commands(command: str) -> tuple[str, bool] | None:
+    """Why `command` looks like several checks on one line and whether that is sure, else None. The shell gives a
+    comma outside quotes to the first program as text, so the commands after it never run (#1715). It is sure when a
+    program that checks code follows the comma; other words can be text (`echo hello, world`)."""
+    first, *after = re.split(r",\s+(?=\S)", _QUOTED.sub("x", command))
+    if not after:
+        return None
+    why = (f"check {command!r} would run as one command: a comma does not separate checks; write one command per "
+            "`checks:` line or `- ` bullet, or quote the comma if it belongs to the command")
+    prints = first.split()[:1] in (["echo"], ["printf"])
+    return why, not prints and any(_CHECK_PROGRAM.match(part) for part in after)
 
 
 def _split_list(value: str) -> list[str]:
@@ -197,12 +218,9 @@ def parse(text: str) -> ParsedPlan:
                 task["interfaces"] = _split_list(value)
                 list_key = "interfaces" if not value else None
             elif key == "checks":
-                if _is_no_check(value):
-                    task["checks"] = []
-                elif value:
-                    task["checks"] = [value]
-                else:
-                    task["checks"] = []
+                task["checks"] = task["checks"] or []  # a repeated line adds: no check is dropped unsaid (#1666)
+                if value and not _is_no_check(value):
+                    task["checks"].append(value)
             elif key == "accept":
                 if value:
                     task["accept"].append(value)
@@ -509,7 +527,14 @@ def _validate(plan: ParsedPlan) -> None:
     unsafe_requirement = _unsafe_force_push_requirement(plan)
     if unsafe_requirement:
         plan.errors.append(f"run-level Requirements: {unsafe_requirement}")
+    # A warning only: an accepted plan's run-level checks are not at hand here, and an old one must not stop an amendment.
+    plan.warnings += [f"run-level Requirements: {found[0]}" for c in plan.run_checks if (found := _joined_commands(c))]
     for t in plan.tasks:
+        for command in t["checks"] or []:
+            if found := _joined_commands(command):
+                err = f"{t['id']} (line {t['line']}): {found[0]}"
+                (plan.errors if found[1] else plan.warnings).append(err)
+                plan.check_problems.append((t["id"], command, err))
         if not t["scope"] and not t.get("scope_none"):
             plan.errors.append(f"{t['id']} (line {t['line']}): missing `scope:` (paths this task may write)")
         for entry in t["scope"]:
@@ -872,11 +897,13 @@ def _unordered_shared_trees(tasks: list[dict]):
 
 
 def grandfather_entries(parsed: "ParsedPlan", prev_tasks: list[dict] | None) -> None:
-    """A revision of an accepted plan keeps an entry the earlier version already
-    had: its entry error becomes a warning, so a run accepted before entry
-    validation can still be amended. New or changed entries stay errors."""
+    """A revision of an accepted plan keeps an entry or check the earlier version
+    already had: its error becomes a warning, so a run accepted before that
+    validation can still be amended. New or changed ones stay errors."""
     prev = {t["id"]: set(t.get("scope") or []) for t in prev_tasks or []}
     old = {err for tid, entry, err in parsed.entry_problems if entry in prev.get(tid, ())}
+    checks = {t["id"]: t.get("checks") or [] for t in prev_tasks or []}
+    old |= {err for tid, command, err in parsed.check_problems if command in checks.get(tid, ())}
     try:
         before = {(frozenset((a, b)), e) for a, b, e in _unordered_shared_trees(
             [{"id": t["id"], "depends": t.get("depends") or [], "scope": t.get("scope") or []} for t in prev_tasks or []])}
