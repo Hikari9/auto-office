@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.61.12
+
+- `next:` names the move that works. A submitted task that needs a restack is named even while a later task waits for it (#1497); it said "no action", and nobody was woken. Repairs of a stacked lane are offered from the bottom of the stack (#1485). After the round cap no waiver is offered for work accepted since the last review, because the runtime refuses it (#1403).
+
 ## 3.61.11
 
 - The approval comment `office land` posts on a PR says when the review was a degraded one and no longer calls it the independent review (#1762). The commit status was already right.

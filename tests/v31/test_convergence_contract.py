@@ -303,6 +303,21 @@ def test_consolidated_recheck_routes_to_every_owner_then_same_reviewer(env):
     assert not _q(env, "SELECT 1 FROM findings WHERE scope='L-core' AND state='open'")
 
 
+def test_1485_stacked_recheck_repairs_are_named_from_the_bottom_of_the_stack(env):
+    from office import convergence, guide, state
+    _start(env, plan=PLAN_LANE.replace("scope: calc.py\nlane: core\ndepends: none", "scope: calc.py\nlane: core\ndepends: T2"),
+           executor=[{"write_by_task": {"T1": {"calc.py": GOOD_ADD}, "T2": {"mul.py": GOOD_MUL}}, "submit": True}],
+           convergence_reviewer=[{"reply": recheck(finding("F1", "T1"), finding("F2", "T2", where="mul.py:1"))}])
+    env.office("dispatch", "T2", check=0)
+    env.office("dispatch", "T1", check=0)
+    con = env.con()
+    run = state.get_run(con, _run_row(env)["id"])
+    assert {t["id"]: t["status"] for t in state.tasks(con, run["id"])} == {"T1": "changes_required", "T2": "changes_required"}
+    for said in (convergence.next_action(con, run), guide.next_action(con, run)):
+        assert "office rerun T2" in said and "office rerun T1" not in said, said
+        assert "T1 waits for unaccepted dependencies: T2 changes_required" in said, said
+
+
 def test_recheck_guidance_obeys_the_same_scope_lease_as_rerun(env, monkeypatch):
     """#561: an idle dependent must not be advertised while its parent owns the scope."""
     from office import convergence, dispatch, gates, guide, state

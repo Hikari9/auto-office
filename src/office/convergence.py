@@ -2481,6 +2481,7 @@ def summary(con, run: dict) -> list[dict]:
             detail = "await disposition of " + ", ".join(f"defect:{r['seq']}" for r in defects)
         out.append({"id": s["id"], "tasks": s["tasks"], "shared": s.get("shared", False), "why": s.get("why"),
                     "triggers": s.get("triggers") or [], "covered_by": st.get("covered_by"),
+                    "moved": status == "escalated" and (key is None or st.get("key") != key or not st.get("commit")),
                     "status": status, "round": st.get("round") or 1, "cycle": st.get("cycle") or 1,
                     "detail": detail, "commit": st.get("commit"), "escalation": st.get("escalation"),
                     "intake_gap": st.get("intake_gap"), "fallback_available": fallback_gate(con, run, s["id"]) is not None})
@@ -2558,6 +2559,9 @@ def _rerun_modes(con, run: dict, tid: str) -> str:
     return rerun.modes(con, run, tid)
 
 
+_MOVING = ("queued", "launching", "running", "submitted", "changes_required")
+
+
 def next_action(con, run: dict, *, dispositions: bool = False) -> str | None:
     """The orchestrator's next move for convergence, or None when nothing waits
     on it. `dispositions` adds the reminder for APPROVED findings, which never
@@ -2573,6 +2577,10 @@ def next_action(con, run: dict, *, dispositions: bool = False) -> str | None:
                     f"run it again: office review {sid}")
         if s["status"] == "escalated":
             esc = s.get("escalation") or {}
+            if s["moved"]:  # a waiver is refused as stale-composition: it covers only what the review saw (#1403)
+                return (f"{sid} spent its RECHECK rounds and its accepted work changed since that review, so no waiver can "
+                        f"cover it: ask the user (native question tool), showing office inspect convergence {sid}, then "
+                        f"office decide {sid} review --quote \"<user's words>\" (or escalate|continue|stop)")
             if contract.has_cap_waiver(run):
                 return (f"{sid} spent {contract.round_cap(run)} RECHECK rounds; the review does not stay blocked. "
                         f"Either waive it and accept the residual risk with a substantive reason (the verdict stays "
@@ -2603,6 +2611,14 @@ def next_action(con, run: dict, *, dispositions: bool = False) -> str | None:
                 if lane_repair.is_repair(t) and (unmet := [d for d in lane_repair.members(con, run, t)
                                                            if state.get_task(con, run["id"], d)["status"] != "accepted"]):
                     held.append(f"{t['id']} waits for {', '.join(unmet)} to be accepted")
+                    continue
+                # A task stacked on one that is still moving is repaired after it (#1485). A dependency that is only
+                # planned is left out: holding here would hide its dispatch.
+                if not lane_repair.is_repair(t) and (unmet := [
+                        f"{d} {dt['status']}" for d in t["depends"] or []
+                        if (dt := state.get_task(con, run["id"], d)) and dt["status"] in _MOVING
+                        and dt.get("stack_after") != t["id"]]):
+                    held.append(f"{t['id']} waits for unaccepted dependencies: {', '.join(unmet)}")
                     continue
                 owner = dispatch.scope_holder(con, run, t)
                 if not owner:
@@ -3981,5 +3997,5 @@ def inspect_lines(con, run: dict, scope_id: str | None = None) -> list[str]:
             lines.append(f"  recommendation: {esc['recommendation']}")
             lines += [f"  attempt r{a['round']} {a['kind']}: {a['verdict'] or a['status']} {a['summary'][:80]}"
                       for a in esc.get("attempts") or []]
-            lines += [f"  choice: {c}" for c in esc["choices"]]
+            lines += [f"  choice: {c}" for c in esc["choices"] if not (s["moved"] and " waive " in c)]
     return lines
