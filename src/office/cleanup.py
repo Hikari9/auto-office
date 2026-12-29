@@ -31,8 +31,15 @@ def clip(text: str, limit: int = 600) -> str:
     return text[:keep] + "..." + text[-keep:]
 
 def _git(repo: Path, *argv: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(repo), *argv], capture_output=True, text=True, encoding="utf-8",
+    """Output keeps its exact bytes: a patch can hold any encoding and any line ending, and `_bytes` gives them back."""
+    proc = subprocess.run(["git", "-C", str(repo), *argv], capture_output=True,
                           timeout=45, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    return subprocess.CompletedProcess(proc.args, proc.returncode, proc.stdout.decode("utf-8", "surrogateescape"),
+                                       proc.stderr.decode("utf-8", "replace"))
+
+
+def _bytes(text: str) -> bytes:
+    return text.encode("utf-8", "surrogateescape")
 
 
 @contextlib.contextmanager
@@ -355,9 +362,9 @@ def _live_base(repo: Path, tips: list[str]) -> str | None:
 def _patch_ids(repo: Path, patch_text: str) -> list[str]:
     if not patch_text.strip():
         return []
-    proc = subprocess.run(["git", "-C", str(repo), "patch-id", "--stable"], input=patch_text,
-                          capture_output=True, text=True, timeout=120)
-    return [line.split()[0] for line in proc.stdout.splitlines() if line.split()] if proc.returncode == 0 else []
+    proc = subprocess.run(["git", "-C", str(repo), "patch-id", "--stable"], input=_bytes(patch_text),
+                          capture_output=True, timeout=120)
+    return [line.split()[0].decode() for line in proc.stdout.splitlines() if line.split()] if proc.returncode == 0 else []
 
 
 BASE_SCAN = 2000  # default-branch commits since the merge-base searched for a content match
@@ -530,7 +537,7 @@ def _save_full_diff(repo: Path, target: Path, head: str, base: str | None) -> No
         full = _git(repo, "diff", "--binary", mb.stdout.strip(), head)
         if full.returncode == 0 and full.stdout:
             tmp = target.with_suffix(".diff.tmp")
-            tmp.write_text(full.stdout)
+            tmp.write_bytes(_bytes(full.stdout))
             tmp.replace(out)
 
 
@@ -544,7 +551,7 @@ def _wip_diff(wt: Path) -> str:
 
 def _digest(text: str) -> str:
     import hashlib
-    return hashlib.sha256(text.encode()).hexdigest()
+    return hashlib.sha256(_bytes(text)).hexdigest()
 
 
 def save_work(run: dict, wt: Path, facts: dict, base: str | None) -> list[str]:
@@ -566,7 +573,7 @@ def save_work(run: dict, wt: Path, facts: dict, base: str | None) -> list[str]:
             if _digest(text) != facts["wip"]:
                 raise OSError("tracked edits changed while saving; retry when writers have stopped")
             tmp = target.with_suffix(".tmp")
-            tmp.write_text(text)
+            tmp.write_bytes(_bytes(text))
             tmp.replace(target)
         saved.append(str(target))
     return saved
@@ -599,7 +606,7 @@ def save_patch(run: dict, wt: Path, head: str, base: str | None, *, label: str |
     body = proc.stdout or f"# {wt} HEAD {head}: no commits beyond {base or 'the remotes'}\n"
     _save_full_diff(repo, target, head, base)
     tmp = target.with_suffix(".patch.tmp")
-    tmp.write_text(body)
+    tmp.write_bytes(_bytes(body))
     tmp.replace(target)
     return target
 
@@ -740,7 +747,8 @@ def _eligible(con, run: dict) -> str | None:
     if not run.get("terminal_at"):
         return "terminal transition has no recorded timestamp"
     if run["phase"] == "closed" and not run.get("archive_digest"):
-        return "close archive receipt is missing; retain until recovery"
+        return (f"close archive receipt is missing (end reason: {clip(run.get('terminal_reason') or 'none recorded', 120)}); "
+                "retain until recovery")
     # A handoff or unverified close no longer keeps every worktree: each one
     # is removed only on its own merge proof (_safe_candidate), else kept.
     if con.execute("SELECT 1 FROM runs WHERE substr(id,1,8)=? AND id<>? "
@@ -959,6 +967,11 @@ def older(con, *, skip_run: str | None = None, repo_common: str | None = None,
     return out
 
 
+# Finished runs a sweep visits. `office doctor --probe-vision` records its probe as a closed row that never was a run:
+# it has no worktree and no close receipt (#1824).
+_SWEEPABLE = ("r.office_version IS NOT NULL AND r.phase IN ('closed','abandoned') AND r.id NOT LIKE 'doctor-%' "
+              "AND (r.pruned_at IS NULL OR r.prune_status!='complete') AND (c.status IS NULL OR c.status<>'declined')")
+
 GC_BUDGET_SECONDS = 90.0  # close-time sweep of older runs; the rest waits for the next close or office gc
 
 
@@ -994,15 +1007,15 @@ def _gc(con, *, dry_run: bool, older_than: float | None, skip_run: str | None, b
     tips_cache: dict = {}
     rows = list(con.execute(
         "SELECT r.id FROM runs r LEFT JOIN cleanup_runs c ON c.run_id=r.id "
-        "WHERE r.office_version IS NOT NULL AND r.phase IN ('closed','abandoned') "
-        "AND (r.pruned_at IS NULL OR r.prune_status!='complete') "
-        "AND (c.status IS NULL OR c.status<>'declined') ORDER BY " +
+        f"WHERE {_SWEEPABLE} ORDER BY " +
         # The budgeted pass starts with the runs swept longest ago, so runs
         # that keep unmerged work do not starve the rest.
         ("(c.updated_at IS NOT NULL), c.updated_at, r.terminal_at DESC NULLS LAST" if budget is not None
          else "r.terminal_at DESC NULLS LAST")))
     receipts = {r["run_id"]: r["status"] for r in con.execute("SELECT run_id, status FROM cleanup_runs")}
     fetched: set[str] = set()
+    visited: set[str] = set()
+    failed: set[str] = set()
     for row in rows:
         if row["id"] == skip_run:
             continue
@@ -1023,19 +1036,24 @@ def _gc(con, *, dry_run: bool, older_than: float | None, skip_run: str | None, b
         try:
             _gc_one(con, run, out, dry_run=dry_run, fetched=fetched, tips_cache=tips_cache,
                     deadline=start + budget if budget is not None else None)
+            visited.add(run["id"])
         except Exception as exc:  # one bad run never stops the sweep or a close
+            failed.add(run["id"])
             out["kept"].append({"run_id": run["id"], "path": "", "reason": f"gc error: {str(exc)[:200]}"})
     if max_gb is not None:
-        _cap(con, out, max_bytes=int(max_gb * 1e9), dry_run=dry_run, skip_run=skip_run,
+        _cap(con, out, max_bytes=int(max_gb * 1e9), dry_run=dry_run, skip_run=skip_run, visited=visited, failed=failed,
              fetched=fetched, tips_cache=tips_cache)
     return out
 
 
 def _cap(con, out: dict, *, max_bytes: int, dry_run: bool, skip_run: str | None,
-         fetched: set[str], tips_cache: dict) -> None:
+         fetched: set[str], tips_cache: dict, visited: set[str] | frozenset = frozenset(),
+         failed: set[str] | frozenset = frozenset()) -> None:
     """Past the size cap, sweep finished runs oldest first, at any age, until
     the worktrees root is under the cap (#1393). The same per-worktree
-    eligibility applies: live panes, active runs and live agents keep theirs."""
+    eligibility applies: live panes, active runs and live agents keep theirs.
+    A run this gc already swept (`visited`) has nothing more to give (#1824).
+    One whose sweep `failed` gets a second try, which replaces its error line."""
     root = paths.worktrees_dir()
     total = _size(root)
     out["cap"] = {"max_bytes": max_bytes, "before": total, "after": total}
@@ -1044,25 +1062,39 @@ def _cap(con, out: dict, *, max_bytes: int, dry_run: bool, skip_run: str | None,
         out["cap"]["exact"] = False
     if total <= max_bytes:
         return
-    done = {item["run_id"] for item in out["removed"] + out["would_remove"]}
     for row in con.execute(
             "SELECT r.id FROM runs r LEFT JOIN cleanup_runs c ON c.run_id=r.id "
-            "WHERE r.office_version IS NOT NULL AND r.phase IN ('closed','abandoned') "
-            "AND (r.pruned_at IS NULL OR r.prune_status!='complete') "
-            "AND (c.status IS NULL OR c.status<>'declined') ORDER BY r.terminal_at ASC NULLS FIRST, r.id ASC").fetchall():
+            f"WHERE {_SWEEPABLE} ORDER BY r.terminal_at ASC NULLS FIRST, r.id ASC").fetchall():
         if total <= max_bytes:
             break
-        if row["id"] == skip_run or row["id"] in done:
+        if row["id"] == skip_run or row["id"] in visited:
             continue
         run = state.get_run(con, row["id"])
         before = out["bytes"]
+        if run["id"] in failed:
+            out["kept"] = [k for k in out["kept"]
+                           if k["run_id"] != run["id"] or not k["reason"].startswith("gc error: ")]
+        else:
+            out["runs"] += 1
         try:
             _gc_one(con, run, out, dry_run=dry_run, fetched=fetched, tips_cache=tips_cache, deadline=None)
         except Exception as exc:  # one bad run never stops the cap pass
             out["kept"].append({"run_id": run["id"], "path": "", "reason": f"gc error: {str(exc)[:200]}"})
-        out["runs"] += 1
         total -= out["bytes"] - before
     out["cap"]["after"] = max(total, 0)
+    if total > max_bytes:
+        out["cap"]["unfinished"] = sum(_size(root / row["dir"]) for row in con.execute(
+            "SELECT DISTINCT substr(id,1,8) AS dir FROM runs WHERE phase NOT IN ('closed','abandoned')").fetchall())
+
+
+def _cap_verdict(cap: dict) -> str:
+    if cap["after"] > cap["max_bytes"]:
+        unfinished = cap.get("unfinished", 0)
+        return (f" (over the cap by ~{(cap['after'] - cap['max_bytes'])/1e9:.1f} GB: unfinished runs hold ~{unfinished/1e9:.1f} GB, "
+                f"finished runs and other files ~{max(cap['after'] - unfinished, 0)/1e9:.1f} GB)")
+    if cap.get("exact") is False:
+        return " (cap not checked: du timed out)"
+    return "" if cap["after"] != cap["before"] else " (under cap)"
 
 
 def _gc_one(con, run: dict, out: dict, *, dry_run: bool, fetched: set[str], deadline: float | None,
@@ -1115,8 +1147,7 @@ def _gc_summary(report: dict) -> str:
         cap = report["cap"]
         floor = "at least " if cap.get("exact") is False else ""
         line += (f"; cap {cap['max_bytes']/1e9:.0f} GB: worktrees {floor}~{cap['before']/1e9:.1f} GB"
-                 + (f" -> ~{cap['after']/1e9:.1f} GB" if cap["after"] != cap["before"]
-                    else " (cap not checked: du timed out)" if floor else " (under cap)"))
+                 + (f" -> ~{cap['after']/1e9:.1f} GB" if cap["after"] != cap["before"] else "") + _cap_verdict(cap))
     return line
 
 
@@ -1165,9 +1196,7 @@ def leftovers(con, *, older_than: float = LEFTOVER_DAYS) -> dict:
     registered: dict[str, dict] = {}
     for row in con.execute(
             "SELECT r.id FROM runs r LEFT JOIN cleanup_runs c ON c.run_id=r.id "
-            "WHERE r.office_version IS NOT NULL AND r.phase IN ('closed','abandoned') "
-            "AND (r.pruned_at IS NULL OR r.prune_status!='complete') "
-            "AND (c.status IS NULL OR c.status<>'declined')").fetchall():
+            f"WHERE {_SWEEPABLE}").fetchall():
         run = state.get_run(con, row["id"])
         if (age := _age_days(run)) is None or age < older_than or _eligible(con, run):
             continue
