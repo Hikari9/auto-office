@@ -673,6 +673,12 @@ def runtime_review_lines(run: dict) -> list[str]:
             "claim them because your harness lacks nested agents. A missing or invalid report blocks acceptance."]
 
 
+def _platform_marks() -> tuple[str, ...]:
+    """What the ledger check reads as a platform or build file, so the brief and the refusal cannot disagree (#1732)."""
+    from office import self_review_subagents
+    return self_review_subagents._PLATFORM_MARKS
+
+
 def self_review_lines(base: str, tier: str = "deep", *, subagents: bool = True, fan_out: bool = False) -> list[str]:
     """The adversarial pass a producer runs on its own diff before it submits. The tier sets how much
     review that is. It is a pass, never an approval: independent (v3.1: per-task; convergence: per-lane) review
@@ -744,7 +750,8 @@ def focused_review_lines(base: str, *, subagents: bool = True, fan_out: bool = F
         "        ROUND 1",
         "        LENS edge-cases reviewed",
         "        LENS test-strength reviewed",
-        "        LENS platform reviewed | LENS platform skipped <reason>      (skipping needs a diff with no platform code)",
+        "        LENS platform reviewed | LENS platform skipped <reason>",
+        "        (skipping is refused when a changed path matches " + ", ".join(_platform_marks()) + ")",
         "        FINDING <high|medium|low> <edge-cases|test-strength|platform> <file:line> | <summary> | <disposition>",
         "    Dispositions: `fixed <test path> mutation=failed` (required for medium and high; the path is the one test",
         "    Office runs), `out-of-scope`, `dismissed <reason>`, `contract-conflict accept=<n>`, `open`.",

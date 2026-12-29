@@ -17,6 +17,8 @@ CASES = [
      "format the brief gives", f"write {LEDGER}", MUTATION),
     ("lens skipped while the diff needs it", f"{CAP}ledger: lens platform is skipped, but the deep tier reviews all "
      "four lenses: review it and write `LENS platform reviewed`", "LENS <name> reviewed", MUTATION),
+    ("platform lens skipped (#1732)", "a repair is needed before submit: ledger: platform must be reviewed: the diff touches "
+     "platform or build files", "LENS <name> reviewed", MUTATION),
     ("stale ledger COMMIT", f"{CAP}ledger: names commit aaaaaaaaaaaa but HEAD is bbbbbbbbbbbb; the review is stale: "
      "re-review what changed, then update COMMIT", "COMMIT is stale", MUTATION),
     ("proof environment error", "self-review: revert-and-fail proof: t.py with the source reverted exited 127, an "

@@ -227,6 +227,23 @@ def test_preflight_changes_nothing_in_the_worktree_and_only_adds_the_event(env, 
 
 @pytest.mark.integration
 @pytest.mark.approved
+def test_1732_a_skipped_platform_lens_in_round_one_is_not_a_spent_round_cap(env):
+    from test_self_review_ledger import ledger_text
+    wenv, wt, d = _dispatched(env)
+    _set_task(env, scope_json='["calc.py", "package.json"]')
+    (wt / "package.json").write_text("{}\n")
+    env.git("add", "package.json", cwd=wt)
+    env.git("-c", "user.email=t@e.test", "-c", "user.name=t", "commit", "-qm", "manifest", cwd=wt)
+    write_ledger(wt, ledger_text(env.git("rev-parse", "HEAD", cwd=wt).strip(), skip={"platform": "none"}))
+    code, out = env.office("preflight", cwd=wt, env=wenv)
+    assert code == 1 and "platform must be reviewed" in out, out  # refused as before, and the orchestrator is told
+    [signal] = _signals(env)
+    said = signal["summary"] + signal["payload_json"]
+    assert "platform must be reviewed" in said and "round cap" not in said and "LENS <name> reviewed" in said, said
+
+
+@pytest.mark.integration
+@pytest.mark.approved
 def test_a_dispatch_of_another_run_is_not_this_worker_and_signals_nothing(env):
     wenv, wt, d = _dispatched(env)
     con = env.con()
@@ -724,6 +741,19 @@ def test_every_dependency_the_restack_could_not_merge_is_required(env):
                                   {"task": "T9", "revision": "R7", "commit": side}]}, fix_of="R1")
     code, out = env.office("preflight", cwd=wt, env=wenv)
     assert f"git merge {side}" in out and f"git merge {head}" not in out, out
+    assert "resolve the merge conflict first" in out, out
+
+
+@pytest.mark.integration
+@pytest.mark.approved
+def test_1756_a_restack_merge_that_is_committed_is_no_longer_asked_for(env):
+    wenv, wt, d = _dispatched(env)
+    head = env.git("rev-parse", "HEAD", cwd=wt).strip()
+    done = {"task": "T0", "revision": "R6", "commit": head}
+    for restack in ({"merged": [], "conflict": done}, {"merged": [], "conflict": done, "unmerged": [done]}):
+        _set_restack(d, restack, fix_of="R1")
+        code, out = env.office("preflight", cwd=wt, env=wenv)
+        assert code == 0 and "resolve the merge conflict first" not in out and "restack: rerun the checks and resubmit" in out, out
 
 
 @pytest.mark.integration
