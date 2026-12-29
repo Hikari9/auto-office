@@ -278,7 +278,7 @@ def review_episodes(con, run: dict, *, probe: bool, verdicts: list[dict] | None 
         age = _age(g["finished_at"], now)
         if age < threshold("closed_unread"):
             continue
-        scope = g["task_id"] or "plan"
+        scope = _gate_scope(g)
         out.append({"kind": "review.closed_unread", "episode": g["id"], "read_seq": v["seq"],
                     "text": f"{scope} {g['kind']} review {g['id']} closed {int(age)}s ago and its verdict is unread",
                     "next": f"office context to read the {scope} verdict, then act on it"})
@@ -295,22 +295,34 @@ def unread_verdicts(con, run: dict) -> list[dict]:
                          "AND finished_at IS NOT NULL ORDER BY finished_at NULLS FIRST", (run["id"], *REVIEW_GATE_KINDS)).fetchall():
         cursor = con.execute("SELECT last_seq FROM cursors WHERE run_id=? AND consumer=?",
                              (run["id"], f"{REVIEW_READ}:{g['id']}")).fetchone()
-        # Bounded by the next review of the same task (or plan) closing: its verdict is not this gate's.
-        nxt = con.execute(f"SELECT MIN(finished_at) FROM gates WHERE run_id=? AND task_id IS ? AND status='done' "
+        # A lane gate and its events name no task. The line that closes a review opens with the lane and the review
+        # ("L-x visual ..."), so neither another lane nor the lane's other review can stand in for it.
+        lane = g["scope"] if g["subject"] == "lane" else None
+        own, names = ("AND scope IS ? ", [lane]) if lane else ("", [])
+        labels = [f"{lane} {'visual' if g['kind'] == 'visual' else 'convergence'} ", f"{lane} {g['kind']} "]
+        said, opens = (("AND (substr(summary, 1, ?)=? OR substr(summary, 1, ?)=?) ",
+                        [x for label in labels for x in (len(label), label)]) if lane else ("", []))
+        # Bounded by the next review of the same task, lane or plan closing: its verdict is not this gate's.
+        nxt = con.execute(f"SELECT MIN(finished_at) FROM gates WHERE run_id=? AND task_id IS ? {own}AND status='done' "
                           f"AND finished_at>? AND kind IN ({marks})",
-                          (run["id"], g["task_id"], g["finished_at"], *REVIEW_GATE_KINDS)).fetchone()[0] or "9999-12-31"
-        verdict = con.execute("SELECT seq FROM events WHERE run_id=? AND task_id IS ? AND created_at>=? AND created_at<? "
-                              "AND seq>? AND (kind LIKE 'gate.%' OR kind LIKE 'plan.%' OR kind LIKE 'convergence.%') "
-                              "ORDER BY seq LIMIT 1", (run["id"], g["task_id"], g["finished_at"], nxt,
-                                                       cursor[0] if cursor else 0)).fetchone()
-        if verdict is not None:
+                          (run["id"], g["task_id"], *names, g["finished_at"], *REVIEW_GATE_KINDS)).fetchone()[0] or "9999-12-31"
+        verdict = con.execute(f"SELECT seq FROM events WHERE run_id=? AND task_id IS ? AND created_at>=? AND created_at<? {said}"
+                              "AND (kind LIKE 'gate.%' OR kind LIKE 'plan.%' OR kind LIKE 'convergence.%') "
+                              "ORDER BY seq LIMIT 1", (run["id"], g["task_id"], g["finished_at"], nxt, *opens)).fetchone()
+        # Compared after the search: a later run-wide event is not this gate's verdict coming back (#1539).
+        if verdict is not None and verdict[0] > (cursor[0] if cursor else 0):
             out.append({"gate": g, "seq": verdict[0]})
     return out
 
 
+def _gate_scope(gate) -> str:
+    """What a review gate judged: its task, its lane (a lane gate names no task), else the plan."""
+    return gate["task_id"] or gate["scope"] or "plan"
+
+
 def verdict_line(gate) -> str:
     """The status line for a closed verdict shown before its episode bound (#919)."""
-    scope = gate["task_id"] or "plan"
+    scope = _gate_scope(gate)
     return (f"verdict shown: {scope} {gate['kind']} review {gate['id']} closed "
             f"{int(_age(gate['finished_at'], now_iso()))}s ago; `office context` has the detail")
 

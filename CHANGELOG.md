@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.61.14
+
+- A review verdict that `office status` has shown stays read (#1539). A later event of the run brought it back as unread, again and again. A lane review is named by its lane and no longer called the plan's. A lane that waits for the answer to a defect report no longer logs that its composition was re-queued on every pass (#1682).
+
 ## 3.61.13
 
 - `office preflight` no longer asks for a merge that is already committed when a restack had a conflict (#1756). A repair the self-review ledger needs in round one, such as a platform lens skipped although `package.json` changed, is no longer called a spent round cap (#1732). It is refused and reported as before, and the brief now names the files for which the lens cannot be skipped.

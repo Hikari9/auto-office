@@ -44,3 +44,60 @@ def test_review_event_kinds_are_actionable_and_their_bounds_come_from_env(monkey
     assert watchdog.threshold("closed_unread") == 900
 
 
+
+
+def test_1539_a_verdict_shown_once_stays_read_and_names_its_lane(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from office import db
+    monkeypatch.setenv("OFFICE_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("OFFICE_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.delenv("AUTO_OFFICE_RUNS_DB", raising=False)
+    con, run = db.connect(tmp_path / "data" / "runs.db"), {"id": "run-a"}
+
+    def at(minutes_ago):
+        return (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).isoformat()
+
+    def gate(gid, scope, minutes_ago, kind="visual", finished=None):
+        con.execute("INSERT INTO gates(id, run_id, subject, kind, scope, input_key, status, created_at, finished_at) "
+                    "VALUES(?, 'run-a', 'lane', ?, ?, 'k', 'done', ?, ?)", (gid, kind, scope, at(60), finished or at(minutes_ago)))
+
+    def event(kind, minutes_ago, summary):
+        con.execute("INSERT INTO events(run_id, kind, audience, summary, office_version, created_at) "
+                    "VALUES('run-a', ?, 'log', ?, 'v', ?)", (kind, summary, at(minutes_ago)))
+        return con.execute("SELECT MAX(seq) FROM events").fetchone()[0]
+
+    with db.transaction(con, "run-a"):
+        gate("G1", "L-x", 40)
+        event("convergence.verdict", 39.5, "L-x2 visual APPROVED (round 1)")  # another lane
+        own = event("convergence.verdict", 39, "L-x visual RECHECK (round 1)")
+        event("convergence.composed", 38, "L-x composed 0123456789; round 2 visual queued")
+        event("plan.amended", 37, "plan p2 (A1, contract)")
+    shown = watchdog.unread_verdicts(con, run)
+    assert [(v["gate"]["id"], v["seq"]) for v in shown] == [("G1", own)]
+    [episode] = watchdog.review_episodes(con, run, probe=False)
+    assert episode["text"].startswith("L-x visual review G1 closed") and "the L-x verdict" in episode["next"], episode
+    assert "L-x visual review G1" in watchdog.verdict_line(shown[0]["gate"])
+    with db.transaction(con, "run-a"):
+        watchdog.mark_review_verdicts_read(con, run, shown)
+    assert watchdog.unread_verdicts(con, run) == [], "later run-wide events are not a new verdict"
+    with db.transaction(con, "run-a"):
+        gate("G2", "L-y", 20)
+        event("convergence.verdict", 19, "L-y visual APPROVED (round 1)")
+    assert [v["gate"]["id"] for v in watchdog.unread_verdicts(con, run)] == ["G2"], "a review that closes later is news"
+    with db.transaction(con, "run-a"):  # both reviews of one lane closed in the same moment
+        moment = at(10)
+        gate("G3", "L-z", 0, "convergence_review", moment)
+        gate("G4", "L-z", 0, "visual", moment)
+        code = event("convergence.verdict", 9, "L-z convergence APPROVED (round 1)")
+        screens = event("convergence.verdict", 8, "L-z visual RECHECK (round 1)")
+    found = {v["gate"]["id"]: v["seq"] for v in watchdog.unread_verdicts(con, run)}
+    assert found["G3"] == code and found["G4"] == screens, found
+    with db.transaction(con, "run-a"):  # no line of its own: the lane's other review does not stand in for it
+        moment = at(6)
+        gate("G5", "L-w", 0, "convergence_review", moment)
+        gate("G6", "L-w", 0, "visual", moment)
+        event("convergence.verdict", 5, "L-w visual APPROVED (round 1)")
+        event("convergence.composed", 4, "L-w composed 0123456789; round 2 convergence review queued")
+    assert {"G5", "G6"} & {v["gate"]["id"] for v in watchdog.unread_verdicts(con, run)} == {"G6"}
+    con.close()
