@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from conftest import start_inline
-from office import adapters, config, db, gates, guide, questions
+from office import adapters, config, db, gates, guide, paths, questions
 from test_agent_questions import ENDED_ON_QUESTION
 from test_convergence_contract import _events, _gates, _q, _scope, finding
 from test_lane_repair_amend import _follow
@@ -23,7 +23,7 @@ from test_lane_repair_landing import MEMBERS, MERGE, REPAIRED_ADD, _merges, _pla
 from test_lane_repair_review import CHANGE, NOTICE, _brief_of, _ddir, _full_of, _repaired, _resumable
 from test_lane_repair_routing import F1, FIX, OK, STACK, _brief, _lane, _reply, _status
 from test_rebase_carry import _move_main, _s_rebase
-from test_task_prs import github
+from test_task_prs import gh, github
 
 # What each mode costs for one finding owned by the first task of the stack.
 LANE = {"executor_launches": 4, "restack_events": 0, "review_gates": 2, "merged_prs": 1}
@@ -58,6 +58,16 @@ def _counts(env) -> dict:
             "review_gates": len(_gates(env, "convergence_review")), "merged_prs": len(_merges(env))}
 
 
+def _merged_without_the_review_status(env) -> list[int]:
+    """The approval of the combined version counts for exactly the merged heads that version contains."""
+    status = [c[3].rpartition("/")[2] for c in gh(env)["calls"] if c[:3] == ["api", "--method", "POST"]]
+    read = _gates(env, "convergence_review")[-1]["revision_id"].rpartition("@")[2]
+    merged = {int(c[2]): c[c.index("--match-head-commit") + 1] for c in _merges(env)}
+    holds = {sha: paths.is_ancestor(env.repo, sha, read) for sha in merged.values()}
+    assert status == [sha for sha in merged.values() if holds[sha]], (status, merged, holds)
+    return [number for number, sha in merged.items() if not holds[sha]]
+
+
 @pytest.mark.parametrize("mode,expected", [("lane", LANE), ("task", TASK), (None, TASK)],
                          ids=["lane", "task", "default"])
 def test_a_first_task_finding_from_recheck_to_land(env, monkeypatch, mode, expected):
@@ -67,6 +77,7 @@ def test_a_first_task_finding_from_recheck_to_land(env, monkeypatch, mode, expec
 
     assert code == 0, out
     assert _counts(env) == expected, out
+    assert _merged_without_the_review_status(env) == [], out
     assert [(g["round"], g["verdict"]) for g in _gates(env, "convergence_review")] == [(1, "RECHECK"), (2, "APPROVED")]
     assert _main_tree(env, bare) == _integration_tree(env)
     assert "return b + a" in env.git("--git-dir", str(bare), "show", "main:calc.py")
@@ -90,7 +101,7 @@ def test_a_default_branch_moved_after_approval_still_lands_one_pr(env, monkeypat
 
     assert code == 0, out
     # The approval carries: the moved base costs no executor, no restack and no third review.
-    assert _counts(env) == LANE, out
+    assert _counts(env) == LANE and _merged_without_the_review_status(env) == [], out
     assert _s_rebase(env)["carry"]["new_base"] == moved
     assert not [g for g in _gates(env, "convergence_review") if g["scope"] == "S-rebase"]
     lane = _prs(env)["X1"]

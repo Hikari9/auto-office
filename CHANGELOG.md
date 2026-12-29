@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.61.0
+
+- An approved combined version counts as the review of each PR in it. `office land` now sets the commit status `independent-review` on a PR head when an independent review approved that head or a combined version that contains that exact commit. A commit added to the PR after the approval is not covered and gets no status. Waived and degraded reviews still set none.
+
 ## 3.60.0
 
 - `office land` sets the commit status `independent-review` on a PR head before it merges, but only when the commit an independent review approved is that head itself. A review of a composed commit that contains the head sets no status, nor does a waived, degraded or carried one, and land says why. When the repository requires the status, such a merge is refused with `review-status-missing`: review that exact head, set the status, then land again. `AGENTS.md` states the rule for work outside Office.
