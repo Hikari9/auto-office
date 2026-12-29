@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.61.16
+
+- The remaining outdated places in `AGENTS.md`, `CLAUDE.md`, the CLI architecture page, the execution skill and the plugin description match the code again. The web settings page says `quota.*` and `roles.*` apply to future runs, because a run pins them at its start, and names the routing keys that are read live.
+
 ## 3.61.15
 
 - `office answer` and `office prompt` no longer report a prompt as held when Claude has answered it and still shows it above its empty prompt box (#1759). The raise is then closed and its task goes on. Text that is still in the box, queued, in a dialog, or on screen before stays held.

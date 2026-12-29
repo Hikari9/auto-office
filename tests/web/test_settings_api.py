@@ -61,7 +61,11 @@ def test_run_scope_shows_the_pinned_policy(svc):
 
 
 @pytest.mark.parametrize("key,when", [("scheduler.max_active_runs", "immediate"), ("quota.reserve_percent",
-                                      "before-dispatch"), ("roles.executor.x", "before-dispatch"),
+                                      "future-runs"), ("roles.executor.x", "future-runs"),
+                                      ("routing.user_policy.role_rules", "before-dispatch"),
+                                      ("routing.hydrogen_trials.canary_tasks", "before-dispatch"),
+                                      ("routing.hydrogen_trials.enabled", "future-runs"),
+                                      ("claude.executor_permission_mode", "before-dispatch"),
                                       ("paths.runs_db", "restart"), ("paths.repo", "future-runs"),
                                       ("review.max_rounds", "future-runs")])
 def test_apply_semantics(key, when):

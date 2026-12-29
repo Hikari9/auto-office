@@ -314,7 +314,8 @@ unconfirmed to `unknown`, and an agent gone at delivery to `failed`. A resend is
 `GET /api/settings` lists every configurable key across the tiers `default`, `machine` (user config file),
 `repository` (the checkout's `.auto-office/config.yaml`) and `run-pinned` (the run's `policy_json`). Each entry has
 the effective `value`, its `source` tier, per-tier `values`, `set_in`, `inherited`, `overridden`, `editable` tiers
-and `apply`. `apply` is `immediate` for `scheduler.*`, `intake.*` and `economics.*`, `before-dispatch` for `quota.*` and `roles.*`,
+and `apply`. `apply` is `immediate` for `scheduler.*`, `intake.*` and `economics.*`, `before-dispatch` for `routing.user_policy.*`,
+`routing.hydrogen_trials.canary_tasks` and `claude.executor_permission_mode` (read live),
 `restart` for `paths.*` except `paths.repo`, and `future-runs` for everything else (pinned at `office start`). Run-pinned values are
 never edited.
 

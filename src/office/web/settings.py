@@ -21,8 +21,11 @@ APPLY = {
     "scheduler": "immediate",           # `office queue` and the web queue loop read it on every pass
     "intake": "immediate",              # read when the queue loop admits an item
     "economics": "immediate",           # read by each `office economics ingest`
-    "quota": "before-dispatch",         # re-read and drift-checked at each dispatch (config.config_drift)
-    "roles": "before-dispatch",
+    # Read live at each dispatch or routing decision. `quota`, `roles` and the rest of `routing` are pinned at start
+    # (config.config_drift only warns about them), so they take DEFAULT_APPLY.
+    "routing.user_policy": "before-dispatch",                   # candidates.live_user_policies
+    "routing.hydrogen_trials.canary_tasks": "before-dispatch",  # hydrogen_trials.live_budget
+    "claude.executor_permission_mode": "before-dispatch",       # config.claude_executor_permission_mode
     "paths": "restart",                 # runs.db and homes are resolved once per process
     "paths.repo": "future-runs",
 }
