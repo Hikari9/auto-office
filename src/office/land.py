@@ -945,31 +945,43 @@ def _post_approval(con, run: dict, task: dict, pr: dict, head: str | None, base:
             raise Refused("approval-comment-failed", f"could not post {line[:30]}... on #{pr['number']}",
                           preserved="no merge by this step", next_step="office land again")
         res.add(f"{task['id']} #{pr['number']} {line[:30]}")
-    why = _set_review_status(run, task, dict(gate), head, gh)
+    why = _set_review_status(con, run, task, dict(gate), head, gh)
     res.add(f"{task['id']} #{pr['number']} {REVIEW_STATUS} status " + (f"not set: {why}" if why else f"set on {head[:12]}"))
     return why
 
 
-def _set_review_status(run: dict, task: dict, gate: dict, head: str, gh) -> str | None:
+def _set_review_status(con, run: dict, task: dict, gate: dict, head: str, gh) -> str | None:
     """Set the commit status `independent-review` on `head`, or return why not. The status claims that an independent
-    review approved exactly this commit, so only a review of the PR head itself sets it: not a review of a composition
-    that contains the head, a waiver, a degraded orchestrator review or an approval carried to another commit."""
-    if not _reviewed_exactly(gate, head):
-        return f"no independent review approved exactly {head[:12]}"
+    review approved this commit: the PR head itself, or a combined version that contains it. A waiver, a degraded
+    orchestrator review, or a head made after the approval (a new push, GitHub's update-branch) is not that."""
+    if not _review_covers(con, run, task, gate, head):
+        return f"no independent review approved {head[:12]} or a combined version that contains it"
     proc = gh("api", "--method", "POST", f"repos/{{owner}}/{{repo}}/statuses/{head}", "-f", "state=success",
               "-f", f"context={REVIEW_STATUS}", "-f",
               f"description=Office run {run['id'][:8]} {task['id']}: independent review approved this head (gate {gate['id']})")
     return None if proc.returncode == 0 else f"GitHub did not take it: {(proc.stderr or proc.stdout).strip()[:120]}"
 
 
-def _reviewed_exactly(gate: dict, head: str) -> bool:
-    """Whether `gate` is an approving independent review of the commit `head` itself. A carried gate's input key moves
-    to the recomposed commit, but its revision id keeps naming the commit the reviewer read, so both must name `head`.
-    A v3.1 task review records no independence and never counts."""
-    from office import convergence
-    return gate.get("independence") in (contract.INDEPENDENT, contract.INDEPENDENT_ORCHESTRATOR) \
-        and gate.get("verdict") in ("PASS", "APPROVED") and gate.get("input_key") == f"{gate.get('scope')}:{head}" \
-        and gate.get("revision_id") == convergence._rev(gate["scope"], head)["id"]
+def _review_covers(con, run: dict, task: dict, gate: dict, head: str) -> bool:
+    """Whether `gate` is an approving independent review of a commit that is `head` or contains it. A carried gate's
+    input key moves to the recomposed commit, but its revision id keeps naming the commit the reviewer read, and only
+    that one counts. A contained head must also hold the task's whole accepted work: an earlier commit of the branch is in
+    the approved version too, but its later fixes are not in the PR. Only the merges of a restack, which Office accepts
+    without pushing them, may be missing. A v3.1 task review records no independence
+    and never counts."""
+    scope, _, short_sha = (gate.get("revision_id") or "").rpartition("@")
+    if gate.get("independence") not in (contract.INDEPENDENT, contract.INDEPENDENT_ORCHESTRATOR) \
+            or gate.get("verdict") not in ("PASS", "APPROVED") or not scope or scope != gate.get("scope"):
+        return False
+    found = _git(run["repo_root"], "rev-parse", "--verify", "--quiet", f"{short_sha}^{{commit}}")
+    read = found.stdout.strip() if found.returncode == 0 else ""
+    if not read:
+        return False
+    accepted = _accepted_commit(con, state.get_task(con, run["id"], task["id"]))
+    if head == read or not paths.is_ancestor(run["repo_root"], head, read):
+        return head == read
+    missing = _git(run["repo_root"], "rev-list", "--first-parent", "--no-merges", "--max-count=1", accepted, f"^{head}")
+    return missing.returncode == 0 and not missing.stdout.strip()
 
 
 def _merge_head(run: dict, task: dict, pr: dict, method: str, head: str, unset: str | None, base: str):

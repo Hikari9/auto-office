@@ -605,13 +605,22 @@ def _land_calls(env) -> list[str]:
 def _expected(number: int, retarget: bool) -> list[str]:
     return ([f"pr view {number} state,baseRefName"] + ([f"pr edit {number}"] if retarget else [])
             + [f"pr checks {number}", f"pr view {number} headRefOid", f"pr view {number} comments",
-               f"pr comment {number}", f"pr merge {number}"])
+               f"pr comment {number}", "api --method POST", f"pr merge {number}"])
 
 
 @pytest.mark.parametrize("mode", ["task", "lane"])
 def test_a_lane_with_no_repair_makes_the_same_gh_calls_as_before(env, monkeypatch, mode):
     _stack(env, monkeypatch, mode=mode)
     assert _land_calls(env) == _expected(1, False) + _expected(2, True) + _expected(3, True)
+
+
+def test_a_repair_commit_the_approving_review_did_not_read_gets_no_review_status(env, monkeypatch):
+    """The commit was added on top of the approved combined version, and no review read it."""
+    _stack(env, monkeypatch)
+    head = _commit_of(env, _repair(env, {"calc.py": REPAIRED_ADD}))
+    out = env.office(*MERGE, check=0)[1]
+    assert f"independent-review status not set: no independent review approved {head[:12]}" in out, out
+    assert not [c for c in gh(env)["calls"] if c[:1] == ["api"]]
 
 
 # ------------------------------------------------------------------ paths the proof and the order protect
