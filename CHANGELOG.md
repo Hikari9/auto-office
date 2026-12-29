@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.61.8
+
+- A plan is refused when a scope entry escapes its brackets (#1752) or a visual `wait` names a time (#1671), and the message says how to write it. Both were accepted and failed later: the scope never matched its file, and the screenshot showed the page before it had loaded. An accepted plan that already has such a scope entry keeps it, as a warning.
+
 ## 3.61.7
 
 - `office submit` reads changed file names whole (#1447, #1515). It split a name at its spaces and saw the quoted form git prints for non-ASCII letters, so a file inside the scope was refused as outside it. The opposite is closed too: one file named like two owned files no longer passes as those two.

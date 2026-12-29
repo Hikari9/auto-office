@@ -816,6 +816,9 @@ _NOT_PATH = re.compile(r"[\s`:]")
 def _entry_problem(entry: str) -> str | None:
     """Why a scope or shared entry is not one path or glob, or None."""
     bare = entry.lstrip(SHARED)
+    if "[[]" in bare or "[]]" in bare or "\\[" in bare:  # matched as written, so an escape never matches (#1752)
+        return ("escapes a bracket, but brackets here are plain path characters; write the path as it is on disk "
+                "(`src/app/[id]/page.tsx`)")
     if not bare or _NOT_PATH.search(bare) or bare.count("(") != bare.count(")") or bare.count("[") != bare.count("]") \
             or re.search(r"[^/\[()][(\[]", bare):
         # Brackets are path characters when they open a segment or follow another bracket

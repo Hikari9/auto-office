@@ -132,6 +132,18 @@ def test_entry_validation_allows_route_groups_and_rejects_shared_trees_and_colon
     assert any("vitest.config.ts:append-only" in e for e in bad.errors), bad.errors  # review F10
 
 
+@pytest.mark.parametrize("entry", ["src/app/[[]id]/page.tsx", "src/app/[[]id[]]/page.tsx", r"src/app/\[id\]/page.tsx"])
+def test_1752_an_escaped_bracket_is_a_plan_error_that_says_how_to_write_the_path(entry):
+    plan = planfile.parse(PLAN_TWO.replace("scope: calc.py\n", f"scope: calc.py, {entry}\n"))
+    assert len(plan.errors) == 1 and "as it is on disk" in plan.errors[0], plan.errors
+
+
+@pytest.mark.parametrize("path", ["src/app/[id]/page.tsx", "src/app/[[...slug]]/page.tsx", "src/app/(..)(..)photo/[id]/a.ts"])
+def test_1752_the_path_as_it_is_on_disk_is_accepted_and_matches(path):
+    plan = planfile.parse(PLAN_TWO.replace("scope: calc.py\n", f"scope: calc.py, {path}\n"))
+    assert not plan.errors and planfile.path_in_scope(path, plan.tasks[0]["scope"]), plan.errors
+
+
 def test_an_entry_the_accepted_plan_already_had_is_a_warning_on_revision():
     # Review F5: a run accepted before entry validation can still be amended.
     text = PLAN_TWO.replace("scope: calc.py\n", "scope: calc.py\nshared: pnpm-lock.yaml (A4: shared)\n")

@@ -318,6 +318,9 @@ def preflight(tasks: list[dict]) -> tuple[list[str], list[str]]:
                     sel, choice, _ = _select_target(step.get("arg", ""))
                     if not sel or not choice:
                         errors.append(f"{t['id']}: visual state '{st['name']}' select needs a selector and option")
+                elif verb == "wait" and re.fullmatch(r"\d+(\.\d+)?\s*(ms|s)?", step.get("arg", "").strip(), re.I):
+                    errors.append(f"{t['id']}: visual state '{st['name']}' has `wait {step['arg'].strip()}`: wait takes a CSS "
+                                  "selector, not a time; name an element that appears once the content has loaded")
                 elif verb == "type" and password_selector(step.get("arg", "").partition(" ")[0]):
                     errors.append(f"{t['id']}: visual state '{st['name']}' types into a password field; Office never "
                                   f"types credentials: use visual.storage_state or {STORAGE_STATE_ENV} for a signed-in capture")
