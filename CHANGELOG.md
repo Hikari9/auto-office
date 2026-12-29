@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.61.5
+
+- A task keeps every `checks:` line of its plan block (#1666). Only the last line counted, so an earlier check never ran and nothing said so. Checks of a task joined with commas on one line are refused with a message, because the shell runs them as one command (#1715). It is a warning when no known check program follows the comma, for a run-level check, and for a check the accepted plan already had.
+
 ## 3.61.4
 
 - The test for a runner timeout in the checks on merged main no longer depends on how busy the machine is. A second test covers the same timeout on a loaded machine. Tests only, no change in behavior.

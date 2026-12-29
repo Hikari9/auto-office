@@ -39,6 +39,63 @@ def test_run_level_checks_none_parses_to_empty():
     assert parsed.tasks[0]["checks"] == ['python3 -c "import calc; assert calc.add(2, 3) == 5"']  # task-level unaffected
 
 
+T1_CHECK = 'checks: python3 -c "import calc; assert calc.add(2, 3) == 5"'
+
+
+@pytest.mark.parametrize("lines, kept", [
+    ("checks: a\nchecks: b", ["a", "b"]),
+    ("checks: a\nchecks: none", ["a"]),
+    ("checks: none\nchecks: a", ["a"]),
+    ("checks:\n- a\nchecks:\n- b", ["a", "b"]),
+    ("checks: a\nchecks:\n- b\n- c", ["a", "b", "c"]),
+    ("checks: none", []),
+])
+def test_1666_every_checks_line_of_a_task_is_kept(lines, kept):
+    text = PLAN_ONE.replace(T1_CHECK, lines)
+    assert text != PLAN_ONE
+    assert planfile.parse(text).tasks[0]["checks"] == kept
+
+
+def test_1666_an_amended_check_list_keeps_the_checks_of_every_line():
+    text = planfile.edit_task(PLAN_ONE.replace(T1_CHECK, "checks: a\nchecks: b"), "T1", add_checks=["c"])
+    assert planfile.parse(text).tasks[0]["checks"] == ["a", "b", "c"]
+
+
+@pytest.mark.parametrize("command", ["ruff check ., pytest -q", 'python3 -c "print(1)", pytest -q', "a,  b, ./scripts/check.sh --fast", "npm run lint, npm test"])
+@pytest.mark.parametrize("form", ["checks: {}", "checks:\n- {}"])
+def test_1715_commands_joined_by_a_comma_are_refused(command, form):
+    parsed = planfile.parse(PLAN_ONE.replace(T1_CHECK, form.format(command)))
+    assert len(parsed.errors) == 1 and command in parsed.errors[0].replace("\\'", "'"), parsed.errors
+    assert parsed.errors[0].startswith("T1 (line ") and "one command per" in parsed.errors[0], parsed.errors
+
+
+@pytest.mark.parametrize("line, where", [("blast_radius: repo\nchecks: ruff check ., pytest -q\n", "run-level Requirements: check "),
+                                         ("blast_radius: repo\nchecks: ruff, pytest\n", "run-level Requirements: check ")])
+def test_1715_a_joined_run_level_check_is_a_warning(line, where):
+    parsed = planfile.parse(PLAN_ONE.replace("blast_radius: repo\n", line))
+    assert not parsed.errors and [w for w in parsed.warnings if w.startswith(where)], parsed
+
+
+@pytest.mark.parametrize("command", ["foo a, bar b", "echo hello, world", "printf foo, bar baz", "echo run, pytest -q"])
+def test_1715_words_after_a_comma_that_may_be_text_are_a_warning(command):
+    parsed = planfile.parse(PLAN_ONE.replace(T1_CHECK, f"checks: {command}"))
+    assert not parsed.errors and any(command in w and "one command per" in w for w in parsed.warnings), parsed
+
+
+@pytest.mark.parametrize("command", [
+    T1_CHECK.removeprefix("checks: "), "pytest -k 'a, b'", "ruff --select E,F .", r"echo a,\ b", "awk 'NR==1, NR==2' f"])
+def test_1715_a_comma_inside_a_command_is_accepted(command):
+    parsed = planfile.parse(PLAN_ONE.replace(T1_CHECK, f"checks: {command}"))
+    assert not parsed.errors and parsed.tasks[0]["checks"] == [command], parsed.errors
+
+
+def test_1715_a_check_the_accepted_plan_already_had_does_not_stop_its_amendments():
+    parsed = planfile.parse(PLAN_ONE.replace(T1_CHECK, "checks:\n- a, npm test\n- c, make"))
+    planfile.grandfather_entries(parsed, [{"id": "T1", "scope": [], "checks": ["a, npm test"]}])
+    assert len(parsed.errors) == 1 and "'c, make'" in parsed.errors[0], parsed.errors
+    assert any("'a, npm test'" in w for w in parsed.warnings), parsed.warnings
+
+
 def test_run_level_checks_list_form_filters_none_and_na():
     text = """# Plan
 
