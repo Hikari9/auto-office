@@ -201,6 +201,37 @@ def test_only_the_unsupported_negative_survives_expiry_and_classes_stay_distinct
         assert survivor["reason_class"] == reason_class
 
 
+def test_a_failure_stored_for_the_misread_codex_banner_does_not_block_a_new_probe(world):
+    con = world.con()
+    run = world.run(max_probes_per_run=4)
+    world.script(mode="no_header")
+    ensure(world, con, run, attempt="old")
+    con.execute("UPDATE route_probes SET detail=?",
+                ("no harness-reported invocation metadata, so model and effort are unproven",))  # as 3.61.16 wrote it
+    assert route_probe.status(con, cand()) is None
+    world.script(mode="pass")
+    assert ensure(world, con, run, attempt="new")["result"] == "pass"
+    assert len(world.launches()) == 2 and route_probe.status(con, cand())["result"] == "pass"
+
+
+def test_a_missing_codex_banner_found_now_still_holds_and_other_failures_are_not_lifted(world):
+    con = world.con()
+    run = world.run(max_probes_per_run=4)
+    world.script(mode="no_header")
+    first = ensure(world, con, run, attempt="one")
+    assert (first["result"], first["reason_class"]) == ("fail", "conformance-failed")
+    world.script(mode="pass")
+    again = ensure(world, con, run, attempt="two")
+    assert again["cached"] and again["result"] == "fail" and len(world.launches()) == 1
+    old = "no harness-reported invocation metadata, so model and effort are unproven"
+    for change in ("harness='claude'", "result='pass'", "reason_class='isolation-missing'",
+                   "reason_class='unsupported-model-effort'"):
+        con.execute("UPDATE route_probes SET harness='codex', result='fail', reason_class='conformance-failed', detail=?", (old,))
+        assert route_probe.status(con, cand()) is None
+        con.execute(f"UPDATE route_probes SET {change}")
+        assert route_probe.status(con, cand()) is not None, change
+
+
 def test_transient_failures_are_retried_sooner_than_the_ttl(world):
     con = world.con()
     world.script(mode="transient")
@@ -839,6 +870,34 @@ def test_codex_header_is_read_only_from_the_first_fenced_block():
     assert route_probe._codex_header("--------\nmodel: m\nreasoning effort: high\n--------\n") is None
     assert route_probe._codex_header("OpenAI Codex v1\n--------\nmodel: m\n") is None  # never closed
     assert route_probe._codex_header("") is None
+
+
+CODEX_STDIN_LINE = "Reading additional input from stdin. Close stdin to start the turn."
+CODEX_SCAN_LINE = ("2026-12-28T00:00:32.469053Z ERROR codex_skills_extension::loader::host: skills scan reached its traversal "
+                   "limit (root: file:///home/user/.agents/skills)")
+CODEX_0179_BANNER = ("OpenAI Codex v0.179.0\n--------\nworkdir: /w\nmodel: gpt-6.1-terra\nprovider: openai\n"
+                     "reasoning effort: low\nsession id: 00000000-0000-0000-0000-000000000000\n--------\nuser\nhi\n")
+
+
+@pytest.mark.parametrize("before", [[CODEX_STDIN_LINE, CODEX_SCAN_LINE], [CODEX_SCAN_LINE], [CODEX_STDIN_LINE]])
+def test_the_codex_banner_is_read_after_the_startup_lines_codex_prints(before):
+    fields = route_probe._codex_header("\n".join([*before, CODEX_0179_BANNER]))
+    assert (fields["model"], fields["reasoning effort"]) == ("gpt-6.1-terra", "low")
+
+
+@pytest.mark.parametrize("line", [
+    "I am gpt-6.1-terra", CODEX_STDIN_LINE + " model: x", "> " + CODEX_STDIN_LINE, CODEX_SCAN_LINE + " and more",
+    CODEX_SCAN_LINE.replace("ERROR", "INFO"), CODEX_SCAN_LINE.replace("loader::host", "other"),
+    CODEX_SCAN_LINE.replace("/.agents/skills", "/elsewhere"), CODEX_SCAN_LINE.replace("file:///", "https://"),
+    CODEX_SCAN_LINE.replace("2026-12-28T", "yesterday "), CODEX_SCAN_LINE.split(" ", 1)[1], "2026-12-28T00:00:32.469053Z ERROR something else", "", "--------"])
+def test_any_other_text_before_the_codex_banner_still_proves_nothing(line):
+    assert route_probe._codex_header("\n".join([CODEX_STDIN_LINE, line, CODEX_0179_BANNER])) is None
+    assert route_probe._codex_header("\n".join([CODEX_SCAN_LINE, line, CODEX_0179_BANNER])) is None
+
+
+@pytest.mark.parametrize("before", [[CODEX_STDIN_LINE] * 2, [CODEX_SCAN_LINE] * 2, [CODEX_SCAN_LINE, CODEX_STDIN_LINE]])
+def test_codex_startup_lines_count_once_and_in_their_order(before):
+    assert route_probe._codex_header("\n".join([*before, CODEX_0179_BANNER])) is None
 
 
 def test_a_harness_with_no_metadata_readback_is_never_probed(world):
