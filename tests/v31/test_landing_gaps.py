@@ -218,6 +218,8 @@ def _py(code: str) -> str:
 
 GREEN = _py("print('ok')")
 OLD_LINT = _py("print('FAILED lint: old.py:1 unused name'); raise SystemExit(1)")
+RUNNER_TIMEOUT = _py("import os; print('Test timed out in 5000ms') if os.path.exists('NOTES.md') else print('ok'); "
+                     "raise SystemExit(1 if os.path.exists('NOTES.md') else 0)")
 BOTH = "import os; both = os.path.exists('NOTES.md') and os.path.exists('calc.py') and 'return' in open('calc.py').read(); "
 
 
@@ -260,16 +262,24 @@ def test_1517_a_failure_proven_on_main_before_the_first_merge_lands_and_is_shown
     ("changed", _py(BOTH + "print('FAILED old'); print('FAILED new') if both else None; raise SystemExit(1)")),
     ("other exit", _py(BOTH + "print('FAILED old'); raise SystemExit(3 if both else 1)")),
     ("no output", _py("raise SystemExit(1)")),
-    ("runner timeout", _py("import os; print('Test timed out in 5000ms') if os.path.exists('NOTES.md') else print('ok'); "
-                           "raise SystemExit(1 if os.path.exists('NOTES.md') else 0)")),
+    ("runner timeout", RUNNER_TIMEOUT),
     ("names a changed file", _py("import os; print('FAILED calc.py:1') if os.path.exists('NOTES.md') else print('ok'); "
                                  "raise SystemExit(1 if os.path.exists('NOTES.md') else 0)")),
 ], ids=["new", "changed", "exit", "silent", "runner-timeout", "changed-file"])
 def test_1517_a_failure_without_that_proof_still_blocks(env, monkeypatch, name, check):
     # OLD_LINT is proven each time: one unproven failure next to it is enough to block.
+    monkeypatch.setattr(gates.portable, "loadavg", lambda: (0.0, 0, 0))  # a loaded host answers "unavailable" instead
     _, code, out = _land_on_a_moved_main(env, monkeypatch, GREEN, OLD_LINT, check)
     assert code == 4 and "main-checks-failed" in out and "not green" not in out, out
     assert "not proven to fail the same way" in out, out
+    landing = _landing(env)
+    assert not landing.get("merged") and not landing.get("main_preexisting"), landing
+
+
+def test_1517_a_runner_timeout_under_load_blocks_as_unavailable(env, monkeypatch):
+    monkeypatch.setattr(gates.portable, "loadavg", lambda: (1_000_000.0, 0, 0))
+    _, code, out = _land_on_a_moved_main(env, monkeypatch, GREEN, OLD_LINT, RUNNER_TIMEOUT)
+    assert code == 4 and "main-checks-unavailable" in out and "host load" in out and "not green" not in out, out
     landing = _landing(env)
     assert not landing.get("merged") and not landing.get("main_preexisting"), landing
 

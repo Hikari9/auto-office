@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.61.4
+
+- The test for a runner timeout in the checks on merged main no longer depends on how busy the machine is. A second test covers the same timeout on a loaded machine. Tests only, no change in behavior.
+
 ## 3.61.3
 
 - The README and the docs it links to match the code again. They now say how run storage is chosen between SQLite and Postgres and how to move it, and they correct outdated commands, options, defaults, routing examples, hooks, version pinning, and cleanup, review and landing rules. Docs only, no change in behavior.
