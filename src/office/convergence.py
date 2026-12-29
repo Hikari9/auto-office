@@ -741,6 +741,8 @@ def _recoverable(con, run: dict, lane: dict) -> dict | None:
             "SELECT 1 FROM events WHERE run_id=? AND kind='convergence.stall' AND payload_json=?",
             (run["id"], dumps(_dropped_payload(lane["id"], found)))).fetchone():
         return None  # recorded once for these gates
+    if found["kind"] == "moved" and _defect_reports(con, run, lane):
+        return None  # held until the defect is dispositioned, which queues the lane itself (raising.resolve_defect, #1682)
     return found
 
 

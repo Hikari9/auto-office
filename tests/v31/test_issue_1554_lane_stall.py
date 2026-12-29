@@ -344,6 +344,23 @@ def test_a_stalled_lane_is_requeued_by_the_next_status_resume_or_wait(env, monke
     assert task_row(env)["status"] == "accepted" and _scope(env, "L-T1").get("round", 1) == 1
 
 
+def test_1682_a_lane_held_for_a_defect_reports_no_requeue_until_the_defect_is_answered(env, monkeypatch):
+    from office import raising, state
+    _approved_lane(env)
+    monkeypatch.setenv("OFFICE_JOBS", "manual")
+    _stuck(env, "moved-stale")
+    dispatch = task_row(env)["current_dispatch_id"]
+    seq = _with(env, lambda con, run: state.emit(con, run, raising.RAISED, "T1 reported outside its scope: x", audience="orchestrator",
+                                                 task_id="T1", dispatch_id=dispatch, payload={
+                                                     "kind": raising.DEFECT, "text": "x", "files": ["README.md"], "dedup": "d"}))
+    for _ in range(3):
+        env.office("status", check=0)
+    assert not _events(env, "convergence.stall") and not _lane_jobs(env, "L-T1", status="queued")
+    env.office("answer", f"defect:{seq}", "--", "dismissed: not real", check=0)
+    env.office("status", check=0)
+    assert len(_lane_jobs(env, "L-T1", status="queued")) == 1, "the answer lets the lane go on"
+
+
 def test_a_composition_that_keeps_failing_is_blocked_not_looped(env, monkeypatch):
     _approved_lane(env)
     monkeypatch.setenv("OFFICE_JOBS", "manual")
