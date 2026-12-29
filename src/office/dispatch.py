@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -2613,6 +2614,25 @@ def ensure_worktree(run: dict, dispatch: dict, *, restack_existing: bool = False
     return wt
 
 
+def _planned(plan: dict | None, task_id: str) -> dict:
+    return next((t for t in (plan or {}).get("tasks") or [] if t["id"] == task_id), {})
+
+
+def _declared_interfaces(plan: dict | None, task: dict) -> list[str]:
+    """The task's `interfaces:` as the plan wrote them (#1750). A plan recorded before the text was kept has the list only."""
+    recorded, planned = task.get("interfaces") or [], _planned(plan, task["id"])
+    if planned.get("interfaces_text") and planned.get("interfaces") == recorded:
+        return [planned["interfaces_text"]]
+    return recorded
+
+
+def _plan_notes(plan: dict | None, task_id: str) -> list[str]:
+    """The prose of the task's own plan block (#1381). Amendment texts are appended below the last task, whichever
+    tasks they are about, and reach their tasks as amendments."""
+    notes = _planned(plan, task_id).get("notes") or []
+    return list(itertools.takewhile(lambda note: not re.match(r"Amendment \(.*\): ", note), notes))
+
+
 def build_packet(con, run: dict, dispatch: dict, role: str, extra: dict) -> dict:
     task = state.get_task(con, run["id"], dispatch["task_id"])
     plan = state.current_plan(con, run["id"])
@@ -2632,6 +2652,10 @@ def build_packet(con, run: dict, dispatch: dict, role: str, extra: dict) -> dict
         "title": task["title"],
         "scope": task["scope"],
         "depends": task["depends"],
+        "interfaces": _declared_interfaces(plan, task),
+        "depends_interfaces": {dep: lines for dep in task["depends"] or []
+                               if (row := state.get_task(con, run["id"], dep)) and (lines := _declared_interfaces(plan, row))},
+        "notes": _plan_notes(plan, task["id"]),
         "accept": task["accept"],
         "checks": task["checks"],
         "visual": task["visual"],

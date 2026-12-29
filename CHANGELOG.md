@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.61.9
+
+- An executor brief carries the `interfaces:` its task declares, those of the tasks it builds on, and the prose of its own plan block (#1750, #1381). The brief called declared interfaces fixed but never showed them. Plan submit warns about text that reaches no executor: lines under Requirements that are no field, and sections Office does not read.
+
 ## 3.61.8
 
 - A plan is refused when a scope entry escapes its brackets (#1752) or a visual `wait` names a time (#1671), and the message says how to write it. Both were accepted and failed later: the scope never matched its file, and the screenshot showed the page before it had loaded. An accepted plan that already has such a scope entry keeps it, as a warning.

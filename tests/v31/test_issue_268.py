@@ -99,6 +99,26 @@ def test_executor_brief_explains_shared_entries_and_asks_for_a_structured_report
     assert "SHARED (+)" not in plain
 
 
+def test_1750_1381_the_brief_prints_the_interfaces_and_notes_of_the_plan():
+    packet = {"task_id": "T2", "title": "x", "scope": ["a.py"], "plan_version": 1, "requirements_version": 1}
+    plain = briefs.executor_brief(None, {}, packet)  # a packet written before this carries neither
+    assert "INTERFACES" not in plain and "NOTES the plan" not in plain
+    brief = briefs.executor_brief(None, {}, {**packet, "interfaces": ["save(row, mode) -> None"], "notes": ["Keep the old name."],
+                                             "depends_interfaces": {"T1": ["load(path, mode) -> Row"]}})
+    own, dep, notes, end = (brief.index(s) for s in ("- save(row, mode) -> None", "INTERFACES T1 declares", "- Keep the old name.",
+                                                     "CHECKS the runtime"))
+    assert own < dep < brief.index("- load(path, mode) -> Row") < notes < end, brief
+
+
+def test_1381_plan_text_no_executor_gets_is_named_in_a_warning():
+    assert not [w for w in planfile.parse(PLAN_TWO).warnings if "does not reach" in w]
+    plan = planfile.parse(PLAN_TWO.replace("## Tasks\n", "Never touch the lockfile.\nrule: no new packages\nhouse-rules:\n- be brief\n\n## House Rules\n- no new packages\n\n## Tasks\n"))
+    said = [w for w in plan.warnings if "does not reach the executors" in w]
+    assert not plan.errors and len(said) == 4, plan
+    for part, warning in zip(("Never touch the lockfile.", "`rule:`", "`house-rules:`", "`## House Rules`"), said):
+        assert part in warning, warning
+
+
 def test_directory_scope_entries_own_their_tree():
     # #334: `src/auth/` (and bare `src/auth`) cover the files inside them.
     assert planfile.path_in_scope("src/auth/rock-user-resolver.ts", ["src/auth/"])
