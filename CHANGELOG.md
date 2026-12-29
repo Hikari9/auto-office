@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.61.7
+
+- `office submit` reads changed file names whole (#1447, #1515). It split a name at its spaces and saw the quoted form git prints for non-ASCII letters, so a file inside the scope was refused as outside it. The opposite is closed too: one file named like two owned files no longer passes as those two.
+
 ## 3.61.6
 
 - A database lock another command holds too long is a plain `lock-busy` refusal with a `next:` line, no longer a traceback (#1746). When only the follow-up is blocked, starting queued jobs or storing the plan diagram, the command says what it recorded and succeeds. It used to end with "nothing was written" after its change was saved, so a retry could do it twice.

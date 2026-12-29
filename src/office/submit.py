@@ -621,15 +621,17 @@ def submit_revision(con, run: dict, d: dict, cwd: Path, *, exempt: str | None = 
     commit = make_commit(wt, tree, head, f"office: {task['id']} submission\n\nrun {run['id'][:8]} task {task['id']}\n\n"
                          f"{paths.office_trailer(run['id'])}")
     from office import planfile, prs
-    touched = paths.git(wt, "diff", "--no-renames", "--name-only", base, commit).split()
+    touched = paths.diff_names(wt, "--no-renames", base, commit)
     for b in dep_bases:
         # A file counts only if it differs from every base the task builds on,
         # so a dependency's own later files are not this task's changes.
-        also = set(paths.git(wt, "diff", "--no-renames", "--name-only", b, commit).split())
+        also = set(paths.diff_names(wt, "--no-renames", b, commit))
         touched = [f for f in touched if f in also]
     if len(dep_bases) == 1 and gates._is_ancestor(run, base, dep_bases[0]):
         base = dep_bases[0]  # reviewers diff against the dependency revision it now contains
-    outside = [f for f in touched if not planfile.path_in_scope(f, task["scope"])]
+    # No scope entry can name a file whose name is not UTF-8, and neither the database nor a reviewer can take it.
+    outside = [f"{shown} (its name is not UTF-8)" if (shown := paths.undecodable(f)) else f for f in touched
+               if paths.undecodable(f) or not planfile.path_in_scope(f, task["scope"])]
     if outside:
         with db.transaction(con, run["id"]):
             # A deterministic refusal: relaunching the same brief would repeat it.
@@ -689,7 +691,7 @@ def submit_revision(con, run: dict, d: dict, cwd: Path, *, exempt: str | None = 
         rev_id = f"R{seq}-{run['id'][:8]}"
         prev = task.get("current_revision_id")
         prev_row = con.execute("SELECT * FROM revisions WHERE id=?", (prev,)).fetchone() if prev else None
-        changed = paths.git(wt, "diff", "--name-only", prev_row["commit_sha"] if prev_row else base, commit).split()
+        changed = paths.diff_names(wt, prev_row["commit_sha"] if prev_row else base, commit)
         status = "amendment_pending" if pending else "current"
         env_fp = sha256_obj({"office": run["office_version"], "policy": run["config_hash"]})
         con.execute("INSERT INTO revisions(id, run_id, task_id, seq, dispatch_id, lease_id, fencing, commit_sha, tree_sha, "

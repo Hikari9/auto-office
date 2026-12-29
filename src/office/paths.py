@@ -273,6 +273,26 @@ def changed_files(cwd: Path | str, base: str, commit: str) -> frozenset[str]:
     return files
 
 
+def diff_names(cwd: Path | str, *args: str) -> list[str]:
+    """The changed paths of `git diff <args>`, each whole: a name with a space or a non-ASCII letter is one entry,
+    neither split nor quoted. A byte that is not UTF-8 stays apart from every real character (`undecodable`). Raises
+    when git fails."""
+    argv = ("diff", "--name-only", "-z", *args)
+    proc = subprocess.run(["git", "-C", str(cwd), *argv], capture_output=True)
+    if proc.returncode:
+        raise GitError(argv, proc.returncode, proc.stderr.decode(errors="replace").strip())
+    return [name.decode("utf-8", "surrogateescape") for name in proc.stdout.split(b"\0") if name]
+
+
+def undecodable(name: str) -> str | None:
+    """How to print a `diff_names` entry that is not valid UTF-8, or None when it is."""
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return name.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+    return None
+
+
 def is_ancestor(cwd: Path | str, ancestor: str, descendant: str) -> bool:
     """Whether `ancestor` is reachable from `descendant`; False when git cannot say (that answer is not kept)."""
     key = _commit_pair_key(cwd, "ancestor", ancestor, descendant)
