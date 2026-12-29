@@ -40,6 +40,19 @@ def test_preflight_rejects_non_4xx_assertions(status):
     assert len(errors) == 1 and "expect-status must be a 4xx status" in errors[0]
 
 
+@pytest.mark.parametrize("arg", ["2500", "500ms", "2.5s", "2 s"])
+def test_1671_preflight_rejects_a_time_as_the_wait_target(arg):
+    spec = {"url": "http://127.0.0.1:8000/", "start": "serve", "states": f"loaded = wait {arg}"}
+    errors, _ = visual.preflight([{"id": "T1", "visual": spec}])
+    assert len(errors) == 1 and "wait takes a CSS selector" in errors[0], errors
+
+
+@pytest.mark.parametrize("arg", ["main", "#s2500", "[data-ready='1']"])
+def test_1671_preflight_accepts_a_selector_as_the_wait_target(arg):
+    spec = {"url": "http://127.0.0.1:8000/", "start": "serve", "states": f"loaded = wait {arg}"}
+    assert visual.preflight([{"id": "T1", "visual": spec}])[0] == []
+
+
 @pytest.mark.parametrize("capture", ["crop", "viewport #target", "element", "full-page main"])
 def test_preflight_rejects_invalid_capture_target(capture):
     spec = {"url": "http://127.0.0.1:8000/", "start": "serve", "capture": capture}

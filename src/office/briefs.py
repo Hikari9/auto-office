@@ -76,6 +76,7 @@ deploy_verify: <command that exits 0 when the deploy is healthy>   (recommended)
 scope: <ownership envelope: paths/globs this task may write>, <more>
 shared: <append-only registry files other tasks also edit>   (optional; e.g. an auth gate manifest)
 Each scope:/shared: entry is a path or glob with no note attached; a `dir/` entry owns its tree.
+Brackets are plain path characters: write `src/app/[id]/page.tsx`, not escaped.
 Put limits such as "only the importer entry" in accept:.
 depends: none | T<n>, T<m>
 interfaces: <what it provides or consumes>   (optional)
@@ -92,7 +93,7 @@ visual:
   reference: <approved prototype/image path>  (optional; none means fidelity is unmeasured)
   viewports: desktop, mobile
   states: default; menu-open = click [data-test=menu]
-          (state steps: click, hover, type, wait, scroll, navigate <url> (resolved against url); end with -> expect <selector>)
+          (state steps: click, hover, type, wait <selector>, scroll, navigate <url> (resolved against url); end with -> expect <selector>)
   selectors: header, nav                   (elements to measure)
 route: <harness/model@effort>, <fallback>, <fallback>   (optional; omit to accept Office's ranked slate)
 route_why: <concrete reason>   (required when the primary is outside the close-call band of the best route)
