@@ -27,7 +27,7 @@ The workbench is **opt-in** behind a reversible flag until maintainer visual sig
 
 ## Authority and failure rules
 
-The existing service, DB schema and safety policy are unchanged: `runs.db` is canonical for run lifecycle; GitHub for issues/PRs. Browser commands carry a per-process token and idempotency keys and are re-validated by `/api/commands`; the UI never grants plan authorization, merges/lands work, deploys or opens a worker/reviewer chat channel. If Office is stale, commands are unavailable. An uncertain command outcome is **not automatically retried**.
+The existing service, DB schema and safety policy are unchanged: the Office database (`runs.db`, or Postgres after `office db move`) is canonical for run lifecycle; GitHub for issues/PRs. Browser commands carry a per-process token and idempotency keys and are re-validated by `/api/commands`; the UI never grants plan authorization, merges/lands work, deploys or opens a worker/reviewer chat channel. If Office is stale, commands are unavailable. An uncertain command outcome is **not automatically retried**.
 
 ## Next iteration
 

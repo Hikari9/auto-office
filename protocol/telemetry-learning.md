@@ -1,6 +1,6 @@
 # Telemetry, attribution, learning, maturity
 
-Store private local structured evidence in SQLite WAL mode. Core tables: runs, dispatches, findings, validations, routing_decisions, artifact_versions, ownership_events, outcome_labels, lineage. Route learning (#300) adds route_audit, route_attributions and learned_eligibility. Keep writes append-oriented/deterministic. Learned routing state is private to the machine; it never rewrites the committed catalog.
+Store private local structured evidence in the Office database (SQLite by default, or Postgres). Core tables: runs, dispatches, findings, validations, routing_decisions, artifact_versions, ownership_events, outcome_labels, lineage. Route learning (#300) adds route_audit, route_attributions and learned_eligibility. Keep writes append-oriented/deterministic. Learned routing state is private to the machine; it never rewrites the committed catalog.
 
 Failure attribution must distinguish `model`, `harness`, `adapter`, `quota/account`, `environment/network`, `planner`, `brief`, `repository`, `verification`, `unknown`. Do not automatically punish the model for failures attributed elsewhere.
 
@@ -10,7 +10,7 @@ Negative recurrence/revert/post-merge defects are stronger evidence than no-obse
 
 ## Route learning (#300)
 
-`src/office/route_learning.py` derives one outcome per ended executor/worker dispatch from runs.db (success: a revision it produced became the task's accepted revision). It groups them into task-route episodes, the learning unit: a fix round on the same route is one episode with two attempts. A failed episode is attributed before it teaches: `route` (material code-review or check rejections; weight 1.0), `mixed` (route and plan evidence, or a harness that exited before submitting; 0.5), `unknown` (0.25), and `plan`, `environment`, `reviewer` (0). Weight is further scaled by attribution confidence. A recorded outcome-label attribution outranks the heuristics. Successes carry full weight.
+`src/office/route_learning.py` derives one outcome per ended executor/worker dispatch from the Office database (success: a revision it produced became the task's accepted revision). It groups them into task-route episodes, the learning unit: a fix round on the same route is one episode with two attempts. A failed episode is attributed before it teaches: `route` (material code-review or check rejections; weight 1.0), `mixed` (route and plan evidence, or a harness that exited before submitting; 0.5), `unknown` (0.25), and `plan`, `environment`, `reviewer` (0). Weight is further scaled by attribution confidence. A recorded outcome-label attribution outranks the heuristics. Successes carry full weight.
 
 Evidence is pooled per route (harness × invocation model × effort) and weighted by context comparability (another playbook 0.5, another size class 0.75, fresh vs fix 0.75), by recency (half-life 120 days), and by staleness: outcomes recorded under another harness major count 0.25. A different model version is a different route. The scorer reads this as a Beta posterior whose prior is the pinned benchmark, so benchmark authority falls as `prior_strength / (prior_strength + n)`.
 

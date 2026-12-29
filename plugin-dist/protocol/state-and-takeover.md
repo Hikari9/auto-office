@@ -2,7 +2,7 @@
 
 Every handoff envelope includes: run/family/dispatch ids, role, holder id, exact routable triple, gear, playbook, base SHA, pinned policy/catalog/adapter/config hashes, plan/packet versions, and creation time.
 
-Before resuming, reconcile family registry; current plan/packet; Git branch/worktree/base/head/uncommitted state; issue/PR state; pending findings/dispositions; validation evidence; active role/writer leases; and pinned hashes.
+Before resuming, reconcile the run's state in the database; current plan/packet; Git branch/worktree/base/head/uncommitted state; issue/PR state; pending findings/dispositions; validation evidence; active role/writer leases; and pinned hashes.
 
 A holder change is a takeover. The new holder must acquire the role lease before writing. Once acquired, the old holder has no mutation authority for that scope.
 

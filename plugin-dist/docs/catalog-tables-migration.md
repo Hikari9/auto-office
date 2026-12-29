@@ -37,7 +37,7 @@ The migration baseline was `main` commit `9e5d1212a3419a0a471047361e8f37a1d66cdb
 sha256:18bc86983f9daa9b777c39e21947db533be04c8ca6e97bb2286b5f5d8fc70f26
 ```
 
-After conversion, all 71 assembled rows are structurally equal to the old YAML model rows (including per-field absence/null, index values, prices, source snapshots, supersession and row ordering), with the **same canonical hash**. Because `config.snapshot_hashes()` and `scripts/office_runtime.py` hash reconstructed normalized data instead of serialized TSV bytes, benign formatting edits do not change a run's catalog identity, and pre-migration seed-shaped pinned records retain hash compatibility. Older runs and user overlay data are not rewritten.
+After conversion, all 71 assembled rows are structurally equal to the old YAML model rows (including per-field absence/null, index values, prices, source snapshots, supersession and row ordering), with the **same canonical hash**. Because `config.snapshot_hashes()` hashes reconstructed normalized data instead of serialized TSV bytes, benign formatting edits do not change a run's catalog identity, and pre-migration seed-shaped pinned records retain hash compatibility. Older runs and user overlay data are not rewritten.
 
 To reproduce a conversion comparison from an existing seed file without introducing a second runtime authority:
 

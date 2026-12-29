@@ -145,7 +145,7 @@ For new work (a new project, or a new component with nothing it must fit into), 
   `office amend options --no-prs --quote "<user's exact approval>" --confirm` turns it off only before any
   PR sync work or recorded PR and with no executor still running with PR instructions. `--confirm` explicitly
   confirms the quoted authorization for headless use; an interactive terminal can confirm with `y` instead.
-  The new setting is written to `runs.db` with a `run.options_amended` before/after event and persists on resume.
+  The new setting is written to the Office database with a `run.options_amended` before/after event and persists on resume.
   Turning PRs on queues sync for earlier submitted/accepted work. It does **not** alter the run's base,
   gear, requirements, review gates or deployment authorization; unsafe/unsupported changes are refused with a reason.
 - A note is prose only. To change what is enforced, edit the task's structured contract: `office amend T1 --add-check "<cmd>"` (also
@@ -156,7 +156,7 @@ For new work (a new project, or a new component with nothing it must fit into), 
   `office amend <scope> --contract -- "<request>"`. Requirements change only on the user's words:
   `office amend requirements --quote "<words>" -- "<change>"` (`--drop-criterion` / `--add-criterion` edit done criteria; `--drop-non-goal` / `--add-non-goal` edit non-goals; reauthorize the new version).
 - A paused or blocked task names its blocker and what was preserved: resolve it, or take the decision to the user. A missing or denied route
-  shows a route notice; only the user changes role policy (`office route allow|deny|neutral <route>[,<route>...] --role <role> [--size <XS..XL>]`). A user allow skips the proof gate, and skips role/intelligence floors (and stands in for vision) for executors/workers only when scoped to that size (#1428; unscoped allows stay held to the floor, non-adaptive roles keep #845, quoted `--as` pins are unchanged); a runtime failure logs `route.failed`, demotes for a TTL and falls back (`route.fallback`).
+  shows a route notice; only the user changes role policy (`office route allow|deny|neutral <route>[,<route>...] --role <role> [--size <XS..XL>]`). A user allow skips the proof gate. For executors/workers it stands in for vision only when scoped to that size; such a scoped allow also skips the role/intelligence floors for workers, never for executors (#1428, #1555; non-adaptive roles keep #845, quoted `--as` pins are unchanged); a runtime failure logs `route.failed`, demotes for a TTL and falls back (`route.fallback`).
 - `office queue pause --run <id>` holds a whole run: no new dispatches, lane builds or integration checks (retries included) until `office queue resume --run <id>` (#800, #1710). A build or check that already runs goes on; the command names it. `--task T` holds one task only.
 
 ## Review
@@ -238,7 +238,7 @@ it. It composes one integration branch, runs file-disjoint Herdr lanes and exits
 ## Resume
 
 After a restart or compaction: `office resume` (or `office resume <id>` when several runs exist). It reconstructs pending
-work from runs.db (`office context` adds a bounded snapshot with stale references flagged); never start a new run to continue an old one. Only on the user's request, `office start --from-run <run>` moves an old run's work onto the current review contract. When `office status` shows `ctx-high:`, wait for a natural boundary and run `/compactable`; compact only on `COMPACT NOW`, then verify compaction and continue. It fires once per high-context episode and rearms below the configured threshold. Set `orchestrator_context.threshold_tokens` to change the 250000-token default, `0` or `orchestrator_context.enabled: false` to disable it.
+work from the Office database (`office context` adds a bounded snapshot with stale references flagged); never start a new run to continue an old one. Only on the user's request, `office start --from-run <run>` moves an old run's work onto the current review contract. When `office status` shows `ctx-high:`, wait for a natural boundary and run `/compactable`; compact only on `COMPACT NOW`, then verify compaction and continue. It fires once per high-context episode and rearms below the configured threshold. Set `orchestrator_context.threshold_tokens` to change the 250000-token default, `0` or `orchestrator_context.enabled: false` to disable it.
 
 ## Executor context cap
 

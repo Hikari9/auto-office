@@ -1,6 +1,6 @@
 # office doctor --lock
 
-Reports who holds the runs.db write lock and for how long. It is read-only: it never writes runs.db, never runs the route-probe sweep, and never migrates the schema.
+Reports who holds the database write lock and for how long. It is read-only: it never writes the database, never runs the route-probe sweep, and never migrates the schema.
 
 ## Command
 
@@ -10,12 +10,14 @@ Reports who holds the runs.db write lock and for how long. It is read-only: it n
 
 ## How it works
 
-Two facts are read separately.
+On SQLite, two facts are read separately.
 
 1. Probe. The command opens runs.db read-write with no busy wait, runs BEGIN IMMEDIATE, then ROLLBACK. A BEGIN IMMEDIATE refused as locked means the lock is held. The probe takes and gives back the write lock and writes nothing. A missing database is reported as missing and is not created.
 2. Holder record. `db.transaction` writes a small JSON file under the state home right after its BEGIN IMMEDIATE succeeds. The file is named runs-db-lock-<hash>.json, one per database, where the hash is of the resolved database path. It holds pid, argv (cut to 300 characters) and started_at (epoch seconds). The record is removed before COMMIT and before ROLLBACK, while the transaction still holds the lock, so one database has at most one record. If COMMIT is refused, the record is written again, because the transaction may still hold the lock.
 
 The state home is OFFICE_STATE_HOME when set, otherwise the XDG state directory for auto-office.
+
+On Postgres the command reads the server's lock table instead. Several runs can hold write locks at once, so it reports the transaction that has been open longest. There is no holder record, and stale_record is always null.
 
 ## Reporting rules
 
@@ -40,7 +42,7 @@ When the probe fails, data holds lock "error", error (the message) and over_thre
 
 ## Limits
 
-- A writer that begins a transaction without db.transaction is not recorded. scoring.py issues its own BEGIN IMMEDIATE, so its holds appear as held with an unknown holder. The same applies to autocommit writers outside db.transaction, such as DDL and migrations: they are not recorded and show as a hold with no record.
+- On SQLite, a write outside db.transaction, such as the one-time route audit index build, is not recorded and shows as a hold with no record.
 - pid reuse: a record whose pid was reused by an unrelated live process reports that process as the holder.
 - If the state home is not writable, no record is written. The transaction still runs, and its holds are reported as unknown.
 - The probe takes the write lock for an instant. A writer that arrives in that instant waits a few milliseconds.

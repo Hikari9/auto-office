@@ -54,6 +54,8 @@ under the run id `office-web` (`queue.orchestrator_fallback`, `queue.orchestrato
 
 ### Read-only guarantees
 
+The first and third points below describe SQLite. On Postgres the observer uses a read-only connection to that database.
+
 - `observer.open_readonly(path)` opens `file:<path>?mode=ro` with `uri=True` and sets `PRAGMA query_only=ON`. A write
   fails twice over: `query_only` refuses it, and the file handle is read-only even if `query_only` is lifted.
 - It never calls `db.connect` or `db.migrate` and never creates directories. A missing runs.db raises
@@ -159,7 +161,8 @@ connection, and only for command receipts.
 - `scalars` holds `scheduler` (active count, host gate states, auto mode), `host` (host id and telemetry), `fixture`,
   `launcher` (available, reason) and `schema`.
 
-The poller checks `PRAGMA data_version` and `MAX(events.seq)` every second, plus a GitHub data signature. When one
+The poller checks the database's change marker (`PRAGMA data_version` on SQLite, the current snapshot on Postgres) and
+`MAX(events.seq)` every second, plus a GitHub data signature. When one
 moves, it rebuilds the snapshot and publishes a delta `{epoch, rev, base_rev, upserts, removes, scalars}`.
 `upserts` and `removes` are per collection. `scalars` carries the changed scalars and `freshness` when it moved.
 
@@ -311,8 +314,8 @@ unconfirmed to `unknown`, and an agent gone at delivery to `failed`. A resend is
 `GET /api/settings` lists every configurable key across the tiers `default`, `machine` (user config file),
 `repository` (the checkout's `.auto-office/config.yaml`) and `run-pinned` (the run's `policy_json`). Each entry has
 the effective `value`, its `source` tier, per-tier `values`, `set_in`, `inherited`, `overridden`, `editable` tiers
-and `apply`. `apply` is `immediate` for `scheduler.*` and `intake.*`, `before-dispatch` for `quota.*` and `roles.*`,
-`restart` for `paths.*`, and `future-runs` for everything else (pinned at `office start`). Run-pinned values are
+and `apply`. `apply` is `immediate` for `scheduler.*`, `intake.*` and `economics.*`, `before-dispatch` for `quota.*` and `roles.*`,
+`restart` for `paths.*` except `paths.repo`, and `future-runs` for everything else (pinned at `office start`). Run-pinned values are
 never edited.
 
 ## Verification

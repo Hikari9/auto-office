@@ -8,15 +8,15 @@ For **new work** (a new project, or a new component with nothing it must fit int
 
 | Run gear | Planner | Producer mode | Producer self-review | Independent plan review | Independent convergence | Verification |
 | --- | --- | --- | --- | --- | --- | --- |
-| XS | Minimal inline plan | Orchestrator-inline, bounded low-risk by default | Four-lens inline ledger | Only if risk requires | Only if risk requires | Deterministic and applicable acceptance checks |
-| S | Compact plan | Dedicated executor; inline only on recorded cost-to-success evidence | Ledger with an in-session subagent per lens (no Office audit, #1233) | Risk floor only | Yes | Deterministic and applicable acceptance checks |
-| M | Structured plan | Dedicated executor; documented single-task inline exception possible | Ledger with an in-session subagent per lens (no Office audit, #1233) | Risk floor only | Yes | Deterministic and applicable acceptance checks |
+| XS | Minimal inline plan | Orchestrator-inline, bounded low-risk by default | Four-lens inline ledger | Only if risk requires | Yes (#1297) | Deterministic and applicable acceptance checks |
+| S | Compact plan | Dedicated executor; inline only on recorded cost-to-success evidence | Ledger with an in-session subagent per lens (no Office audit, #1233) | No | Yes | Deterministic and applicable acceptance checks |
+| M | Structured plan | Dedicated executor; documented single-task inline exception possible | Ledger with an in-session subagent per lens (no Office audit, #1233) | No | Yes | Deterministic and applicable acceptance checks |
 | L | Deeper coordinated plan | Dedicated executor(s) | Ledger with an in-session subagent per lens (no Office audit, #1233) | One independent reviewer | Yes | Deterministic and applicable integration checks |
 | XL | Dedicated architecture/decomposition | Multiple coordinated waves, independent task sizing | Ledger plus **up to 4 runtime specialist subagents** per task | Independent **lead + 3 mandatory Goldfish**; up to 2 evidence-triggered hazard audits | Yes | Full applicable integration/visual/recovery verification |
 
 A new run's **complexity** gear is pinned by the orchestrator at intake (or explicit authorized creation) from scope, coupling, uncertainty and multiwave coordination; the **risk** classification and floor remain independent. The planner may recommend size but cannot silently weaken the run's effective gates. Risk amendments need the existing authorization path; any change to accepted user scope needs its existing approval. The plan reviewer is **not** a gear-policy reviewer and has no L-to-XL reviewer-triggered escalation or reviewer-managed swarm.
 
-Historical gear aliases are still accepted only when explicitly selected for compatibility. Such starts retain the original legacy funding contract, emit a compatibility notice, and cannot be mistaken for new XS-XL runs. CLI help advertises XS-XL as the default; removing explicit aliases would break established legacy start integrations. Existing pinned runs resume unchanged.
+The old gear presets were removed. `--gear` accepts XS, S, M, L, XL and `greenfield`, and a run still pinned to an old preset fails with `gear-removed`.
 
 ### Self-review subagents (`self_review_subagents.py`)
 
@@ -39,7 +39,7 @@ Inline rules (`task_sizing.execution_mode`), applied per task, each recording ow
 | XS | low risk and the task is XS or S (an M task delegates) | dedicated executor |
 | S | low risk, an XS-M task and a measured `inline=<n> dedicated=<n> <unit>: <evidence>` estimate with both costs above zero, at least 12 characters and 3 words of evidence, and inline strictly cheaper | dedicated executor |
 | M | low risk, an XS-M task and the run has exactly one task and a measured, strictly cheaper total cost-to-success estimate | dedicated executor |
-| L, XL, legacy gears | never | dedicated executor |
+| L, XL | never | dedicated executor |
 
 Elevated risk always delegates. An inline task keeps its fenced lease, scope, self-review subagents, convergence review and landing.
 
@@ -94,19 +94,12 @@ Eligibility, trust, verified invocation model/effort, the role capability floor,
 ### Pinned Intelligence Index floors and ideal executor slates
 
 Only **new XS–XL run gears** apply the following intelligence safeguards to each
-independently sized *implementation subtask*, using **Artificial Analysis Intelligence
-Index v4.3.2**. A parent XL run can dispatch an S task against the **S floor 38**; the
+independently sized *implementation subtask*, using the Artificial Analysis Engineering
+Index. The index version and the floor of each size are in
+[`catalog/executor-policy.yaml`](../catalog/executor-policy.yaml) (`benchmark_index`, `floors`).
+A parent XL run can dispatch an S task against the **S floor**; the
 parent gear never supplies a stronger/weaker subtask floor. An equal score passes.
 Missing, wrong-version, nonnumeric, or below-floor evidence fails ordinary execution.
-Legacy pinned run presets retain their historical contracts.
-
-| Subtask size | Minimum intelligence |
-| --- | ---: |
-| XS | 31 |
-| S | 38 |
-| M | 40 |
-| L | 44 |
-| XL | 47 |
 
 The soft ideal executor slates live in [`catalog/executor-policy.yaml`](../catalog/executor-policy.yaml).
 Read the effective policy with:
@@ -123,14 +116,14 @@ immediately after Claude Code and its superseded predecessor if Claude Code is w
 The displayed slate can truncate agy when Claude Code occupies its last position.
 Adaptive selection may still choose another model for task fit; legacy runs retain
 their ordering. This applies to M and L as well as other new-gear task sizes.
-Reserve Opus automatic executor routing for **genuinely XL subtasks**, even inside
-an XL parent run. No active MiMo routes. Haiku 5.5, Sol 6.1, Terra 6.1, Argon and
-GLM conditional rows are never promoted merely because they appear here.
+Automatic Opus executor routing covers only XL subtasks and, at `medium` effort, L
+subtasks, even inside an XL parent run. No active MiMo routes. Rows marked
+`dispatchable: false` are never promoted merely because they appear here.
 L Argon **Medium** cannot inherit Argon High's AA score. A user-approved, auditable
 exception (`executor_slates.floor_exception`) lets exactly `gemini-4-argon` at
 `medium`, executor role, subtask size `L` pass only the AA intelligence-floor check
-while its Medium score is unpublished: no score is fabricated, the 44 floor stays for
-every other model, effort and size, a published score is judged on merit, and
+while its Medium score is unpublished: no score is fabricated, the floor stays for
+every route without its own entry under `floor_exceptions` in the policy file, a published score is judged on merit, and
 registration, conformance, trust, quota and risk gates still apply. Each use is
 recorded as `routing.floor_exceptions` in the routing audit. A currently
 eligible route may depart from this ideal order for cost-to-success, benchmark fit,
@@ -139,12 +132,12 @@ Preview and actual dispatch must explain that departure, the skipped candidate,
 and the correct fallbacks.
 
 GPT-6.1 Terra's six version-pinned AA scores (non-reasoning 33, low 36, medium 41,
-high 44, xhigh 45, max 48) are registered by merged PR #811 as **conditional catalog entries**
-(`dispatchable: false`, discovery-eligible), not active dispatch claims until they pass
-conformance. GPT-6.1 Sol Medium is also discovery-only until exact harness
+high 44, xhigh 45, max 48) are registered by merged PR #811. Low, medium and high passed
+their exact probes and are dispatchable. The other three stay **conditional catalog entries**
+(`dispatchable: false`, discovery-eligible) until they pass conformance. GPT-6.1 Sol Medium is also discovery-only until exact harness
 qualification. Bounded **discovery trials** can investigate missing benchmark
 provenance only where existing S/M discovery consent and risk rules permit, but
-must never trial a **known below-size-floor score** or violate the XL Opus rule.
+must never trial a **known below-size-floor score** or violate the Opus size rule.
 A discovery probe is not ordinary dispatch eligibility.
 
 ### Example: mixed-size XL run (illustrative, not a live dispatch)
@@ -170,6 +163,8 @@ To inspect the settled results of an XS–XL pilot on a **copy** of `runs.db`:
 python scripts/issue809_rollout_report.py --runs-db /path/to/COPY/runs.db
 ```
 
+The script reads a SQLite file only. After `office db move --to postgres`, `runs.db` is a stub with no run data.
+
 The report covers only newly pinned XS–XL runs and reads recorded `runs.db` data:
 
 | Metric | Source |
@@ -187,7 +182,7 @@ The report covers only newly pinned XS–XL runs and reads recorded `runs.db` da
 
 **Unexecuted counterfactual routes are not measured.** The report observes the routes that ran; it cannot say how another model would have done, and `counterfactual_routes_measured` is `false`.
 
-**Still required before production/default rollout:** representative local history and first-pass/rework calibration; exact Codex/Claude/agy/Opencode harness conformance; a staged rollout owner with rollback and monitoring. A report against an empty or synthetic database authorizes no model promotion, reviewer bypass or release.
+A report authorizes no model promotion, reviewer bypass or release.
 
 ## Herdr pane labels
 
@@ -198,20 +193,7 @@ Every Office-launched Herdr pane for a task, executor or reviewer, shows the tas
 The historical six presets (`direct`, `direct+review`, `light`, `quick`, `express`, `full`) were removed with the 3.0 runtime without a compatibility path: `office start --gear direct` is an invalid choice, and a run still pinned to one fails on resume, status and dispatch with the `gear-removed` error (pick XS/S/M/L/XL and start a new run). `run-gear-1` is the only gear model. Older descriptors without a task size retain their original run-size fallback during routing. Historical event, revision, review, learner and catalog data are never rewritten. In every version, explicit user authorization, scope/lease fencing, immutable revision-bound review, checks, integration and real merge/deployment approvals stay authoritative.
 
 
-## M executor Haiku High transition (#861, October 28, 2026)
-
-For new M subtasks, Sonnet Medium remains a disclosed operational fallback.
-The effective policy shows the current preferred slate; never claim a route
-was selected or dispatched when it is absent or unqualified. Other sizes,
-planner/reviewer funding and historical pinned runs are unchanged by #861.
-
-The exact `claude/claude-haiku-5-5@high` M executor/worker route has a
-narrow owner-authorized AA v4.3.2 38-vs-40 size-floor exception. The real
-numeric score must be present, not invented or inferred from AA v5. The
-exception does not bypass registration, exact CLI/model/effort conformance,
-quota, discovery trial limits, permissions or safety. Keep the catalog
-`dispatchable: false`, `discovery: eligible` until proven; fall back to
-known-working routes in the meantime.
+## User-allowed routes
 
 **Separate explicit user-authority path (#837/#845/#850):** An authenticated
 user-owned exact role allow, user-configured preferred route, or validated
@@ -220,4 +202,4 @@ does **not** prove that the CLI can launch the requested model and effort, does
 not change the shipped catalog status, and is never inferred from the default
 size slate. The user's rules take precedence over shipped preferences. Such
 explicit authority follows its own scope, receipt and remaining runtime
-safeguards; it must not be portrayed as automatic Haiku qualification.
+safeguards; it must not be portrayed as automatic qualification.

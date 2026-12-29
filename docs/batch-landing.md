@@ -73,7 +73,7 @@ timeout_seconds defaults to 7200 and is capped at 14400.
 1. **Preflight.** Resolve every lane, check PR state, bases, drafts, and the
    version owner. `--dry-run` stops here. Preflight fetches the remote and
    updates remote-tracking refs. It changes no PR, no branch on GitHub, and no
-   local default branch. It may apply pending runs.db schema migrations.
+   local default branch. It may apply pending schema migrations to the Office database.
 2. **Compose (local only).** Merge each lane's pinned PR head, in lane order,
    onto the current default branch in a throwaway checkout. Commit signing and
    operator merge hooks are disabled for this throwaway merge. A conflict

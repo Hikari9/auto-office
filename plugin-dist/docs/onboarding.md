@@ -61,7 +61,7 @@ A route is offered or accepted only if all of these hold:
 
 - It has a catalog row with that effort, and the model is not below a `model_family_floors` entry.
 - The harness adapter has a launch profile for the role, and the harness binary is on PATH.
-- A sign-in is found. A binary is not a sign-in. Office checks the stored credential each harness uses, without reading any secret: Claude via the credentials file, the keychain entry or an API/cloud env var; Codex via `$CODEX_HOME/auth.json` or `OPENAI_API_KEY`; agy via its OAuth token file; Gemini via `oauth_creds.json` or an API key. Hermes has no check and reads as `unknown`, which is offered.
+- A sign-in is found. A binary is not a sign-in. Office checks the stored credential each harness uses, without reading any secret: Claude via the credentials file, the keychain entry or an API/cloud env var; Codex via `$CODEX_HOME/auth.json` or `OPENAI_API_KEY`; agy via its OAuth token file; OpenCode via `opencode auth list`; Kilo via `kilo auth list`. Hermes has no check and reads as `unknown`, which is offered.
 - It passes routing stages 1-5 (`routing.route`): hard exclusions, role policy (#837: only a `deny` excludes; new routes are `neutral`), required capabilities, and the role floor. A denied route is listed as unavailable with its source, and `office route policy --effective --role <role>` shows how to change it. Onboarding does not apply adaptive routing's learned eligibility, so it may offer fewer executor routes than dispatch would accept.
 
 A reviewer route must be eligible for both plan and code review. Quota and task fit are not judged at onboarding; the router decides
@@ -80,19 +80,20 @@ enough that existing users should answer again. They then see their current pref
 ## Current-harness integration
 
 `office onboard` reads only the current harness's integration, using `install.integration_status`. The harness comes from `--harness`,
-then `OFFICE_HARNESS`, `CLAUDECODE`, `GEMINI_CLI`, then the process tree. The result is `installed`, `missing`, `partial`, `stale`,
+then `OFFICE_HARNESS`, `CLAUDECODE`, then the process tree. The result is `installed`, `missing`, `partial`, `stale`,
 `unsupported`, `harness-missing`, `unreadable`, or `unknown`. Only `missing`, `partial` and `stale` offer the three choices:
 
 - **Install recommended**: `office install --only <harness>`.
 - **Review individually**: show each item's `change`, then `office install --only <harness> --item <id>` for each accepted item.
-  Items: `session.start`, `prompt.submit`, `tool.pre`, plus `read-rules` on Claude (the read-only `permissions.allow` rules reviewers need).
+  Claude items: `session.start`, `prompt.submit`, `tool.pre`, `turn.stop` and `read-rules` (the read-only `permissions.allow` rules reviewers need).
+  Hermes has one item, `herdr-hermes`, which runs Herdr's own installer.
   Items not accepted are left exactly as they are.
 - **Skip**: write nothing. Core commands work without hooks.
 
 Install stays idempotent and backs up the settings file before a write. It never touches unmanaged entries. Legacy entries are only
-reported, and removed only with `--migrate-legacy-hooks`. `office uninstall` removes every Office-managed entry. Claude and Gemini are
-the only verified hook mappings. Codex, agy and Hermes report their known limitation (`unsupported`), and so does any other harness
-(Pi included) until it has one. Onboarding never writes another detected harness's config.
+reported, and removed only with `--migrate-legacy-hooks`. `office uninstall` removes every Office-managed entry. Claude is
+the only verified hook mapping. Hermes reports the state of Herdr's own Hermes integration, or `unsupported` when Herdr has none.
+Every other harness reports `unsupported`. Onboarding never writes another detected harness's config.
 
 ## Headless and failures
 

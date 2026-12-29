@@ -1,6 +1,6 @@
 # Hydrogen shadow-review lane (#1168)
 
-This lane tests whether `agy/gemini-4-hydrogen` (and, since 2026-12-27, `agy/gemini-helium`) reviews code as well as Luna (`codex/gpt-6-luna@high`). It is out of band. Luna's Office review is the only gate. A shadow verdict never blocks, approves or reroutes anything. Both Hydrogen and Helium now serve the three reviewer roles (`code_reviewer` and `plan_reviewer` at `high`, `visual_reviewer` at `low`) only under the user's exact allow for the role and a fresh exact probe (`hydrogen_trials.route_refusal`); the shadow lane stays independent of that gate.
+This lane tests whether `agy/gemini-4-hydrogen` (and, since 2026-12-27, `agy/gemini-helium`) reviews code as well as Luna (`codex/gpt-6-luna@high`). It is out of band. Office's own review is the only gate. A shadow verdict never blocks, approves or reroutes anything. Both Hydrogen and Helium now serve the three reviewer roles (`code_reviewer` and `plan_reviewer` at `high`, `visual_reviewer` at `low`) only under the user's exact allow for the role and a fresh exact probe (`hydrogen_trials.route_refusal`); the shadow lane stays independent of that gate.
 
 The AA v5 shadow lane from #862/#1144 (`eval/aa_v5_*`) replays executor calibration against benchmark scores. It has no reviewer launches or review findings, so this lane is separate.
 
@@ -45,4 +45,4 @@ Promote Hydrogen only if, over the planted set plus at least 10 live PRs with ev
 - its escapes are no more than Luna's, and
 - its false-positive rate is strictly lower than Luna's.
 
-Anything short of that keeps Hydrogen out of reviewer routing. Promotion would also need a separate change to the Hydrogen reviewer veto, with its own review.
+Anything short of that leaves Hydrogen as it is: a reviewer only under the user's exact allow and a fresh exact probe. Promotion would need a separate change, with its own review.

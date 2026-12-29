@@ -80,7 +80,7 @@ The right answer depends on a missing or conflicting user-owned decision that re
 _Avoid_: plan defect, blocker
 
 **Review status**:
-Whether a review attempt produced a verdict: `COMPLETED`, `UNAVAILABLE`, `EVIDENCE_BLOCKED` or `INVALID_RESULT`. Only `COMPLETED` carries a verdict. Separate from severity and from the verdict.
+Whether a review attempt produced a verdict: `COMPLETED`, `UNAVAILABLE`, `REVOKED`, `DEFERRED`, `EVIDENCE_BLOCKED` or `INVALID_RESULT`. Only `COMPLETED` carries a verdict. Separate from severity and from the verdict.
 
 **Ownership envelope**:
 A task's `scope:` under convergence-v1: the module or domain directories it owns plus their tests. Exact files are named only at collision points or cross-task dependencies. Inside it the executor owns files, helpers, internal APIs, refactors and technique.
@@ -102,24 +102,24 @@ The repair mode a run pins with `review.repair_mode: lane`: a lane RECHECK goes 
 _Avoid_: lane fix, branch repair
 
 **Shared scope**:
-Lanes that share a `converge:` name, an interface, a `shared:` registry, or changed files, reviewed once more together after the member lanes converge. Id `S-<lanes>`; `S-rebase` after `office land --rebase`.
+Lanes that share a `converge:` name, an interface, a `shared:` registry, an `accept_needs:` dependency, high integration risk, or changed files, reviewed once more together after the member lanes converge. Id `S-<lanes>`; `S-rebase` after `office land --rebase`.
 
 **Convergence review**:
 The one independent review of a lane's or shared scope's composed commit, funded by the gear's `independent_code_review`. A lane with user-visible acceptance also gets a specialist visual review on the same commit. Replaces per-task code review and integration review.
 _Avoid_: code review (unqualified), integration review
 
 **Substantive round**:
-A completed review in the current cycle. Each RECHECK sequence stops after 3. For a lane the user then chooses `escalate`, `continue`, `waive` or `stop` (`office decide`); for plan review the cycle closes and the orchestrator owns the findings. Reviewer failures, malformed replies, capture retries and evidence recovery spend no round.
+A completed review in the current cycle. Each RECHECK sequence stops at its round cap (3 by default). For a lane the orchestrator then waives with a reason (`office waive`), or the user chooses `escalate`, `continue`, `review`, `waive` or `stop` (`office decide`); for plan review the cycle closes and the orchestrator owns the findings. Reviewer failures, malformed replies, capture retries and evidence recovery spend no round.
 
 **Disposition**:
 The recorded outcome of a non-blocking finding, or of a plan finding the orchestrator owns after plan review's round cap: `fixed`, `dismissed`, `follow-up`, or `fix` (route an APPROVED cleanup repair; a lane repair that moves a hard seam is reviewed again). Landing and close wait until every such finding has one.
 
-**Waiver** (landing-authority bound):
-Acceptance of an unmet required convergence or visual review. Only landing authority grants one: the user, or the orchestrator when the user delegated landing (end state `merge`/`e2e` or a recorded merge authorization). It keeps the underlying verdict, binds to the scope's composed commit, and appears on the archive receipt.
+**Waiver**:
+Acceptance of an unmet required convergence or visual review. Landing authority grants one: the user, or the orchestrator when the user delegated landing (end state `merge`/`e2e` or a recorded merge authorization). The orchestrator can also accept a `RECHECK` with `office waive`, which needs no landing authority and grants none. A waiver keeps the underlying verdict, binds to the scope's composed tree, and appears on the archive receipt. It is not an approving code review: `office land` refuses a task PR whose lane or shared scope converged on a waiver when no current code review approved its work.
 _Avoid_: override, pass
 
 **Degraded fallback review**:
-The orchestrator's own review of a convergence gate after every specialist reviewer route was UNAVAILABLE (`office review`). Recorded with independence `degraded-orchestrator`; grants no waiver or landing authority. For visual it requires inspecting every screenshot.
+The orchestrator's own review of a convergence gate after every specialist reviewer route was UNAVAILABLE (`office review`). Recorded as `independent-orchestrator` when its session is known and differs from every producer's recorded session, else as `degraded-orchestrator`; grants no waiver or landing authority. For visual it requires inspecting every screenshot.
 
 ## Checkpoints and gates
 
