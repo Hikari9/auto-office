@@ -153,6 +153,9 @@ def parse(text: str) -> ParsedPlan:
         if m and not line.startswith("###"):
             section = m.group(1).strip().lower()
             task, list_key, task_item_indent, in_visual = None, None, None, False
+            if section not in ("requirements", "questions", "tasks"):
+                plan.warnings.append(f"`## {m.group(1).strip()}` (line {lineno}) does not reach the executors: put what a "
+                                     "task must follow in that task's block")
             continue
         m = TASK_HEADING.match(line)
         if m:
@@ -196,6 +199,9 @@ def parse(text: str) -> ParsedPlan:
         if not m:
             if task is not None:
                 task["notes"].append(stripped)
+            elif in_req:
+                plan.warnings.append(f"Requirements line {lineno} does not reach the executors: it is neither a "
+                                     f"`key: value` line nor a list item ({stripped[:60]!r})")
             continue
         value = m.group(2).strip()
         if task is not None and in_visual and indented and key in VISUAL_KEYS:
@@ -216,6 +222,8 @@ def parse(text: str) -> ParsedPlan:
                 task["depends"] = _split_list(value)
             elif key == "interfaces":
                 task["interfaces"] = _split_list(value)
+                if task["interfaces"]:  # the split breaks a signature at its commas: the brief needs it whole (#1750)
+                    task["interfaces_text"] = value
                 list_key = "interfaces" if not value else None
             elif key == "checks":
                 task["checks"] = task["checks"] or []  # a repeated line adds: no check is dropped unsaid (#1666)
@@ -266,6 +274,9 @@ def parse(text: str) -> ParsedPlan:
                 # #424: kept even when empty, so validation can demand the rationale.
                 req["lightweight"], list_key = value, None
                 continue
+            if key not in REQUIREMENT_KEYS:
+                plan.warnings.append(f"Requirements line {lineno} does not reach the executors: `{m.group(1).strip()}:` is no "
+                                     "field Office reads")
             list_key = key if not value else None
             if value:
                 if key == "checks":

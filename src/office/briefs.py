@@ -447,6 +447,10 @@ def executor_brief(con, run: dict, packet: dict, setup: dict | None = None, carr
     built_on = _builds_on(con, run, packet)
     if built_on:
         out.append(f"BUILDS ON {', '.join(built_on)} (already in this worktree's base)")
+    out += _lines("INTERFACES this task declares (a seam: keep these names and shapes)", packet.get("interfaces"))
+    for dep, lines in (packet.get("depends_interfaces") or {}).items():
+        out += _lines(f"INTERFACES {dep} declares, which this task builds on", lines)
+    out += _lines("NOTES the plan gives for this task", packet.get("notes"))
     out += _lines("ACCEPT", packet.get("accept"))
     checks = packet.get("checks") or []
     out.append("CHECKS the runtime will run: " + ("; ".join(checks) if checks else "none declared"))

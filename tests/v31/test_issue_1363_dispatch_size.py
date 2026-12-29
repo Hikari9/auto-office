@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import GOOD_ADD, PLAN_ONE, approved_run
+from conftest import GOOD_ADD, PLAN_ONE, PLAN_TWO, approved_run
 from office import state
 from test_route_learning_discovery import con, seed, outcome as learning_outcome  # noqa: F401 - fixtures
 
@@ -169,3 +169,31 @@ def test_conformance_probe_dispatch_records_unsized(tmp_path, monkeypatch, reque
         "SELECT size_class FROM dispatches WHERE run_id=? AND kind='conformance'", (run_id,))]
     assert rows == [{"size_class": state.UNSIZED}]
     assert seen["size_class"] == state.UNSIZED
+
+
+INTERFACES_PLAN = PLAN_TWO.replace("scope: calc.py\ndepends: none\n", "scope: calc.py\ndepends: none\n"
+                                   "interfaces: load(path, mode) -> Row\nKeep the old function name.\n").replace(
+    "scope: mul.py\ndepends: none\n", "scope: mul.py\ndepends: T1\ninterfaces:\n- save(row, mode) -> None\n")
+
+
+def test_1750_1381_packet_and_brief_carry_the_plan_text_of_the_task_and_its_dependency(env, monkeypatch):
+    from office import dispatch, planfile
+    approved_run(env, plan=INTERFACES_PLAN + "\n<!-- amendment -->\nAmendment (T1): use the new reader\nmore about T1\n",
+                 executor=[{"write": {"calc.py": GOOD_ADD}, "submit": False}])
+    env.office("dispatch", "T1", check=0)
+    con = env.con()
+    row = dict(con.execute("SELECT * FROM dispatches WHERE task_id='T1' ORDER BY started_at DESC LIMIT 1").fetchone())
+    brief = next((env.state / "runs").glob(f"*/dispatches/{row['id']}/brief.md")).read_text()
+    assert _packet(env, row["id"])["interfaces"] == ["load(path, mode) -> Row"]
+    assert "- load(path, mode) -> Row" in brief and "- Keep the old function name." in brief, brief
+    run = state.get_run(con, row["run_id"])
+    monkeypatch.setattr(dispatch, "_pr_packet", lambda *a: None)
+    packet = dispatch.build_packet(con, run, {**row, "task_id": "T2", "route": {}}, "executor", {})
+    packet = packet.get("body", packet)
+    assert packet["interfaces"] == ["save(row, mode) -> None"]
+    assert packet["depends_interfaces"] == {"T1": ["load(path, mode) -> Row"]}
+    assert packet["notes"] == [], "an amendment text below the last task is not that task's note"
+    # A plan recorded before the text was kept: the stored list is all there is.
+    plan = {"tasks": [{"id": "T1", "interfaces": ["load(path", "mode) -> Row"]}]}
+    assert dispatch._declared_interfaces(plan, state.get_task(con, run["id"], "T1")) == ["load(path", "mode) -> Row"]
+    assert planfile.parse(INTERFACES_PLAN).tasks[0]["interfaces"] == ["load(path", "mode) -> Row"]  # amendments compare it
