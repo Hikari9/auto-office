@@ -542,11 +542,17 @@ def kick(con, run_id: str | None = None) -> int:
         if con.execute(q + " LIMIT 1", args).fetchone() is None and not reclaim_due(con, run_id):
             return 0
     version.current()  # a recovery writes events, which name it; a source checkout asks git the first time
-    with db.transaction(con, run_id, rules=storage_rules.DISPATCHING):
-        reclaim(con, run_id)
-        rows = con.execute(q, args).fetchall()
-        for row in rows:
-            con.execute("UPDATE outbox SET kicked_at=? WHERE id=?", (now.isoformat(), row["id"]))
+    try:
+        with db.transaction(con, run_id, rules=storage_rules.DISPATCHING):
+            reclaim(con, run_id)
+            rows = con.execute(q, args).fetchall()
+            for row in rows:
+                con.execute("UPDATE outbox SET kicked_at=? WHERE id=?", (now.isoformat(), row["id"]))
+    except db.LockBusy:
+        # The caller's own change is committed: failing it here would say "nothing was written" about it (#1746).
+        print(f"notice: run {run_id[:8]}: queued work was not started, the run's locks were busy. What this command "
+              "recorded stays; the next office command starts the queue", file=sys.stderr)
+        return 0
     for row in rows:
         spawn(row["id"], row["run_id"])
     return len(rows)

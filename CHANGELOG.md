@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.61.6
+
+- A database lock another command holds too long is a plain `lock-busy` refusal with a `next:` line, no longer a traceback (#1746). When only the follow-up is blocked, starting queued jobs or storing the plan diagram, the command says what it recorded and succeeds. It used to end with "nothing was written" after its change was saved, so a retry could do it twice.
+
 ## 3.61.5
 
 - A task keeps every `checks:` line of its plan block (#1666). Only the last line counted, so an earlier check never ran and nothing said so. Checks of a task joined with commas on one line are refused with a message, because the shell runs them as one command (#1715). It is a warning when no known check program follows the comma, for a run-level check, and for a check the accepted plan already had.

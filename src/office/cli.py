@@ -843,7 +843,7 @@ def main(argv: list[str] | None = None) -> int:
         from office import planfile
         print(PRIMARY.format(ver=version.current()).rstrip())
         return 0 if args.cmd is None and (args.help or not argv) else 2
-    from office.storage import StorageError
+    from office.storage import LockBusy, StorageError
     try:
         try:
             return _run(args, unknown)
@@ -854,6 +854,15 @@ def main(argv: list[str] | None = None) -> int:
             from office import closeout
             err.data.setdefault("final", closeout.done(f"stopped early ({err.category}); nothing closed or cleaned up"))
         return emit_error(err, args, _refusal_hints(err, args, argv))
+    except LockBusy as err:
+        if args.cmd.startswith("_"):  # a background process: its log keeps the traceback
+            raise
+        # An earlier step of the command may be committed, so the repeat waits for a look at what is recorded.
+        look = ("office list; if the run is not there, start it again" if args.cmd == "start" else
+                "office inspect events (the last lines show what this command recorded); repeat the command only if "
+                "its change is not among them")
+        return emit_error(Refused("lock-busy", str(err), preserved="everything recorded before this step",
+                                  next_step=look), args, [])
     except Exception as err:
         try:
             from office import bughint  # the traceback and exit code stay as they were; the hint precedes them on stderr

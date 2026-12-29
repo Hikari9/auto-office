@@ -215,8 +215,11 @@ def show_diagram(con, run: dict, version: int, tasks: list[dict], plan_path: Pat
     quota), store it, and show the diagram, or only its delta on a revision."""
     from office import plan_view
     pv = plan_view.preview(con, run, tasks)
-    with db.transaction(con, run["id"], rules=(storage_rules.ROUTE_LEARNING,)):
-        plan_view.store(con, run, version, pv)
+    try:
+        with db.transaction(con, run["id"], rules=(storage_rules.ROUTE_LEARNING,)):
+            plan_view.store(con, run, version, pv)
+    except db.LockBusy:  # the plan itself is committed (#1746)
+        res.notices.append(f"plan p{version} is recorded, its diagram is not: the run's locks were busy")
     for tid, entry in pv["tasks"].items():
         problem = (entry.get("route_plan") or {}).get("planner_error")
         if problem:

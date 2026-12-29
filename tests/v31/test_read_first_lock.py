@@ -468,3 +468,57 @@ def test_the_supervisors_own_watchdog_still_stores_the_sample_and_waits_for_the_
     holder.close()
     watchdog.check(con, run, d, role="executor", activity={"alive": True, "busy": True, "hash": "z", "text": "t"})
     assert _sample(con) is not None  # no `lock_wait`: the write is not optional
+
+
+# ------------------------------------------------------------------ #1746: locks another process holds past the wait
+
+BUSY = "database is locked: gave up after 30.1 s waiting for the locks of run x; nothing was written"
+
+
+def _busy(*_a, **_k):
+    raise db.LockBusy(BUSY)
+
+
+@pytest.mark.approved
+def test_1746_a_kick_that_cannot_get_the_locks_leaves_the_queue_for_the_next_command(env, monkeypatch, capsys):
+    con, run, job = _submitted(env, monkeypatch)
+    monkeypatch.setenv("OFFICE_JOBS", "spawn")
+    spawned = []
+    monkeypatch.setattr(jobs, "spawn", lambda job_id, run_id: spawned.append(job_id))
+    with monkeypatch.context() as m:
+        m.setattr(db, "transaction", _busy)
+        assert jobs.kick(con, run["id"]) == 0 and not spawned
+    said = capsys.readouterr()
+    assert "queued work was not started" in said.err and not said.out, said
+    assert jobs.kick(con, run["id"]) == 1 and spawned == [job["id"]]
+
+
+@pytest.mark.approved
+def test_1746_an_amendment_whose_diagram_cannot_be_stored_is_reported_as_recorded(env, monkeypatch):
+    from office import plan_view
+    approved_run(env, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": False}])
+    con = env.con()
+    before = _run(con)["plan_version"]
+    monkeypatch.setattr(plan_view, "store", _busy)
+    code, out = env.office("amend", "T1", "--add-accept", "add(0, 0) returns 0")
+    assert code == 0 and f"plan p{before + 1} is recorded, its diagram is not" in out and "nothing was written" not in out, out
+    assert _run(con)["plan_version"] == before + 1
+
+
+@pytest.mark.parametrize("argv, look", [
+    (["start", "a goal"], "next: office list; if the run is not there, start it again"),
+    (["dispatch", "T1"], "next: office inspect events (the last lines show what this command recorded); repeat")])
+def test_1746_a_command_that_cannot_get_the_locks_says_how_to_go_on(monkeypatch, capsys, argv, look):
+    from office import cli
+    monkeypatch.setattr(cli, "_run", _busy)
+    assert cli.main(argv) == 4
+    said = "".join(capsys.readouterr())
+    assert f"blocked: lock-busy: {BUSY}" in said and look in said
+    assert "bug?" not in said and "Traceback" not in said
+
+
+def test_1746_a_background_job_keeps_its_traceback(monkeypatch):
+    from office import cli
+    monkeypatch.setattr(cli, "_run", _busy)
+    with pytest.raises(db.LockBusy):
+        cli.main(["_job", "j1"])
