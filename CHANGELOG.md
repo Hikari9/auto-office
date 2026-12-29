@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.61.13
+
+- `office preflight` no longer asks for a merge that is already committed when a restack had a conflict (#1756). A repair the self-review ledger needs in round one, such as a platform lens skipped although `package.json` changed, is no longer called a spent round cap (#1732). It is refused and reported as before, and the brief now names the files for which the lens cannot be skipped.
+
 ## 3.61.12
 
 - `next:` names the move that works. A submitted task that needs a restack is named even while a later task waits for it (#1497); it said "no action", and nobody was woken. Repairs of a stacked lane are offered from the bottom of the stack (#1485). After the round cap no waiver is offered for work accepted since the last review, because the runtime refuses it (#1403).

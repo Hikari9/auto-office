@@ -61,6 +61,11 @@ def _restack_unmerged(run: dict, wt: Path, restack: dict, res) -> list[str]:
     return out
 
 
+def _contains(wt: Path, head: str, commit: str | None) -> bool:
+    """Whether `head` holds `commit`; False when either is not known here."""
+    return bool(head and commit) and paths.is_ancestor(wt, commit, head)
+
+
 def _packet(run: dict, d: dict) -> dict:
     try:
         return json.loads((paths.run_dir(run["id"]) / "dispatches" / d["id"] / "packet.json").read_text())
@@ -510,12 +515,14 @@ def ledger_gate(con, run: dict, task: dict, d: dict, wt: Path, base: str, head: 
         briefs.FOCUSED_REVIEW_ROUNDS if tier == briefs.FOCUSED else briefs.MAX_REVIEW_ROUNDS)))
     if signaled:
         verdict = "stop" if all_stop else "fix"
-        reasons = all_stop or [f"self-review round cap spent with repairs outstanding: {item}" for item in all_fix]
+        # Only an open finding line is what the rounds were for; any other repair is said as what it is (#1732).
+        reasons = all_stop or [(_CAP_REPAIR if item.startswith("ledger line ") else _LEDGER_REPAIR) + item for item in all_fix]
         _signal(con, run, task["id"], d, verdict, reasons)
     return ledger_stop, ledger_fix, signaled
 
 
 _CAP_REPAIR = "self-review round cap spent with repairs outstanding: "
+_LEDGER_REPAIR = "a repair is needed before submit: "
 
 
 def _quoted(text: str) -> str:
@@ -536,7 +543,7 @@ def _repair_next(dispatch_id: str, item: str) -> str:
                       "restored")
     if item.startswith("ledger: names commit"):
         return prompt("the ledger COMMIT is stale: re-review what changed since, then update COMMIT to HEAD")
-    if item.startswith("ledger: lens"):
+    if item.startswith(("ledger: lens", "ledger: platform must be")):
         return prompt("review the lens the ledger names and write `LENS <name> reviewed`")
     if item.startswith("ledger: no ") and briefs.LEDGER_FILE in item:
         return prompt(f"write {briefs.LEDGER_FILE} in the worktree root after the last commit")
@@ -566,8 +573,9 @@ def _signal_next(task_id: str, dispatch_id: str, reason: str, amend_ids: str | N
         return f'office amend {amend} -- "<what to fix>" (delivered to the session), or {rerun}'
     if reason.startswith("superseded"):  # a stale session ended itself; the current holder continues
         return f"none: {task_id} has a newer session; office status shows it"
-    if reason.startswith(_CAP_REPAIR):
-        return _repair_next(dispatch_id, reason[len(_CAP_REPAIR):])
+    for prefix in (_CAP_REPAIR, _LEDGER_REPAIR):
+        if reason.startswith(prefix):
+            return _repair_next(dispatch_id, reason[len(prefix):])
     if reason.startswith("self-review: round"):  # an open medium or high finding at the round cap (#1130)
         # The worker reported it as told; the orchestrator decides, so the hint names the finding and the choices.
         found = re.search(r"\((line \d+:.*)\); the round cap", reason)
@@ -681,9 +689,13 @@ def preflight(con, run: dict, cwd: Path) -> Result:
             # A restack-only round (`office rerun` after a dependency moved) is work of its own:
             # the merged dependency must be built, checked and resubmitted (#331).
             merged = ", ".join(f"{m['task']} {m['revision']}" for m in restack.get("merged") or [])
+            # The packet never changes after launch: whether the merge is done is read from HEAD (#1756).
+            conflict, now = restack.get("conflict"), _git(wt, "rev-parse", "HEAD")
+            still_open = conflict and not all(_contains(wt, now, dep.get("commit"))
+                                              for dep in restack.get("unmerged") or [conflict])
             res.lines.append("restack: "
                              + (f"this round brings the worktree onto {merged}; " if merged else "")
-                             + ("resolve the merge conflict first; " if restack.get("conflict") else "")
+                             + ("resolve the merge conflict first; " if still_open else "")
                              + "rerun the checks and resubmit")
         elif not rows and not amendments and (fix_rev is None or task.get("accepted_revision_id") == packet["fix_of"]):
             stop.append(f"findings: fix round for {packet['fix_of']} but no open findings or amendments are recorded; "

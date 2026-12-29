@@ -45,6 +45,7 @@ def test_the_focused_brief_is_one_subagent_one_round_and_leaves_security_out():
     assert "tier: focused" in text and "exactly one subagent" in text and "ROUND 1" in text
     assert "edge cases" in text and "test strength" in text
     assert "Security is not yours" in text
+    assert "skipping is refused when a changed path matches" in text and "package.json" in text and ".toml" in text  # #1732
     for gone in ("four parallel", "ROUND <1-3>", "inline tier", "(a) security"):
         assert gone not in text
 
