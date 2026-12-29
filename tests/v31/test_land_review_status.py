@@ -94,6 +94,19 @@ def test_a_review_that_is_not_independent_sets_no_status(env, monkeypatch, calls
     _lands_without_a_status(env, calls)
 
 
+@pytest.mark.parametrize("independence, degraded", [("degraded-orchestrator", True), ("independent", False)])
+def test_1762_the_comment_calls_a_review_independent_only_when_it_was(env, monkeypatch, calls, independence, degraded):
+    _run(env, monkeypatch, _plan("merge"))
+    _review_of_the_head(monkeypatch, independence=independence)
+    code, out = _land(env)
+    assert code == 0, out
+    for pr in gh(env)["prs"]:
+        [body] = [c for c in pr["comments"] if c.startswith("REVIEW: APPROVED head ")]
+        assert ("a degraded, non-independent orchestrator fallback" in body) is degraded, body
+        assert ("It is not an independent review of this PR." in body) is degraded, body
+        assert ("This is the PR's independent review; no separate /review is needed." in body) is not degraded, body
+
+
 def test_only_the_heads_the_approved_version_contains_get_the_status(env, monkeypatch, calls):
     _run(env, monkeypatch, _plan("merge"))
     con, run = _the_run(env)
