@@ -107,6 +107,19 @@ def test_a_pane_worker_is_prompted_with_the_answer(env, monkeypatch):
 
 
 @pytest.mark.approved
+def test_1759_an_answer_claude_took_and_still_shows_closes_the_raise(env, monkeypatch):
+    rule, text = "─" * 40, "use the local sqlite file for every test"
+    idle = f"⏺ Waiting for an answer.\n{rule}\n❯\n{rule}\n  ? for shortcuts"
+    state_file, run, d, con = _herdr_worker(env, monkeypatch, reads=[idle, idle.replace(rule, f"❯ {text}\n⏺ Done.\n{rule}", 1)])
+    wenv, wt = _worker(env)
+    env.office("raise", "--kind", "blocker", "--", "the staging DB is down", cwd=wt, env=wenv, check=0)
+    code, out = env.office("answer", "T1", "--", text, env=EXTERNAL)
+    assert code == 0 and "raise answered" in out and "landed" in out, out
+    assert len([c for c in _calls(state_file) if c[:2] == ["agent", "prompt"]]) == 1
+    assert task_row(env)["status"] == "running" and len(_events(env, "task.raise_answered")) == 1
+
+
+@pytest.mark.approved
 def test_a_raise_survives_resume(env):
     wenv, wt = _live(env)
     env.office("raise", "--", ASK, cwd=wt, env=wenv, check=0)

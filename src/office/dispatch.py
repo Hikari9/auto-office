@@ -4768,6 +4768,37 @@ def _composer_holds(text: str | None, prompt: str) -> bool:
     return bool(want) and any(want[i:i + size] in have for i in range(len(want) - size + 1))
 
 
+_BOX_RULE = re.compile(r"^\s*─{10,}")
+
+
+def claude_box(screen: str | None) -> tuple[list[str], int, int] | None:
+    """Claude's prompt box: the screen's lines that are not blank, and the indexes of the box's two rules in them."""
+    lines = [line for line in (screen or "").splitlines() if line.strip()]
+    rules = [i for i, line in enumerate(lines) if _BOX_RULE.match(line)]
+    return (lines, rules[-2], rules[-1]) if len(rules) >= 2 else None
+
+
+def claude_box_empty(screen: str | None) -> bool:
+    box = claude_box(screen)
+    return box is not None and [line.strip() for line in box[0][box[1] + 1:box[2]]] == ["❯"]
+
+
+_CLAUDE_PROMPT_ROW = re.compile(r"^\s*[❯>]\s")
+_CLAUDE_REPLY_ROW = re.compile(r"^\s*[⏺●]\s")
+
+
+def _echoed(view: str | None, prompt: str, baseline: str | None) -> bool:
+    """Claude took the prompt (#1759): it shows a submitted prompt right above its box, where it reads like one still
+    typed. Proven only when the text is new on screen since it was sent, the box is empty, and Claude has answered below
+    the prompt: text that is queued or belongs to a dialog has no answer under it."""
+    if baseline is None or _composer_holds(baseline, prompt) or not claude_box_empty(view):
+        return False
+    lines, top, _ = claude_box(view)
+    start = next((i for i in range(top - 1, -1, -1) if _CLAUDE_PROMPT_ROW.match(lines[i])), None)
+    reply = next((i for i in range(start + 1, top) if _CLAUDE_REPLY_ROW.match(lines[i])), None) if start is not None else None
+    return reply is not None and _composer_holds("\n".join(lines[start:reply]), prompt)
+
+
 def _codex_composer_holds(text: str | None, prompt: str) -> bool:
     """Whether Codex's bottom `›` input row contains a held pointer."""
     if not text:
@@ -4819,6 +4850,8 @@ def _submit_held(name: str, pane: str | None, prompt: str, timeout: float, *, ba
         # report it absent (that would type the prompt again).
         if view is not None and not _composer_holds(view, prompt):
             return "landed" if n else "absent"
+        if _echoed(view, prompt, baseline_screen):
+            return "landed"
         time.sleep(delay)
         if enter_budget is not None:
             enter_budget[0] -= 1
@@ -4829,7 +4862,7 @@ def _submit_held(name: str, pane: str | None, prompt: str, timeout: float, *, ba
         view = _pane_view(name)
     if view is None:
         return "unknown"
-    return "held" if _composer_holds(view, prompt) else "landed"
+    return "held" if _composer_holds(view, prompt) and not _echoed(view, prompt, baseline_screen) else "landed"
 
 
 def submit_prompt(name: str, text: str, *, pane: str | None = None, guard=None,
