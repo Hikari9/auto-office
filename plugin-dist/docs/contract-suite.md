@@ -87,6 +87,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_issue_1166_hydrogen_user_allow_candidates.py` | keep |
 | `tests/test_issue_1168_hydrogen_canary.py` | keep |
 | `tests/test_issue_1851_route_reasons.py` | keep |
+| `tests/test_issue_1852_frontend_slate.py` | keep |
 | `tests/test_issue_927_onboarding_wording.py` | keep |
 | `tests/test_l_escalation.py` | keep |
 | `tests/test_landings.py` | retire |
