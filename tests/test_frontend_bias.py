@@ -144,10 +144,10 @@ def _first(request):
     return row["harness"], row["model_id"], row.get("frontend_bias")
 
 
-def test_route_role_has_no_frontend_bias_at_m_because_helium_is_already_rung_one(monkeypatch, tmp_path):
-    # #1555: M keeps all three routes at rung 1, so there is no lower Gemini rung to lift.
+def test_route_role_uses_the_frontend_slate_at_m_not_the_bias(monkeypatch, tmp_path):
+    # #1852: M has its own frontend slate; all three ordinary M routes share rung 1, so there is nothing to lift.
     heavy = _route_request(monkeypatch, tmp_path, ["web/a.tsx", "web/b.css", "src/office/m.py"], size="M")
-    assert _first(heavy) == ("codex", "gpt-6.1-terra", None)
+    assert _first(heavy) == ("agy", "gemini-helium", None)
     assert all("frontend_bias" not in row for row in heavy["preferred_seed"])
 
 

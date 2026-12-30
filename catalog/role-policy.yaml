@@ -42,12 +42,13 @@ executor:
   # Scoreboard 2026-11-26 (#1356): Luna high executor M 0/4. It is the code reviewer, not an M/L executor.
   codex@0/gpt-6-luna:
     deny: {"*": [M, L]}
-  # Rico 2026-12-10 (#1555): Claude Code Opus medium only at L; high only at XL.
+  # Rico 2026-12-30 (#1852): Claude Code Opus low at L, for frontend-heavy tasks only (executor_frontend); high only at XL.
+  # Medium at L is neutral: automatic routing refuses it (model_restrictions), a route the user names still runs.
   # Exact outside-size denials keep conformance probing possible without a task size.
   # Automatic Opus routing separately requires a classified policy size.
   # AGY Opus remains denied; no unqualified harness substitute is activated here.
   claude@2/anthropic/claude-opus:
-    allow: {medium: [L], high: [XL]}
+    allow: {low: [L], high: [XL]}
     deny: {medium: [XS, S, M, XL], high: [XS, S, M, L], xhigh: all, max: all}
   agy@1/anthropic/claude-opus:
     deny: {"*": all}

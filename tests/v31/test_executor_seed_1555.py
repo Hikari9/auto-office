@@ -19,7 +19,7 @@ ROWS = [
     ("S", "claude", "claude-haiku-5-5", "xhigh"),
     ("M", "codex", "gpt-6.1-terra", "high"),
     ("M", "claude", "claude-sonnet-5-6", "high"),
-    ("L", "claude", "claude-opus-5-6", "medium"),
+    ("L", "claude", "claude-opus-5-6", "low"),
     ("L", "agy", "gemini-4-neon", "medium"),
     ("L", "codex", "gpt-6.2-sol", "medium"),
     ("XL", "codex", "gpt-6.2-sol", "high"),
@@ -41,23 +41,25 @@ def decision(size, rows, **kwargs):
 def test_claude_opus_exact_size_effort_allow_boundary(size, effort):
     row = candidate("claude", "claude-opus-5-6", effort)
     effective = route_policy.effective_role_state(row, "executor", [], size)
-    if effort == "low":
-        expected = ("neutral", "default")  # Preserve the pre-1555 low-effort role policy.
+    if effort == "low":  # #1852: allowed at L, for frontend-heavy tasks; neutral elsewhere as before #1555.
+        expected = ("allow", "shipped") if size == "L" else ("neutral", "default")
+    elif effort == "medium" and size == "L":
+        expected = ("neutral", "default")  # #1852: no longer an automatic route, still open to a named one.
     elif size is None and effort in {"medium", "high"}:
         expected = ("neutral", "default")  # An unsized conformance probe is not an executor allow.
     else:
-        state = "allow" if (size, effort) in {("L", "medium"), ("XL", "high")} else "deny"
+        state = "allow" if (size, effort) in {("XL", "high")} else "deny"
         expected = (state, "shipped")
     assert (effective["state"], effective["source"]) == expected
 
 
 @pytest.mark.parametrize("size", SIZES)
 def test_neutral_opus_low_keeps_the_automatic_size_restriction_and_floor(size):
-    # Pre-#1555 Opus low was automatic at XL only. The L lane admits only Opus medium (size_efforts),
-    # so a scored Opus low still cannot be picked automatically at L.
+    # The L lane admits only Opus low (size_efforts, #1852). route_role holds it back from a task that is not
+    # frontend-heavy before this decision (tests/test_issue_1852_frontend_slate.py).
     row = candidate("claude", "claude-opus-5-6", "low")
     result = decision(size, [row])
-    if size != "XL":
+    if size not in ("L", "XL"):
         assert result["status"] == "no_qualifying_candidate", result
         assert any(r.get("category") == "size-model-restriction" for r in result["rejected"])
     else:
@@ -140,7 +142,7 @@ def test_unsized_model_restriction_changes_only_the_executor_opus_boundary(effor
     assert executor_slates.model_restriction(sonnet, None, role="executor") is None
 
 
-@pytest.mark.parametrize("effort,size", [("medium", "L"), ("high", "XL")])
+@pytest.mark.parametrize("effort,size", [("low", "L"), ("high", "XL")])
 def test_discovery_pool_keeps_the_opus_size_guard_without_changing_worker_or_other_models(effort, size):
     opus = candidate("claude", "claude-opus-5-6", effort)
     gate = routing._pool_gate(opus, {"builder"}, None, "Change", set(), policy_size=None, role="executor")
@@ -278,11 +280,14 @@ def test_xl_high_peers_share_one_rung_and_each_can_survive_the_others_quota_exha
         assert result["qualifying"] == [routing.candidate_id(survivor)]
 
 
-def test_l_seed_is_advisory_and_keeps_qualified_opus_available_off_slate():
-    # 2026-12-14: Sonnet high is the L default; Opus medium is an escalation row, so it is off the default seed.
+def test_opus_medium_is_never_an_automatic_l_route_but_a_named_one_still_runs():
+    # #1852: Sonnet high replaces Opus on an ordinary L task.
     opus = candidate("claude", "claude-opus-5-6", "medium", 46.2)
     assert all(row["model_id"] != opus["model_id"] for row in executor_slates.ideal_seed("L"))
-    assert decision("L", [opus])["selected"] == routing.candidate_id(opus)
+    assert decision("L", [opus])["status"] == "no_qualifying_candidate"
+    named = routing.route({**_request("L", [opus], preferred_seed=executor_slates.ideal_seed("L")), "manual_route": True,
+                           "exact_route": routing.candidate_id(opus)})
+    assert named["selected"] == routing.candidate_id(opus), named
 
 
 @pytest.mark.parametrize("role", ["code_reviewer", "plan_reviewer"])
@@ -332,8 +337,9 @@ def test_worker_retains_the_opus_xl_restriction_for_normal_and_discovery_routes(
     probe = {**opus, "route_status": "untried"}
     gate = routing._pool_gate(probe, {"builder"}, None, "Change", set(), policy_size="L", role="worker")
     assert gate and gate[0] == 1 and "XL" in gate[1]
-    assert executor_slates.model_restriction(opus, "L", role="executor") is None
-    assert executor_slates.model_restriction(opus, "L", role="worker") is not None
+    low = {**opus, "effort": "low"}
+    assert executor_slates.model_restriction(low, "L", role="executor") is None
+    assert executor_slates.model_restriction(low, "L", role="worker") is not None
 
 
 def test_legacy_policy_without_worker_snapshot_keeps_its_shared_behavior():
@@ -341,5 +347,5 @@ def test_legacy_policy_without_worker_snapshot_keeps_its_shared_behavior():
               if k not in ("worker_preferred", "worker_model_restrictions")}
     for size in SIZES:
         assert executor_slates.ideal_seed(size, legacy, role="worker") == executor_slates.ideal_seed(size, legacy)
-    opus = candidate("claude", "claude-opus-5-6", "medium")
+    opus = candidate("claude", "claude-opus-5-6", "low")
     assert executor_slates.model_restriction(opus, "L", legacy, role="worker") is None
