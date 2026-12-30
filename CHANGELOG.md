@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.61.18
+
+- The agy quota probe reads the Gemini weekly limit again (#1850). It takes both windows from `agy usage --json` and reports the lower one; before, it showed the 5-hour number as the tightest. Each family names its source, and a number without a weekly window says so. A stalled Google endpoint no longer holds back an answer agy already gave.
+
 ## 3.61.17
 
 - The route readiness check reads the Codex banner also when codex 0.179.0 prints its two startup lines before it: the stdin line and the timestamped error that the skills scan reached its limit (#1845). Any other text before the banner still proves nothing. A Codex failure stored with the old message no longer blocks a new check for 7 days.

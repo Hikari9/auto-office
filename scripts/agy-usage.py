@@ -9,7 +9,11 @@ Reads OAuth credentials from the first of these that exists:
      The value is `go-keyring-base64:<base64 of JSON>` or plain JSON. Only
      `token.refresh_token` is used. Keychain failures name the source
      `keychain gemini/antigravity` and never include the value.
-refreshes the access token via Google OAuth2, and queries the CloudCode API endpoints:
+refreshes the access token via Google OAuth2, and queries the CloudCode API endpoints below.
+
+The windows come first from `agy usage --json` (agy 1.6.6), agy's own account view: per model
+group a weekly and a five-hour window. It handles its own login, so no token is read for it.
+The endpoints are the fallback and the source of the model listing and the AI credits:
 https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota         (per-model buckets)
 https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary  (account view: per-family 5h/weekly)
 https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist            (AI credit balance, best effort)
@@ -43,7 +47,10 @@ Note:
     families. The legacy top-level number is always the Gemini family result
     (--all/--claude only widen the model listing); null with a cause when unknown. The endpoint gives these families separate allowances and reset
     schedules. `families` uses the summary endpoint when it answers, else the
-    per-model buckets (`family_source` names which). Observed 2026-09-17: 20
+    per-model buckets. Each family names its own `source` and its `windows`; a family
+    read from the per-model buckets has no weekly number and says `weekly: "not reported"`,
+    because those buckets follow the five-hour window (#1850: 97% there, 91% weekly).
+    `family_source` is the Gemini family's source. Observed 2026-09-17: 20
     Gemini buckets shared one percentage and reset, while two Claude buckets were
     at 0% and reset six hours later.
 
@@ -69,6 +76,8 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -136,6 +145,12 @@ GEMINI_4_MODEL = re.compile(r"gemini-4(?![0-9])")
 FALLBACK_HOST_CAUSE = "only the fallback quota host answered; its windows read idle, so headroom is unknown"
 # The daily attempt is short so the fallback still fits Office's 20 s probe timeout.
 DAILY_TIMEOUT_S = 5
+# `agy usage --json` takes 3 to 10 s (2026-12-30) and runs beside the endpoint calls. Those stalled for 10 to 40 s
+# on the same day, so once agy has answered the probe waits for them only until ENDPOINT_WAIT_S after its start.
+ENDPOINT_WAIT_S = 15
+AGY_USAGE_SOURCE = "agy usage"
+AGY_USAGE_TIMEOUT_S = 12
+WEEKLY_NOT_REPORTED = "not reported"
 UA = "antigravity-cli"
 
 CLIENT_ID_RE = re.compile(rb"[0-9]{10,}-[a-z0-9]{28,}\.apps\.googleusercontent\.com")
@@ -474,6 +489,36 @@ def fetch_agy_quota():
     return data, summary, credits, None
 
 
+def read_agy_usage():
+    """(summary, cause): agy's own account view in the retrieveUserQuotaSummary shape, or None and why.
+
+    `agy usage --json` answers {"command": {"data": {"groups": [{"name", "buckets": [{"id", "window",
+    "remaining_fraction", "reset_time"}]}]}}}. Its output is never echoed, only the cause of a failure."""
+    binary = shutil.which("agy")
+    if not binary:
+        return None, "agy not found on PATH"
+    try:
+        res = subprocess.run([binary, "usage", "--json"], capture_output=True, stdin=subprocess.DEVNULL,
+                             timeout=AGY_USAGE_TIMEOUT_S, check=False)
+    except subprocess.TimeoutExpired:
+        return None, f"agy usage gave no answer in {AGY_USAGE_TIMEOUT_S} s"
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, f"agy usage failed: {type(e).__name__}"
+    if res.returncode != 0:
+        return None, f"agy usage exited {res.returncode}"
+    try:
+        groups = json.loads((res.stdout or b"").decode("utf-8"))["command"]["data"]["groups"]
+        summary = {"groups": [{"displayName": g.get("name"), "buckets": [
+            {"bucketId": b.get("id"), "window": b.get("window"),
+             "remainingFraction": b.get("remaining_fraction"), "resetTime": b.get("reset_time")}
+            for b in g.get("buckets") or []]} for g in groups]}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None, "agy usage answered in an unknown format"
+    if not summary_families(summary):
+        return None, "agy usage reported no readable window"
+    return summary, None
+
+
 def _summary_family(group):
     name = str(group.get("displayName") or "").lower()
     ids = " ".join(str(b.get("bucketId") or "") for b in group.get("buckets") or []).lower()
@@ -504,6 +549,29 @@ def summary_families(summary):
             "status": "ok",
         }
     return families
+
+
+def summary_windows(summary):
+    """Per family, each named window (weekly, 5h) with its percent and reset, {} when unusable."""
+    windows = {}
+    for group in summary.get("groups") or [] if isinstance(summary, dict) else []:
+        family = _summary_family(group) if isinstance(group, dict) else None
+        for b in group.get("buckets") or [] if family else []:
+            if isinstance(b, dict) and b.get("window") and isinstance(b.get("remainingFraction"), (int, float)):
+                windows.setdefault(family, {})[str(b["window"])] = {
+                    "remaining_percent": int(round(b["remainingFraction"] * 100, 1)),
+                    "reset_time": b.get("resetTime"),
+                }
+    return windows
+
+
+def _apply_summary(families, summary, source):
+    """Replace each family the summary reports, naming its source and windows. Returns the families replaced."""
+    account, windows = summary_families(summary), summary_windows(summary)
+    for name, family in account.items():
+        families[name] = {**family, "source": source, "windows": windows.get(name, {}),
+                          **({} if "weekly" in windows.get(name, {}) else {"weekly": WEEKLY_NOT_REPORTED})}
+    return set(account)
 
 
 def process_quota(data, all_models=False, include_claude=False):
@@ -592,8 +660,37 @@ def process_quota(data, all_models=False, include_claude=False):
     }
 
 
+def read_sources():
+    """(quota, summary, credits, error, usage, usage_cause). The endpoints run in a daemon thread, so a stalled one
+    never holds back an answer agy already gave.
+
+    Without that answer the probe waits for them with no deadline of its own, on purpose: Office kills a probe after
+    20 s and then uses its last good reading (`candidates._stale_fallback`). It does that only for a timeout, so a
+    probe that gave up by itself and reported unknown would lose that reading."""
+    started = time.monotonic()
+    box = {}
+
+    def endpoints():
+        try:
+            box["result"] = fetch_agy_quota()
+        except Exception as e:  # reported below as an error, never as headroom
+            box["result"] = (None, None, None, f"quota endpoints failed: {type(e).__name__}")
+
+    worker = threading.Thread(target=endpoints, daemon=True)
+    worker.start()
+    usage, usage_cause = read_agy_usage()
+    worker.join(max(0.0, ENDPOINT_WAIT_S - (time.monotonic() - started)) if usage else None)
+    result = box.get("result") or (None, None, None, f"no answer in {ENDPOINT_WAIT_S} s")
+    return (*result, usage, usage_cause)
+
+
 def main(argv):
-    raw_data, summary, credits, err = fetch_agy_quota()
+    raw_data, summary, credits, err, usage, usage_cause = read_sources()
+    if err and usage:
+        # agy's own view needs no token from this probe, so a failed endpoint only costs the listing and credits.
+        err_cause, raw_data, summary, err = err, {"buckets": []}, None, None
+        credits = {"status": "unknown", "balance": None, "minimum": None, "credit_type": None,
+                   "source": None, "cause": f"quota endpoints: {err_cause}"}
     if err:
         if "--json" in argv:
             unknown_family = {
@@ -616,11 +713,12 @@ def main(argv):
     processed = process_quota(
         raw_data, all_models=all_models, include_claude=include_claude
     )
-    account = summary_families(summary)
-    processed["family_source"] = "retrieveUserQuotaSummary" if account else "retrieveUserQuota"
     processed["api_host"] = raw_data.get("api_host")
-    processed["families"].update(account)
     families = processed["families"]
+    for family in families.values():
+        if family.get("status") == "ok" and not family.get("exhausted_by"):
+            family.update({"source": "retrieveUserQuota", "weekly": WEEKLY_NOT_REPORTED})
+    _apply_summary(families, summary, "retrieveUserQuotaSummary")
     if processed["api_host"] not in (None, DAILY_HOST):
         for name, family in families.items():
             if name == GEMINI_4_FAMILY:
@@ -629,14 +727,22 @@ def main(argv):
                                "exhausted_by": "unreported"})
             elif family.get("status") == "ok":
                 family.update({"tightest_remaining_percent": None, "status": "unknown", "cause": FALLBACK_HOST_CAUSE})
+    # agy's own view outranks every endpoint, also when only the fallback host answered.
+    from_agy = _apply_summary(families, usage, AGY_USAGE_SOURCE)
+    if usage_cause:
+        processed["agy_usage_cause"] = usage_cause
     # Hydrogen draws on the Gemini allowance (one shared weekly bucket on the daily
-    # host, 2026-11-23), so gemini-4 never reads above the Gemini family.
+    # host, 2026-11-23), so gemini-4 never reads above the Gemini family. agy lists the
+    # Gemini 4 models inside its Gemini group, so that group also answers for an unreported gemini-4.
     gemini, gemini_4 = families["gemini"], families[GEMINI_4_FAMILY]
+    if "gemini" in from_agy and gemini_4.get("exhausted_by") == "unreported":
+        gemini_4 = families[GEMINI_4_FAMILY] = dict(gemini)
     if gemini.get("status") == "ok" and gemini["tightest_remaining_percent"] < gemini_4["tightest_remaining_percent"]:
         families[GEMINI_4_FAMILY] = dict(gemini)
     processed["scope"] = "gemini+claude" if include_claude else (
         "gemini+other" if all_models else "gemini"
     )
+    processed["family_source"] = families["gemini"].get("source")
     # The legacy number is always the Gemini family result, whatever --all/--claude
     # list, so it never disagrees with `families.gemini` (and stays unknown, with
     # the family's cause, when that is).
@@ -679,8 +785,13 @@ def main(argv):
               + ("" if include_claude else "  (Claude excluded; pass --claude to include)"))
         if credits and credits.get("status") != "unknown":
             print(f"AI credits: {credits['status']} (balance {credits['balance']}, minimum {credits['minimum']})")
-        print("Overall Tightest Headroom: "
+        partial = processed["families"]["gemini"].get("weekly") == WEEKLY_NOT_REPORTED
+        print(("Gemini Headroom, weekly limit not reported: " if partial else "Overall Tightest Headroom: ")
               + (f"{tightest_pct}% left" if tightest_pct is not None else f"UNKNOWN ({processed['cause']})"))
+        print(f"Source: {processed['family_source'] or 'none'}"
+              + (f" ({processed['agy_usage_cause']})" if processed.get("agy_usage_cause") else ""))
+        for window, info in processed["families"]["gemini"].get("windows", {}).items():
+            print(f"  - {window}: {info['remaining_percent']}% remaining (resets: {info['reset_time'] or 'N/A'})")
         print("\nModel Breakdown (quota-tracked models only — NOT an exhaustive catalog;")
         print("a model missing here may still be valid, check `agy models` before ruling it out):")
         for model_id, info in processed["models"].items():
