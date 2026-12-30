@@ -15,7 +15,7 @@ Read the current effective reviewer-role policy if available (office route polic
 Preferred eligible chain, re-evaluated at each launch:
 1. Codex GPT-6 Luna High.
 2. OpenCode DeepSeek V4.1 Flash Max (only if actually available and opted in when classified free).
-3. Claude Code Opus Low (the newest generation it serves, currently 5.6). 5.6 has no Intelligence Index v4.3.2 score, so it fails the shipped reviewer floor unless the user allows it: `office route allow claude/claude-opus-5-6@low --role code_reviewer`, and the same with `--role plan_reviewer`.
+3. Claude Code Opus Low (the newest generation it serves, currently 5.6). The newest Opus at low and the newest Luna at high pass the shipped reviewer benchmark floor with no user allow, even while unscored. A user allow that follows new releases is spelled `<harness>/<alias>-latest@<effort>`, for example `office route allow claude/opus-latest@medium --role code_reviewer` (reviewer roles only; Opus only low and medium).
 4. AGY Opus 5.5 Low (agy does not serve 5.6 yet).
 
 Disclose actual harness, exact invocation-model identifier, canonical model, effort, current role policy result and why earlier candidates were skipped. Do not assert launch capability on the basis of a catalog row alone.

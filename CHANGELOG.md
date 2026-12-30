@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.62.0
+
+- Reviews follow the newest released Opus and Luna. The newest Opus at low and Luna at high now pass the plan, code and integration reviewer benchmark floor with no user allow, and a reviewer allow can name a family as `<harness>/<alias>-latest@<effort>` (for example `claude/opus-latest@low`). `<model>@latest` is refused, and the shipped Luna reviewer rules now bind every Luna generation.
+
 ## 3.61.17
 
 - The route readiness check reads the Codex banner also when codex 0.179.0 prints its two startup lines before it: the stdin line and the timestamped error that the skills scan reached its limit (#1845). Any other text before the banner still proves nothing. A Codex failure stored with the old message no longer blocks a new check for 7 days.

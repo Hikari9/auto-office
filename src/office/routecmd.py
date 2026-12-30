@@ -11,7 +11,8 @@ import sqlite3
 from pathlib import Path
 
 from office import (
-    adapters, candidates, config as cfg, configcmd, db, executor_slates, harness_preference, hydrogen_trials, route_policy, route_probe, scoring, storage_rules,
+    adapters, candidates, config as cfg, configcmd, db, executor_slates, harness_preference, hydrogen_trials, model_lineages,
+    route_policy, route_probe, scoring, storage_rules,
 )
 from office.result import Result
 
@@ -25,14 +26,28 @@ def _require_route(spec: str | None, *, wildcard: bool) -> None:
         raise configcmd._usage("broad route requires explicit --wildcard")
 
 
+def _require_family_spelling(spec: str, role: str, action: str) -> None:
+    """Refuse a "latest" route that is not an accepted family rule, so it is never stored as an exact route."""
+    model, _, effort = spec.rsplit("/", 1)[-1].partition("@")
+    aliases = model_lineages.alias_lineages()
+    if effort != "latest" and not (model.endswith("-latest") and model.removesuffix("-latest") in aliases):
+        return
+    if not route_policy.family_spec(spec):
+        raise configcmd._usage(f"invalid route: {spec!r}; to follow the newest released generation write "
+                               "<harness>/<alias>-latest@<effort>, e.g. claude/opus-latest@low or codex/luna-latest@high "
+                               f"(aliases: {', '.join(sorted(aliases))})")
+    if why := route_policy.family_refusal(role, spec, action):
+        raise configcmd._usage(f"{spec!r} for {role}: {why}")
+
+
 def _canonicalize(spec: str) -> str:
     """Pin known short aliases to one concrete harness-major/model/effort identity.
 
     Unknown exact invocations are kept as written so a user can provision policy
     before a new route enters the catalog; no guessed provider/lineage is used.
     """
-    if route_policy._canonical_spec(spec) or not route_policy._is_exact_spec(spec):
-        return spec
+    if route_policy._canonical_spec(spec) or not route_policy._is_exact_spec(spec) or route_policy.family_spec(spec):
+        return spec  # a family rule is stored as written
     harness, name_effort = spec.split("/", 1)
     model, effort = name_effort.split("@", 1)
     sources = adapters.load_sources()
@@ -196,6 +211,39 @@ def _slate_view(roles: tuple[str, ...], cfg_effective: dict, size: str | None) -
     return lines, data
 
 
+def _floor_pass_note(cand: dict, floor: dict | None) -> str | None:
+    """What to say for a route that clears its role's benchmark floor only through the shipped newest-generation pass."""
+    if scoring.evaluate_capability_floor(cand, floor)[0]:
+        return None
+    named = route_policy.newest_generation_pass(cand, floor)
+    if not named or not scoring.evaluate_capability_floor(cand, {**floor, "min_benchmark_index": None})[0]:
+        return None
+    return f"ready: passes the benchmark floor without a score of its own, as the newest {named} (shipped floor pass)"
+
+
+def _family_rules(role: str, user: dict, rows: list[dict]) -> list[dict]:
+    """Each family rule of `role` with the route it means now and what that route does, from the evaluated rows."""
+    out = []
+    for rule in user.get("role_rules", ()):
+        parts = rule.get("role") == role and route_policy.family_spec(rule.get("route"))
+        if not parts:
+            continue
+        harness, lineage, effort = parts
+        model = route_policy.newest_model(lineage, harness, effort)
+        route = f"{harness}/{model}@{effort}" if model else None
+        row = next((x for x in rows if x["role"] == role and x["route"] == route), None)
+        if not row:
+            text = f"no route now: {harness} serves no released {lineage} generation at @{effort}"
+        else:
+            does = ("dispatches" if row["dispatches"] else "does not dispatch") + f" ({row['dispatch_reason']})"
+            text = f"now {route}: {row['state']} ({row['source']}) -> {does}"
+        out.append({"role": role, "rule": rule["route"], "source": user["sources"].get("role_rules") or "user",
+                    "resolves_to": route if row else None, "state": row and row["state"],
+                    "dispatches": bool(row and row["dispatches"]), "text": text,
+                    **({"sizes": list(rule["sizes"])} if "sizes" in rule else {})})
+    return out
+
+
 def policy(*, role: str | None = None, effective: bool = False, size: str | None = None) -> Result:
     if size and size not in route_policy.SIZES:
         raise configcmd._usage(f"unknown task size {size!r} (known: {', '.join(route_policy.SIZES)})")
@@ -207,6 +255,7 @@ def policy(*, role: str | None = None, effective: bool = False, size: str | None
     roles = (role,) if role else tuple(sorted(route_policy.POLICY_ROLES))
     show_rows = role is not None or effective
     output = []
+    families: list[dict] = []
     lines = ["effective role routing policy (#845): an allowed route dispatches with no proof or qualification gate, "
              "except Hydrogen, which also needs a fresh exact probe; automatic executor picks still pass "
              "role and size floors (#1555); "
@@ -260,6 +309,8 @@ def policy(*, role: str | None = None, effective: bool = False, size: str | None
                                                  adapter, kind, row.get("invocation_model_id") or row["model_id"], row["effort"])),
                                              candidate=c, role=r, size=size, config=cfg_effective, probe=probe,
                                              canary=canary, stale=stale)
+            if dispatches is True and r in route_policy.REVIEWER_ROLES and state["source"] in ("shipped", "default", "preferred_seed"):
+                why = _floor_pass_note({**row, **c}, candidates.role_policy(cfg_effective, r).get("floor")) or why
             result = {"role": r, "route": f"{harness}/{row['model_id']}" + (f"@{row['effort']}" if row.get("effort") else ""),
                       "state": state["state"], "source": state["source"],
                       "technical_dispatchable": row.get("dispatchable") is not False,
@@ -276,6 +327,10 @@ def policy(*, role: str | None = None, effective: bool = False, size: str | None
                               + (" at an unknown size" if by_size else "")
                               + (f"; by size: {_by_size_text(by_size)}" if by_size else ""))
         lines.append(f"  {r}: {dispatching} dispatch; allow {count['allow']}, neutral {count['neutral']}, deny {count['deny']}")
+        for found in _family_rules(r, p, output):
+            families.append(found)
+            lines.append(f"  {r}: family rule {found['rule']} ({found['source']}"
+                         + (f", sizes {','.join(found['sizes'])}" if found.get("sizes") else "") + f") -> {found['text']}")
         if show_rows:
             lines += role_lines
     if con is not None:
@@ -318,7 +373,7 @@ def policy(*, role: str | None = None, effective: bool = False, size: str | None
             + " (a role allow overrides it; `office model enable <route>` removes it)")
     lines.append("reshuffle in one command: office route allow|neutral|deny|clear <route>[,<route>...] --role <role>; "
                  "order a role with office config roles.<role>.preferred_seed")
-    return Result(lines=lines, data={"policy": p, "effective": output, "legacy_denied": legacy,
+    return Result(lines=lines, data={"policy": p, "effective": output, "legacy_denied": legacy, "family_rules": families,
                                      "catalog_overlay_disabled": overlay, **slate_data, **pref_data})
 
 
@@ -335,10 +390,12 @@ def change(action: str, *, role: str | None, route: str | None, wildcard: bool =
     if role not in route_policy.POLICY_ROLES and not (role == "*" and wildcard):
         raise configcmd._usage(f"a specific --role is required (known: {', '.join(sorted(route_policy.POLICY_ROLES))})")
     specs = [r.strip() for r in (route or "").split(",") if r.strip()]
-    for spec in specs or [route]:
-        _require_route(spec, wildcard=wildcard)
     if action not in (*route_policy.ROLE_STATES, "clear"):
         raise configcmd._usage(f"invalid action {action!r}")
+    for spec in specs or [route]:
+        if action != "clear" and spec:
+            _require_family_spelling(spec, role, action)
+        _require_route(spec, wildcard=wildcard)
     path = configcmd._tier_path("user", Path.cwd())
     raw = configcmd._load(path)
     routing = raw.setdefault("routing", {})
@@ -367,6 +424,11 @@ def change(action: str, *, role: str | None, route: str | None, wildcard: bool =
     configcmd._validate(raw, "user", Path.cwd())
     backup = configcmd._write(path, raw)
     lines = [f"{role}/{label}: {'cleared user rule' if action == 'clear' else action} (user config)"]
+    for spec in routes if action == "allow" else ():
+        if parts := route_policy.family_spec(spec):
+            newest = route_policy.newest_model(parts[1], parts[0], parts[2])
+            lines.append(f"{spec} follows the newest released {parts[1]} that {parts[0]} serves: now "
+                         + (f"{parts[0]}/{newest}@{parts[2]}" if newest else "none"))
     if action == "allow":
         lines.append("an allowed route dispatches with no proof or qualification gate, except Hydrogen, which also needs a fresh exact probe; a runtime failure falls back to the next eligible route")
     if backup:

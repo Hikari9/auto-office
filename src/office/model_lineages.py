@@ -11,7 +11,6 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-import yaml
 
 from office import paths
 
@@ -64,7 +63,7 @@ def load(path: Path | None = None) -> dict[str, dict]:
 def alias_lineages(path: Path | None = None) -> dict[str, str]:
     """Explicit series aliases; a regex or a vendor-named preview is never release proof."""
     path = path or paths.resources_root() / "catalog" / "lineages.yaml"
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    data = paths.read_yaml(path) or {}
     aliases = data.get("aliases") or {}
     if not isinstance(aliases, dict) or any(
         not isinstance(alias, str) or not isinstance(lineage, str)

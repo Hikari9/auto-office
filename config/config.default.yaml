@@ -176,6 +176,11 @@ roles:
       min_effort: none
       min_benchmark_index: {index_name: Artificial Analysis Intelligence Index v4.3.2, min_score: 31}
       allowed_sources: ["local-evidence:", "documented:"]
+      # The newest released generation each harness serves of these passes min_benchmark_index with no user allow,
+      # whether its score is missing or below the floor. Every other gate still applies.
+      newest_generation_passes:
+        - {lineage: anthropic/claude-opus, effort: low}
+        - {lineage: openai/gpt-luna, effort: high}
   executor:
     # No flat seed: the size-specific ideal slates (XS-XL, #809) live in executor_slates.py, and the
     # shipped allow/deny rules for them in route_policy.SEED_ROLE_RULES. adaptive.py moves 5.6 Sol/Terra
@@ -208,6 +213,11 @@ roles:
       min_effort: none
       min_benchmark_index: {index_name: Artificial Analysis Intelligence Index v4.3.2, min_score: 31}
       allowed_sources: ["local-evidence:", "documented:"]
+      # The newest released generation each harness serves of these passes min_benchmark_index with no user allow,
+      # whether its score is missing or below the floor. Every other gate still applies.
+      newest_generation_passes:
+        - {lineage: anthropic/claude-opus, effort: low}
+        - {lineage: openai/gpt-luna, effort: high}
   browser_verifier:
     required_capabilities: [browser]
     floor:

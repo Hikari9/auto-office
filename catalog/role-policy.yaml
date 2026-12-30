@@ -82,7 +82,7 @@ executor:
 # Hydrogen@high reviews code and plans, Hydrogen@low reviews visuals, only under the user's exact allow (hydrogen_trials.py;
 # Rico 2026-12-02). Plan review also admits DeepSeek max and Opus low on agy.
 code_reviewer:
-  codex@0/gpt-6-luna:
+  codex@0/openai/gpt-luna:
     allow: {high: all}
     deny: {xhigh: all, max: all}
   claude@2|agy@1/anthropic/claude-opus:
@@ -106,7 +106,7 @@ code_reviewer:
     deny: {medium: all, high: all}
   agy@1/gemini-3.8-flash: *retired
 plan_reviewer:
-  codex@0/gpt-6-luna:
+  codex@0/openai/gpt-luna:
     allow: {high: all}
     deny: {xhigh: all, max: all}
   opencode/deepseek-v4.1-flash-free:

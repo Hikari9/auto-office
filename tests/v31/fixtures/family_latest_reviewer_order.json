@@ -1,0 +1,14 @@
+{
+ "shipped": {
+  "plan_reviewer": [[0,"codex","openai/gpt-luna","high"],[2,"claude","anthropic/claude-opus","low"]],
+  "code_reviewer": [[0,"codex","openai/gpt-luna","high"],[1,"claude","anthropic/claude-opus","low"]],
+  "integration_reviewer": [[0,"codex","openai/gpt-luna","high"],[1,"claude","anthropic/claude-opus","low"]],
+  "visual_reviewer": [[1,"codex","openai/gpt-terra","low"],[2,"claude","anthropic/claude-opus","low"]]
+ },
+ "user": {
+  "plan_reviewer": [[0,"codex","openai/gpt-luna","high"],[1,"pi","openai/gpt-luna","high"],[2,"agy","google/gemini-helium","high"],[3,"claude","anthropic/claude-opus","low"]],
+  "code_reviewer": [[0,"codex","openai/gpt-luna","high"],[1,"pi","openai/gpt-luna","high"],[2,"agy","google/gemini-helium","high"],[3,"claude","anthropic/claude-opus","low"]],
+  "integration_reviewer": [[0,"codex","openai/gpt-luna","high"],[1,"pi","openai/gpt-luna","high"],[3,"claude","anthropic/claude-opus","low"]],
+  "visual_reviewer": [[0,"codex","openai/gpt-luna","high"],[1,"pi","openai/gpt-luna","high"],[3,"claude","anthropic/claude-opus","low"]]
+ }
+}
