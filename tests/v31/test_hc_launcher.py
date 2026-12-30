@@ -1016,6 +1016,20 @@ def test_successful_reviewer_cache_follows_process_group(env, monkeypatch, group
     monkeypatch.setenv('OFFICE_PREFLIGHT', 'off')
     monkeypatch.setattr(adapters, 'build_argv', lambda *a, **kw: ([sys.executable, '-c', 'print("done")'], {'prompt': 'file'}))
     monkeypatch.setattr(dispatch, '_review_group_gone', lambda pid: group_gone)
+    released = []
+    release_group = dispatch.portable.release_group
+    clean_cache = dispatch._clean_review_cache
+
+    def release(pid):
+        release_group(pid)
+        released.append(pid)
+
+    def clean(run, reviewer):
+        assert released, 'the process group must be released before its cache is removed'
+        clean_cache(run, reviewer)
+
+    monkeypatch.setattr(dispatch.portable, 'release_group', release)
+    monkeypatch.setattr(dispatch, '_clean_review_cache', clean)
     assert dispatch.supervise(d['id']) == 0
     assert cache.exists() is (not group_gone)
     assert (other / 'x').exists()
