@@ -457,19 +457,23 @@ def family_refusal(role: str, spec: str, state: str) -> str | None:
 
 
 def newest_model(lineage: str, harness: str | None, effort: str | None) -> str | None:
-    """The generation of `lineage` that a family rule or floor pass means now, over the effective catalog rows.
+    """The generation of `lineage` that a family rule or floor pass means now: the shipped catalog rows plus the
+    routes the user's overlay adds.
 
-    A route the user disabled still counts: disabling or denying the newest generation never hands an older one
-    what follows the newest."""
-    from office import candidates
-    rows = [{**r, "dispatchable": True} if r.get("user_disabled") else r for r in candidates.catalog_rows()]
-    return model_lineages.newest_served(lineage, harness, rows, model_lineages.load(), effort=effort)
+    The overlay's disables are left out: disabling or denying the newest generation never hands an older one what
+    follows the newest."""
+    from office import shipped_catalog, user_catalog
+    shipped = shipped_catalog.load()["models"]
+    known = {(r.get("invocation_harness"), r.get("model_id"), r.get("effort")) for r in shipped}
+    added = [r for r in user_catalog.load()["models"]
+             if (r.get("invocation_harness"), r.get("model_id"), r.get("effort")) not in known]
+    return model_lineages.newest_served(lineage, harness, [*shipped, *added], model_lineages.load(), effort=effort)
 
 
 def _serves_newest(cand: dict, lineage: str, harness: str | None, effort: str) -> bool:
     if cand.get("effort") != effort or (cand.get("harness") or cand.get("invocation_harness")) != harness:
         return False
-    models = {cand.get(k) for k in ("model_id", "invocation_model_id", "alias_resolved_to")}
+    models = {cand.get(k) for k in ("model_id", "invocation_model_id", "alias_resolved_to")} - {None}
     manifest = model_lineages.load()
     if not any((manifest.get(m) or {}).get("lineage_key") == lineage for m in models):
         return False  # a cheap refusal before the catalog is read
@@ -484,7 +488,7 @@ def newest_generation_pass(cand: dict, floor: dict | None) -> str | None:
     entries = (floor or {}).get(FLOOR_PASS_KEY)
     harness = cand.get("harness") or cand.get("invocation_harness")
     for entry in entries if isinstance(entries, list) else ():
-        if isinstance(entry, dict) and _serves_newest(cand, entry.get("lineage"), harness, entry.get("effort")):
+        if isinstance(entry, dict) and isinstance(entry.get("lineage"), str) and _serves_newest(cand, entry.get("lineage"), harness, entry.get("effort")):
             rest = {**floor, "min_benchmark_index": None}  # the pass lifts the benchmark minimum only
             return f"{entry['lineage']}@{entry['effort']}" if scoring.evaluate_capability_floor(cand, rest)[0] else None
     return None

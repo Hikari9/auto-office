@@ -59,9 +59,17 @@ def load(path: Path | None = None) -> dict[str, dict]:
     return entries
 
 
+_ALIASES: dict[tuple, dict[str, str]] = {}
+
+
 def alias_lineages(path: Path | None = None) -> dict[str, str]:
-    """Explicit series aliases; a regex or a vendor-named preview is never release proof."""
+    """Explicit series aliases; a regex or a vendor-named preview is never release proof.
+
+    Validated once per file stamp: a family rule asks for every candidate of every routing decision."""
     path = path or paths.resources_root() / "catalog" / "lineages.yaml"
+    key = paths.file_stamp((path,))
+    if (found := _ALIASES.get(key)) is not None:
+        return dict(found)
     data = paths.read_yaml(path) or {}
     aliases = data.get("aliases") or {}
     if not isinstance(aliases, dict) or any(
@@ -72,6 +80,9 @@ def alias_lineages(path: Path | None = None) -> dict[str, str]:
     released = {v["lineage_key"] for v in load(path).values()}
     if any(lineage not in released for lineage in aliases.values()):
         raise LineageError("an alias refers to a lineage without released canonical generations")
+    if not paths.recently_modified(key):
+        _ALIASES.clear()
+        _ALIASES[key] = dict(aliases)
     return aliases
 
 

@@ -27,12 +27,17 @@ def _require_route(spec: str | None, *, wildcard: bool) -> None:
 
 
 def _require_family_spelling(spec: str, role: str, action: str) -> None:
-    """Refuse a "latest" route that is not an accepted family rule, so it is never stored as an exact route."""
+    """Refuse a "latest" route that is not an accepted family rule, so it is never stored as an exact route.
+
+    A model the catalog really has keeps its name, whatever it ends in."""
     model, _, effort = spec.rsplit("/", 1)[-1].partition("@")
-    aliases = model_lineages.alias_lineages()
-    if effort != "latest" and not (model.endswith("-latest") and model.removesuffix("-latest") in aliases):
+    if effort != "latest" and not model.lower().endswith("-latest"):
         return
     if not route_policy.family_spec(spec):
+        if effort != "latest" and any(model in (r.get("model_id"), r.get("invocation_model_id"))
+                                      for r in candidates.catalog_rows()):
+            return
+        aliases = model_lineages.alias_lineages()
         raise configcmd._usage(f"invalid route: {spec!r}; to follow the newest released generation write "
                                "<harness>/<alias>-latest@<effort>, e.g. claude/opus-latest@low or codex/luna-latest@high "
                                f"(aliases: {', '.join(sorted(aliases))})")

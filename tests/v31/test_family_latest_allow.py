@@ -149,7 +149,8 @@ def test_a_family_rule_is_stored_as_written_and_reads_as_a_3_61_exact_route_that
 
 
 @pytest.mark.parametrize("route", ["claude/opus@latest", "opus@latest", "codex/luna@latest", "claude/opus-latest",
-                                   "opus-latest@low", "claude@2/opus-latest@low"])
+                                   "opus-latest@low", "claude@2/opus-latest@low", "claude/claude-opus-latest@low",
+                                   "codex/gpt-luna-latest@high", "codex/sol-latest@high", "claude/Opus-latest@low"])
 def test_a_latest_route_that_is_not_a_family_rule_is_refused_with_the_spelling(home, route):
     with pytest.raises(state.OfficeError) as refused:
         routecmd.change("allow", role="code_reviewer", route=route, wildcard=True)
@@ -174,6 +175,12 @@ def test_the_cli_refuses_a_family_rule_it_does_not_accept(home, action, role, ro
         routecmd.change(action, role=role, route=route, wildcard=role == "*")
     assert why in str(refused.value)
     assert not (home / "user" / "config.yaml").exists()
+
+
+def test_a_model_the_catalog_has_keeps_a_name_ending_in_latest(home):
+    _overlay(home, models=[_pi_row("chat-latest", "low")])
+    routecmd.change("allow", role="code_reviewer", route="pi/chat-latest@low")
+    assert _state(_cand("chat-latest", harness="pi"), "code_reviewer", *candidates.required_user_policies(None)) == "allow"
 
 
 @pytest.mark.parametrize("role", REVIEWERS)
@@ -216,6 +223,19 @@ def test_a_family_allow_does_for_the_resolved_version_what_an_exact_allow_does(h
     assert _route(role, [cand], family)["status"] == "selected"
     older = _cand("claude-opus-5-5", "medium", score=1)
     assert _route(role, [older], family)["status"] == "no_qualifying_candidate"
+
+
+def test_a_family_allow_stands_in_for_the_vision_proof_of_the_resolved_version_only(home):
+    newest, older = _cand("claude-opus-5-6", "medium"), _cand("claude-opus-5-5", "medium")
+
+    def route(cand, *policies):
+        return routing.route({"role": "visual_reviewer", "candidates": [dict(cand)], "runs_db": None,
+                              "preferred_seed": None, "user_policies": list(policies), "allow_free_models": True,
+                              "policy": {"floor": _floor("visual_reviewer"),
+                                         "required_capabilities": ["review", "vision"]}})["status"]
+    family = _policy(_rule("claude/opus-latest@medium", "visual_reviewer"))
+    assert route(newest, family) == "selected"
+    assert route(newest) == route(older, family) == "no_qualifying_candidate"
 
 
 def test_a_family_allow_admits_a_disabled_catalog_route_and_its_alias_row(home):
@@ -293,10 +313,12 @@ def test_the_rule_and_the_pass_move_to_a_newer_generation_with_no_config_change(
     tree(old, new, version, score=score)
     assert _passes(after) and not _passes(before)
     assert _user_rules_pick(after) == "allow" and _user_rules_pick(before) != "allow"
+    family = _policy(_rule(OPUS_ALLOW), _rule(LUNA_ALLOW))
     deny = _policy(_rule(f"{harness}/{new}@{effort}", state_="deny"))
-    assert _route("code_reviewer", [after, before], _policy(_rule(OPUS_ALLOW), _rule(LUNA_ALLOW)),
-                  deny)["selected"] != routing.candidate_id(after)
-    assert _route("code_reviewer", [after], deny)["status"] == "no_qualifying_candidate"
+    # Neither the denied newest nor the older one in its place.
+    assert _route("code_reviewer", [after, before], family, deny)["status"] == "no_qualifying_candidate"
+    assert _state(after, "code_reviewer", family, deny) == "deny"
+    assert _state(before, "code_reviewer", family, deny) != "allow"
 
 
 @pytest.mark.parametrize("old,new,version,harness,effort", FAMILIES, ids=["opus", "luna"])
@@ -327,6 +349,12 @@ def test_opus_above_low_of_a_newer_generation_stays_denied_and_luna_keeps_its_bo
         luna = {e: _state(_cand("gpt-7-luna", e, harness="codex"), role) for e in ("high", "xhigh", "max")}
         assert luna == {"high": "allow", "xhigh": "deny", "max": "deny"}
         assert not _passes(_cand("claude-opus-5-7", "high"), role)
+
+
+def test_disabling_a_route_the_catalog_already_held_back_does_not_move_the_rule_to_it(home):
+    before = route_policy.newest_model("openai/gpt-luna", "codex", "none")
+    _overlay(home, disabled=[{"harness": "codex", "model_id": "gpt-6-luna", "effort": "none"}])
+    assert route_policy.newest_model("openai/gpt-luna", "codex", "none") == before == "gpt-5.6-luna"
 
 
 def test_a_pi_route_added_to_the_user_catalog_counts(home):
@@ -380,7 +408,7 @@ def test_the_pass_leaves_min_effort_quota_and_denies_in_force(home):
 
 
 @pytest.mark.parametrize("entries", [None, [], "anthropic/claude-opus", ["anthropic/claude-opus"],
-                                     [{"lineage": "anthropic/claude-nope", "effort": "low"}]])
+                                     [{"lineage": "anthropic/claude-nope", "effort": "low"}], [{"effort": "low"}]])
 def test_a_floor_without_a_usable_pass_list_behaves_as_before(home, entries):
     floor = {k: v for k, v in _floor("code_reviewer").items() if k != route_policy.FLOOR_PASS_KEY}
     if entries is not None:
