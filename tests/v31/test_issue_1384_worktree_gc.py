@@ -635,6 +635,17 @@ def test_1824_a_run_whose_sweep_failed_is_tried_again_for_the_cap(env, monkeypat
     assert report["kept"] == [] and [r["path"] for r in report["removed"]] == [str(wt)], report
 
 
+def test_budget_exhaustion_defers_only_incomplete_worktree_sweeps(env, monkeypatch):
+    rid = _closed(env, monkeypatch)
+    con = env.con()
+    con.execute("UPDATE cleanup_runs SET status='complete' WHERE run_id=?", (rid,))
+    report = cleanup.gc(con, budget=-1)
+    assert rid not in report['deferred']
+    con.execute("UPDATE cleanup_runs SET status='incomplete' WHERE run_id=?", (rid,))
+    report = cleanup.gc(con, budget=-1)
+    assert rid in report['deferred']
+
+
 def test_pycache_gc_dry_run_and_completed_receipt(env, monkeypatch):
     rid = _closed(env, monkeypatch)
     cache = env.state / 'runs' / rid / 'pycache'

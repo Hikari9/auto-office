@@ -952,6 +952,34 @@ def test_launch_in_hc_guesses_no_tab_when_the_window_does_not_list_the_orchestra
     assert f"herdr.space={SPACE}" in argv and not any(a.startswith("herdr.tab=") for a in argv)
 
 @pytest.mark.approved
+def test_ended_herdr_reviewer_probes_only_when_cache_exists(env, monkeypatch):
+    from office import dispatch, paths, rerun
+    con, run = _reviewer(env, monkeypatch, 'herdr')
+    con.execute("UPDATE dispatches SET ended_at=?, status='failed' WHERE id='Dhc'", (LONG_AGO,))
+    calls = []
+    original_probe = dispatch._review_process_gone
+    monkeypatch.setattr(rerun, 'agent_alive', lambda d: False)
+    monkeypatch.setattr(dispatch, '_review_process_gone', lambda run, d: calls.append(d['id']) or original_probe(run, d))
+    dispatch.reap_orphans(con, run)
+    assert calls == []
+    cache = paths.run_dir(run['id']) / 'pycache' / 'Dhc'
+    cache.mkdir(parents=True)
+    monkeypatch.setattr(dispatch, '_review_process_gone', original_probe)
+    monkeypatch.setattr(rerun, 'agent_alive', lambda d: None)
+    dispatch.reap_orphans(con, run)
+    assert cache.is_dir()
+    def unavailable(d):
+        raise OSError('unavailable')
+    monkeypatch.setattr(rerun, 'agent_alive', unavailable)
+    dispatch.reap_orphans(con, run)
+    assert cache.is_dir()
+    monkeypatch.setattr(rerun, 'agent_alive', lambda d: False)
+    monkeypatch.setattr(dispatch, '_review_process_gone', lambda run, d: calls.append(d['id']) or original_probe(run, d))
+    dispatch.reap_orphans(con, run)
+    assert calls == ['Dhc'] and not cache.exists()
+
+
+@pytest.mark.approved
 def test_dead_reviewer_cache_waits_for_agent_then_reaps(env, monkeypatch):
     from office import dispatch, paths
     install_hc(env, monkeypatch, {"t20": {**_terminal("ao-x", "RUN", "live", dispatch="Dhc"), "address": "t20"}})

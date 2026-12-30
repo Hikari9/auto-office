@@ -1066,7 +1066,8 @@ def _gc(con, *, dry_run: bool, older_than: float | None, skip_run: str | None, b
         if budget is not None and not out.get("gc_started") and _gc_running():
             out["gc_started"] = True
         if out.get("gc_started") or (budget is not None and time.monotonic() - start > budget):
-            out["deferred"].append(row["id"])
+            if receipts.get(row["id"]) != "complete":
+                out["deferred"].append(row["id"])
             continue
         # Cache cleanup is independent of repository and worktree cleanup receipts.
         try:

@@ -2272,7 +2272,7 @@ def reap_orphans(con, run: dict) -> list[str]:
     # the recorded agent is demonstrably gone; uncertainty keeps the cache.
     for row in con.execute("SELECT * FROM dispatches WHERE run_id=? AND kind='reviewer' AND ended_at IS NOT NULL", (run["id"],)).fetchall():
         d = dict(row)
-        if _review_process_gone(run, d):
+        if (paths.run_dir(run["id"]) / "pycache" / d["id"]).exists() and _review_process_gone(run, d):
             _clean_review_cache(run, d)
     if orphaned_review_gates(con, run):  # almost never: every status and wait asks, so no write lock to find out (#1699)
         with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
@@ -2363,6 +2363,7 @@ def _review_process_gone(run: dict, d: dict) -> bool:
         return False
     if d.get("launcher") == "herdr":
         from office import rerun
+        # Herdr's definite not-found is enough: any leftover bytecode is removed at close or gc.
         try:
             return rerun.agent_alive(d) is False
         except Exception:
