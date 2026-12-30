@@ -479,12 +479,14 @@ def _serves_newest(cand: dict, lineage: str, harness: str | None, effort: str) -
 
 def newest_generation_pass(cand: dict, floor: dict | None) -> str | None:
     """`<lineage>@<effort>` when the floor's shipped pass names this route as the newest generation its harness
-    serves, else None. It lifts min_benchmark_index only; a malformed or unknown entry grants nothing."""
+    serves and the route meets the rest of the floor, else None. A malformed or unknown entry grants nothing."""
+    from office import scoring
     entries = (floor or {}).get(FLOOR_PASS_KEY)
     harness = cand.get("harness") or cand.get("invocation_harness")
     for entry in entries if isinstance(entries, list) else ():
         if isinstance(entry, dict) and _serves_newest(cand, entry.get("lineage"), harness, entry.get("effort")):
-            return f"{entry['lineage']}@{entry['effort']}"
+            rest = {**floor, "min_benchmark_index": None}  # the pass lifts the benchmark minimum only
+            return f"{entry['lineage']}@{entry['effort']}" if scoring.evaluate_capability_floor(cand, rest)[0] else None
     return None
 
 
@@ -501,7 +503,8 @@ def _family_allow(cand: dict, role: str, policies: list[dict], size: str | None)
     for policy in reversed(users):
         for rule in policy.get("role_rules", ()):
             parts = rule.get("role") == role and _in_scope(rule, size) and family_spec(rule.get("route"))
-            if parts and not family_refusal(role, rule["route"], rule.get("state")) and _serves_newest(cand, parts[1], parts[0], parts[2]):
+            if (parts and not family_refusal(role, rule["route"], rule.get("state"))
+                    and _serves_newest(cand, parts[1], parts[0], parts[2])):
                 found = found or (policy, rule)
     if not found:
         return None

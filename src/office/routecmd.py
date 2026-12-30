@@ -216,9 +216,7 @@ def _floor_pass_note(cand: dict, floor: dict | None) -> str | None:
     if scoring.evaluate_capability_floor(cand, floor)[0]:
         return None
     named = route_policy.newest_generation_pass(cand, floor)
-    if not named or not scoring.evaluate_capability_floor(cand, {**floor, "min_benchmark_index": None})[0]:
-        return None
-    return f"ready: passes the benchmark floor without a score of its own, as the newest {named} (shipped floor pass)"
+    return f"ready: passes the benchmark floor as the newest {named} (shipped floor pass)" if named else None
 
 
 def _family_rules(role: str, user: dict, rows: list[dict]) -> list[dict]:

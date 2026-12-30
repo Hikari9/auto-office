@@ -721,11 +721,8 @@ def route(request: dict, discovery_input: dict | None = None, *,
                 # Worker and non-executor #845/#1428 behavior is unchanged.
                 nxt.append(c)
                 continue
-            if (not passed and role in route_policy.REVIEWER_ROLES
-                    and (named := route_policy.newest_generation_pass(c, floor))
-                    and scoring.evaluate_capability_floor(c, {**floor, "min_benchmark_index": None})[0]):
+            if not passed and role in route_policy.REVIEWER_ROLES and (named := route_policy.newest_generation_pass(c, floor)):
                 passed, floor_passes[cid] = True, named
-                eligibility[cid]["floor_pass"] = named
             if not passed and not override_applies(cid, 4):
                 rejected.append({"candidate": cid, "stage": 4, "reason": reason})
                 continue
