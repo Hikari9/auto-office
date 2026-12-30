@@ -1460,6 +1460,7 @@ def route_role(con: sqlite3.Connection, config: dict, run: dict, role: str, *,
                        task_id=task_id, payload=payload)
     from office import benchmarks
     snapshot = benchmarks.apply(run, candidates)
+    considered, narrowed = candidates, None
     if exclude:
         # Entries: an exact triple, "model:<harness>/<model>" (every effort of a
         # model that misbehaved), or "harness:<name>" (a shared quota/auth wall).
@@ -1467,9 +1468,12 @@ def route_role(con: sqlite3.Connection, config: dict, run: dict, role: str, *,
             return (routing.candidate_id(c) in exclude or f"harness:{c['harness']}" in exclude
                     or f"model:{c['harness']}/{c['invocation_model_id']}" in exclude)
         candidates = [c for c in candidates if not excluded(c)]
+        narrowed = "excluded from this decision"
     if exact:
+        narrowed = f"only the chosen route {exact} was checked again; its ranking is in the decision that chose it"
         candidates = [c for c in candidates if routing.candidate_id(c) == exact]
     if override:
+        narrowed = f"only the named route {override} was checked"
         want = parse_route_override(override)
         candidates = [c for c in candidates
                       if (c["model_id"] == want["model_id"] or c["invocation_model_id"] == want["model_id"])
@@ -1571,7 +1575,8 @@ def route_role(con: sqlite3.Connection, config: dict, run: dict, role: str, *,
         result = routing.route(request, connection=con) if observe or con.in_transaction else routing.route(request)
     if role in routing.ADAPTIVE_ROLES and effective_task_size in executor_policy["floors"] and seed:
         ideal = executor_slates.route_summary(seed, candidates, result.get("rejected") or [],
-                                              result.get("slate") or [])
+                                              result.get("slate") or [], considered=considered,
+                                              skipped=skipped, narrowed=narrowed)
         result["ideal_route_order"] = ideal
         if isinstance(result.get("selection_disclosure"), dict):
             result["selection_disclosure"]["ideal_route_order"] = ideal

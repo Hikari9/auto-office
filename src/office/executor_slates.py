@@ -423,9 +423,29 @@ def floor_exception(candidate: dict, size: str | None, role: str | None = None,
     return None
 
 
+def _absence(preference: dict, ref: str, considered: list[dict], skipped: list[dict],
+             narrowed: str | None) -> tuple[str, str]:
+    """(status, reason) of an ideal route with no candidate in this decision. `not-in-catalog` is said only of a
+    route neither the candidate list before narrowing nor the skipped catalog rows name (#1851)."""
+    from office import routing
+    if any(routing.preferred_rank(c, [preference]) is not None for c in considered):
+        return "not-rechecked", narrowed or "left out of this decision"
+    for row in skipped:
+        # A row without a category is route_role's own "matches no candidate" note, not a cause.
+        name = str(row.get("candidate") or "")
+        if row.get("category") and row["category"] != "not-in-catalog" and (
+                name == ref or (ref.startswith("*/") and name.split("/", 1)[-1] == ref[2:])):
+            return "not-a-candidate", str(row.get("reason") or row["category"])
+    return "not-in-catalog", "the catalog has no such route"
+
+
 def route_summary(preferences: list[dict], candidates: list[dict],
-                  rejected: list[dict], slate: list[dict]) -> list[dict]:
-    """Audit every nominated ideal without claiming unavailable routes dispatched."""
+                  rejected: list[dict], slate: list[dict], *, considered: list[dict] | None = None,
+                  skipped: list[dict] | None = None, narrowed: str | None = None) -> list[dict]:
+    """Audit every nominated ideal without claiming unavailable routes dispatched.
+
+    `considered` is the candidate list before the decision was narrowed to a chosen route or by exclusions,
+    `narrowed` says why it was, and `skipped` holds the catalog rows that never became candidates."""
     from office import routing
     rejected_by_id = {r.get("candidate"): r.get("reason") for r in rejected}
     selected = {entry.get("route"): entry.get("rank") for entry in slate}
@@ -439,15 +459,25 @@ def route_summary(preferences: list[dict], candidates: list[dict],
                       and c.get("route_status", "available") == "available"]
         status = ("selected" if any(selected.get(routing.candidate_id(c)) == "PRIMARY" for c in qualifying)
                   else "in-slate" if any(routing.candidate_id(c) in selected for c in qualifying)
-                  else "qualified-outscored" if qualifying else "unqualified" if matches else "not-in-catalog")
+                  else "qualified-outscored" if qualifying else "unqualified" if matches else None)
+        reason = ("adaptive fit may change ideal order" if qualifying else
+                  "exact route is missing or rejected by catalog, trust, quota, or policy")
+        if status is None:
+            status, reason = _absence(preference, ref, considered or [], skipped or [], narrowed)
         out.append({"ideal_rank": preference.get("rung", rank + 1),
                     **({"ideal_position": rank + 1} if "rung" in preference else {}),
                     "route": ref, "status": status,
                     "qualified_routes": [routing.candidate_id(c) for c in qualifying],
                     "rejections": failures,
-                    "reason": ("adaptive fit may change ideal order" if qualifying else
-                               "exact route is missing or rejected by catalog, trust, quota, or policy")})
+                    "reason": reason})
     return out
+
+
+def with_selected(ideal: list[dict] | None, route: str) -> list[dict]:
+    """The ranking with `route` as the selected one: a plan's route can differ from this decision's own primary."""
+    return [{**row, "status": "selected"} if route in (row.get("qualified_routes") or [])
+            else {**row, "status": "qualified-outscored"} if row.get("status") == "selected" else row
+            for row in ideal or []]
 
 
 def skip_lines(ideal: list[dict] | None) -> list[str]:

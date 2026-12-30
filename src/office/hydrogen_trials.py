@@ -230,8 +230,12 @@ def manual_denial(con, candidate: dict, *, role: str, size: str | None,
     from office import route_probe
     receipt = route_probe.status(con, candidate)
     if not receipt or receipt.get("result") != "pass":
+        # The receipt names the harness version, so every agy update ends it until the route is probed again (#1851).
+        stale = route_probe.stale_pass(con, candidate)
+        why = (f": the last pass is for agy {stale['old']}, installed is {stale['new']}" if stale else
+               f": the last probe result is {receipt.get('result')}" if receipt else "")
         return (code(model, "no-probe"),
-                f"{name} manual route needs a fresh exact harness/model/effort conformance receipt",
+                f"{name} needs a fresh exact harness/model/effort conformance receipt{why}",
                 f"run office doctor --probe-route agy/{model}@{candidate.get('effort')}, then retry")
     return None
 
