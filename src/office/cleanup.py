@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path
 from datetime import datetime, timezone
 
-from office import db, paths, portable, state
+from office import db, paths, portable, state, pycache_cleanup
 from office.result import Result
 from office.state import Refused
 from office.util import now_iso, pid_alive, short
@@ -1044,6 +1044,7 @@ def _gc(con, *, dry_run: bool, older_than: float | None, skip_run: str | None, b
     start = time.monotonic()
     out = {"dry_run": dry_run, "runs": 0, "removed": [], "kept": [], "would_remove": [], "branches": [],
            "patches": [], "bytes": 0, "deferred": [], "cap": None, "gone_repos": 0}
+    out.update(cache_folders=0, cache_bytes=0)
     tips_cache: dict = {}
     rows = list(con.execute(
         "SELECT r.id FROM runs r LEFT JOIN cleanup_runs c ON c.run_id=r.id "
@@ -1059,18 +1060,26 @@ def _gc(con, *, dry_run: bool, older_than: float | None, skip_run: str | None, b
     for row in rows:
         if row["id"] == skip_run:
             continue
-        # The budgeted close-time pass skips runs already swept clean; an
-        # explicit office gc rechecks them for later leaks.
-        if budget is not None and receipts.get(row["id"]) == "complete":
-            continue
         run = state.get_run(con, row["id"])
         if older_than is not None and ((age := _age_days(run)) is None or age < older_than):
             continue
-        # Asked again before every run: a gc can start while this close sweeps.
         if budget is not None and not out.get("gc_started") and _gc_running():
             out["gc_started"] = True
         if out.get("gc_started") or (budget is not None and time.monotonic() - start > budget):
-            out["deferred"].append(run["id"])
+            out["deferred"].append(row["id"])
+            continue
+        # Cache cleanup is independent of repository and worktree cleanup receipts.
+        try:
+            count, size, error = pycache_cleanup.cleanup(row["id"], dry_run=dry_run)
+            out["cache_folders"] += count
+            out["cache_bytes"] += size
+            if error:
+                out["kept"].append({"run_id": row["id"], "path": "", "reason": f"pycache: {error}"})
+        except Exception as exc:
+            out["kept"].append({"run_id": row["id"], "path": "", "reason": f"pycache: {str(exc)[:160]}"})
+        # The budgeted close-time pass skips runs already swept clean; an
+        # explicit office gc rechecks them for later leaks.
+        if budget is not None and receipts.get(row["id"]) == "complete":
             continue
         out["runs"] += 1
         try:
@@ -1184,6 +1193,8 @@ def _gc_summary(report: dict) -> str:
     lower = "at least " if report.get("bytes_exact") is False else ""
     line = (f"gc: {report['runs']} finished run(s) checked; {verb} {count} worktree(s), kept {len(report['kept'])}, "
             f"{lower}~{report['bytes']/1e9:.2f} GB {'reclaimable' if report['dry_run'] else 'freed'}")
+    line += (f"; {verb} {report.get('cache_folders', 0)} pycache folder(s), "
+             f"{report.get('cache_bytes', 0)} bytes {'reclaimable' if report['dry_run'] else 'freed'}")
     if report["branches"]:
         line += f", deleted {len(report['branches'])} merged local branch(es)"
     if report.get("patches"):
@@ -1203,9 +1214,19 @@ def _gc_summary(report: dict) -> str:
 def auto_gc(con, run: dict, *, sweep_own: bool = True) -> list[str]:
     """End of every close, in any end state: sweep this run (#1393), then older
     finished runs under a time budget. While a gc or another close sweeps, those older runs are left to it (#1823)."""
-    if os.environ.get("OFFICE_NO_AUTO_GC") == "1":
-        return ["gc: skipped (OFFICE_NO_AUTO_GC=1); run office gc"]
     lines = []
+    try:
+        current = state.get_run(con, run["id"])
+        if current and state.is_terminal(current):
+            count, size, error = pycache_cleanup.cleanup(run["id"])
+            if error:
+                lines.append(f"pycache cleanup: {error}")
+            elif count:
+                lines.append(f"pycache cleanup: removed {count} folder(s), {size} bytes freed")
+    except Exception as exc:
+        lines.append(f"pycache cleanup: {str(exc)[:160]}")
+    if os.environ.get("OFFICE_NO_AUTO_GC") == "1":
+        return lines + ["gc: skipped (OFFICE_NO_AUTO_GC=1); run office gc"]
     try:
         current = state.get_run(con, run["id"])
         if sweep_own and current and state.is_terminal(current):
@@ -1225,8 +1246,13 @@ def auto_gc(con, run: dict, *, sweep_own: bool = True) -> list[str]:
                              + (f", {len(own.get('patches', []))} patch file(s) saved" if own.get("patches") else ""))
             lines.extend(f"kept worktree {k['path']} ({k['reason']})" for k in held)
         with _close_pass() as busy:
-            lines.append(f"gc: {busy}; older finished runs are left to it" if busy
-                         else _gc_summary(gc(con, skip_run=run["id"], budget=GC_BUDGET_SECONDS)))
+            if busy:
+                lines.append(f"gc: {busy}; older finished runs are left to it")
+            else:
+                report = gc(con, skip_run=run["id"], budget=GC_BUDGET_SECONDS)
+                lines.append(_gc_summary(report))
+                lines.extend(f"pycache cleanup {short(k['run_id'])}: {k['reason']}" for k in report["kept"]
+                             if k["reason"].startswith("pycache:"))
     except Exception as exc:  # a finished close never fails on housekeeping
         lines.append(f"gc: skipped ({str(exc)[:160]}); run office gc")
     return lines

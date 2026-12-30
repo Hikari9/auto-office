@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.61.19
+
+- Remove reviewer Python caches after dispatches and finished runs, including during garbage collection (#1848).
+
 ## 3.61.18
 
 - `office gc` no longer repeats a finished run whose repository is gone (its folder is missing from a parent that is still there, or it is no longer a Git repository) as a discovery failure on every pass (#1848). It is counted in one line instead. A folder such a run still holds is listed with its reason. Each sweep decides from disk again, so a repository that returns is swept as before. Leftover folders Git does not register are one line with their count and size; `--verbose` and `--json` still name each path.

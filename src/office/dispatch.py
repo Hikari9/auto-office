@@ -2268,6 +2268,12 @@ def reap_orphans(con, run: dict) -> list[str]:
         note = settle_dead_process_supervisor(con, run, dict(row))
         if note:
             notes.append(note)
+    # Ended reviews can outlive a revoked or crashed supervisor. Retry only once
+    # the recorded agent is demonstrably gone; uncertainty keeps the cache.
+    for row in con.execute("SELECT * FROM dispatches WHERE run_id=? AND kind='reviewer' AND ended_at IS NOT NULL", (run["id"],)).fetchall():
+        d = dict(row)
+        if _review_process_gone(run, d):
+            _clean_review_cache(run, d)
     if orphaned_review_gates(con, run):  # almost never: every status and wait asks, so no write lock to find out (#1699)
         with db.transaction(con, run["id"], rules=(storage_rules.SESSION_BINDING,)):
             notes += [f"gate {g} closed: its reviewer had ended" for g in repair_orphaned_gates(con, run)]
@@ -2352,6 +2358,46 @@ def _pid_reused(run: dict, dispatch_id: str, pid: int) -> bool:
     return rec.get("pid") == pid and bool(rec.get("c_start")) and now is not None and now != rec["c_start"]
 
 
+def _review_process_gone(run: dict, d: dict) -> bool:
+    if d.get("pid") and not pid_gone(d["pid"]) and not _pid_reused(run, d["id"], d["pid"]):
+        return False
+    if d.get("launcher") == "herdr":
+        from office import rerun
+        try:
+            return rerun.agent_alive(d) is False
+        except Exception:
+            return False
+    try:
+        agent = int(_agent_pgid_file(run, d["id"]).read_text().strip())
+    except (OSError, ValueError):
+        return False
+    # A dead group leader does not imply its descendants have exited. A dead
+    # supervisor cannot prove a Windows job is empty, so leave it to run GC.
+    return not portable.IS_WINDOWS and pid_gone(agent) and _review_group_gone(agent)
+
+
+def _review_group_gone(pid: int) -> bool:
+    if portable.IS_WINDOWS:
+        return True  # release_group has closed the job object
+    try:
+        os.killpg(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _clean_review_cache(run: dict, d: dict) -> None:
+    from office import pycache_cleanup
+    try:
+        _, _, error = pycache_cleanup.cleanup(run["id"], d["id"])
+        if error:
+            _launch_notice(run, d, f"review cache cleanup failed: {error}")
+    except Exception:
+        pass  # housekeeping must not affect the review
+
+
 def settle_dead_supervisor(con, run: dict, d: dict) -> str | None:
     """Record the end of a running pane reviewer whose supervisor exited (a zombie counts as exited). A
     settled reply file is the review, so the end is `success` and its reader ingests it; no reply, and an
@@ -2374,6 +2420,7 @@ def settle_dead_supervisor(con, run: dict, d: dict) -> str | None:
     if rerun.agent_alive(d) is not False:
         return None  # alive, or herdr could not say
     if _end_dispatch(con, run, d, "lost", "its process and herdr agent are gone (no reply)", stop=False):
+        _clean_review_cache(run, d)
         return f"{d['id']} reviewer is gone"
     return None
 
@@ -2402,6 +2449,8 @@ def settle_dead_process_supervisor(con, run: dict, d: dict) -> str | None:
     if d.get("launcher") == "hc" and d.get("pane_id") and hc.binary():
         hc.kill_dispatch_terminal(d["pane_id"], d["id"])
     if _end_dispatch(con, run, d, "lost", f"its supervisor process {pid} is gone and recorded no end", stop=False):
+        if _review_process_gone(run, d):
+            _clean_review_cache(run, d)
         return f"{d['id']} {d['role']} ({d['launcher']}) supervisor {pid} is gone: ended as lost"
     return None
 
@@ -2568,6 +2617,8 @@ def stop_dispatch(run: dict, d: dict, *, wait: float = 5.0, notes: list[str] | N
         ended = state.get_dispatch(con, d["id"]).get("ended_at")
     finally:
         con.close()
+    if d.get("kind") == "reviewer" and _review_process_gone(run, d):
+        _clean_review_cache(run, d)
     if not ended:
         # The supervisor was already gone or did not get to record the end.
         _finish(d["id"], None, int(signal.SIGTERM), "signal", 0.0)
@@ -6137,6 +6188,8 @@ def supervise(dispatch_id: str) -> int:
     code, sig, classification = None, None, None
     empty_reply = False
     child = None
+    d = run = None
+    spec = {}
     state_box = {"signal": None, "watching": False}
     with contextlib.suppress(Exception):
         version.current()  # cached now: ending the dispatch must not depend on the install still being on disk (#830)
@@ -6324,9 +6377,12 @@ def supervise(dispatch_id: str) -> int:
         _note(log_path, f"supervisor error: {exc!r}")
     finally:
         if child is not None:
-            # Windows: close the agent's job object, which ends whatever the agent left running, before the end
-            # is recorded and another writer may start. Elsewhere a no-op: the group is stopped by its id.
+            # On Windows release the job before cache cleanup so descendants cannot recreate it.
             portable.release_group(child.pid)
+        if (d and run and d.get("kind") == "reviewer" and classification != "duplicate_ignored"
+                and ((child is not None and child.poll() is not None and _review_group_gone(child.pid))
+                     or (child is None and not (spec.get("herdr_agent") or spec.get("external"))))):
+            _clean_review_cache(run, d)
         # The executor monitor's last classifier-denial scan runs while the dispatch still holds its task, so a
         # denial written just before the executor exited is raised rather than lost.
         try:
