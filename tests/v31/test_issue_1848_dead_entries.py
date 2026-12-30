@@ -2,6 +2,7 @@
 register are one output line with their count and size."""
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 
@@ -51,6 +52,21 @@ def test_gone_repository_still_lists_the_folders_it_holds(env, monkeypatch):
     monkeypatch.chdir(env.tmp)  # the worker's own cwd must not be the folder removed
     shutil.rmtree(env.repo)
     data = _gc_data(env)
+    assert {"run_id": rid, "path": str(folder), "reason": cleanup.GONE_REASON} in data["kept"], data
+    assert data["gone_repos"] == 0 and folder.is_dir(), data
+
+
+def test_gone_repository_still_lists_its_folders_in_a_dry_run(env, monkeypatch):
+    rid = _closed(env, monkeypatch)
+    _no_panes(monkeypatch)
+    folder = env.state / "worktrees" / rid[:8] / "T1"
+    folder.mkdir(parents=True)
+    (folder / ".git").write_text("gitdir: /gone/.git/worktrees/T1\n")
+    monkeypatch.chdir(env.tmp)  # the worker's own cwd must not be the folder removed
+    shutil.rmtree(env.repo)
+    code, body = env.ojson("gc", "--dry-run", cwd=env.tmp)
+    assert code == 0, body
+    data = body["data"]
     assert {"run_id": rid, "path": str(folder), "reason": cleanup.GONE_REASON} in data["kept"], data
     assert data["gone_repos"] == 0 and folder.is_dir(), data
 
@@ -128,6 +144,7 @@ def test_unregistered_folders_are_one_line(env, monkeypatch):
     code, out = env.office("gc", cwd=env.tmp)
     assert code == 0 and out.count("not registered as a Git worktree") == 1, out
     assert "2 leftover folder(s) not registered as a Git worktree" in out, out
+    assert re.search(r"kept 2 leftover folder\(s\) not registered as a Git worktree \((at least )?~\d+\.\d{2} GB\); not deleted or moved", out), out
     assert f"kept {root / 'link'}: primary checkout or symlink" in out, out
     assert str(root / "T1") not in out and str(root / "T2") not in out, out
     assert (root / "T1").is_dir() and (root / "T2").is_dir(), out
