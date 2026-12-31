@@ -9,16 +9,18 @@ import contextlib
 import fnmatch
 import hashlib
 import os
+import shlex
 import shutil
 import stat
 import subprocess
 import tempfile
 import time
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
-from office import cleanup, db, deploy_artifacts, dispatch, paths, state, storage
+from office import cleanup, db, deploy_artifacts, dispatch, paths, portable, state, storage
 from office.result import Result
 
 QUIET_SECONDS = 30 * 60
@@ -27,7 +29,10 @@ BIG_FILE_BYTES = 100 * 10**6
 NAMED_IN_REASON = 20
 # Git's own clean check before a removal follows this setting; "no" would let it delete untracked files.
 REMOVE_CONFIG = ("-c", "status.showUntrackedFiles=normal")
-REMOVE_TIMEOUT_S = 900
+# What an unfinished rebase, merge, pick, revert or bisect keeps in the worktree's Git folder, autostash included.
+IN_PROGRESS = frozenset({"rebase-merge", "rebase-apply", "sequencer", "MERGE_HEAD", "MERGE_AUTOSTASH",
+                         "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"})
+_LOCKED_FLAGS = sum(getattr(stat, name, 0) for name in ("UF_IMMUTABLE", "UF_APPEND", "SF_IMMUTABLE", "SF_APPEND"))
 _REDIRECTS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")  # would answer for another tree
 
 
@@ -56,10 +61,54 @@ def _index_copy(wt: Path):
         yield {"GIT_INDEX_FILE": str(copy)}
 
 
-def _scan(wt: Path, admin: Path) -> tuple[float, int, list[str]]:
-    """(last change, bytes, repositories inside) in one walk that follows no link."""
+def _identity(path: Path) -> tuple[int, int] | None:
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino
+
+
+def _lineage(path: Path) -> set:
+    """The path and every folder above it, by file identity: a case-insensitive volume has many spellings."""
+    return {found for p in (path, *path.parents) if (found := _identity(p))}
+
+
+def _on_disk(path: Path) -> Path:
+    """The spelling the volume stores, which is the one the process list reports."""
+    path = path.resolve()
+    out = Path(path.anchor)
+    for part in path.parts[1:]:
+        try:
+            names = os.listdir(out)
+        except OSError:
+            names = []
+        if part not in names:
+            wanted, folded = _identity(out / part), unicodedata.normalize("NFC", part).casefold()
+            part = next((n for n in names if unicodedata.normalize("NFC", n).casefold() == folded
+                         and _identity(out / n) == wanted), part)
+        out = out / part
+    return out
+
+
+@contextlib.contextmanager
+def _utf8_names():
+    """lsof escapes every non-ASCII byte under a C locale, and then no such path matches."""
+    previous = {name: os.environ.pop(name, None) for name in ("LC_ALL", "LC_CTYPE")}
+    os.environ["LC_CTYPE"] = "en_US.UTF-8"
+    try:
+        yield
+    finally:
+        del os.environ["LC_CTYPE"]
+        os.environ.update({name: value for name, value in previous.items() if value is not None})
+
+
+def _scan(wt: Path, admin: Path) -> tuple[float, int, list[str], list[str]]:
+    """(last change, bytes, repositories inside, entries that cannot be deleted) in one walk that follows no link."""
     root = wt.lstat()
     latest, total, nested, seen = max(root.st_mtime, root.st_ctime), 0, [], set()
+    # Git unregisters a worktree even when it could delete only part of it, so find that out first.
+    stuck = [str(folder) for folder in (wt.parent, wt) if not os.access(folder, os.W_OK | os.X_OK)]
 
     def fail(exc):
         raise exc
@@ -75,13 +124,40 @@ def _scan(wt: Path, admin: Path) -> tuple[float, int, list[str]]:
             latest = max(latest, info.st_mtime if cached else max(info.st_mtime, info.st_ctime))
             if name == ".git" and here != wt:
                 nested.append(relative.parent.as_posix())
+            if (getattr(info, "st_flags", 0) & _LOCKED_FLAGS
+                    or (stat.S_ISDIR(info.st_mode) and not os.access(path, os.W_OK | os.X_OK))):
+                stuck.append(relative.as_posix())
             if info.st_nlink < 2 or (info.st_dev, info.st_ino) not in seen:
                 seen.add((info.st_dev, info.st_ino))
                 total += info.st_blocks * 512 if hasattr(info, "st_blocks") else info.st_size
     for name in ("HEAD", "ORIG_HEAD", "logs/HEAD"):  # commits and checkouts that leave no file behind
         with contextlib.suppress(FileNotFoundError):
             latest = max(latest, (admin / name).stat().st_mtime)
-    return latest, total, nested
+    return latest, total, nested, stuck
+
+
+def _only_here(main: Path, wt: Path, admin: Path, head: str) -> list[str]:
+    """Commits that only this worktree's own log and refs hold, such as an abandoned detached commit."""
+    found = set(_git_out(wt, "for-each-ref", "--format=%(objectname)", "refs/worktree", "refs/bisect",
+                         "refs/rewritten").split())
+    for name in ("logs/HEAD", "ORIG_HEAD"):
+        with contextlib.suppress(FileNotFoundError):
+            for line in (admin / name).read_text(errors="replace").splitlines():
+                found.update(line.split()[:2 if name == "logs/HEAD" else 1])
+    found = sorted(oid for oid in found if len(oid) in (40, 64) and oid.strip("0"))
+    if not found:
+        return []
+    # refs/office/removed/ is left out on purpose: those are the pins this command makes itself.
+    lost = _git_out(main, "rev-list", "--ignore-missing", *found, "--not", head, "--branches", "--tags",
+                    "--remotes", "--glob=refs/office-saved").split()
+    return _git_out(main, "merge-base", "--independent", *lost).split() if lost else []
+
+
+def _submodule_leftovers(wt: Path) -> list[str]:
+    """Submodule folders with something in them: Git lists none of it, initialized or not."""
+    links = [line.split("\t", 1)[1] for line in _names(_git_out(wt, "ls-files", "-s", "-z"))
+             if line.startswith("160000 ")]
+    return [name for name in links if (wt / name).is_dir() and any((wt / name).iterdir())]
 
 
 def _hidden_edits(wt: Path) -> list[str]:
@@ -110,12 +186,12 @@ def _listed(names: list[str]) -> str:
 def _office_runs(con, wt: Path) -> list[tuple[dict, str | None]]:
     """Every run that owns this path, with the dispatch path it recorded (None: the run's own folder)."""
     real = wt.resolve()
+    me, above = _identity(real), _lineage(real)
 
     def same(recorded: str) -> bool:
         other = Path(recorded).expanduser()
-        if other.resolve() == real:
-            return True
-        return other.name.casefold() == real.name.casefold() and other.exists() and os.path.samefile(other, real)
+        found = _identity(other)
+        return found == me if found else other.resolve() == real
 
     recorded: dict[str, list[str]] = {}
     for row in con.execute("SELECT DISTINCT run_id, worktree FROM dispatches WHERE worktree IS NOT NULL"):
@@ -126,7 +202,7 @@ def _office_runs(con, wt: Path) -> list[tuple[dict, str | None]]:
         folders = [paths.worktrees_dir() / row["id"][:8], paths.run_dir(row["id"])]
         if row["state_dir"]:
             folders.append(Path(row["state_dir"]))
-        own = any(real.is_relative_to(folder.resolve()) for folder in folders)
+        own = any(_identity(folder) in above for folder in folders)
         opened = row["phase"] not in state.TERMINAL_PHASES and bool(row["repo_root"]) and same(row["repo_root"])
         if not (own or opened or row["id"] in recorded):
             continue
@@ -168,7 +244,7 @@ def _database():
 def _blank(given: Path) -> dict:
     return {"path": str(given), "verdict": "keep", "reasons": [], "repository": None, "branch": None,
             "commit": None, "merge_proof": None, "dirty_files": [], "untracked_files": [], "unpushed_commits": [],
-            "last_change": None, "bytes": None, "would_save": {"commits": [], "files": []}}
+            "last_change": None, "bytes": None, "would_save": {"commits": [], "files": [], "pins": []}}
 
 
 def _assess(given: Path, opts: dict, *, refresh: bool, remote: dict | None = None) -> tuple[dict, dict]:
@@ -212,9 +288,10 @@ def _inspect(given: Path, opts: dict, facts: dict, held: dict, *, refresh: bool,
         return
     if (blocker := cleanup._registration_blocker(info, wt, common)):
         reasons.append(blocker)
-    if wt.resolve().is_relative_to(paths.runtimes_dir().resolve()):
+    above = _lineage(wt)
+    if _identity(paths.runtimes_dir()) in above:
         reasons.append("installed/pinned runtime")
-    inner = [str(p) for p in registered if p != wt and p.is_relative_to(wt)]
+    inner = [str(p) for p in registered if p != wt and _identity(wt) in _lineage(p.parent)]
     if inner:
         reasons.append("another worktree is inside it: " + _listed(inner))
 
@@ -227,25 +304,32 @@ def _inspect(given: Path, opts: dict, facts: dict, held: dict, *, refresh: bool,
     except Exception as exc:
         reasons.append(f"Office database could not be read: {cleanup.clip(str(exc))}")
 
-    holders = dispatch._cwd_holders(wt, since=(wt / ".git").lstat().st_mtime)
-    if holders is None:
-        reasons.append("process list could not be read")
-    elif holders:
-        reasons.append("a running process has its current folder inside (pid "
-                       + ", ".join(map(str, sorted(holders))) + ")")
-    if (blocker := cleanup._pane_cwd_blocker(wt)):
-        reasons.append(blocker)
-
     admin = Path(_git_out(wt, "rev-parse", "--absolute-git-dir").strip())
-    latest, size, nested = _scan(wt, admin)
-    held["latest"] = latest
-    facts["last_change"] = datetime.fromtimestamp(latest, tz=timezone.utc).isoformat()
-    facts["bytes"] = size
-    if nested:
-        reasons.append("another repository, worktree or initialized submodule is inside it: " + _listed(nested))
-
+    if (busy := sorted(IN_PROGRESS & set(os.listdir(admin)))):
+        reasons.append("a Git operation is in progress: " + ", ".join(busy))
     head = _git_out(wt, "rev-parse", "HEAD").strip()
     facts["commit"] = head
+
+    # The remote and merge proofs are the slow part: they come first, so every local fact below is fresh when the
+    # removal starts, and the recheck reuses them for an unchanged HEAD.
+    remote = remote if remote is not None else _origin(main, refresh=refresh)
+    tips, base = remote["tips"], remote["base"]
+    proof, pushed = None, False
+    if tips:
+        if remote.get("head") != head:
+            remote.update(head=head, pushed=cleanup._has_online_counterpart(main, head, tips),
+                          proof=cleanup.merge_proof(main, head, tips, base, facts["branch"], landed=landed))
+        proof, pushed = remote["proof"], remote["pushed"]
+    else:
+        reasons.append("remote origin could not be read, so the commits are not proven to be in the default branch")
+    facts["merge_proof"] = proof
+    facts["unpushed_commits"] = ([] if proof or pushed else
+                                 _git_out(main, "rev-list", head, "--not", *tips, "--remotes").split())
+    if proof != "reachable from the default branch":
+        since = [base] if base else ["--remotes"]
+        facts["would_save"]["commits"] = _git_out(main, "rev-list", head, "--not", *since).split()
+    facts["would_save"]["pins"] = _only_here(main, wt, admin, head)
+
     dirty: list[str] = []
     with _index_copy(wt) as env:
         if cleanup._tracked_edits(wt, env):
@@ -260,6 +344,8 @@ def _inspect(given: Path, opts: dict, facts: dict, held: dict, *, refresh: bool,
     if dirty or untracked:
         named = [name + (" (stamped)" if _stamped(name, opts["stamped"]) else "") for name in dirty + untracked]
         reasons.append(f"Git refuses to remove it without --force: edited or untracked files {_listed(named)}")
+    if (filled := _submodule_leftovers(wt)):
+        reasons.append("a submodule folder has files in it: " + _listed(filled))
 
     inventory = deploy_artifacts.inventory(wt)
     for name in inventory:
@@ -274,20 +360,28 @@ def _inspect(given: Path, opts: dict, facts: dict, held: dict, *, refresh: bool,
             reasons.append(f"cannot be archived (unreadable): {name}")
     facts["would_save"]["files"] = sorted(set(inventory) - set(untracked))
 
-    remote = remote if remote is not None else _origin(main, refresh=refresh)
-    tips, base = remote["tips"], remote["base"]
-    proof = None
-    if tips:
-        proof = cleanup.merge_proof(main, head, tips, base, facts["branch"], landed=landed)
-    else:
-        reasons.append("remote origin could not be read, so the commits are not proven to be in the default branch")
-    facts["merge_proof"] = proof
-    pushed = bool(tips) and cleanup._has_online_counterpart(main, head, tips)
-    unpushed = [] if proof or pushed else _git_out(main, "rev-list", head, "--not", *tips, "--remotes").split()
-    facts["unpushed_commits"] = unpushed
-    if proof != "reachable from the default branch":
-        since = [base] if base else ["--remotes"]
-        facts["would_save"]["commits"] = _git_out(main, "rev-list", head, "--not", *since).split()
+    latest, size, nested, stuck = _scan(wt, admin)
+    facts["last_change"] = datetime.fromtimestamp(latest, tz=timezone.utc).isoformat()
+    facts["bytes"] = size
+    if nested:
+        reasons.append("another repository, worktree or initialized submodule is inside it: " + _listed(nested))
+    if stuck:
+        reasons.append("cannot be deleted completely (read-only folder or locked file): " + _listed(stuck))
+
+    real = _on_disk(wt)
+    if not portable.IS_WINDOWS and (not str(real).isprintable() or "\\" in str(real)):
+        reasons.append("its name has characters the process list escapes, so processes inside cannot be matched")
+    with _utf8_names():
+        holders = dispatch._cwd_holders(real, since=(wt / ".git").lstat().st_mtime)
+    if holders is None:
+        reasons.append("process list could not be read")
+    elif holders:
+        reasons.append("a running process has its current folder inside (pid "
+                       + ", ".join(map(str, sorted(holders))) + ")")
+    if (blocker := cleanup._pane_cwd_blocker(real)):
+        reasons.append(blocker)
+    elif (hit := next((c for c in cleanup._live_pane_cwds() or () if _identity(wt) in _lineage(c)), None)):
+        reasons.append(f"live Herdr pane cwd {hit}")
 
     age = _now() - latest
     if age < QUIET_SECONDS:
@@ -300,7 +394,9 @@ def _inspect(given: Path, opts: dict, facts: dict, held: dict, *, refresh: bool,
     if waits and age < opts["idle_days"] * 86400:
         reasons.append(f"{' and '.join(waits)}: needs {opts['idle_days']:g} days without a change, "
                        f"has {max(age, 0) / 86400:.1f}")
-    held.update(wt=wt, main=main, head=head, base=base, remote=remote)
+    if _git_out(wt, "rev-parse", "HEAD").strip() != head:
+        raise OSError("HEAD moved while it was read")
+    held.update(wt=wt, main=main, head=head, base=base, remote=remote, admin=admin, latest=latest)
 
 
 def _origin(repo: Path, *, refresh: bool) -> dict:
@@ -311,7 +407,7 @@ def _origin(repo: Path, *, refresh: bool) -> dict:
 def _slug(wt: Path, head: str) -> str:
     """One name per real path and commit, valid as a folder and as a ref component."""
     safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in wt.name)[:60] or "worktree"
-    where = hashlib.sha256(os.fsencode(str(wt.resolve()))).hexdigest()[:12]
+    where = hashlib.sha256(os.fsencode(str(_on_disk(wt)))).hexdigest()[:12]
     return f"{safe}-{where}-{head[:12]}"
 
 
@@ -335,7 +431,7 @@ def _save(facts: dict, held: dict, saved: dict) -> dict | None:
     later failure still says where it is. Returns the file archive's record."""
     wt, head = held["wt"], held["head"]
     wanted = facts["would_save"]
-    if not any(wanted.values()):
+    if not (wanted["commits"] or wanted["files"]):
         return None
     key = paths.state_home() / "worktree-saves" / _slug(wt, head)
     with _private():
@@ -359,7 +455,8 @@ def _save(facts: dict, held: dict, saved: dict) -> dict | None:
 def _git_remove(main: Path, wt: Path) -> str | None:
     """`git worktree remove` without --force. Git's message when the worktree stays, else None."""
     argv = ["git", "-C", str(main), *REMOVE_CONFIG, "worktree", "remove", str(wt)]
-    proc = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=REMOVE_TIMEOUT_S,
+    # No timeout: killing Git while it deletes leaves half a worktree.
+    proc = subprocess.run(argv, capture_output=True, text=True, errors="replace",
                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
     if proc.returncode or wt.exists():
         return "Git refused removal: " + (proc.stderr.strip() or "the folder is still there")
@@ -383,6 +480,10 @@ def _remove(given: Path, opts: dict) -> dict:
         ref = f"refs/office/removed/{_slug(held['wt'], held['head'])}"
         cleanup.pin_ref(held["main"], ref, held["head"])
         facts["ref"] = ref
+        for oid in facts["would_save"]["pins"]:
+            extra = f"refs/office/removed/{_slug(held['wt'], held['head'])}-{oid[:12]}"
+            cleanup.pin_ref(held["main"], extra, oid)
+            saved.setdefault("refs", []).append(extra)
         record = _save(facts, held, saved)
         cleanup._PANES[:] = [0.0, None]  # the last check never uses a cached pane list
         again, now = _assess(given, opts, refresh=False, remote=held["remote"])
@@ -393,7 +494,14 @@ def _remove(given: Path, opts: dict) -> dict:
             return keep("changed since it was saved")
         if record and _archive(held, Path(saved["folder"])) != record:
             return keep("saved files changed since they were saved")
+        # The last look, after the copy comparison: anything written meanwhile moves the last-change time.
+        if (_scan(held["wt"], held["admin"])[0], _git_out(held["wt"], "rev-parse", "HEAD").strip()) != (
+                held["latest"], held["head"]):
+            return keep("changed since it was saved")
         if (refused := _git_remove(held["main"], held["wt"])):
+            if not (held["wt"] / ".git").is_file() or held["wt"] not in cleanup._registered(held["main"]):
+                facts["partly_removed"] = True
+                refused += f". Git had already removed part of it: restore from {ref} and the saved copies"
             return keep(refused)
     except Exception as exc:
         return keep(f"not removed: {cleanup.clip(str(exc) or type(exc).__name__)}")
@@ -403,7 +511,7 @@ def _remove(given: Path, opts: dict) -> dict:
 
 def _line(facts: dict) -> str:
     if facts.get("removed"):
-        where = f"; saved under {facts['saved']['folder']}" if facts["saved"] else ""
+        where = f"; saved under {facts['saved']['folder']}" if "folder" in facts["saved"] else ""
         return f"{facts['path']}: removed{where}; restore from {facts['ref']}"
     why = f" ({'; '.join(facts['reasons'])})" if facts["reasons"] else ""
     return f"{facts['path']}: {facts['verdict']}{why}"
@@ -423,8 +531,8 @@ def command(action: str, targets: list[str], *, apply: bool = False, idle_days: 
     removable = [f for f in found if f["verdict"] != "keep"]
     if apply:
         res.exit_code = 0 if all(f["removed"] for f in found) else 1
-        res.next = "nothing else to do" if res.exit_code == 0 else f"office worktree check {targets[0]}"
+        res.next = "nothing else to do" if res.exit_code == 0 else f"office worktree check {shlex.quote(str(given[0]))}"
     else:
-        res.next = (f"office worktree remove {removable[0]['path']} --apply" if removable
+        res.next = (f"office worktree remove {shlex.quote(removable[0]['path'])} --apply" if removable
                     else "nothing can be removed now")
     return res

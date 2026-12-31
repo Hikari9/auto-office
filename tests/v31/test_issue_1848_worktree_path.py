@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import filecmp
+import importlib
+import os
 import shutil
 import stat
 import subprocess
@@ -11,10 +13,16 @@ from pathlib import Path
 
 import pytest
 
-from office import cleanup, dispatch, portable, worktree_path
+from office import cleanup, dispatch, portable
 from test_issue_1384_worktree_gc import _commit, _no_panes, _squash_onto_main
 
 DAY = 86400.0
+REAL_PANES = cleanup._live_pane_cwds  # before any fixture replaces it
+
+
+def wtp():
+    """Imported per test: a missing module is then a failure of the test, not of the whole file."""
+    return importlib.import_module("office.worktree_path")
 
 
 @pytest.fixture(autouse=True)
@@ -30,7 +38,7 @@ def _quiet_machine(env, monkeypatch):
 
 def _later(monkeypatch, days: float = 8.0) -> None:
     """Every file made by the test is now `days` old."""
-    monkeypatch.setattr(worktree_path, "_now", lambda: time.time() + days * DAY)
+    monkeypatch.setattr(wtp(), "_now", lambda: time.time() + days * DAY)
 
 
 def _wt(env, name: str = "feature") -> Path:
@@ -88,8 +96,8 @@ def test_clean_worktree_on_the_default_branch_saves_nothing(env, monkeypatch):
     assert checked["merge_proof"] == "reachable from the default branch" and checked["bytes"] > 0, checked
     preview = _run(env, "remove", str(wt), "--owner-finished")[1]
     assert preview == checked and wt.is_dir(), preview
-    facts = _apply(env, wt, "--owner-finished")
-    assert facts["removed"] and facts["saved"] == {} and not wt.exists(), facts
+    code, facts = _run(env, "remove", str(wt), "--apply", "--owner-finished")
+    assert code == 0 and facts["removed"] and facts["saved"] == {} and not wt.exists(), facts
     assert not (env.state / "worktree-saves").exists()
 
 
@@ -98,7 +106,8 @@ def test_unmerged_pushed_work_goes_only_with_a_finished_owner(env, monkeypatch):
     _commit(env, wt, "a.txt", "a\n", "pushed, unmerged")
     _push(env, wt)
     _later(monkeypatch, days=1)
-    kept = _apply(env, wt)
+    code, kept = _run(env, "remove", str(wt), "--apply")
+    assert code == 1, kept
     assert kept["verdict"] == "keep" and not kept["removed"] and wt.is_dir(), kept
     assert "owner not known to be finished" in _why(kept) and "not pushed" not in _why(kept), kept
     facts = _apply(env, wt, "--owner-finished")
@@ -195,9 +204,10 @@ def test_edited_and_untracked_files_keep_and_are_named(env, monkeypatch, change)
     assert facts["saved"] == {} and not (env.state / "worktree-saves").exists(), "nothing is removed, so nothing saved"
 
 
-def test_edits_git_is_told_not_to_see_keep(env, monkeypatch):
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_edits_git_is_told_not_to_see_keep(env, monkeypatch, flag):
     wt = _wt(env)
-    env.git("-C", str(wt), "update-index", "--assume-unchanged", "calc.py")
+    env.git("-C", str(wt), "update-index", flag, "calc.py")
     (wt / "calc.py").write_text("hidden work\n")
     _later(monkeypatch)
     facts = _apply(env, wt, "--owner-finished")
@@ -210,7 +220,7 @@ def test_git_refusal_at_the_removal_keeps_and_is_reported(env, monkeypatch):
     wt = _wt(env)
     (wt / ".env").write_text("kept copy\n")
     _later(monkeypatch)
-    real = worktree_path._git_remove
+    real = wtp()._git_remove
     calls, argvs = [], []
     real_run = subprocess.run
 
@@ -218,11 +228,11 @@ def test_git_refusal_at_the_removal_keeps_and_is_reported(env, monkeypatch):
         (path / "late.txt").write_text("written after the last check\n")
         calls.append(path)
         with monkeypatch.context() as patch:
-            patch.setattr(worktree_path.subprocess, "run",
+            patch.setattr(wtp().subprocess, "run",
                           lambda argv, **kw: argvs.append(argv) or real_run(argv, **kw))
             return real(main, path)
 
-    monkeypatch.setattr(worktree_path, "_git_remove", arrives_late)
+    monkeypatch.setattr(wtp(), "_git_remove", arrives_late)
     facts = _apply(env, wt, "--owner-finished")
     assert len(calls) == 1 and (wt / "late.txt").is_file(), facts
     assert facts["verdict"] == "keep" and not facts["removed"], facts
@@ -238,7 +248,7 @@ def test_a_change_between_the_save_and_the_recheck_keeps(env, monkeypatch, chang
     wt = _wt(env)
     (wt / ".env").write_text("before\n")
     _later(monkeypatch)
-    real = worktree_path._save
+    real = wtp()._save
 
     def then_change(facts, held, saved):
         out = real(facts, held, saved)
@@ -248,7 +258,7 @@ def test_a_change_between_the_save_and_the_recheck_keeps(env, monkeypatch, chang
             env.git("-C", str(wt), "commit", "-q", "--allow-empty", "-m", "late")
         return out
 
-    monkeypatch.setattr(worktree_path, "_save", then_change)
+    monkeypatch.setattr(wtp(), "_save", then_change)
     facts = _apply(env, wt, "--owner-finished")
     assert facts["verdict"] == "keep" and not facts["removed"] and wt.is_dir(), facts
     assert "since" in _why(facts) and facts["saved"]["folder"], facts
@@ -379,7 +389,7 @@ def test_a_large_ignored_file_keeps_unless_it_is_rebuildable(env, monkeypatch):
     wt = _wt(env)
     (wt / "node_modules").mkdir()
     (wt / "node_modules" / "native.bin").write_bytes(b"x" * 2000)
-    monkeypatch.setattr(worktree_path, "BIG_FILE_BYTES", 1000)
+    monkeypatch.setattr(wtp(), "BIG_FILE_BYTES", 1000)
     _later(monkeypatch)
     assert _check(env, wt, "--owner-finished")["verdict"] == "remove"
     (wt / "data.bin").write_bytes(b"x" * 2000)
@@ -393,7 +403,7 @@ def test_check_leaves_refs_database_and_disk_unchanged(env, monkeypatch):
     wt = _wt(env)
     _commit(env, wt, "a.txt", "a\n", "unpushed")
     (wt / ".env").write_text("x\n")
-    (wt / "calc.py").touch()  # stat-dirty: a plain git diff would rewrite the index for this
+    os.utime(wt / "calc.py", (time.time() - 1000,) * 2)  # stat-dirty: a plain git diff rewrites the index for this
     _later(monkeypatch)
 
     def state():
@@ -423,10 +433,262 @@ def test_a_save_that_fails_halfway_still_says_where_the_copies_are(env, monkeypa
     def full_disk(*_a, **_k):
         raise OSError("no space left on device")
 
-    monkeypatch.setattr(worktree_path, "_archive", full_disk)
+    monkeypatch.setattr(wtp(), "_archive", full_disk)
     facts = _apply(env, wt, "--owner-finished")
     assert facts["verdict"] == "keep" and not facts["removed"] and (wt / ".env").is_file(), facts
     assert "no space left" in _why(facts) and Path(facts["saved"]["patch"]).is_file(), facts
+
+
+def _sleeper(cwd: Path) -> subprocess.Popen:
+    proc = subprocess.Popen([sys.executable, "-c", "import time; print(flush=True); time.sleep(60)"],
+                            cwd=cwd, stdout=subprocess.PIPE)
+    proc.stdout.readline()
+    return proc
+
+
+def _kept(env, wt: Path, expected: str, *flags: str) -> dict:
+    facts = _apply(env, wt, "--owner-finished", *flags)
+    assert facts["verdict"] == "keep" and not facts["removed"] and wt.is_dir(), facts
+    assert expected in _why(facts), facts
+    return facts
+
+
+POSIX_USER = pytest.mark.skipif(sys.platform == "win32" or getattr(os, "geteuid", lambda: 1)() == 0, reason="POSIX modes, not as root")
+
+
+@POSIX_USER
+def test_a_read_only_folder_keeps_before_git_can_half_delete_it(env, monkeypatch):
+    _exclude(env, "ro/")
+    wt = _wt(env)
+    (wt / "ro").mkdir()
+    (wt / "ro" / "f").write_text("x\n")
+    (wt / "ro").chmod(0o555)
+    _later(monkeypatch)
+    try:
+        _kept(env, wt, "cannot be deleted completely")
+        assert (wt / "calc.py").is_file() and (wt / ".git").is_file()
+    finally:
+        (wt / "ro").chmod(0o755)
+
+
+def test_a_removal_git_only_half_did_is_reported(env, monkeypatch):
+    wt = _wt(env)
+    _later(monkeypatch)
+
+    def half(main, path):
+        (path / ".git").unlink()
+        return "Git refused removal: Permission denied"
+
+    monkeypatch.setattr(wtp(), "_git_remove", half)
+    facts = _kept(env, wt, "Git had already removed part of it")
+    assert facts["partly_removed"] and facts["ref"] in _why(facts), facts
+
+
+def test_a_process_inside_under_another_spelling_keeps(env, monkeypatch):
+    (env.tmp / "Parent").mkdir()
+    if not (env.tmp / "parent").is_dir():
+        pytest.skip("needs a case-insensitive volume")
+    wt = env.tmp / "parent" / "spelled"
+    env.git("worktree", "add", "-q", "-b", "spelled", str(wt), "origin/main")
+    _later(monkeypatch)
+    proc = _sleeper(wt)
+    try:
+        _kept(env, wt, "running process")
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_a_process_inside_a_non_ascii_folder_keeps_under_the_c_locale(env, monkeypatch):
+    wt = _wt(env, "wt-é")
+    _later(monkeypatch)
+    proc = _sleeper(wt)
+    monkeypatch.setenv("LC_ALL", "C")
+    try:
+        _kept(env, wt, "running process")
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_an_unfinished_rebase_keeps_its_autostash(env, monkeypatch):
+    wt = _wt(env)
+    _commit(env, wt, "a.txt", "a\n", "work")
+    _push(env, wt)
+    (wt / "a.txt").write_text("uncommitted\n")
+    monkeypatch.setenv("GIT_SEQUENCE_EDITOR", "sed -i.bak s/^pick/edit/")
+    env.git("-C", str(wt), "rebase", "-q", "-i", "--autostash", "HEAD~1")
+    assert env.git("-C", str(wt), "status", "--porcelain").strip() == ""
+    _later(monkeypatch)
+    _kept(env, wt, "a Git operation is in progress: rebase-merge")
+
+
+def test_commits_only_this_worktree_holds_are_pinned(env, monkeypatch):
+    wt = _wt(env)
+    env.git("-C", str(wt), "checkout", "-q", "--detach")
+    lost = _commit(env, wt, "a.txt", "a\n", "abandoned")
+    env.git("-C", str(wt), "checkout", "-q", "--detach", "origin/main")
+    _later(monkeypatch)
+    checked = _check(env, wt, "--owner-finished")
+    assert checked["verdict"] == "save-then-remove" and checked["would_save"]["pins"] == [lost], checked
+    facts = _apply(env, wt, "--owner-finished")
+    assert facts["removed"], facts
+    [ref] = facts["saved"]["refs"]
+    assert env.git("rev-parse", ref).strip() == lost
+
+
+def test_files_in_an_uninitialized_submodule_folder_keep(env, monkeypatch):
+    head = env.git("rev-parse", "HEAD").strip()
+    env.git("update-index", "--add", "--cacheinfo", f"160000,{head},dep")
+    env.git("commit", "-qm", "a submodule")
+    env.git("push", "-q", "origin", "main")
+    wt = _wt(env)
+    (wt / "dep").mkdir(exist_ok=True)
+    (wt / "dep" / "notes.txt").write_text("work\n")
+    _later(monkeypatch)
+    _kept(env, wt, "a submodule folder has files in it: dep")
+
+
+def test_a_file_written_after_the_recheck_read_keeps(env, monkeypatch):
+    _exclude(env, ".env")
+    wt = _wt(env)
+    _later(monkeypatch)
+    real, passes = wtp()._assess, []
+
+    def then_write(*args, **kwargs):
+        out = real(*args, **kwargs)
+        passes.append(1)
+        if len(passes) == 2:
+            (wt / ".env").write_text("written during the recheck\n")
+        return out
+
+    monkeypatch.setattr(wtp(), "_assess", then_write)
+    _kept(env, wt, "changed since it was saved")
+    assert (wt / ".env").is_file()
+
+
+def test_a_pane_that_appears_after_the_save_keeps(env, monkeypatch):
+    wt = _wt(env)
+    _later(monkeypatch)
+    panes: set = set()
+    monkeypatch.setattr(cleanup, "_live_pane_cwds", REAL_PANES)  # with its few-second cache
+    monkeypatch.setattr(cleanup, "_PANES", [0.0, None])
+    monkeypatch.setattr(cleanup, "_query_pane_cwds", lambda: set(panes))
+    real = wtp()._save
+
+    def then_attach(*args):
+        out = real(*args)
+        panes.add(wt)
+        return out
+
+    monkeypatch.setattr(wtp(), "_save", then_attach)
+    _kept(env, wt, "live Herdr pane cwd")
+
+
+@pytest.mark.parametrize("broken", ["_database", "_scan"])
+def test_a_fact_that_cannot_be_read_keeps(env, monkeypatch, broken):
+    wt = _wt(env)
+    _later(monkeypatch)
+
+    def fail(*_a, **_k):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(wtp(), broken, fail)
+    _kept(env, wt, "could not be read")
+
+
+@pytest.mark.parametrize("why", ["no-receipt", "live-agent"])
+def test_a_finished_run_that_still_holds_its_worktree_keeps(env, monkeypatch, why):
+    rid = _start_run(env)
+    wt = _wt(env)
+    con = env.con()
+    receipt = None if why == "no-receipt" else "sha256:x"
+    con.execute("UPDATE runs SET phase='closed', terminal_at='2026-01-01', archive_digest=? WHERE id=?", (receipt, rid))
+    con.execute("INSERT INTO dispatches(id, run_id, worktree, status, pid) VALUES('d1', ?, ?, 'cancelled', ?)",
+                (rid, str(wt), os.getpid() if why == "live-agent" else None))
+    con.commit()
+    _later(monkeypatch)
+    _kept(env, wt, "close archive receipt is missing" if why == "no-receipt" else "live Office agent process")
+
+
+@pytest.mark.parametrize("where", ["linked-record", "run-directory", "runtime"])
+def test_ownership_is_matched_by_the_folder_not_the_spelling(env, monkeypatch, where):
+    rid = _start_run(env)
+    wt = _wt(env)
+    con = env.con()
+    if where == "linked-record":
+        (env.tmp / "alias").symlink_to(wt.parent, target_is_directory=True)
+        con.execute("INSERT INTO dispatches(id, run_id, worktree) VALUES('d1', ?, ?)",
+                    (rid, str(env.tmp / "alias" / wt.name)))
+        con.commit()
+        expected = "open Office run"
+    else:
+        from office import paths
+        root = paths.run_dir(rid) if where == "run-directory" else paths.runtimes_dir()
+        moved = root / "moved"
+        moved.parent.mkdir(parents=True, exist_ok=True)
+        env.git("worktree", "move", str(wt), str(moved))
+        wt = moved.resolve()
+        expected = "open Office run" if where == "run-directory" else "installed/pinned runtime"
+    _later(monkeypatch)
+    _kept(env, wt, expected)
+
+
+@pytest.mark.parametrize("fresh", ["nested-file", "head-log", "old-mtime"])
+def test_the_thirty_minutes_count_every_kind_of_change(env, monkeypatch, fresh):
+    _exclude(env, "deep/")
+    wt = _wt(env)
+    (wt / "deep").mkdir()
+    (wt / "deep" / "f").write_text("x\n")
+    if fresh == "old-mtime":  # unpacked with its original date: only the change time is new
+        os.utime(wt / "deep" / "f", (1_000_000,) * 2)
+        checked = _check(env, wt, "--owner-finished")
+        assert "changed in the last 30 minutes" in _why(checked) and checked["last_change"] > "2026", checked
+        return
+    _later(monkeypatch)
+    now = time.time() + 8 * DAY
+    target = wt / "deep" / "f"
+    if fresh == "head-log":
+        target = Path(env.git("-C", str(wt), "rev-parse", "--absolute-git-dir").strip()) / "logs" / "HEAD"
+    os.utime(target, (now,) * 2)
+    _kept(env, wt, "changed in the last 30 minutes")
+
+
+def test_a_commit_that_cannot_be_pinned_keeps(env, monkeypatch):
+    wt = _wt(env)
+    _later(monkeypatch)
+    env.git("update-ref", "refs/office", "HEAD")  # a ref there leaves no room for one below it
+    facts = _apply(env, wt, "--owner-finished")
+    assert facts["verdict"] == "keep" and "not removed" in _why(facts) and wt.is_dir(), facts
+
+
+@POSIX_USER
+def test_files_that_cannot_be_archived_keep(env, monkeypatch):
+    _exclude(env, "secret")
+    wt = _wt(env)
+    (wt / "secret").write_text("x\n")
+    (wt / "secret").chmod(0)
+    _later(monkeypatch)
+    _kept(env, wt, "cannot be archived (unreadable): secret")
+
+
+def test_git_environment_pointing_elsewhere_is_ignored(env, monkeypatch):
+    wt = _wt(env)
+    (wt / "calc.py").write_text("local work\n")
+    _later(monkeypatch)
+    monkeypatch.setenv("GIT_DIR", str(env.repo / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(env.repo))
+    facts = _check(env, wt, "--owner-finished")
+    assert facts["dirty_files"] == ["calc.py"] and facts["verdict"] == "keep", facts
+
+
+def test_the_next_line_quotes_the_path(env, monkeypatch):
+    wt = _wt(env)
+    moved = wt.parent / "with space"
+    env.git("worktree", "move", str(wt), str(moved))
+    _later(monkeypatch)
+    code, body = env.ojson("worktree", "check", str(moved), "--owner-finished", cwd=env.tmp)
+    assert body["next"] == f"office worktree remove '{moved.resolve()}' --apply", body
 
 
 @pytest.mark.parametrize("days", ["-1", "nan"])
