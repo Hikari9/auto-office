@@ -124,7 +124,8 @@ def test_a_route_change_says_how_running_runs_pick_up_the_rule_after_the_existin
         routecmd.change("allow", role="executor", route=PLAIN)
     result = routecmd.change(action, role="executor", route=PLAIN)
     verb = "cleared user rule" if action == "clear" else action
-    expected = [f"executor/{result.data['route']}: {verb} (user config)"]
+    expected = [f"executor/{result.data['route']}: {verb} (user config)", f"wrote {result.data['path']}"]
+    assert result.data["path"] == str(isolated)
     if action == "allow":
         expected.append(("an allowed route dispatches with no proof or qualification gate, except Hydrogen, which also needs a fresh "
                         "exact probe; a runtime failure falls back to the next eligible route"))
