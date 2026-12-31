@@ -44,3 +44,83 @@ def test_process_liveness_defers_cleanup(tmp_path, monkeypatch):
     monkeypatch.setattr(dispatch.portable, 'IS_WINDOWS', False)
     pgid.unlink()
     assert not dispatch._review_process_gone(run, d)
+
+
+def test_cache_removed_by_another_sweep_is_not_an_error(tmp_path, monkeypatch):
+    import shutil
+    from office import pycache_cleanup
+    monkeypatch.setenv('OFFICE_STATE_HOME', str(tmp_path))
+    cache = tmp_path / 'runs' / 'run' / 'pycache'
+    (cache / 'D1').mkdir(parents=True)
+    (cache / 'D1' / 'x.pyc').write_bytes(b'abc')
+    real = shutil.rmtree
+
+    def another_sweep_first(path, *args, **kwargs):
+        real(path)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, 'rmtree', another_sweep_first)
+    assert pycache_cleanup.cleanup('run') == (0, 0, None)
+    assert not cache.exists()
+
+
+def test_removal_stopped_by_a_file_another_sweep_removed_is_retried(tmp_path, monkeypatch):
+    import shutil
+    from office import pycache_cleanup
+    monkeypatch.setenv('OFFICE_STATE_HOME', str(tmp_path))
+    cache = tmp_path / 'runs' / 'run' / 'pycache'
+    cache.mkdir(parents=True)
+    (cache / 'x.pyc').write_bytes(b'abc')
+    (cache / 'y.pyc').write_bytes(b'abcd')
+    real, calls = shutil.rmtree, []
+
+    def stopped_once(path, *args, **kwargs):
+        calls.append(path)
+        if len(calls) == 1:  # a file this sweep listed is gone by the time it is deleted; the folder is still there
+            raise FileNotFoundError(path)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, 'rmtree', stopped_once)
+    assert pycache_cleanup.cleanup('run') == (1, 7, None)
+    assert len(calls) == 2 and not cache.exists()
+
+
+def test_folder_gone_on_the_last_removal_try_is_not_an_error(tmp_path, monkeypatch):
+    import shutil
+    from office import pycache_cleanup
+    monkeypatch.setenv('OFFICE_STATE_HOME', str(tmp_path))
+    cache = tmp_path / 'runs' / 'run' / 'pycache'
+    cache.mkdir(parents=True)
+    (cache / 'x.pyc').write_bytes(b'abc')
+    real, calls = shutil.rmtree, []
+
+    def stopped_until_gone(path, *args, **kwargs):
+        calls.append(path)
+        if len(calls) == 3:  # the last try: another sweep removes the folder, then this removal stops on it
+            real(path)
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(shutil, 'rmtree', stopped_until_gone)
+    assert pycache_cleanup.cleanup('run') == (0, 0, None)
+    assert len(calls) == 3
+
+
+def test_cache_removed_after_the_check_is_not_an_error(tmp_path, monkeypatch):
+    import shutil
+    from pathlib import Path
+    from office import pycache_cleanup
+    monkeypatch.setenv('OFFICE_STATE_HOME', str(tmp_path))
+    cache = tmp_path / 'runs' / 'run' / 'pycache'
+    cache.mkdir(parents=True)
+    (cache / 'x.pyc').write_bytes(b'abc')
+    real_is_dir = Path.is_dir
+
+    def another_sweep_first(self, *args, **kwargs):
+        if self.name == 'pycache':  # another sweep removes the folder between the check and this one
+            shutil.rmtree(self)
+            return False
+        return real_is_dir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'is_dir', another_sweep_first)
+    assert pycache_cleanup.cleanup('run') == (0, 0, None)
+    assert not cache.exists()

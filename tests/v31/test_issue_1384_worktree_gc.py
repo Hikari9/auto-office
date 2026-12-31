@@ -705,3 +705,50 @@ def test_pycache_failure_does_not_fail_close_and_gc_retries(env, monkeypatch, tm
     report = cleanup.gc(env.con())
     assert report['cache_folders'] == 1 and not cache.exists()
     assert (target / 'keep').read_text() == 'safe'
+
+
+def test_pycache_cleared_when_the_budget_is_spent(env, monkeypatch):
+    rid = _closed(env, monkeypatch)
+    con = env.con()
+    con.execute("UPDATE cleanup_runs SET status='incomplete' WHERE run_id=?", (rid,))
+    cache = env.state / 'runs' / rid / 'pycache'
+    cache.mkdir(parents=True)
+    (cache / 'file.pyc').write_bytes(b'1234567')
+    report = cleanup.gc(con, budget=-1)  # spent before the first run
+    assert rid in report['deferred'] and not cache.exists(), report
+    assert report['cache_folders'] == 1 and report['cache_bytes'] == 7
+
+
+def test_pycache_cleared_beside_a_running_gc(env, monkeypatch):
+    rid = _closed(env, monkeypatch)
+    cache = env.state / 'runs' / rid / 'pycache'
+    cache.mkdir(parents=True)
+    (cache / 'file.pyc').write_bytes(b'1234567')
+    with cleanup._gc_mark():  # another office gc is sweeping
+        report = cleanup.gc(env.con(), budget=30)
+    assert report.get('gc_started') and not cache.exists(), report
+    assert report['cache_folders'] == 1 and report['cache_bytes'] == 7
+
+
+def test_pycache_pass_applies_skip_run_and_older_than(env, monkeypatch):
+    rid = _closed(env, monkeypatch)
+    con = env.con()
+    cache = env.state / 'runs' / rid / 'pycache'
+    cache.mkdir(parents=True)
+    (cache / 'file.pyc').write_bytes(b'1234567')
+    assert cleanup.gc(con, older_than=5)['cache_folders'] == 0 and cache.exists()  # a run this recent is not swept
+    assert cleanup.gc(con, skip_run=rid)['cache_folders'] == 0 and cache.exists()  # nor is the run that is closing
+    con.execute("UPDATE cleanup_runs SET status='incomplete' WHERE run_id=?", (rid,))
+    report = cleanup.gc(con, budget=-1)  # a spent budget does not keep the cache
+    assert not cache.exists() and report['cache_folders'] == 1, report
+
+
+def test_pycache_cleared_by_a_close_while_a_gc_runs(env, monkeypatch):
+    rid = _closed(env, monkeypatch)
+    cache = env.state / 'runs' / rid / 'pycache'
+    cache.mkdir(parents=True)
+    (cache / 'file.pyc').write_bytes(b'1234567')
+    with cleanup._gc_mark():  # the close finds the sweep taken and leaves the worktrees to it
+        lines = cleanup.auto_gc(env.con(), {"id": "another-run"}, sweep_own=False)
+    assert not cache.exists(), lines
+    assert lines[-1] == "gc: another office gc is running; older finished runs are left to it", lines

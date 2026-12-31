@@ -1025,6 +1025,25 @@ def _age_days(run: dict) -> float | None:
     return (datetime.now(timezone.utc) - when).total_seconds() / 86400
 
 
+def _clear_caches(out: dict, run_ids: list[str], *, dry_run: bool) -> None:
+    """Delete each run's pycache folder and count it into `out`. Takes no lock: another sweep may delete the same
+    folder at the same time, and a folder it removes first is no error (#1848)."""
+    for run_id in run_ids:
+        try:
+            count, size, error = pycache_cleanup.cleanup(run_id, dry_run=dry_run)
+            out["cache_folders"] += count
+            out["cache_bytes"] += size
+            if error:
+                out["kept"].append({"run_id": run_id, "path": "", "reason": f"pycache: {error}"})
+        except Exception as exc:
+            out["kept"].append({"run_id": run_id, "path": "", "reason": f"pycache: {str(exc)[:160]}"})
+
+
+def _sweepable_ids(con, skip_run: str) -> list[str]:
+    rows = con.execute(f"SELECT r.id FROM runs r LEFT JOIN cleanup_runs c ON c.run_id=r.id WHERE {_SWEEPABLE}")
+    return [row["id"] for row in rows if row["id"] != skip_run]
+
+
 def gc(con, *, dry_run: bool = False, older_than: float | None = None, skip_run: str | None = None,
        budget: float | None = None, max_gb: float | None = None) -> dict:
     """Sweep worktrees of every terminal run, across all repos Office knows.
@@ -1057,30 +1076,24 @@ def _gc(con, *, dry_run: bool, older_than: float | None, skip_run: str | None, b
     fetched: set[str] = set()
     visited: set[str] = set()
     failed: set[str] = set()
+    runs = []
     for row in rows:
         if row["id"] == skip_run:
             continue
         run = state.get_run(con, row["id"])
         if older_than is not None and ((age := _age_days(run)) is None or age < older_than):
             continue
+        runs.append(run)
+    for run in runs:
         if budget is not None and not out.get("gc_started") and _gc_running():
             out["gc_started"] = True
         if out.get("gc_started") or (budget is not None and time.monotonic() - start > budget):
-            if receipts.get(row["id"]) != "complete":
-                out["deferred"].append(row["id"])
+            if receipts.get(run["id"]) != "complete":
+                out["deferred"].append(run["id"])
             continue
-        # Cache cleanup is independent of repository and worktree cleanup receipts.
-        try:
-            count, size, error = pycache_cleanup.cleanup(row["id"], dry_run=dry_run)
-            out["cache_folders"] += count
-            out["cache_bytes"] += size
-            if error:
-                out["kept"].append({"run_id": row["id"], "path": "", "reason": f"pycache: {error}"})
-        except Exception as exc:
-            out["kept"].append({"run_id": row["id"], "path": "", "reason": f"pycache: {str(exc)[:160]}"})
         # The budgeted close-time pass skips runs already swept clean; an
         # explicit office gc rechecks them for later leaks.
-        if budget is not None and receipts.get(row["id"]) == "complete":
+        if budget is not None and receipts.get(run["id"]) == "complete":
             continue
         out["runs"] += 1
         try:
@@ -1090,6 +1103,9 @@ def _gc(con, *, dry_run: bool, older_than: float | None, skip_run: str | None, b
         except Exception as exc:  # one bad run never stops the sweep or a close
             failed.add(run["id"])
             out["kept"].append({"run_id": run["id"], "path": "", "reason": f"gc error: {str(exc)[:200]}"})
+    # Cache folders are their own pass: a spent budget or a gc running beside this one does not
+    # leave a finished run's bytecode behind (#1848). Repository and worktree receipts do not gate it.
+    _clear_caches(out, [run["id"] for run in runs], dry_run=dry_run)
     if max_gb is not None:
         _cap(con, out, max_bytes=int(max_gb * 1e9), dry_run=dry_run, skip_run=skip_run, visited=visited, failed=failed,
              fetched=fetched, tips_cache=tips_cache)
@@ -1248,6 +1264,10 @@ def auto_gc(con, run: dict, *, sweep_own: bool = True) -> list[str]:
             lines.extend(f"kept worktree {k['path']} ({k['reason']})" for k in held)
         with _close_pass() as busy:
             if busy:
+                # The worktree sweep waits for the other one; cache folders do not (#1848).
+                cached = {"kept": [], "cache_folders": 0, "cache_bytes": 0}
+                _clear_caches(cached, _sweepable_ids(con, run["id"]), dry_run=False)
+                lines.extend(f"pycache cleanup {short(k['run_id'])}: {k['reason']}" for k in cached["kept"])
                 lines.append(f"gc: {busy}; older finished runs are left to it")
             else:
                 report = gc(con, skip_run=run["id"], budget=GC_BUDGET_SECONDS)
