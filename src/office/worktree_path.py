@@ -103,10 +103,11 @@ def _utf8_names():
         os.environ.update({name: value for name, value in previous.items() if value is not None})
 
 
-def _scan(wt: Path, admin: Path) -> tuple[float, int, list[str], list[str]]:
-    """(last change, bytes, repositories inside, entries that cannot be deleted) in one walk that follows no link."""
+def _scan(wt: Path, admin: Path) -> tuple[float, int, list[str], list[str], list[str]]:
+    """(last change, bytes, repositories inside, entries that cannot be deleted, files named like a cache folder)
+    in one walk that follows no link."""
     root = wt.lstat()
-    latest, total, nested, seen = max(root.st_mtime, root.st_ctime), 0, [], set()
+    latest, total, nested, seen, lookalikes = max(root.st_mtime, root.st_ctime), 0, [], set(), []
     # Git unregisters a worktree even when it could delete only part of it, so find that out first.
     stuck = [str(folder) for folder in (wt.parent, wt) if not os.access(folder, os.W_OK | os.X_OK)]
 
@@ -122,6 +123,11 @@ def _scan(wt: Path, admin: Path) -> tuple[float, int, list[str], list[str]]:
             # pnpm and friends hard-link into caches, which moves ctime from outside the worktree.
             cached = any(part in deploy_artifacts.CACHE_DIRS for part in relative.parts)
             latest = max(latest, info.st_mtime if cached else max(info.st_mtime, info.st_ctime))
+            # The archive's skip list matches a file's own name too: a file called `build` would get no copy.
+            if (stat.S_ISREG(info.st_mode) and deploy_artifacts._is_cache(name)
+                    and not name.endswith((".pyc", ".pyo"))
+                    and not deploy_artifacts._is_cache(relative.parent.as_posix())):
+                lookalikes.append(relative.as_posix())
             if name == ".git" and here != wt:
                 nested.append(relative.parent.as_posix())
             if (getattr(info, "st_flags", 0) & _LOCKED_FLAGS
@@ -133,7 +139,14 @@ def _scan(wt: Path, admin: Path) -> tuple[float, int, list[str], list[str]]:
     for name in ("HEAD", "ORIG_HEAD", "logs/HEAD"):  # commits and checkouts that leave no file behind
         with contextlib.suppress(FileNotFoundError):
             latest = max(latest, (admin / name).stat().st_mtime)
-    return latest, total, nested, stuck
+    return latest, total, nested, stuck, lookalikes
+
+
+def _ignored(wt: Path, names: list[str]) -> list[str]:
+    if not names:
+        return []
+    return sorted(_names(_git_out(wt, "--literal-pathspecs", "ls-files", "--others", "--ignored",
+                                  "--exclude-standard", "-z", "--", *names)))
 
 
 def _only_here(main: Path, wt: Path, admin: Path, head: str) -> list[str]:
@@ -360,13 +373,15 @@ def _inspect(given: Path, opts: dict, facts: dict, held: dict, *, refresh: bool,
             reasons.append(f"cannot be archived (unreadable): {name}")
     facts["would_save"]["files"] = sorted(set(inventory) - set(untracked))
 
-    latest, size, nested, stuck = _scan(wt, admin)
+    latest, size, nested, stuck, lookalikes = _scan(wt, admin)
     facts["last_change"] = datetime.fromtimestamp(latest, tz=timezone.utc).isoformat()
     facts["bytes"] = size
     if nested:
         reasons.append("another repository, worktree or initialized submodule is inside it: " + _listed(nested))
     if stuck:
         reasons.append("cannot be deleted completely (read-only folder or locked file): " + _listed(stuck))
+    if (unsaved := _ignored(wt, lookalikes)):
+        reasons.append("ignored files named like a cache folder would be removed without a copy: " + _listed(unsaved))
 
     real = _on_disk(wt)
     if not portable.IS_WINDOWS and (not str(real).isprintable() or "\\" in str(real)):

@@ -691,6 +691,25 @@ def test_the_next_line_quotes_the_path(env, monkeypatch):
     assert body["next"] == f"office worktree remove '{moved.resolve()}' --apply", body
 
 
+def test_an_ignored_file_named_like_a_cache_keeps(env, monkeypatch):
+    _exclude(env, "target", "dist", "node_modules", "deps/")
+    wt = _wt(env)
+    (wt / "build").write_text("#!/bin/sh\n")  # tracked: Git holds it
+    env.git("-C", str(wt), "add", "build")
+    env.git("-C", str(wt), "commit", "-qm", "a build script")
+    _push(env, wt)
+    (wt / "deps").mkdir()
+    (wt / "node_modules").mkdir()
+    (wt / "node_modules" / "dist").write_text("part of a rebuildable folder\n")
+    if not portable.IS_WINDOWS:
+        (wt / "dist").symlink_to("node_modules")  # a link holds nothing of its own
+    _later(monkeypatch)
+    assert _check(env, wt, "--owner-finished")["verdict"] == "save-then-remove"
+    (wt / "deps" / "target").write_text("notes under a cache's name\n")
+    facts = _kept(env, wt, "named like a cache folder would be removed without a copy: deps/target")
+    assert not any(name in _why(facts) for name in ("node_modules", "build", "dist")), facts
+
+
 @pytest.mark.parametrize("days", ["-1", "nan"])
 def test_idle_days_must_be_zero_or_more(env, days):
     code, out = env.office("worktree", "check", str(env.tmp), "--idle-days", days, cwd=env.tmp)
