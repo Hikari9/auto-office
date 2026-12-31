@@ -69,7 +69,7 @@ def test_v4_production_pin_and_unchanged_catalog():
     from office import adaptive
     assert adaptive.settings({})["priors"]["benchmark_index"] == m["benchmark_index_version"]
     # The extracted evidence is standalone and import never mutates v4 catalog.
-    # Planner and reviewer floors keep the Intelligence Index v4.3.2 rows: the extraction never rewrote them.
+    # The catalog keeps the Intelligence Index v4.3.2 rows: the extraction never rewrote them.
     assert evidence.manifest()["production_index_unchanged"] == "Artificial Analysis Intelligence Index v4.3.2"
     assert all("Artificial Analysis Intelligence Index v4.3.2" in (row.get("benchmark_indexes") or {})
                for row in m["models"] if row["model_id"] in ("gpt-6-luna", "claude-opus-5-5") and row["effort"] in ("high", "low")
@@ -402,13 +402,13 @@ def test_engineering_index_rows_trace_to_one_evidence_line_and_nulls_make_no_row
     assert all(k in scored for k, v in evidence_lines.items() if k in rows and any(s is not None for s in v))
 
 
-def test_executor_floors_use_the_engineering_index_and_reviewers_keep_v432():
+def test_executor_floors_use_the_engineering_index_and_reviewers_have_no_minimum():
     from office import executor_slates
     assert executor_slates.POLICY["benchmark_index"] == EI_DEC
     assert executor_slates.POLICY["floors"] == {"XS": 27, "S": 33, "M": 36, "L": 41, "XL": 48}
     text = (ROOT / "config" / "config.default.yaml").read_text()
     seg = lambda a, b: text[text.index(f"\n  {a}:\n"):text.index(f"\n  {b}:\n")]
     assert EI_DEC in seg("executor", "worker") and "v4.3.2" not in seg("executor", "worker")
-    assert "Intelligence Index v4.3.2" in seg("plan_reviewer", "executor") and EI_DEC not in seg("plan_reviewer", "executor")
-    assert "Intelligence Index v4.3.2" in seg("code_reviewer", "browser_verifier")
-    assert text.count(EI_DEC) == 1 and EI not in text and text.count("Intelligence Index v4.3.2") == 2  # only the executor floor moved
+    assert EI_DEC not in seg("plan_reviewer", "executor") and EI_DEC not in seg("code_reviewer", "browser_verifier")
+    assert text.count(EI_DEC) == 1 and EI not in text
+    assert "Intelligence Index v4.3.2" not in text  # reviewers have no minimum score since 2026-12-31

@@ -284,13 +284,23 @@ def test_p16_worker_routes_hold_an_unscoped_allow_to_the_size_floor_like_executo
 
 # ------------------------------------------------------------------ reviewers (P17-P20)
 
+# Shipped reviewers have no minimum score (decided 2026-12-31). These paths must still honour one a user config sets.
+REVIEW_INDEX = "Artificial Analysis Intelligence Index v4.3.2"
+
+
+def _set_minimum(env, role: str, score: int) -> dict:
+    floor = env.config["roles"][role]["floor"]
+    assert "min_benchmark_index" not in floor, "shipped reviewers have no minimum score"
+    floor["min_benchmark_index"] = {"index_name": REVIEW_INDEX, "min_score": score}
+    return floor["min_benchmark_index"]
+
+
 @pytest.mark.parametrize("role", ["code_reviewer", "plan_reviewer"])
 def test_p17_p18_reviewer_fallback_hops_keep_the_reviewer_floor(tmp_path, monkeypatch, role):
     env = LiveEnv(tmp_path, monkeypatch)
     # gates._review_attempt routes each hop with candidates.route_role(exclude=<failed routes>).
-    env.config["roles"][role]["floor"]["min_benchmark_index"]["min_score"] = 40
+    index = _set_minimum(env, role, 40)
     env.config["roles"][role]["floor"].pop("newest_generation_passes")  # the floor itself, without the shipped pass
-    index = env.config["roles"][role]["floor"]["min_benchmark_index"]
     picked: list[str] = []
     scores: dict[str, float | None] = {}
     for _ in range(30):  # fail every selected route in turn, as each failed review attempt does
@@ -323,7 +333,7 @@ def test_p19_visual_reviewer_keeps_its_effort_floor_without_an_allow():
 
 def test_p20_a_reviewer_pin_reads_no_floor_but_keeps_the_deny(tmp_path, monkeypatch):
     env = LiveEnv(tmp_path, monkeypatch)
-    env.config["roles"]["code_reviewer"]["floor"]["min_benchmark_index"]["min_score"] = 99
+    _set_minimum(env, "code_reviewer", 99)
     pin = candidates.declared_decision("claude/claude-haiku-5-5@high", flag="--review-as", role="code_reviewer",
                                        config=env.config, run_id="run-1428")
     assert pin["selected"] == HAIKU_ID and pin["override"] is True
@@ -336,7 +346,7 @@ def test_p20_a_reviewer_pin_reads_no_floor_but_keeps_the_deny(tmp_path, monkeypa
 
 def test_p17_integration_reviewer_reads_the_code_reviewer_floor(tmp_path, monkeypatch):
     env = LiveEnv(tmp_path, monkeypatch)  # candidates.ROLE_POLICY_FALLBACK: integration_reviewer -> code_reviewer
-    env.config["roles"]["code_reviewer"]["floor"]["min_benchmark_index"]["min_score"] = 99
+    _set_minimum(env, "code_reviewer", 99)
     passed = candidates.route_role(env.con, env.config, env.run, "integration_reviewer", probe=False)
     # The borrowed floor carries the shipped pass too: only a named newest generation clears a floor nothing scores.
     assert passed["selected"] in passed["floor_passes"], passed["rejected"]
@@ -361,7 +371,7 @@ def test_f1_unquoted_as_keeps_the_opus_xl_reservation(tmp_path, monkeypatch):
                    "which reads no reviewer floor, so gates.reviewer_pin keeps a below-floor pin")
 def test_f2_an_orchestrator_reviewer_pin_below_the_floor_is_not_kept(tmp_path, monkeypatch):
     env = LiveEnv(tmp_path, monkeypatch)
-    env.config["roles"]["code_reviewer"]["floor"]["min_benchmark_index"]["min_score"] = 99
+    _set_minimum(env, "code_reviewer", 99)
     with db.transaction(env.con):  # gates.reviewer_pin reads the run's pinned config
         env.con.execute("UPDATE runs SET policy_json=? WHERE id='run-1428'", (dumps(env.config),))
     state.update_task(env.con, "run-1428", "T1", review_override=gates.review_pin(HAIKU_HIGH))

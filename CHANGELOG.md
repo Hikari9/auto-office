@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.64.0
+
+- Plan, code and integration reviewers have no minimum benchmark score. The preferred order (Luna high, then Opus low) and the role denies decide who reviews, so new releases can review before they are scored. Executor minimums are unchanged. Integration review now denies by name the routes that only the old minimum kept out: Opus 5.6 above low, Sonnet 5.6, Sol 6.2 and Neon. A user config can still set its own minimum in `roles.<role>.floor.min_benchmark_index`.
+
 ## 3.63.0
 
 - Reviews follow the newest released Opus and Luna. The newest Opus at low and Luna at high now pass the plan, code and integration reviewer benchmark floor with no user allow, and a reviewer allow can name a family as `<harness>/<alias>-latest@<effort>` (for example `claude/opus-latest@low`). `<model>@latest` is refused, and the shipped Luna reviewer rules now bind every Luna generation.
