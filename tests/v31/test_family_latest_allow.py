@@ -177,6 +177,15 @@ def test_the_cli_refuses_a_family_rule_it_does_not_accept(home, action, role, ro
     assert not (home / "user" / "config.yaml").exists()
 
 
+@pytest.mark.parametrize("action", ["deny", "neutral"])
+@pytest.mark.parametrize("route", ["claude/opus@latest", "claude/opus-latest", "codex/sol-latest@high"])
+def test_a_latest_route_is_refused_for_deny_and_neutral_so_it_is_never_stored_as_an_exact_rule(home, action, route):
+    with pytest.raises(state.OfficeError) as refused:
+        routecmd.change(action, role="code_reviewer", route=route)
+    assert "claude/opus-latest@low" in str(refused.value)
+    assert not (home / "user" / "config.yaml").exists()
+
+
 def test_a_model_the_catalog_has_keeps_a_name_ending_in_latest(home):
     _overlay(home, models=[_pi_row("chat-latest", "low")])
     routecmd.change("allow", role="code_reviewer", route="pi/chat-latest@low")
@@ -258,6 +267,14 @@ def test_a_family_allow_follows_its_sizes_and_never_comes_from_a_preferred_list(
     seeded = route_policy.preferred_seed_policy("code_reviewer",
                                                 [{"harness": "claude", "model_id": "opus-latest", "effort": "medium"}])
     assert _state(cand, "code_reviewer", seeded) == "deny"
+
+
+@pytest.mark.parametrize("state_", ["deny", "neutral"])
+def test_a_family_allow_yields_to_a_size_scoped_exact_rule_only_at_its_sizes(home, state_):
+    cand = _cand("claude-opus-5-6", "medium")
+    policy = _policy(_rule("claude/opus-latest@medium"),
+                     _rule("claude/claude-opus-5-6@medium", state_=state_, sizes=["XL"]))
+    assert [_state(cand, "code_reviewer", policy, size=s) for s in ("XL", "S")] == [state_, "allow"]
 
 
 @pytest.mark.parametrize("deny", [
