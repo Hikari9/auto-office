@@ -740,7 +740,8 @@ def _closeout(con, run: dict, landing: dict, res: Result, *, handoff: str | None
                                   f"{_sweep_own(con, run, res)}" + tail)
         return
     res.data["own_swept"] = True
-    ask, summary = closeout.finish(con, run, landing, res, pr=pr)
+    lines, ask, summary = closeout.finish(con, run, landing, res, pr=pr)
+    res.lines.extend(lines)
     if ask:
         res.next = ask
     res.data["closeout"] = {"summary": summary, "ask": ask}

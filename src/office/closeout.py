@@ -284,12 +284,12 @@ def mark_ready(repo: str, ref: str, owned: set[str] | frozenset[str] = frozenset
     return f"{ref} marked ready for review"
 
 
-def finish(con, run: dict, landing: dict, res: Result, *, pr: str | None = None) -> tuple[str | None, str]:
+def finish(con, run: dict, landing: dict, res: Result, *, pr: str | None = None) -> tuple[list[str], str | None, str]:
     """After a merged close: stop the run's outstanding jobs (#836), sync base,
-    remove run worktrees. Writes the report lines to res; returns (ask, summary)."""
+    remove run worktrees. Returns (lines, ask, summary); only the kept list's verbose lines and data go to res."""
     from office import jobs
     cancelled = jobs.cancel_run_jobs(con, run["id"])
-    lines = res.lines
+    lines = []
     if cancelled["cancelled"]:
         line = f"cancelled {cancelled['cancelled']} outstanding outbox job(s) ({', '.join(cancelled['kinds'])})"
         if cancelled["stopped"]:
@@ -312,7 +312,7 @@ def finish(con, run: dict, landing: dict, res: Result, *, pr: str | None = None)
     if cleaned["removed"] or cleaned["branches"]:
         lines.append(f"removed {len(cleaned['removed'])} run worktree(s), deleted {len(cleaned['branches'])} branch(es); "
                      "git worktree prune")
-    report_kept(res, cleaned["kept"])
+    report_kept(Result(lines=lines, verbose=res.verbose, data=res.data), cleaned["kept"])
     if cleaned["branches_kept"]:
         lines.append(f"kept branch(es) not proven merged: {', '.join(cleaned['branches_kept'][:4])}")
     what = f"{pr} merged" if pr else "merged"
@@ -325,4 +325,4 @@ def finish(con, run: dict, landing: dict, res: Result, *, pr: str | None = None)
     summary += f", ~{cleaned['bytes']/1e9:.3f} GB reclaimed"
     lines.append(f"cleanup receipt: removed {len(cleaned['removed'])}, retained {len(cleaned['kept'])}, "
                  f"~{cleaned['bytes']/1e9:.3f} GB reclaimed; retry office close --run {run['id'][:8]} if incomplete")
-    return sync["ask"], summary
+    return lines, sync["ask"], summary
