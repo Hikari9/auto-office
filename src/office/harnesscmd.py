@@ -250,6 +250,7 @@ def scaffold(ident: str | None, binary: str | None, *, force: bool = False, over
     flags = sorted(set(re.findall(r"(?<![\w-])--[a-z][a-z0-9-]+", help_text)))
     risky = [f for f in flags if any(m.search(f) for m in UNSAFE_TRUST_FLAGS.values())]
     target.parent.mkdir(parents=True, exist_ok=True)
+    notes = paths.stranded_user_config_notes()
     target.write_text(_draft(ident, exe, version_text[0] if version_text else "unknown", flags, risky, override_seed),
                       encoding="utf-8")
     stub = target.parent / "tests" / f"test_{ident.replace('-', '_')}_adapter.py"
@@ -260,7 +261,8 @@ def scaffold(ident: str | None, binary: str | None, *, force: bool = False, over
              f"fake-binary test stub: {stub}",
              f"{len(flags)} flags seen in --help" + (f"; permission/trust flags to justify or avoid: {', '.join(risky)}" if risky else ""),
              "trust: unchanged (routes start neutral for every role; set policy with office route allow|deny)"]
-    return Result(lines=lines, next=f"fill every TODO in {target}, then office harness validate {ident}",
+    return Result(lines=lines, notices=notes,
+                  next=f"fill every TODO in {target}, then office harness validate {ident}",
                   data={"adapter": str(target), "test_stub": str(stub), "flags": flags, "risky_flags": risky})
 
 
@@ -833,12 +835,14 @@ def manifest_list() -> Result:
 def manifest_sync() -> Result:
     """Explicit local write; preserve user paths, never install a harness or trust it."""
     try:
+        notes = paths.stranded_user_config_notes()
         path, entries, changed, warnings = cli_runtimes.sync()
     except (cli_runtimes.ManifestError, OSError) as exc:
         return Result(lines=[f"CLI runtime sync refused: {exc}"],
                       next="repair the manifest or its writable models directory", exit_code=1)
     status = manifest_list()
-    return Result(lines=[f"CLI runtime mapping saved: {path}; {entries} harnesses, "
+    return Result(notices=notes,
+                  lines=[f"CLI runtime mapping saved: {path}; {entries} harnesses, "
                          f"{changed} derived model list(s) refreshed",
                          *[f"warning: {w}" for w in warnings], *status.lines],
                   next="office harness manifest shows resolved skill/model-list paths without executing models",
@@ -932,6 +936,7 @@ def model_add(ident: str | None, efforts: list[str] | None, *, model_id: str | N
                "content_hash": None, "supersession_metadata": None}
         overlay["models"].append(row)
         added.append(f"{harness}/{mid}@{e}")
+    notes = paths.stranded_user_config_notes()
     target = user_catalog.save(overlay)
     note = cli_runtimes.refresh_if_saved()
     allowed = []
@@ -957,7 +962,8 @@ def model_add(ident: str | None, efforts: list[str] | None, *, model_id: str | N
         if any(r.endswith("reviewer") for r in allowed):
             policy_line += (" A reviewer on a harness without verified isolation runs with read-only tools only and "
                             "fails as degraded if it changes the worktree.")
-    return Result(lines=[f"added {', '.join(added)} (slug {slug}) to {target}",
+    return Result(notices=notes,
+                  lines=[f"added {', '.join(added)} (slug {slug}) to {target}",
                          "benchmark scores: none yet; an opted-in run fills them through office benchmarks brief|submit",
                          policy_line, *([note] if note else [])],
                   next=(f"office harness smoke {harness} --model {mid}; once it has an accepted, reviewed task, "
@@ -1021,10 +1027,12 @@ def model_disable(ident: str | None, *, reason: str | None = None) -> Result:
         return Result(lines=[f"{ident} is already disabled"], next=None, data={"disabled": ident, "changed": False})
     overlay = _overlay_for_write()
     overlay["disabled"].append({**entry, "reason": reason or "", "at": now_iso()})
+    notes = paths.stranded_user_config_notes()
     target = user_catalog.save(overlay)
     note = cli_runtimes.refresh_if_saved()
     rows = ", ".join(f"{r.get('invocation_harness')}/{r.get('model_id')}@{r.get('effort')}" for r in live)
-    return Result(lines=[f"disabled {rows} (dispatchable: false) in {target}", *([note] if note else [])],
+    return Result(notices=notes,
+                  lines=[f"disabled {rows} (dispatchable: false) in {target}", *([note] if note else [])],
                   next="routing skips it from the next candidate build; office model list shows it disabled",
                   data={"disabled": ident, "rows": len(live), "changed": True, "path": str(target)})
 
@@ -1044,9 +1052,11 @@ def model_enable(ident: str | None) -> Result:
     if not removed:
         return Result(lines=[f"{ident} has no user-overlay disable to remove"], data={"changed": False})
     overlay["disabled"] = kept
+    notes = paths.stranded_user_config_notes()
     target = user_catalog.save(overlay)
     note = cli_runtimes.refresh_if_saved()
-    return Result(lines=[f"removed {removed} user-overlay disable(s) for {ident} from {target}",
+    return Result(notices=notes,
+                  lines=[f"removed {removed} user-overlay disable(s) for {ident} from {target}",
                          "technical catalog gates and explicit denied_models still apply", *([note] if note else [])],
                   next="office model list", data={"changed": True, "removed": removed, "path": str(target)})
 
@@ -1124,13 +1134,14 @@ def model_verify(ident: str | None, evidence: list[str] | None) -> Result:
     for e in promoted:
         cited = ", ".join(f"{p['run']}/{p['task']}" for p in proofs if p["effort"] == e)
         pending[e]["invocation_source"] = f"{VERIFIED_PREFIX} {stamp}: accepted under independent review in {cited}"
+    notes = paths.stranded_user_config_notes()
     target = user_catalog.save(overlay)
     note = cli_runtimes.refresh_if_saved()
     left = sorted(e for e in pending if e not in covered)
     lines = [f"verified {', '.join(f'{harness}/{mid}@{e}' for e in promoted)} ({VERIFIED_PREFIX}) in {target}"]
     if left:
         lines.append(f"still unverified: {', '.join(f'{harness}/{mid}@{e}' for e in left)} (no cited task ran that effort)")
-    return Result(lines=[*lines, *([note] if note else [])],
+    return Result(notices=notes, lines=[*lines, *([note] if note else [])],
                   next="role floors that admit local-evidence: sources accept it from the next candidate build",
                   data={"changed": True, "verified": promoted, "unverified": left, "evidence": proofs,
                         "path": str(target)})

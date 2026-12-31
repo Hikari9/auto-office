@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import threading
 import time
 
@@ -190,7 +191,29 @@ def test_serve_returns_while_another_holds_the_lock(env, monkeypatch):
     assert supervisor.live_pid() is None
 
 
-def test_one_process_serves_every_armed_run_in_its_own_thread_and_exits_when_none_remain(env, monkeypatch):
+class _SupervisorClock:
+    """`time` as the supervisor module sees it: its sleep is `on_sleep`, every other name is the real module's.
+
+    Patching the process-wide time.sleep would also record the sleeps of other threads and of waits on subprocesses."""
+
+    def __init__(self, on_sleep):
+        self._on_sleep = on_sleep
+
+    def sleep(self, seconds):
+        self._on_sleep(seconds)
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+def _scan_is_paced(sleeps) -> bool:
+    """Every supervisor sleep is at least one wake tick (root_wake.MIN_POLL): a faster scan is a bug."""
+    return bool(sleeps) and min(sleeps) >= root_wake.MIN_POLL
+
+
+def _serve_three_runs(monkeypatch, **serve_kw):
+    """Run the shared supervisor over three armed runs until each has its own thread, then disarm them.
+    Returns (thread name serving each run, the supervisor's own sleeps, serve's result, the serving thread)."""
     from office import supervisor
     armed = ["run-a", "run-b", "run-c"]
     release = threading.Event()
@@ -213,16 +236,49 @@ def test_one_process_serves_every_armed_run_in_its_own_thread_and_exits_when_non
             release.set()
         real_sleep(0.01)
 
-    monkeypatch.setattr(supervisor.time, "sleep", fake_sleep)
+    monkeypatch.setattr(supervisor, "time", _SupervisorClock(fake_sleep))
     result = {}
-    thread = threading.Thread(target=lambda: result.setdefault("code", supervisor.serve()))
+    thread = threading.Thread(target=lambda: result.setdefault("code", supervisor.serve(**serve_kw)))
     thread.start()
     thread.join(30)
+    return served, sleeps, result, thread
+
+
+def test_one_process_serves_every_armed_run_in_its_own_thread_and_exits_when_none_remain(env, monkeypatch):
+    from office import supervisor
+    served, sleeps, result, thread = _serve_three_runs(monkeypatch)
     assert not thread.is_alive() and result["code"] == 0
     assert sorted(served) == ["run-a", "run-b", "run-c"]
     assert len(set(served.values())) == 3, "each run has its own thread in the one process"
-    assert sleeps and min(sleeps) >= root_wake.MIN_POLL, "the scan is never faster than a wake tick"
+    assert _scan_is_paced(sleeps), f"the scan is never faster than a wake tick: {sleeps}"
     assert supervisor.live_pid() is None and not supervisor.pid_path().exists()
+
+
+def test_a_scan_faster_than_a_wake_tick_fails_the_pacing_check(env, monkeypatch):
+    served, sleeps, result, thread = _serve_three_runs(monkeypatch, scan=0.01)
+    assert not thread.is_alive() and result["code"] == 0 and sorted(served) == ["run-a", "run-b", "run-c"]
+    assert sleeps and max(sleeps) < root_wake.MIN_POLL, sleeps
+    assert not _scan_is_paced(sleeps)
+
+
+def test_the_sleep_record_holds_only_the_supervisors_own_sleeps(monkeypatch):
+    """A 0.001 s sleep from another thread, or while the test waits on a subprocess, is not a supervisor scan."""
+    from office import supervisor
+    record = []
+    monkeypatch.setattr(supervisor, "time", _SupervisorClock(record.append))
+    worker = threading.Thread(target=lambda: [time.sleep(0.001) for _ in range(20)])
+    worker.start()
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.5)"])
+    try:
+        while child.poll() is None:
+            time.sleep(0.001)  # the test waits on the subprocess
+    finally:
+        child.wait(30)
+        worker.join(30)
+    assert record == [], record
+    supervisor.time.sleep(0.5)  # the supervisor's own sleep is recorded
+    assert record == [0.5] and _scan_is_paced(record)
+    assert not _scan_is_paced([0.001]), "a scan below root_wake.MIN_POLL still fails the pacing check"
 
 
 def test_a_run_whose_loop_ends_early_is_restarted_with_backoff_not_every_scan(env, monkeypatch):
@@ -240,7 +296,7 @@ def test_a_run_whose_loop_ends_early_is_restarted_with_backoff_not_every_scan(en
             raise KeyboardInterrupt
         real_sleep(0.02)
 
-    monkeypatch.setattr(supervisor.time, "sleep", fake_sleep)
+    monkeypatch.setattr(supervisor, "time", _SupervisorClock(fake_sleep))
     with pytest.raises(KeyboardInterrupt):
         supervisor.serve(scan=0.05)
     assert 2 <= len(starts) < 10, f"{len(starts)} starts in 40 scans"

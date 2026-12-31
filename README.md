@@ -157,7 +157,7 @@ After installing Office, save a small, editable harness lookup index without tou
 hooks, permissions, or model preferences:
 
 ```bash
-office harness sync            # save ~/.config/auto-office/cli-runtimes.tsv and derived model lists
+office harness sync            # save cli-runtimes.tsv beside the user settings file and derived model lists
 office harness manifest --json # see resolved paths and missing/stale/unconfigured entries
 office harness list            # existing adapter health + the same lookup index
 ```
@@ -173,7 +173,7 @@ agy	skills/agy-cli/SKILL.md	models/agy.json
 
 The shipped template also includes `pi`, `hermes`, `kilo` and `opencode`. The Gemini CLI harness was removed (Google retired it; agy replaces it, #1028).
 A `skills/...` path resolves against the packaged/source Office resources, while
-`models/...` resolves against the TSV's directory (normally `~/.config/auto-office`).
+`models/...` resolves against the TSV's directory (normally the settings folder: `~/.config/auto-office`, or `$XDG_CONFIG_HOME/auto-office` when that is set).
 Absolute and `~/...` paths are supported for user-managed files. `office harness
 sync` preserves edited rows and comments; it only generates the default
 `models/<key>.json` files, **never** custom paths. You can change the manifest
@@ -529,7 +529,7 @@ Normal config precedence is:
 prompt / CLI > repo config > user config > plugin defaults
 ```
 
-The repo layer lives at `.auto-office/config.yaml`; user defaults live at `~/.config/auto-office/config.yaml`.
+The repo layer lives at `.auto-office/config.yaml`. User defaults live at `$XDG_CONFIG_HOME/auto-office/config.yaml` when `XDG_CONFIG_HOME` is set, otherwise at `~/.config/auto-office/config.yaml`; `OFFICE_USER_CONFIG` names another file. An older `~/.config/auto-office/config.yaml` is never moved: while `XDG_CONFIG_HOME` points elsewhere, `office doctor` and the commands that write settings name it and how to keep using it.
 
 ### First-run onboarding: `office onboard`
 
@@ -563,7 +563,7 @@ office config --unset roles.code_reviewer.preferred_seed
 office config --edit | --path                  # open in $EDITOR (validated afterwards) | print file paths
 ```
 
-- Writes go to the user file by default and to `.auto-office/config.yaml` with `--repo`. Only the keys you set are written, never the shipped defaults.
+- Writes go to the user file by default and to `.auto-office/config.yaml` with `--repo`. Each write prints the path of the file it changed. Only the keys you set are written, never the shipped defaults.
 - A `preferred_seed` takes the same `[harness/]model[@effort]` form as `office dispatch --as`, most preferred first. Any role can carry one. For `executor`, sized XS-XL tasks use the shipped size slate instead of this list; `roles.executor.preferred_seed_by_size.<size>` replaces the slate for one size.
 - Every edit is resolved and validated before it is written: unknown keys and models (with suggestions), efforts the model lacks, and invalid policy values are refused. `--force` sets a key the shipped config does not define.
 - Rewriting drops YAML comments; a file that had any is copied to `<file>.bak` first.
