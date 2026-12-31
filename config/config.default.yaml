@@ -174,13 +174,11 @@ roles:
     strict_seed: false # legacy seed is advisory; only explicit user allow/deny is authoritative
     required_capabilities: [review]
     floor:
-      # Intelligence, not effort, is the floor (#183). Scores are version-pinned;
-      # a candidate without a score for this exact index version fails closed.
+      # No minimum score for reviewers (decided 2026-12-31): the preferred order and the role denies decide who reviews.
       min_effort: none
-      min_benchmark_index: {index_name: Artificial Analysis Intelligence Index v4.3.2, min_score: 31}
       allowed_sources: ["local-evidence:", "documented:"]
-      # The newest released generation each harness serves of these passes min_benchmark_index with no user allow,
-      # whether its score is missing or below the floor. Every other gate still applies.
+      # Only read when a user config sets its own min_benchmark_index here: the newest released generation each
+      # harness serves of these passes that minimum with no user allow. Every other gate still applies.
       newest_generation_passes:
         - {lineage: anthropic/claude-opus, effort: low}
         - {lineage: openai/gpt-luna, effort: high}
@@ -211,13 +209,11 @@ roles:
     strict_seed: false # legacy seed is advisory; only explicit user allow/deny is authoritative
     required_capabilities: [review]
     floor:
-      # Intelligence, not effort, is the floor (#183). Scores are version-pinned;
-      # a candidate without a score for this exact index version fails closed.
+      # No minimum score for reviewers (decided 2026-12-31): the preferred order and the role denies decide who reviews.
       min_effort: none
-      min_benchmark_index: {index_name: Artificial Analysis Intelligence Index v4.3.2, min_score: 31}
       allowed_sources: ["local-evidence:", "documented:"]
-      # The newest released generation each harness serves of these passes min_benchmark_index with no user allow,
-      # whether its score is missing or below the floor. Every other gate still applies.
+      # Only read when a user config sets its own min_benchmark_index here: the newest released generation each
+      # harness serves of these passes that minimum with no user allow. Every other gate still applies.
       newest_generation_passes:
         - {lineage: anthropic/claude-opus, effort: low}
         - {lineage: openai/gpt-luna, effort: high}

@@ -20,10 +20,12 @@ def test_aliases_invoke_latest_and_carry_scores():
 
 def test_executor_and_reviewer_floors_use_intelligence():
     roles = config.load_yaml(config.default_config_path())["roles"]
-    for role, index, minimum in (("executor", EI, 27), ("plan_reviewer", INDEX, 31), ("code_reviewer", INDEX, 31)):
-        floor = roles[role]["floor"]
-        assert floor["min_effort"] == "none"
-        assert floor["min_benchmark_index"] == {"index_name": index, "min_score": minimum}
+    assert roles["executor"]["floor"]["min_effort"] == "none"
+    assert roles["executor"]["floor"]["min_benchmark_index"] == {"index_name": EI, "min_score": 27}
+    # Decided 2026-12-31: reviewers have no minimum score. The source rule stays.
+    for role in ("plan_reviewer", "code_reviewer"):
+        assert "min_benchmark_index" not in roles[role]["floor"]
+        assert roles[role]["floor"]["allowed_sources"] == ["local-evidence:", "documented:"]
 
 
 def test_low_effort_high_intelligence_passes_executor_floor():

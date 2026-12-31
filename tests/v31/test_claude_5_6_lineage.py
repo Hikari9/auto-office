@@ -95,6 +95,13 @@ def test_the_resolved_table_is_unchanged_except_that_claude_opus_and_sonnet_move
     # The one change since the migration: the reviewer rules name Luna by lineage, so 5.6 Luna is bound like 6.
     states |= {f"{role} codex/gpt-5.6-luna@{effort}": "d" * len(table.SIZES)
                for role in ("code_reviewer", "plan_reviewer") for effort in ("xhigh", "max")}
+    # Reviewers lost their minimum score on 2026-12-31: integration review names the routes that only it kept out.
+    opus = ("medium", "high", "xhigh", "max")
+    out = [f"agy/gemini-4-neon@{effort}" for effort in ("medium", "high")]
+    out += [f"codex/gpt-6.2-sol@{effort}" for effort in ("low", "medium", "high", "xhigh")] + ["codex/gpt-5.6-sol@none"]
+    out += [f"{harness}/{family}{alias}-new@{effort}" for harness in ("claude", "agy", "pi", "hermes")
+            for family, efforts in (("opus", opus), ("sonnet", opus[:2])) for alias in ("", "(alias)") for effort in efforts]
+    states |= {f"integration_reviewer {route}": "d" * len(table.SIZES) for route in out}
     assert after["states"] == states
     assert after["restrictions"] == _expected(before["restrictions"], "restrictions")
 
@@ -133,13 +140,15 @@ def test_opus_5_6_low_replaces_medium_as_the_opus_route_at_l():
 
 
 REVIEW_INDEX = "Artificial Analysis Intelligence Index v4.3.2"
+MINIMUM = {"index_name": REVIEW_INDEX, "min_score": 31}
 
 
 def _review(role: str, model: str, effort: str, score: float | None) -> dict:
     cand = _claude(model, effort, capabilities=["review"])
     if score is not None:
         cand["benchmark_indexes"][REVIEW_INDEX] = score
-    floor = cfg.load_yaml(cfg.default_config_path())["roles"]["code_reviewer"]["floor"]
+    # Shipped reviewers have no minimum score; a user config may still set one, and these tests do.
+    floor = {**cfg.load_yaml(cfg.default_config_path())["roles"]["code_reviewer"]["floor"], "min_benchmark_index": MINIMUM}
     return routing.route(_request("M", [cand], role=role, floor=floor, required=["review"]))
 
 
@@ -157,6 +166,17 @@ def test_sonnet_5_6_is_never_a_reviewer(role, effort):
 def test_the_review_floor_never_admits_sonnet_5_6_on_its_published_scores(role, effort):
     result = _review(role, "claude-sonnet-5-6", effort, None)
     assert result["status"] == "no_qualifying_candidate", result
+
+
+@pytest.mark.parametrize("model,effort", [
+    ("claude-opus-5-6", "medium"), ("claude-opus-5-6", "high"), ("claude-opus-5-6", "xhigh"), ("claude-opus-5-6", "max"),
+    ("claude-sonnet-5-6", "medium"), ("claude-sonnet-5-6", "high"), ("gpt-6.2-sol", "medium"), ("gpt-6.2-sol", "high"),
+    ("gpt-5.6-sol", "none"), ("gemini-4-neon", "medium"), ("gemini-4-neon", "high"),
+])
+def test_integration_review_denies_by_name_what_only_the_old_minimum_score_kept_out(model, effort):
+    harness = "claude" if model.startswith("claude") else "codex" if model.startswith("gpt") else "agy"
+    cand = {"harness": harness, "harness_version": VERSIONS[harness], "model_id": model, "effort": effort}
+    assert route_policy.effective_role_state(cand, "integration_reviewer", [])["state"] == "deny"
 
 
 @pytest.mark.parametrize("role", ["code_reviewer", "plan_reviewer"])
@@ -257,7 +277,8 @@ def test_sonnet_5_6_high_is_the_claude_default_on_its_probe_alone(env, size, mon
 
 # ------------------------------------------------------------------ Opus 5.6 low as a reviewer
 
-# 5.6 has no v4.3.2 score: the shipped floor pass for the newest Opus low admits it, and so does a user's exact allow.
+# 5.6 has no v4.3.2 score. Shipped reviewers have no minimum score, so it needs none. Under a minimum a user sets, the
+# shipped pass for the newest Opus low admits it, and so does a user's exact allow.
 OPUS_LOW_IDS = {"claude@2/claude-opus-5-6@low", "claude@2/opus@low"}  # the concrete row and the seeded alias
 REVIEW_ROLES = ("code_reviewer", "plan_reviewer")
 
@@ -279,15 +300,28 @@ def _route_reviewer(env, role: str, unavailable=()) -> dict:
 
 
 @pytest.mark.parametrize("role", REVIEW_ROLES)
-def test_shipped_policy_admits_opus_5_6_low_only_through_the_floor_pass(env, claude_2, role):
+def test_shipped_reviews_start_on_luna_high_then_opus_5_6_low_without_a_score(env, claude_2, role):
+    assert _route_reviewer(env, role)["selected"] == "codex@1/luna@high"
+    decision = _route_reviewer(env, role, unavailable=("codex",))
+    assert decision["selected"] in OPUS_LOW_IDS, (decision["selected"], decision["rejected"])
+    assert "floor_pass" not in decision["selection_disclosure"], "nothing to pass: there is no minimum score"
+    assert not [r for r in decision["rejected"] if "benchmark" in r["reason"]], decision["rejected"]
+
+
+@pytest.mark.parametrize("role", REVIEW_ROLES)
+def test_under_a_user_minimum_only_the_floor_pass_admits_opus_5_6_low(env, claude_2, role):
     unavailable = ("codex", "opencode", "agy")
-    decision = _route_reviewer(env, role, unavailable=unavailable)
+    config, _ = cfg.resolve(env.repo)
+    config["roles"][role]["floor"]["min_benchmark_index"] = dict(MINIMUM)
+
+    def route():
+        return candidates.route_role(env.con(), config, {"id": None, "gear": "L", "risk": {"size_class": "L"}}, role,
+                                     probe=False, exclude={f"harness:{h}" for h in unavailable})
+    decision = route()
     assert decision["selected"] in OPUS_LOW_IDS, decision["rejected"]
     assert decision["selection_disclosure"]["floor_pass"] == "anthropic/claude-opus@low"
-    config, _ = cfg.resolve(env.repo)
     del config["roles"][role]["floor"]["newest_generation_passes"]
-    decision = candidates.route_role(env.con(), config, {"id": None, "gear": "L", "risk": {"size_class": "L"}}, role,
-                                     probe=False, exclude={f"harness:{h}" for h in unavailable})
+    decision = route()
     assert decision["selected"] not in OPUS_LOW_IDS, decision["selected"]
     refused = {r["candidate"]: (r["stage"], REVIEW_INDEX in r["reason"]) for r in decision["rejected"]
                if r["candidate"] in OPUS_LOW_IDS}

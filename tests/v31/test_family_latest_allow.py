@@ -79,8 +79,17 @@ def _cand(model: str, effort: str = "low", *, harness: str = "claude", score: fl
             "route_status": "available", "quota": {"status": "ok", "tightest_remaining_percent": 80}, **extra}
 
 
-def _floor(role: str) -> dict:
+MINIMUM = {"index_name": INDEX, "min_score": 31}
+
+
+def _shipped_floor(role: str) -> dict:
     return candidates.role_policy(cfg.load_yaml(cfg.default_config_path()), role)["floor"]
+
+
+def _floor(role: str) -> dict:
+    """The shipped floor plus the score minimum a user config may set: shipped reviewers have none."""
+    floor = _shipped_floor(role)
+    return floor if role == "visual_reviewer" else {**floor, "min_benchmark_index": MINIMUM}
 
 
 def _route(role: str, cands: list[dict], *policies: dict, floor: dict | None = None, seed=None) -> dict:
@@ -467,6 +476,11 @@ def test_executor_worker_and_planner_ignore_the_family_rule_and_the_floor_pass(h
 
 def test_the_policy_view_shows_the_family_rule_what_it_means_now_and_the_shipped_pass(tree, home):
     tree("claude-opus-5-6", "claude-opus-5-7", "5.7")
+    # The view names the pass only where it does something: under a minimum score the user config sets.
+    assert "shipped floor pass" not in "\n".join(routecmd.policy(role="code_reviewer", effective=True).lines)
+    path = home / "user" / "config.yaml"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(yaml.safe_dump({"roles": {"code_reviewer": {"floor": {"min_benchmark_index": MINIMUM}}}}))
     routecmd.change("allow", role="code_reviewer", route="claude/opus-latest@medium")
     routecmd.change("allow", role="code_reviewer", route="pi/opus-latest@low")
     result = routecmd.policy(role="code_reviewer", effective=True)

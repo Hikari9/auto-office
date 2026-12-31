@@ -141,8 +141,20 @@ worker:
 planner:
   agy@1/gemini-3.8-flash: *retired
 
+# Integration review borrows code_reviewer's order and floor, not its denies. When reviewers lost their minimum score
+# (decided 2026-12-31), these routes would have come in for the first time: the minimum was all that kept them out. They
+# stay out by name, as in code review. Routes that already qualified keep qualifying; a user allow outranks a rule here.
 integration_reviewer:
   agy@1/gemini-3.8-flash: *retired
+  claude@2|agy@1/claude-opus-5-6: *opus-above-low
+  pi|hermes/claude-opus-5-6: *opus-above-low
+  claude@2|agy@1/claude-sonnet-5-6: *sonnet-never-reviews
+  pi|hermes/claude-sonnet-5-6: *sonnet-never-reviews
+  codex@0/gpt-6.2-sol: *never-reviews
+  codex@0/gpt-5.6-sol:
+    deny: {none: all}
+  agy@1/gemini-4-neon:
+    deny: {medium: all, high: all}
 
 browser_verifier:
   agy@1/gemini-3.8-flash: *retired
