@@ -407,6 +407,20 @@ def recommend(candidates: list[dict], request: dict, *, config: dict | None = No
         rows.insert(end + 1, alt)
         self_fallbacks.append({"from": item["route"], "to": alt["route"],
                                "why": "same Sonnet lineage and effort; agy harness failover"})
+    # #1852: on a frontend-heavy M or L task the lead routes rank first in the order the score gave them, then the rest
+    # of that slate, then every other route.
+    frontend_seed = request.get("preferred_seed") or []
+    if any(e.get("frontend_lead") for e in frontend_seed):
+        from office.routing import preferred_rank
+        leads = [e for e in frontend_seed if e.get("frontend_lead")]
+
+        def tier(r: dict) -> int:
+            c = by_id[r["route"]]
+            return 0 if preferred_rank(c, leads) is not None else 1 if preferred_rank(c, frontend_seed) is not None else 2
+
+        rows.sort(key=tier)
+        if exploration.get("picked") and exploration["picked"] != rows[0]["route"]:
+            exploration = {**exploration, "picked": None, "suppressed": "route behind the frontend lead routes"}
     for i, r in enumerate(rows):
         r["rank"] = i + 1
     slate = [_slate_entry(i, r, rows, clincher, exploration, supersession)

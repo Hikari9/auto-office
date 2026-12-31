@@ -10,8 +10,7 @@ EXPECTED = {
     "XS": [("gpt-6.1-terra", "low", "codex"), ("claude-haiku-5-5", "high", "claude"), ("gemini-helium", "low", "agy")],
     "S": [("gpt-6.1-terra", "medium", "codex"), ("claude-haiku-5-5", "xhigh", "claude"), ("gemini-helium", "medium", "agy")],
     "M": [("gpt-6.1-terra", "high", "codex"), ("claude-sonnet-5-6", "high", "claude"), ("gemini-helium", "high", "agy")],
-    "L": [("claude-sonnet-5-6", "high", "claude"), ("gemini-4-neon", "medium", "agy"), ("gpt-6.2-sol", "medium", "codex"),
-          ("claude-opus-5-6", "medium", "claude")],  # 2026-12-14: Opus is the escalation row (UI/risky L only)
+    "L": [("claude-sonnet-5-6", "high", "claude"), ("gemini-4-neon", "medium", "agy"), ("gpt-6.2-sol", "medium", "codex")],  # #1852: Opus is only on the frontend L slate
     "XL": [("gpt-6.2-sol", "high", "codex"), ("claude-opus-5-6", "high", "claude"), ("gemini-4-neon", "high", "agy")],
 }
 ENGINEERING_INDEX = "Artificial Analysis Engineering Index (2026-12-19)"
