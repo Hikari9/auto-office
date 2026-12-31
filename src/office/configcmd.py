@@ -1,6 +1,7 @@
 """`office config` (git-config style editing) and `office setup` (its interactive form).
 
-Both edit the user file (~/.config/auto-office/config.yaml) or, with --repo, the
+Both edit the user file (paths.user_config_path(): ~/.config/auto-office/config.yaml unless XDG_CONFIG_HOME or
+OFFICE_USER_CONFIG says otherwise) or, with --repo, the
 repo file (.auto-office/config.yaml). They write only what the person set, never
 the shipped defaults, so a later release can still change a default. Every edit
 is resolved and validated before it is written, and a running run keeps the
@@ -357,9 +358,10 @@ def config(*, key: str | None, value: str | None, tier: str | None, unset: bool 
         if not (editor := os.environ.get("VISUAL") or os.environ.get("EDITOR")):
             raise _usage("set $EDITOR to use --edit", next_step=f"edit {target} by hand")
         target.parent.mkdir(parents=True, exist_ok=True)
+        notes = paths.stranded_user_config_notes()
         subprocess.run([*shlex.split(editor), str(target)], check=False)
         _validate(_load(target), tier or "user", cwd)
-        return Result(lines=[f"edited {target}"], next="office config --list")
+        return Result(lines=[f"edited {target}"], next="office config --list", notices=notes)
     if list_:
         return _list(tier, all_, origin, cwd)
     if unset:
@@ -463,10 +465,11 @@ def _set(key: str, raw: str, tier: str, force: bool, cwd: Path) -> Result:
     value = _coerce(key, raw)
     _set_path(data, key.split("."), value)
     warnings = _validate(data, tier, cwd)
+    notes = paths.stranded_user_config_notes()
     backup = _write(target, data)
-    res = Result(lines=[f"set {key}={_show(key, value)} ({tier})"], next=_applies_next(),
+    res = Result(lines=[f"set {key}={_show(key, value)} ({tier})", f"wrote {target}"], next=_applies_next(),
                  data={"key": key, "value": value, "tier": tier, "path": str(target)})
-    res.notices += [f"warning: {w}" for w in warnings]
+    res.notices += [f"warning: {w}" for w in warnings] + notes
     if backup:
         res.notices.append(f"note: comments in {target} are not kept; the original is at {backup}")
     return res
@@ -479,9 +482,10 @@ def _unset(key: str, tier: str, cwd: Path) -> Result:
         raise OfficeError("not-set", f"{key} is not set in the {tier} file", exit_code=1,
                           next_step="office config --list")
     _validate(data, tier, cwd)
+    notes = paths.stranded_user_config_notes()
     backup = _write(target, data)
-    res = Result(lines=[f"unset {key} ({tier}); the default applies again unless another file sets it"],
-                 next=_applies_next(), data={"key": key, "tier": tier, "path": str(target)})
+    res = Result(lines=[f"unset {key} ({tier}); the default applies again unless another file sets it", f"wrote {target}"],
+                 next=_applies_next(), data={"key": key, "tier": tier, "path": str(target)}, notices=notes)
     if backup:
         res.notices.append(f"note: comments in {target} are not kept; the original is at {backup}")
     return res
@@ -853,9 +857,10 @@ def apply_changes(tier: str, changes: list[tuple[str, Any]], cwd: Path | None = 
         else:
             _set_path(data, key.split("."), value)
     _validate(data, tier, cwd)
+    notes = paths.stranded_user_config_notes()
     backup = _write(target, data)
     res = Result(lines=[f"wrote {len(changes)} setting(s) to {target}"], next=_applies_next(),
-                 data={"changed": [k for k, _ in changes], "tier": tier, "path": str(target)})
+                 data={"changed": [k for k, _ in changes], "tier": tier, "path": str(target)}, notices=notes)
     if backup:
         res.notices.append(f"note: comments in {target} are not kept; the original is at {backup}")
     return res

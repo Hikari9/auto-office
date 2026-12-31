@@ -197,7 +197,7 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
         config, warnings = cfg.resolve(caller_top, sets, files=files)
     except ValueError as exc:
         raise Usage("bad-config", f"config is invalid: {exc}",
-                    next_step="fix ~/.config/auto-office/config.yaml or .auto-office/config.yaml, then retry")
+                    next_step=f"fix {paths.user_config_path()} or .auto-office/config.yaml, then retry")
     pinned = {**config, cfg.FILE_BLOCKS_KEY: cfg.file_blocks(caller_top, files)}
     # Complexity is not a risk signal: the size class is recorded beside the risk, not inside it.
     risk = cfg.resolve_risk(config, blast_radius, None, irreversible)
@@ -258,7 +258,7 @@ def start(goal: str, *, cwd: Path | None = None, gear: str | None = None, playbo
                 eligibility_config = cfg.resolve(caller_top, non_auth_sets, files=files)[0]
             except ValueError as exc:
                 raise Usage("bad-config", f"config is invalid: {exc}",
-                            next_step="fix ~/.config/auto-office/config.yaml or .auto-office/config.yaml, then retry")
+                            next_step=f"fix {paths.user_config_path()} or .auto-office/config.yaml, then retry")
     try:
         eligibility = (planner_eligibility.check(eligibility_config, gear, orchestrator) if orchestrator is not None
                        else planner_eligibility.undeclared())

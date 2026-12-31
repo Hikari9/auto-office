@@ -6,6 +6,10 @@ One line or short list per version, newest first. The version itself lives only 
 
 - Plan, code and integration reviewers have no minimum benchmark score. The preferred order (Luna high, then Opus low) and the role denies decide who reviews, so new releases can review before they are scored. Executor minimums are unchanged. Integration review now denies by name the routes that only the old minimum kept out: Opus 5.6 above low, Sonnet 5.6, Sol 6.2 and Neon. A user config can still set its own minimum in `roles.<role>.floor.min_benchmark_index`.
 
+## 3.63.1
+
+- `XDG_CONFIG_HOME` moves the user settings file (#1862). The file is `OFFICE_USER_CONFIG`, else `$XDG_CONFIG_HOME/auto-office/config.yaml`, else `~/.config/auto-office/config.yaml`; an empty variable counts as unset, and the files beside it (adapters, `catalog.yaml`, `cli-runtimes.tsv`, `override.key`) follow it. Nothing is copied or moved: when an older `~/.config` settings file is left unread, `office doctor` and the commands that write settings name it and how to keep it with `OFFICE_USER_CONFIG`. The settings writes print the path of the file they changed, and a repository write names the repo file. Messages that name the settings file give its resolved path. The supervisor scan test records only the supervisor's own sleeps.
+
 ## 3.63.0
 
 - Reviews follow the newest released Opus and Luna. The newest Opus at low and Luna at high now pass the plan, code and integration reviewer benchmark floor with no user allow, and a reviewer allow can name a family as `<harness>/<alias>-latest@<effort>` (for example `claude/opus-latest@low`). `<model>@latest` is refused, and the shipped Luna reviewer rules now bind every Luna generation.
