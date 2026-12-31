@@ -1,6 +1,6 @@
 # #871: Mutable executor/planner policy data. Runtime catalog route facts remain in TSV files.
 schema_version: 1
-policy_version: owner-xs-xl-peers-2026-12-22-claude-lineage
+policy_version: owner-xs-xl-peers-2026-12-31-frontend-slate
 # 2026-12-19 re-pin: AA rescaled its Engineering Index (mean 4.37 lower on the 28 of the 29 scored model-efforts that also have a November score), so each
 # floor is the November floor minus 4 (XS 31, S 37, M 40, L 45, XL 52 in the 2026-11 snapshot). The qualifying set per size is unchanged.
 # A run pinned before this change keeps the (2026-11) index and those floors with its pinned runtime.
@@ -15,7 +15,7 @@ floors: {XS: 27, S: 33, M: 36, L: 41, XL: 48}
 # harness and flag). Helium clears XS 27, S 33 and M 36 on its own 2026-12-19 scores (34, 47, 55) with no floor exception, and runs
 # behind the same exact qualification/trial gate (hydrogen_trials), counted per model. Hydrogen keeps its reviewer allows, `--as` pins and
 # worker rows, and is the rollback: restore these rows to gemini-4-hydrogen.
-# Frontend bias moves the existing Gemini row for this task only; it adds no route.
+# At S, the frontend bias moves the existing Gemini row for this task only; it adds no route. M and L use executor_frontend.
 # These entries do not grant conformance, trust, quota, or a size-floor exemption.
 # Haiku xhigh S clears S 33 on its published 2026-12-19 score (36); its explicit missing-score exception below is retained
 # but dormant, a fallback only if that score is withdrawn. The #1360 canary loss remains relevant local evidence, not a benchmark score.
@@ -39,13 +39,24 @@ executor_preferred:
     - {rung: 1, model_id: anthropic/claude-sonnet, effort: high, harness: claude}
     - {rung: 2, model_id: gemini-4-neon, effort: medium, harness: agy}
     - {rung: 2, model_id: gpt-6.2-sol, effort: medium, harness: codex}
-    # Rico 2026-12-14 ("Opus for UI/risky L only"): Opus medium is not on the default L slate. An `escalation` row
-    # moves to rung 1 only for a task that is frontend-heavy, plans integration_risk high, or has intent migration.
-    - {rung: 3, model_id: anthropic/claude-opus, effort: medium, harness: claude, escalation: true}
+    # Rico 2026-12-30 ("Sonnet high becomes the candidate instead of opus when task is not frontend"): no Opus here,
+    # also not for integration_risk high or a migration. This replaces the 2026-12-14 Opus medium escalation row.
   XL:
     - {rung: 1, model_id: gpt-6.2-sol, effort: high, harness: codex}
     - {rung: 1, model_id: anthropic/claude-opus, effort: high, harness: claude}
     - {rung: 1, model_id: gemini-4-neon, effort: high, harness: agy}
+# Rico 2026-12-30 (#1852): the whole slate of a frontend-heavy M or L task ("Opus low leads, then Neon high. But let
+# office decide based on usage remaining"). `lead` rows rank ahead of the others whenever they qualify; between two lead
+# rows the ordinary score decides, quota included. `frontend_only` keeps a route off every other task of that size.
+# No gate is lifted. `routing.frontend_gemini: false` switches this slate off.
+executor_frontend:
+  M:
+    - {rung: 1, model_id: gemini-helium, effort: high, harness: agy, conditional: true, lead: true}
+    - {rung: 2, model_id: anthropic/claude-sonnet, effort: high, harness: claude}
+  L:
+    - {rung: 1, model_id: anthropic/claude-opus, effort: low, harness: claude, lead: true, frontend_only: true}
+    - {rung: 2, model_id: gemini-4-neon, effort: high, harness: agy, lead: true}
+    - {rung: 3, model_id: anthropic/claude-sonnet, effort: high, harness: claude}
 # #1555 changes executors only. Workers retain their previous size preferences.
 worker_preferred:
   XS:
@@ -84,8 +95,8 @@ planner_preferred:
     - {model_id: gpt-6-astra, effort: high, harness: codex}
     - {model_id: gemini-4-argon, effort: high}
 model_restrictions:
-  # #1555: L admits only the Opus medium lane; XL keeps every effort, so Opus low stays XL-only as before.
-  - {model_id: anthropic/claude-opus, allowed_sizes: [L, XL], size_efforts: {L: [medium]}, reason: "Opus is reserved for L/XL subtasks (got {size})"}
+  # L admits only Opus low, for the frontend slate (#1852); XL keeps every effort.
+  - {model_id: anthropic/claude-opus, allowed_sizes: [L, XL], size_efforts: {L: [low]}, reason: "Opus is reserved for L/XL subtasks (got {size})"}
   - {model_id: anthropic/claude-sonnet, allowed_harnesses: [claude, agy, hermes], reason: "Sonnet harness must be Claude Code, agy or Hermes"}
 # Worker model restrictions remain at the pre-1555 policy.
 worker_model_restrictions:

@@ -20,21 +20,23 @@ Filter in this exact order: hard exclusions → adapter validity/trust → requi
 
 ## Executor owner preferences (#1555)
 
-The 2026-12-10 executor decision is represented exactly in `catalog/executor-policy.yaml`:
+The executor order lives in `catalog/executor-policy.yaml`; `office route policy --effective --role executor` prints the current one. The 2026-12-10 decision, with the L row as changed on 2026-12-14 and 2026-12-30 (#1852):
 
 | Task size | First advisory rung | Second advisory rung |
 | --- | --- | --- |
 | XS | Terra low = Haiku high = Hydrogen low* | — |
 | S | Terra medium = Haiku xhigh | Hydrogen medium* |
 | M | Terra high = Sonnet high = Hydrogen high* | — |
-| L | Claude Opus medium | Neon medium = Sol medium |
+| L | Sonnet high | Neon medium = Sol medium |
+| M, frontend-heavy | Helium high* | Sonnet high |
+| L, frontend-heavy | Opus low, then Neon high | Sonnet high |
 | XL | Sol high = Claude Opus high = Neon high | — |
 
-These are the registered GPT-6.1 Terra, Claude 5.5, Gemini 4 and GPT-6.2 Sol routes. `=` means equal advisory preference, not equal measured quality or fixed dispatch order. The next rung is a soft preference, never a forced fallback. Additional qualifying routes remain eligible. Hydrogen (`*`) still goes through its existing exact qualification/trial gate. Frontend bias only promotes the existing Gemini entry; it neither adds a route nor lifts a gate.
+These are the registered GPT-6.1 Terra, Claude 5.5, Gemini 4 and GPT-6.2 Sol routes. `=` means equal advisory preference, not equal measured quality or fixed dispatch order. The next rung is a soft preference, never a forced fallback. Additional qualifying routes remain eligible. Hydrogen (`*`) still goes through its existing exact qualification/trial gate. A frontend-heavy M or L task uses its own slate (`executor_frontend`): the first-rung routes lead whenever they qualify, and the ordinary score, quota included, orders Opus and Neon. At S the frontend bias only promotes the existing Gemini entry. Neither lifts a gate, and `routing.frontend_gemini: false` turns both off.
 
 Only the executor role changes. Workers retain the prior XS–XL preferences and model restrictions in the explicit `worker_preferred` and `worker_model_restrictions` compatibility tables. Policy snapshots without those optional tables retain the historical shared behavior. Worker effort inference, worker floor exceptions, planner preferences, and every reviewer/verifier policy remain unchanged.
 
-Claude Opus medium is allowed only at L, and high only at XL. Claude Opus xhigh/max and all AGY Opus executor routes remain denied; Claude low retains its prior neutral policy and must clear the normal routing gates. Exact outside-size denials let Opus conformance probes pass through their normal qualification gates without a task size. Automatic executor routing still rejects size-limited Opus when the policy size is unclassified, including legacy/raw requests; a neutral unsized probe policy is not an automatic dispatch grant. Sol medium is explicitly denied at XS/S/M/XL and allowed at L. The owner-authorized Haiku xhigh S missing-score exception is preserved exactly. Its prior canary loss (#1360) remains relevant evidence; the preference is not a fabricated Engineering Index score or a claim that the canary succeeded.
+Claude Opus low is allowed at L, automatically only for a frontend-heavy task, and high only at XL. Opus medium at L is neutral: automatic routing refuses it and a route the user names still runs. Claude Opus xhigh/max and all AGY Opus executor routes remain denied; Claude low at the other sizes retains its prior neutral policy and must clear the normal routing gates. Exact outside-size denials let Opus conformance probes pass through their normal qualification gates without a task size. Automatic executor routing still rejects size-limited Opus when the policy size is unclassified, including legacy/raw requests; a neutral unsized probe policy is not an automatic dispatch grant. Sol medium is explicitly denied at XS/S/M/XL and allowed at L. The owner-authorized Haiku xhigh S missing-score exception is preserved exactly. Its prior canary loss (#1360) remains relevant evidence; the preference is not a fabricated Engineering Index score or a claim that the canary succeeded.
 
 Automatic executor picks keep the existing size and role floors even when a user allow names the exact task size. This supersedes the executor portion of #1428's size-scoped allowance; it does not change worker or non-adaptive role allowance behavior, stage-3 vision semantics, explicit named score exceptions, or the Hydrogen specialist gate. A genuinely user-quoted manual pin and the legacy explicit `RecordedOverride` API remain separate authority paths; this change does not relabel them as automatic picks. See [the path-by-path floor audit](../docs/routing-floor-audit.md).
 

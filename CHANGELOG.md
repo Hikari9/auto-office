@@ -2,9 +2,17 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
-## 3.61.18
+## 3.62.1
 
 - The agy quota probe reads the Gemini weekly limit again (#1850). It takes both windows from `agy usage --json` and reports the lower one; before, it showed the 5-hour number as the tightest. Each family names its source, and a number without a weekly window says so. A stalled Google endpoint no longer holds back an answer agy already gave.
+
+## 3.62.0
+
+- Frontend-heavy building tasks have their own order at M and L (#1852). M: Gemini Helium high, then Sonnet 5.6 high. L: Opus 5.6 low, then Gemini 4 Neon high, with quota weighed between them, then Sonnet 5.6 high. Every other L task starts on Sonnet 5.6 high, also with high integration risk or a migration; Opus medium no longer leads. `routing.frontend_gemini: false` switches it off, also for open runs.
+
+## 3.61.19
+
+- A route's record names the true reason it did not get the task (#1851). `not-in-catalog` is used only for a route the catalog does not have; a relaunch keeps the ranking that chose its route. At M and L the slate has four places again, so a route of another model stays a fallback behind the Sonnet routes; the first choice does not change. A Hydrogen or Helium refusal says when the last receipt is for an older agy version.
 
 ## 3.61.17
 

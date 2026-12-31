@@ -257,7 +257,7 @@ def resolve(repo_root: Path | None, sets: list[str] | None = None,
     from office import adaptive
     from office import harness_preference, hydrogen_trials
     problems = (adaptive.validate(effective) + hydrogen_trials.validate(effective) + harness_preference.validate(effective)
-                + _validate_claude_permission(effective)
+                + _validate_claude_permission(effective) + _validate_frontend_gemini(effective)
                 + _canary_problems((effective.get("review") or {}).get("canary", {}))
                 + route_policy.validate_discovery(effective)
                 + route_policy.validate_user_policy(effective) + route_policy.validate_ceiling(effective))
@@ -265,6 +265,11 @@ def resolve(repo_root: Path | None, sets: list[str] | None = None,
         raise ValueError("; ".join(problems))
     effective[route_policy.DIGEST_KEY] = route_policy.policy_digest(effective)
     return effective, warnings
+
+
+def _validate_frontend_gemini(effective: dict) -> list[str]:
+    value = (effective.get("routing") or {}).get("frontend_gemini", True)
+    return [] if isinstance(value, bool) else [f"routing.frontend_gemini must be true or false, not {value!r}"]
 
 
 def _validate_claude_permission(effective: dict) -> list[str]:
