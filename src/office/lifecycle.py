@@ -740,8 +740,7 @@ def _closeout(con, run: dict, landing: dict, res: Result, *, handoff: str | None
                                   f"{_sweep_own(con, run, res)}" + tail)
         return
     res.data["own_swept"] = True
-    lines, ask, summary = closeout.finish(con, run, landing, pr=pr)
-    res.lines.extend(lines)
+    ask, summary = closeout.finish(con, run, landing, res, pr=pr)
     if ask:
         res.next = ask
     res.data["closeout"] = {"summary": summary, "ask": ask}
@@ -763,7 +762,7 @@ def _sweep_own(con, run: dict, res: Result) -> str:
         res.add(f"saved {len(cleaned['patches'])} patch file(s) of unmerged work: {cleaned['patches'][0]}"
                 + (" ..." if len(cleaned["patches"]) > 1 else ""))
     held = [k for k in cleaned["kept"] if k.get("path")]
-    res.lines.extend(f"kept worktree {k['path']} ({k['reason']})" for k in held)
+    closeout.report_kept(res, held)
     return f"{len(cleaned['removed'])} worktree(s) removed" + (f", {len(held)} kept" if held else "")
 
 
