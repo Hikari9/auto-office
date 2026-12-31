@@ -108,6 +108,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_reuse_compact.py` | retire |
 | `tests/test_review.py` | retire |
 | `tests/test_review_no_verdict_rate.py` | keep |
+| `tests/test_review_pycache_cleanup.py` | keep |
 | `tests/test_route_policy.py` | consolidate |
 | `tests/test_route_probe.py` | keep |
 | `tests/test_route_probe_agy.py` | keep |
@@ -567,6 +568,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_lane_repair_review.py` | keep |
 | `tests/v31/test_lane_repair_routing.py` | keep |
 | `tests/v31/test_issue_1786_supervisor_upgrade.py` | keep |
+| `tests/v31/test_issue_1848_dead_entries.py` | keep |
 | `tests/v31/test_issue_1659_main_verify_timeout.py` | keep |
 | `tests/v31/test_issue_1533_conflict_lane.py` | keep |
 | `tests/v31/test_land_review_status.py` | keep |
