@@ -242,7 +242,7 @@ def report_kept(res: Result, kept: list[dict]) -> None:
     size (cleanup._add_kept, as `office gc` prints them); each other kept worktree keeps its own line. --verbose shows
     each leftover folder, and the JSON data lists every entry."""
     from office import cleanup
-    cleanup._add_kept(res, kept, lambda item: f"kept worktree {item['path']} ({item['reason']})")
+    cleanup._add_kept(res, kept, cleanup.kept_worktree_line)
     res.data["kept"] = kept
 
 

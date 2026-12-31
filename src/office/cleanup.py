@@ -1246,9 +1246,10 @@ def _gc_summary(report: dict) -> str:
     return line
 
 
-def auto_gc(con, run: dict, *, sweep_own: bool = True) -> list[str]:
+def auto_gc(con, run: dict, *, sweep_own: bool = True, res: Result | None = None) -> list[str]:
     """End of every close, in any end state: sweep this run (#1393), then older
-    finished runs under a time budget. While a gc or another close sweeps, those older runs are left to it (#1823)."""
+    finished runs under a time budget. While a gc or another close sweeps, those older runs are left to it (#1823).
+    With res, the kept folders also reach its verbose lines and its data["kept"] (abandon's JSON)."""
     lines = []
     try:
         current = state.get_run(con, run["id"])
@@ -1279,7 +1280,12 @@ def auto_gc(con, run: dict, *, sweep_own: bool = True) -> list[str]:
                              f"kept {len(held)}, {'at least ' if own.get('bytes_exact') is False else ''}"
                              f"~{own['bytes']/1e9:.3f} GB reclaimed"
                              + (f", {len(own.get('patches', []))} patch file(s) saved" if own.get("patches") else ""))
-            lines.extend(f"kept worktree {k['path']} ({k['reason']})" for k in held)
+            kept = Result()
+            _add_kept(kept, held, kept_worktree_line)
+            lines.extend(kept.lines)
+            if res is not None:
+                res.verbose.extend(kept.verbose)
+                res.data["kept"] = held
         with _close_pass() as busy:
             if busy:
                 # The worktree sweep waits for the other one; cache folders do not (#1848).
@@ -1383,6 +1389,10 @@ def prune_offer(con, *, interactive: bool, ask=input) -> list[str]:
 def _detail_line(detail: dict) -> str:
     return (f"  {detail['path']} ({detail['modified_at']}): "
             + (f"kept — {detail['blocker']}" if detail["blocker"] else "candidate; evidence verified"))
+
+
+def kept_worktree_line(item: dict) -> str:
+    return f"kept worktree {item['path']} ({item['reason']})"
 
 
 def _add_kept(res: Result, items: list[dict], show, *, key: str = "reason") -> None:
