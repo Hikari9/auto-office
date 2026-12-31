@@ -2,6 +2,14 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.62.3
+
+- Remove reviewer Python caches after dispatches and finished runs, including during garbage collection (#1848). A spent budget, a gc running beside it, an age limit, a declined cleanup or a completed prune no longer keeps a finished run's cache.
+
+## 3.62.2
+
+- `office gc` no longer repeats a finished run whose repository is gone (its folder is missing from a parent that is still there, or it is no longer a Git repository) as a discovery failure on every pass (#1848). It is counted in one line instead. A folder such a run still holds is listed with its reason. Each sweep decides from disk again, so a repository that returns is swept as before. Leftover folders Git does not register are one line with their count and size; `--verbose` and `--json` still name each path.
+
 ## 3.62.1
 
 - The agy quota probe reads the Gemini weekly limit again (#1850). It takes both windows from `agy usage --json` and reports the lower one; before, it showed the 5-hour number as the tightest. Each family names its source, and a number without a weekly window says so. A stalled Google endpoint no longer holds back an answer agy already gave.
