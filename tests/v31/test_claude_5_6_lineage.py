@@ -67,6 +67,7 @@ def _expected(before: dict, kind: str) -> dict:
     return out
 
 
+# The snapshot also carries later owner changes to the same table (#1774 Helium reviewers, #1852 Opus low at L).
 def test_the_resolved_table_is_unchanged_except_that_claude_opus_and_sonnet_moved_to_5_6(tmp_path, monkeypatch):
     root = _tree(tmp_path, monkeypatch)
 
@@ -121,9 +122,10 @@ def test_opus_5_6_is_never_an_automatic_executor_below_l(size, effort):
     assert {r["category"] for r in result["rejected"]} <= {"role-deny", "size-model-restriction"}
 
 
-def test_opus_5_6_medium_still_runs_at_l():
-    result = routing.route(_request("L", [_claude("claude-opus-5-6", "medium")]))
-    assert result["selected"] == "claude@2/claude-opus-5-6@medium", result
+def test_opus_5_6_low_replaces_medium_as_the_opus_route_at_l():
+    # #1852: frontend-heavy tasks only; route_role holds it back from the others.
+    result = routing.route(_request("L", [_claude("claude-opus-5-6", "medium"), _claude("claude-opus-5-6", "low")]))
+    assert result["selected"] == "claude@2/claude-opus-5-6@low", result
 
 
 REVIEW_INDEX = "Artificial Analysis Intelligence Index v4.3.2"
@@ -408,8 +410,7 @@ def test_a_generation_registered_at_one_effort_takes_only_that_effort(tmp_path, 
     assert [planner[size][0]["model_id"] for size in ("M", "L", "XL")] == [
         "claude-opus-5-7", "claude-opus-5-6", "claude-opus-5-6"]
     allowed = {r["route"] for r in route_policy.SEED_ROLE_RULES if r["state"] == "allow"}
-    assert {"claude@2/claude-opus-5-7@low", "claude@2/claude-opus-5-6@medium",
-            "claude@2/claude-opus-5-6@high"} <= allowed
+    assert {"claude@2/claude-opus-5-7@low", "claude@2/claude-opus-5-6@high"} <= allowed
     assert not {"claude@2/claude-opus-5-7@medium", "claude@2/claude-opus-5-7@high"} & allowed
     seed = cfg.load_yaml(cfg.default_config_path())["roles"]["visual_reviewer"]["preferred_seed"]
     assert {"model_id": "claude-opus-5-7", "harness": "claude", "effort": "low"} in seed

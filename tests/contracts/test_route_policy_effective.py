@@ -12,8 +12,15 @@ EXECUTOR_SLATES = {
     "XS": f"1 codex/gpt-6.1-terra@low > 1 claude/claude-haiku-5-5@high > 1 agy/gemini-helium@low {GATE}",
     "S": f"1 codex/gpt-6.1-terra@medium > 1 claude/claude-haiku-5-5@xhigh > 2 agy/gemini-helium@medium {GATE}",
     "M": f"1 codex/gpt-6.1-terra@high > 1 claude/claude-sonnet-5-6@high > 1 agy/gemini-helium@high {GATE}",
-    "L": "1 claude/claude-sonnet-5-6@high > 2 agy/gemini-4-neon@medium > 2 codex/gpt-6.2-sol@medium > 3 claude/claude-opus-5-6@medium (escalation: only for frontend-heavy, integration_risk high or migration tasks)",
+    "L": "1 claude/claude-sonnet-5-6@high > 2 agy/gemini-4-neon@medium > 2 codex/gpt-6.2-sol@medium",
     "XL": "1 codex/gpt-6.2-sol@high > 1 claude/claude-opus-5-6@high > 1 agy/gemini-4-neon@high",
+}
+# #1852: what a frontend-heavy task of the size uses instead; XS and XL have no such text.
+FRONTEND = {
+    "XS": "", "XL": "",
+    "S": "; a frontend-heavy task moves its agy gemini-* rung to rung 1 for that task only",
+    "M": f"; a frontend-heavy task uses 1 agy/gemini-helium@high {GATE} > 2 claude/claude-sonnet-5-6@high",
+    "L": "; a frontend-heavy task uses 1 claude/claude-opus-5-6@low > 2 agy/gemini-4-neon@high > 3 claude/claude-sonnet-5-6@high",
 }
 HYDROGEN_VISUAL = ("agy/gemini-4-hydrogen@low (conditional, not dispatching without the user's exact allow: "
                    "office route allow agy/gemini-4-hydrogen@low --role visual_reviewer)")
@@ -41,9 +48,8 @@ def test_every_executor_size_slate_renders_in_rung_order(fresh_install):
     result = routecmd.policy(role="executor", effective=True)
     for size, slate in EXECUTOR_SLATES.items():
         [line] = lines_with(result, f"executor slate {size}: ")
-        assert line.startswith(f"  executor slate {size}: {slate}; ")
-        assert "frontend-heavy task moves its agy gemini-* rung to rung 1" in line
-    assert [row["rung"] for row in result.data["executor_slates"]["L"]] == [1, 2, 2, 3]
+        assert line == f"  executor slate {size}: {slate}{FRONTEND[size]}"
+    assert [row["rung"] for row in result.data["executor_slates"]["L"]] == [1, 2, 2]
     assert [row["rung"] for row in result.data["executor_slates"]["XL"]] == [1, 1, 1]
 
 

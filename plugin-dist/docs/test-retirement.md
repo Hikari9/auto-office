@@ -222,6 +222,8 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/test_issue_1163_hydrogen_user_allow.py` | keep |  |
 | `tests/test_issue_1166_hydrogen_user_allow_candidates.py` | keep |  |
 | `tests/test_issue_1168_hydrogen_canary.py` | keep |  |
+| `tests/test_issue_1851_route_reasons.py` | keep |  |
+| `tests/test_issue_1852_frontend_slate.py` | keep |  |
 | `tests/test_issue_1282_hydrogen_gate.py` | keep |  |
 | `tests/test_issue_1414_gemini_reviewers_stale_probes.py` | keep |  |
 | `tests/test_issue_927_onboarding_wording.py` | keep |  |
@@ -386,6 +388,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1384_worktree_gc.py` | keep |  |
 | `tests/v31/test_issue_1393_worktree_lifecycle.py` | keep |  |
 | `tests/v31/test_issue_1438_inline_revision.py` | keep |  |
+| `tests/v31/test_issue_1848_dead_entries.py` | keep |  |
 | `tests/v31/test_issue_267.py` | keep |  |
 | `tests/v31/test_issue_268.py` | keep |  |
 | `tests/v31/test_issue_399_dispatch_recovery.py` | keep |  |
@@ -703,7 +706,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1533_conflict_lane.py` | keep |  |
 | `tests/v31/test_land_review_status.py` | keep |  |
 
-Totals: {'keep': 457, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 460, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

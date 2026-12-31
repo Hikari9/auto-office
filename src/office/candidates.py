@@ -1380,6 +1380,17 @@ def discovery_inputs(con: sqlite3.Connection, run: dict, role: str, candidates: 
                               for k in ("task_size", "bounds", "domain")}}}
 
 
+def frontend_gemini(run: dict, config: dict) -> bool:
+    """`routing.frontend_gemini` from the live user and repo config, so switching it off also reaches open runs.
+    When the live config cannot be read, the run's pinned value decides."""
+    root = run.get("repo_root")
+    try:
+        config, _ = office_config.resolve(Path(root) if root else None)
+    except Exception:  # noqa: BLE001 - an unreadable config is reported by the policy read, not here
+        pass
+    return (config.get("routing") or {}).get("frontend_gemini", True) is not False
+
+
 def route_role(con: sqlite3.Connection, config: dict, run: dict, role: str, *,
                task_id: str | None = None, override: str | None = None,
                exclude: set[str] | None = None, probe: bool = True, exact: str | None = None,
@@ -1416,16 +1427,15 @@ def route_role(con: sqlite3.Connection, config: dict, run: dict, role: str, *,
     sized_work = role in routing.ADAPTIVE_ROLES
     effective_task_size = (descriptor_for_route.get("task_size") if sized_work else None) or \
         (run.get("risk") or {}).get("size_class")
+    frontend = None
     seed = None if override else _preferred_seed(policy_cfg, run, effective_task_size, role=role,
                                                    executor_policy=executor_policy)
     if seed and role == "executor" and _uses_size_slate(policy_cfg, run, effective_task_size, role, executor_policy):
-        # AA v5: a frontend-heavy task tries its size's agy gemini-* rung first. Same routes, same gates.
-        seed = executor_slates.frontend_bias(seed, descriptor_for_route, (task_for_route or {}).get("scope")) or seed
-        # Rico 2026-12-14: Opus medium at L only for UI or risky tasks (frontend, integration_risk high, migration).
-        plan_task = next((t for t in ((state.current_plan(con, run["id"]) or {}).get("tasks") or [])
-                          if t.get("id") == task_id), None) if task_id and run.get("id") else None
-        seed = executor_slates.escalate(seed, effective_task_size, executor_slates.escalation_reason(
-            descriptor_for_route, (task_for_route or {}).get("scope"), plan_task), executor_policy) or seed
+        # #1852: a frontend-heavy M or L task has its own slate; S tries its agy gemini-* rung first. Same gates.
+        scope = (task_for_route or {}).get("scope")
+        if frontend_gemini(run, config):
+            frontend = executor_slates.frontend_slate(effective_task_size, descriptor_for_route, scope, executor_policy)
+            seed = frontend or executor_slates.frontend_bias(seed, descriptor_for_route, scope) or seed
     # A role allow, or an exact entry of the role's preferred list, makes a route dispatchable (#845).
     allow_policies = [route_policy.preferred_seed_policy(role, policy_cfg.get("preferred_seed") if seed else None),
                       *live]
@@ -1460,6 +1470,20 @@ def route_role(con: sqlite3.Connection, config: dict, run: dict, role: str, *,
                        task_id=task_id, payload=payload)
     from office import benchmarks
     snapshot = benchmarks.apply(run, candidates)
+    if role == "executor" and not (frontend or override or exact or manual or declared):
+        # A route named by hand or already chosen for this task keeps running; only a new automatic pick is held back.
+        # So does one the user allowed or listed: their word outranks the shipped slate (#845).
+        def users_own(c: dict) -> bool:
+            rule = route_policy.effective_role_state(c, role, allow_policies, effective_task_size)
+            return (rule["state"] == "allow" and rule["source"] not in ("shipped", "default")
+                    or routing.preferred_rank(c, seed) is not None)
+
+        held = [c for c in candidates if executor_slates.frontend_only(c, effective_task_size, executor_policy)
+                and not users_own(c)]
+        candidates = [c for c in candidates if c not in held]
+        skipped.extend({"candidate": f"{c['harness']}/{c['model_id']}@{c['effort']}", "category": "frontend-only",
+                        "reason": f"runs only on frontend-heavy {effective_task_size} tasks"} for c in held)
+    considered, narrowed = candidates, None
     if exclude:
         # Entries: an exact triple, "model:<harness>/<model>" (every effort of a
         # model that misbehaved), or "harness:<name>" (a shared quota/auth wall).
@@ -1467,9 +1491,12 @@ def route_role(con: sqlite3.Connection, config: dict, run: dict, role: str, *,
             return (routing.candidate_id(c) in exclude or f"harness:{c['harness']}" in exclude
                     or f"model:{c['harness']}/{c['invocation_model_id']}" in exclude)
         candidates = [c for c in candidates if not excluded(c)]
+        narrowed = "excluded from this decision"
     if exact:
+        narrowed = f"only the chosen route {exact} was checked again; its ranking is in the decision that chose it"
         candidates = [c for c in candidates if routing.candidate_id(c) == exact]
     if override:
+        narrowed = f"only the named route {override} was checked"
         want = parse_route_override(override)
         candidates = [c for c in candidates
                       if (c["model_id"] == want["model_id"] or c["invocation_model_id"] == want["model_id"])
@@ -1571,7 +1598,8 @@ def route_role(con: sqlite3.Connection, config: dict, run: dict, role: str, *,
         result = routing.route(request, connection=con) if observe or con.in_transaction else routing.route(request)
     if role in routing.ADAPTIVE_ROLES and effective_task_size in executor_policy["floors"] and seed:
         ideal = executor_slates.route_summary(seed, candidates, result.get("rejected") or [],
-                                              result.get("slate") or [])
+                                              result.get("slate") or [], considered=considered,
+                                              skipped=skipped, narrowed=narrowed)
         result["ideal_route_order"] = ideal
         if isinstance(result.get("selection_disclosure"), dict):
             result["selection_disclosure"]["ideal_route_order"] = ideal

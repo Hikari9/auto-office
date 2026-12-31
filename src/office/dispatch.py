@@ -870,6 +870,11 @@ def qualify_recorded_route(con, run: dict, task: dict, route: dict, *, observe: 
     for key in ("preferred_route", "fallback_routes"):
         if route.get(key) is not None:
             decision[key] = route[key]
+    ideal = (route.get("selection_disclosure") or {}).get("ideal_route_order")
+    # Records from before #1851 called every route this check left out not-in-catalog; those are not carried on.
+    if ideal and not any(row.get("status") in ("not-in-catalog", "not-rechecked") for row in ideal):
+        decision["ideal_route_order"] = ideal
+        decision["selection_disclosure"] = {**(decision.get("selection_disclosure") or {}), "ideal_route_order": ideal}
     decision["route_source"] = route.get("route_source") or "router"
     if authority.get("actor") == "orchestrator":
         decision["route_source"], decision["route_note"] = "orchestrator", "orchestrator choice"
@@ -977,6 +982,10 @@ def planned_route(con, run: dict, task: dict, *, override: str | None = None, re
     disclosure["reason"] = f"{disclosure['reason'].split('; ')[0]}; {note}"
     disclosure["adaptive"] = True
     disclosure["route_plan"] = {k: planned.get(k) for k in ("primary", "fallbacks", "chooser", "audit_id")}
+    ideal = executor_slates.with_selected(fresh.get("ideal_route_order"), rid)
+    if ideal:
+        disclosure["ideal_route_order"] = ideal
+        fresh = {**fresh, "ideal_route_order": ideal}
     rec = state.recorded_route(task)
     origin = _route_origin(rec) if i == 0 and rec else {}
     return {**fresh, "status": "selected", "selected": rid, "candidate": cand, "selection_disclosure": disclosure,
