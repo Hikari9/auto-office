@@ -1039,8 +1039,9 @@ def _clear_caches(out: dict, run_ids: list[str], *, dry_run: bool) -> None:
             out["kept"].append({"run_id": run_id, "path": "", "reason": f"pycache: {str(exc)[:160]}"})
 
 
-def _sweepable_ids(con, skip_run: str) -> list[str]:
-    rows = con.execute(f"SELECT r.id FROM runs r LEFT JOIN cleanup_runs c ON c.run_id=r.id WHERE {_SWEEPABLE}")
+def _cache_ids(con, skip_run: str | None) -> list[str]:
+    """Every closed or abandoned run but skip_run, whatever its age or receipts: the one cache-pass selection."""
+    rows = con.execute("SELECT id FROM runs WHERE phase IN (?, ?)", state.TERMINAL_PHASES)
     return [row["id"] for row in rows if row["id"] != skip_run]
 
 
@@ -1103,9 +1104,9 @@ def _gc(con, *, dry_run: bool, older_than: float | None, skip_run: str | None, b
         except Exception as exc:  # one bad run never stops the sweep or a close
             failed.add(run["id"])
             out["kept"].append({"run_id": run["id"], "path": "", "reason": f"gc error: {str(exc)[:200]}"})
-    # Cache folders are their own pass: a spent budget or a gc running beside this one does not
-    # leave a finished run's bytecode behind (#1848). Repository and worktree receipts do not gate it.
-    _clear_caches(out, [run["id"] for run in runs], dry_run=dry_run)
+    # Cache folders are their own pass over every finished run: age, receipts, prunes, the budget and a gc
+    # running beside this one do not keep a run's bytecode (#1848).
+    _clear_caches(out, _cache_ids(con, skip_run), dry_run=dry_run)
     if max_gb is not None:
         _cap(con, out, max_bytes=int(max_gb * 1e9), dry_run=dry_run, skip_run=skip_run, visited=visited, failed=failed,
              fetched=fetched, tips_cache=tips_cache)
@@ -1266,7 +1267,7 @@ def auto_gc(con, run: dict, *, sweep_own: bool = True) -> list[str]:
             if busy:
                 # The worktree sweep waits for the other one; cache folders do not (#1848).
                 cached = {"kept": [], "cache_folders": 0, "cache_bytes": 0}
-                _clear_caches(cached, _sweepable_ids(con, run["id"]), dry_run=False)
+                _clear_caches(cached, _cache_ids(con, run["id"]), dry_run=False)
                 lines.extend(f"pycache cleanup {short(k['run_id'])}: {k['reason']}" for k in cached["kept"])
                 lines.append(f"gc: {busy}; older finished runs are left to it")
             else:

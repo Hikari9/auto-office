@@ -4,7 +4,7 @@ One line or short list per version, newest first. The version itself lives only 
 
 ## 3.62.3
 
-- Remove reviewer Python caches after dispatches and finished runs, including during garbage collection (#1848). A spent budget or a gc running beside it no longer keeps a finished run's cache.
+- Remove reviewer Python caches after dispatches and finished runs, including during garbage collection (#1848). A spent budget, a gc running beside it, an age limit, a declined cleanup or a completed prune no longer keeps a finished run's cache.
 
 ## 3.62.2
 
