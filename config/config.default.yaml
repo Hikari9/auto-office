@@ -57,6 +57,9 @@ cost_policy:
 # replayable and inspectable (office inspect route / learner); omit a key to
 # keep its default. Preference is weighted evidence, capped at 0.25.
 routing:
+  # A frontend-heavy M or L task uses the slate in catalog/executor-policy.yaml `executor_frontend`, and an S task tries
+  # Gemini first (#1852). false routes it like any other task. Read from the live config, so it also reaches open runs.
+  frontend_gemini: true
   # Owner #1143 canary is independently disabled even when generic discovery is on.
   # A local operator may only turn it on AFTER exact effort/identity, authorization,
   # sandbox, process cleanup and fallback evidence are verified. Hard 3/20 caps

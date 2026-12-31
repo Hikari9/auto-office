@@ -199,9 +199,10 @@ def selection_disclosure(role: str, chosen: dict, preferred_seed, cost_policy: s
     if bias := next((row for row in preferred_seed or [] if row.get("frontend_bias")), None):
         reasons.append(f"frontend-heavy task ({bias['frontend_bias']}): {bias.get('harness')}/{bias['model_id']}"
                        f"@{bias.get('effort')} moved to rung 1 for this task only; no route added, no gate lifted")
-    if esc := next((row for row in preferred_seed or [] if row.get("escalation_reason")), None):
-        reasons.append(f"{esc['escalation_reason']}: {esc.get('harness')}/{esc['model_id']}@{esc.get('effort')} "
-                       f"moved to rung 1 for this task only; no route added, no gate lifted")
+    if leads := [row for row in preferred_seed or [] if row.get("frontend_lead")]:
+        names = ", ".join(f"{row.get('harness')}/{row['model_id']}@{row.get('effort')}" for row in leads)
+        reasons.append(f"frontend-heavy task ({leads[0]['frontend_lead']}): {names} ranked first while qualified; "
+                       "no gate lifted")
     invocation = chosen.get("invocation_model_id")
     prov = invocation_provenance(chosen)
     if not invocation or prov == "none":

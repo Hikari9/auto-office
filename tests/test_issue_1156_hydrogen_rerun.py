@@ -58,11 +58,12 @@ def test_manual_conformance_plain_connection_without_and_with_seeded_pass(tmp_pa
     try:
         assert plain.row_factory is None
         refusal = hydrogen_trials.manual_conformance(plain, cand, role="executor", size="S")
-        assert refusal == "Hydrogen manual route needs a fresh exact harness/model/effort conformance receipt"
+        assert refusal == "Hydrogen needs a fresh exact harness/model/effort conformance receipt"
 
         _seed_probe_row(plain, cand, result="fail")
         refusal = hydrogen_trials.manual_conformance(plain, cand, role="executor", size="S")
-        assert refusal == "Hydrogen manual route needs a fresh exact harness/model/effort conformance receipt"
+        assert refusal == ("Hydrogen needs a fresh exact harness/model/effort conformance receipt: "
+                           "the last probe result is fail")
 
         _seed_probe_row(plain, cand, result="pass")
         assert hydrogen_trials.manual_conformance(plain, cand, role="executor", size="S") is None

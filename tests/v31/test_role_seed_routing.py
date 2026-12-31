@@ -86,9 +86,10 @@ def test_route_policy_inspection_by_size(tmp_path, monkeypatch):
     rows = {(r["route"], r["state"]) for r in routecmd.policy(role="executor", effective=True, size="XL").data["effective"]}
     assert ("claude/claude-opus-5-6@medium", "deny") in rows
     assert ("claude/claude-opus-5-6@high", "allow") in rows
-    # #1555: L medium and XL high are separate effort-specific executor lanes.
+    # #1852: L low (frontend-heavy tasks) and XL high are separate effort-specific executor lanes. L medium has no allow.
     rows = {(r["route"], r["state"]) for r in routecmd.policy(role="executor", effective=True, size="L").data["effective"]}
-    assert ("claude/claude-opus-5-6@medium", "allow") in rows
+    assert ("claude/claude-opus-5-6@low", "allow") in rows
+    assert ("claude/claude-opus-5-6@medium", "neutral") in rows
     assert ("claude/claude-opus-5-6@high", "deny") in rows
     assert ("claude/claude-sonnet-5-6@high", "allow") in rows
     with pytest.raises(Exception):

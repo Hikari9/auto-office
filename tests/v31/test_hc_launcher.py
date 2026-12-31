@@ -950,3 +950,114 @@ def test_launch_in_hc_guesses_no_tab_when_the_window_does_not_list_the_orchestra
     assert res["launcher"] == "hc"
     argv = run_call(state)
     assert f"herdr.space={SPACE}" in argv and not any(a.startswith("herdr.tab=") for a in argv)
+
+@pytest.mark.approved
+def test_ended_herdr_reviewer_probes_only_when_cache_exists(env, monkeypatch):
+    from office import dispatch, paths, rerun
+    con, run = _reviewer(env, monkeypatch, 'herdr')
+    con.execute("UPDATE dispatches SET ended_at=?, status='failed' WHERE id='Dhc'", (LONG_AGO,))
+    calls = []
+    original_probe = dispatch._review_process_gone
+    monkeypatch.setattr(rerun, 'agent_alive', lambda d: False)
+    monkeypatch.setattr(dispatch, '_review_process_gone', lambda run, d: calls.append(d['id']) or original_probe(run, d))
+    dispatch.reap_orphans(con, run)
+    assert calls == []
+    cache = paths.run_dir(run['id']) / 'pycache' / 'Dhc'
+    cache.mkdir(parents=True)
+    monkeypatch.setattr(dispatch, '_review_process_gone', original_probe)
+    monkeypatch.setattr(rerun, 'agent_alive', lambda d: None)
+    dispatch.reap_orphans(con, run)
+    assert cache.is_dir()
+    def unavailable(d):
+        raise OSError('unavailable')
+    monkeypatch.setattr(rerun, 'agent_alive', unavailable)
+    dispatch.reap_orphans(con, run)
+    assert cache.is_dir()
+    monkeypatch.setattr(rerun, 'agent_alive', lambda d: False)
+    monkeypatch.setattr(dispatch, '_review_process_gone', lambda run, d: calls.append(d['id']) or original_probe(run, d))
+    dispatch.reap_orphans(con, run)
+    assert calls == ['Dhc'] and not cache.exists()
+
+
+@pytest.mark.approved
+def test_dead_reviewer_cache_waits_for_agent_then_reaps(env, monkeypatch):
+    from office import dispatch, paths
+    install_hc(env, monkeypatch, {"t20": {**_terminal("ao-x", "RUN", "live", dispatch="Dhc"), "address": "t20"}})
+    con, run = _reviewer(env, monkeypatch, "process")
+    cache = paths.run_dir(run['id']) / 'pycache' / 'Dhc'
+    cache.mkdir(parents=True)
+    (cache / 'x').write_text('x')
+    pgid = dispatch._agent_pgid_file(run, 'Dhc')
+    pgid.parent.mkdir(parents=True, exist_ok=True)
+    pgid.write_text(str(os.getpid()))
+    dispatch.reap_orphans(con, run)
+    assert cache.exists()
+    pgid.write_text(str(DEAD_PID))
+    dispatch.reap_orphans(con, run)
+    assert not cache.exists()
+
+
+@pytest.mark.approved
+def test_reviewer_supervisor_launch_failure_cleans_cache(env, monkeypatch):
+    from office import dispatch, paths
+    _, run, d, _, _ = launch_in_hc(env, monkeypatch)
+    con = env.con()
+    con.execute("UPDATE dispatches SET kind='reviewer' WHERE id=?", (d['id'],))
+    con.commit()
+    con.close()
+    cache = paths.run_dir(run['id']) / 'pycache' / d['id']
+    cache.mkdir(parents=True)
+    (cache / 'x').write_text('x')
+    seen = []
+    _supervise_with_preflight(monkeypatch, seen)
+    assert dispatch.supervise(d['id']) == 1
+    assert not cache.exists()
+
+
+def test_reviewer_cache_waits_for_process_group(monkeypatch):
+    from office import dispatch
+    monkeypatch.setattr(dispatch.portable, 'IS_WINDOWS', False)
+    monkeypatch.setattr(dispatch.os, 'killpg', lambda pid, sig: None)
+    assert not dispatch._review_group_gone(123)
+    def gone(pid, sig):
+        raise ProcessLookupError()
+    monkeypatch.setattr(dispatch.os, 'killpg', gone)
+    assert dispatch._review_group_gone(123)
+
+
+@pytest.mark.approved
+@pytest.mark.parametrize('group_gone', [True, False])
+def test_successful_reviewer_cache_follows_process_group(env, monkeypatch, group_gone):
+    from office import adapters, dispatch, paths
+    _, run, d, _, _ = launch_in_hc(env, monkeypatch)
+    con = env.con()
+    con.execute("UPDATE dispatches SET kind='reviewer' WHERE id=?", (d['id'],))
+    con.commit()
+    con.close()
+    root = paths.run_dir(run['id']) / 'pycache'
+    cache = root / d['id']
+    other = root / 'other-review'
+    cache.mkdir(parents=True)
+    other.mkdir()
+    (cache / 'x').write_text('x')
+    (other / 'x').write_text('x')
+    monkeypatch.setenv('OFFICE_PREFLIGHT', 'off')
+    monkeypatch.setattr(adapters, 'build_argv', lambda *a, **kw: ([sys.executable, '-c', 'print("done")'], {'prompt': 'file'}))
+    monkeypatch.setattr(dispatch, '_review_group_gone', lambda pid: group_gone)
+    released = []
+    release_group = dispatch.portable.release_group
+    clean_cache = dispatch._clean_review_cache
+
+    def release(pid):
+        release_group(pid)
+        released.append(pid)
+
+    def clean(run, reviewer):
+        assert released, 'the process group must be released before its cache is removed'
+        clean_cache(run, reviewer)
+
+    monkeypatch.setattr(dispatch.portable, 'release_group', release)
+    monkeypatch.setattr(dispatch, '_clean_review_cache', clean)
+    assert dispatch.supervise(d['id']) == 0
+    assert cache.exists() is (not group_gone)
+    assert (other / 'x').exists()

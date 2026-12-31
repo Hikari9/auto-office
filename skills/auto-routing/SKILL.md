@@ -19,7 +19,8 @@ Valid user `RecordedOverride` and declared routes retain explicit authority with
 user-configured budget ceiling on expected cost to success (stage 8) apply. Without a genuine run/repo/user ceiling, cost ranks rather than excludes; disclose its source and retain old pinned policy. Every remaining model × effort route is
 scored on evidence-calibrated success probability (benchmark Beta prior, overtaken by comparable local task outcomes), expected cost to
 success INCLUDING retries/rework, expected time to success, quota headroom, task-aware quality evidence and weighted user preference. The result is a slate: a primary
-and up to two fallbacks, each with a reason, one strength and one weakness.
+and up to two fallbacks (three at M and L), each with a reason, one strength and one weakness.
+In `ideal_route_order`, `not-rechecked` means a relaunch checked only the route it already had (the reason names it), `not-a-candidate` gives the reason a catalog row was left out, and `not-in-catalog` means the catalog has no such route (#1851).
 - Close calls (within 5% utility) are settled by a seeded, reproducible draw; a clearly weaker route never wins it.
 - Exploration of under-tested qualifying routes is small and capped.
 - No harness or family diversity is forced; parallel tasks in one wave spread softly when routes are close.
