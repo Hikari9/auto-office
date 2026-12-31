@@ -166,3 +166,13 @@ def test_an_agent_sources_the_settings_file_the_command_read(layout, tmp_path):
                            "from office import paths; print(paths.user_config_path())"],
                           env={"PATH": os.environ.get("PATH", "")}, capture_output=True, text=True, timeout=300)
     assert seen.stdout.strip() == str(layout.new), seen.stderr
+
+
+def test_an_onboarding_write_names_the_settings_file_it_changed(layout):
+    from office import onboarding
+    note = paths.stranded_user_config_notes()
+    res = onboarding.apply({"planner": "office"}, cwd=layout.work)
+    written = [line for line in res.lines if line.startswith("wrote ") and line.endswith(f" to {layout.new}")]
+    assert written, res.lines
+    assert note and all(n in res.notices for n in note), res.notices
+    assert layout.new.is_file()
