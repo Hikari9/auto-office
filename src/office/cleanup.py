@@ -30,10 +30,10 @@ def clip(text: str, limit: int = 600) -> str:
     keep = (limit - 3) // 2
     return text[:keep] + "..." + text[-keep:]
 
-def _git(repo: Path, *argv: str) -> subprocess.CompletedProcess:
+def _git(repo: Path, *argv: str, env: dict | None = None) -> subprocess.CompletedProcess:
     """Output keeps its exact bytes: a patch can hold any encoding and any line ending, and `_bytes` gives them back."""
     proc = subprocess.run(["git", "-C", str(repo), *argv], capture_output=True,
-                          timeout=45, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+                          timeout=45, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", **(env or {})})
     return subprocess.CompletedProcess(proc.args, proc.returncode, proc.stdout.decode("utf-8", "surrogateescape"),
                                        proc.stderr.decode("utf-8", "replace"))
 
@@ -656,6 +656,8 @@ TRACKED = "local tracked edits"
 # Work Office saves (patch, diffs, untracked archive) and then removes (#1393).
 # Every other _safe_candidate reason is a hard blocker that keeps the worktree.
 SAVE_THEN_REMOVE = (UNMERGED, NO_ORIGIN, TRACKED)
+NOT_REGISTERED = "not registered as a Git worktree"
+GONE_REASON = "repository is gone, so this folder cannot be verified"
 
 
 def _active_run_blocker(con, run: dict, wt: Path) -> str | None:
@@ -691,7 +693,7 @@ def _safe_candidate(con, run: dict, wt: Path, registered: dict[Path, dict],
         "SELECT 1 FROM dispatches WHERE run_id=? AND worktree=?", (run["id"], str(wt))).fetchone()):
         return "no recorded Office ownership"
     if wt not in registered:
-        return "not registered as a Git worktree" if wt.exists() else "already absent"
+        return NOT_REGISTERED if wt.exists() else "already absent"
     info = registered[wt]
     if "locked" in info:
         return "Git worktree is locked"
@@ -760,11 +762,13 @@ def _eligible(con, run: dict) -> str | None:
 def preview(con, run: dict, *, inspect: bool = False, tips_cache: dict | None = None) -> dict:
     why = _eligible(con, run)
     worktrees = []
+    gone = None
     try:
         registered = _registered(Path(run["repo_root"])) if not why else {}
         worktrees = _candidates(con, run, registered) if not why else []
     except (OSError, ValueError) as exc:
         why = str(exc)
+        gone = _gone_leftovers(con, run)
     landing = run.get("landing") or {}
     details = []
     if inspect and not why and worktrees:
@@ -800,11 +804,41 @@ def preview(con, run: dict, *, inspect: bool = False, tips_cache: dict | None = 
         "bytes": sum(sizes),
         **({} if _all_exact(*sizes) else {"bytes_exact": False}),
         "details": details, "blocker": why,
+        "gone": None if gone is None else [str(p) for p in gone],
     }
 
 
 def _is_deploy_checkout(run: dict, wt: Path) -> bool:
     return wt.name.startswith("deploy-") and wt.parent == (paths.run_dir(run["id"]) / "checkouts").absolute()
+
+
+def _repo_gone(run: dict) -> bool:
+    """True only when the recorded repository is gone for good (#1848): its folder is missing from a parent folder that
+    is still there, or the path exists and Git says it is not a repository. A missing parent proves nothing: an unmounted
+    volume looks the same, and any other Git failure stays kept with its reason."""
+    repo = Path(run["repo_root"]).absolute()
+    if not os.path.lexists(repo):
+        return repo.parent.is_dir()
+    probe = _git(repo, "rev-parse", "--git-dir", env={"LC_ALL": "C"})  # the message is matched in English
+    return probe.returncode != 0 and "not a git repository" in probe.stderr.lower()
+
+
+def _leftover_folders(con, run: dict) -> list[Path]:
+    """Folders a run still holds on disk, under the ownership rule `_candidates` applies. No Git registration is needed:
+    the repository is what may be gone. Office's own bookkeeping (`_integration.fenced`) is not one of them."""
+    repo = Path(run["repo_root"]).absolute()
+    return [p for p in _candidates(con, run, {}) if p != repo]
+
+
+def _gone_leftovers(con, run: dict) -> list[Path] | None:
+    """None unless the repository is proven gone (#1848). Then the folders the run still holds, which may be none. A Git
+    failure that proves nothing also gives None, so its caller keeps it with its reason."""
+    try:
+        if not _repo_gone(run):
+            return None
+        return _leftover_folders(con, run)
+    except (OSError, subprocess.SubprocessError):  # cannot list what it holds: nothing is proven, so keep it
+        return None
 
 
 def sweep(con, run: dict, *, override_decline: bool = False, refresh: bool = True,
@@ -837,7 +871,13 @@ def sweep(con, run: dict, *, override_decline: bool = False, refresh: bool = Tru
             candidates = _candidates(con, current, registered)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             candidates = []
-            kept.append({"path": str(repo), "reason": f"discovery failed: {exc}"})
+            gone = _gone_leftovers(con, current)
+            # Still a discovery failure: prune and cleanup keep skipping the run; gc reads repo_gone (#1848).
+            discovery = {"path": str(repo), "reason": f"discovery failed: {exc}"}
+            if gone is not None:
+                discovery["repo_gone"] = True
+            kept.append(discovery)
+            kept.extend({"path": str(folder), "reason": GONE_REASON} for folder in gone or [])
             registered, tips, base = {}, [], None
         patches = []
         import time
@@ -1003,7 +1043,7 @@ def _gc(con, *, dry_run: bool, older_than: float | None, skip_run: str | None, b
     import time
     start = time.monotonic()
     out = {"dry_run": dry_run, "runs": 0, "removed": [], "kept": [], "would_remove": [], "branches": [],
-           "patches": [], "bytes": 0, "deferred": [], "cap": None}
+           "patches": [], "bytes": 0, "deferred": [], "cap": None, "gone_repos": 0}
     tips_cache: dict = {}
     rows = list(con.execute(
         "SELECT r.id FROM runs r LEFT JOIN cleanup_runs c ON c.run_id=r.id "
@@ -1101,6 +1141,12 @@ def _gc_one(con, run: dict, out: dict, *, dry_run: bool, fetched: set[str], dead
             tips_cache: dict | None = None) -> None:
     if dry_run:
         info = preview(con, run, inspect=True, tips_cache=tips_cache)
+        if info["gone"] is not None:  # the repository is gone (#1848): list the folders it holds, else count the run
+            if info["gone"]:
+                out["kept"].extend({"run_id": run["id"], "path": p, "reason": GONE_REASON} for p in info["gone"])
+            else:
+                out["gone_repos"] += 1
+            return
         if info["blocker"]:
             out["kept"].append({"run_id": run["id"], "path": "", "reason": info["blocker"]})
         for d in info["details"]:
@@ -1120,7 +1166,10 @@ def _gc_one(con, run: dict, out: dict, *, dry_run: bool, fetched: set[str], dead
         return
     fetched.add(common)
     out["removed"].extend({"run_id": run["id"], "path": p} for p in report["removed"])
-    out["kept"].extend({"run_id": run["id"], **k} for k in report["kept"]
+    listed = [k for k in report["kept"] if not k.get("repo_gone")]
+    if report["kept"] and not listed:
+        out["gone_repos"] += 1  # a gone repository with no folder left: counted, not listed (#1848)
+    out["kept"].extend({"run_id": run["id"], **k} for k in listed
                        if k.get("path") or k.get("reason", "").startswith(("discovery failed", "close archive")))
     out["branches"].extend(report.get("branches", []))
     out["patches"].extend(report.get("patches", []))
@@ -1188,6 +1237,21 @@ CAP_GB = 50.0  # default worktree size cap for the daily sweep
 LEFTOVER_SIZE_SECONDS = 20.0  # sizing budget for the update/upgrade prompt
 
 
+def _sized_total(folders: list[Path], budget: float) -> tuple[int, int]:
+    """Bytes under folders within one shared time budget, and how many of those sizes are exact. Past the budget the
+    total is a lower bound, never a second unbounded walk."""
+    import time
+    start, total, sized = time.monotonic(), 0, 0
+    for folder in folders:
+        left = budget - (time.monotonic() - start)
+        if left <= 0:
+            break
+        size = _size(folder, timeout=max(1.0, min(left, 10.0)))
+        total += size
+        sized += 1 if _all_exact(size) else 0
+    return total, sized
+
+
 def leftovers(con, *, older_than: float = LEFTOVER_DAYS) -> dict:
     """Worktrees a sweep would remove, counted cheaply: finished runs at least
     older_than days old, minus any path a live pane or another active run uses.
@@ -1221,15 +1285,7 @@ def leftovers(con, *, older_than: float = LEFTOVER_DAYS) -> dict:
                 found.append(wt)
     # Sizing hundreds of dependency-laden worktrees can take many minutes; an
     # update never waits on it. Past the budget the total is a lower bound.
-    import time
-    start, total, sized = time.monotonic(), 0, 0
-    for wt in found:
-        left = LEFTOVER_SIZE_SECONDS - (time.monotonic() - start)
-        if left <= 0:
-            break
-        size = _size(wt, timeout=max(1.0, min(left, 10.0)))
-        total += size
-        sized += 1 if _all_exact(size) else 0
+    total, sized = _sized_total(found, LEFTOVER_SIZE_SECONDS)
     return {"worktrees": [str(p) for p in found], "count": len(found), "bytes": total, "sized": sized}
 
 
@@ -1259,16 +1315,38 @@ def prune_offer(con, *, interactive: bool, ask=input) -> list[str]:
     return [_gc_summary(gc(con, older_than=LEFTOVER_DAYS))]
 
 
+def _detail_line(detail: dict) -> str:
+    return (f"  {detail['path']} ({detail['modified_at']}): "
+            + (f"kept — {detail['blocker']}" if detail["blocker"] else "candidate; evidence verified"))
+
+
+def _add_kept(res: Result, items: list[dict], show, *, key: str = "reason") -> None:
+    """One line per kept entry. Leftover folders Git does not register (#1848) become one line with their count and
+    total size; their own lines go to `res.verbose`, and the JSON data keeps every path with its reason."""
+    loose = [item for item in items if item[key] == NOT_REGISTERED]
+    for item in items:
+        if item[key] != NOT_REGISTERED:
+            res.add(show(item))
+    if loose:
+        total, sized = _sized_total([Path(item["path"]) for item in loose], LEFTOVER_SIZE_SECONDS)
+        floor = "" if sized == len(loose) else "at least "
+        res.add(f"kept {len(loose)} leftover folder(s) {NOT_REGISTERED} "
+                f"({floor}~{total/1e9:.2f} GB); not deleted or moved")
+        res.verbose.extend(show(item) for item in loose)
+
+
 def gc_command(con, *, dry_run: bool = False, older_than: float | None = None,
                max_gb: float | None = None) -> Result:
     report = gc(con, dry_run=dry_run, older_than=older_than, max_gb=max_gb)
     res = Result(lines=[_gc_summary(report)])
+    if report["gone_repos"]:
+        res.add(f"{report['gone_repos']} finished run(s) with a gone repository and no folder left: "
+                "counted, not listed")
     for item in report["would_remove"]:
         res.add(f"would remove {item['path']} ({item['proof']})")
     for item in report["removed"]:
         res.add(f"removed {item['path']}")
-    for item in report["kept"]:
-        res.add(f"kept {item['path'] or short(item['run_id'])}: {item['reason']}")
+    _add_kept(res, report["kept"], lambda item: f"kept {item['path'] or short(item['run_id'])}: {item['reason']}")
     res.data = report
     res.next = "office gc" if dry_run and report["would_remove"] else None
     return res
@@ -1294,9 +1372,7 @@ def command(con, *, run_id: str | None = None, apply: bool = False, decline: boo
                     f"{item['phase']} at {item['terminal_at']}; {len(item['worktrees'])} worktree(s), "
                     f"{'at least ' if item.get('bytes_exact') is False else ''}~{item['bytes']/1e9:.3f} GB" +
                     (f"; blocked: {item['blocker']}" if item["blocker"] else ""))
-            for detail in item["details"]:
-                res.add(f"  {detail['path']} ({detail['modified_at']}): " +
-                        (f"kept — {detail['blocker']}" if detail["blocker"] else "candidate; evidence verified"))
+            _add_kept(res, item["details"], _detail_line, key="blocker")
         res.next = "office cleanup --run <id> --apply to opt in to one run" if items else None
         res.data = {"candidates": items, "dry_run": True}
         return res
@@ -1312,9 +1388,7 @@ def command(con, *, run_id: str | None = None, apply: bool = False, decline: boo
         res = Result(lines=[f"{short(run['id'])} cleanup preview: {len(info['worktrees'])} worktrees, "
                             f"{'at least ' if info.get('bytes_exact') is False else ''}~{info['bytes']/1e9:.3f} GB" +
                             (f"; blocked: {info['blocker']}" if info["blocker"] else "")])
-        for detail in info["details"]:
-            res.add(f"  {detail['path']} ({detail['modified_at']}): " +
-                    (f"kept — {detail['blocker']}" if detail["blocker"] else "candidate; evidence verified"))
+        _add_kept(res, info["details"], _detail_line, key="blocker")
         res.data = {"dry_run": True, "candidate": info}
         res.next = f"office cleanup --run {short(run['id'])} --apply" if not info["blocker"] and info["worktrees"] else None
         return res
@@ -1322,7 +1396,6 @@ def command(con, *, run_id: str | None = None, apply: bool = False, decline: boo
     res = Result(lines=[f"{short(run['id'])} cleanup: removed {len(report['removed'])}, "
                         f"retained {len(report['kept'])}; reclaimed "
                         f"{'at least ' if report.get('bytes_exact') is False else ''}~{report['bytes']/1e9:.3f} GB"])
-    for item in report["kept"]:
-        res.add(f"kept {item['path']}: {item['reason']}")
+    _add_kept(res, report["kept"], lambda item: f"kept {item['path']}: {item['reason']}")
     res.data = {"dry_run": False, "cleanup": report}
     return res
