@@ -312,6 +312,15 @@ office cleanup --run <id> --apply        # retry after resolving a blocker
 
 Active and resumable runs are ineligible. Previews do not mutate local or remote Git refs, worktrees or run status. Apply revalidates eligibility and online recoverability under a per-run lock. `office prune` separately removes run detail and is **not** the safe worktree-cleanup interface.
 
+For any linked worktree, also one Office did not make, use the path commands:
+
+```bash
+office worktree check <path>... --json   # remove, save-then-remove or keep, with every reason; changes nothing
+office worktree remove <path> --apply    # save, check again, then "git worktree remove" without --force
+```
+
+They never force a removal: edited or untracked files keep the worktree and are named. Unpushed or unmerged commits and ignored files (minus rebuildable caches) are saved first under the state home's `worktree-saves/`, readable by you only, and the commit is pinned under `refs/office/removed/`; the branch stays. Unpushed commits, or an owner not known to be finished (`--owner-finished`), need `--idle-days` (7) without a change. An open Office run, a pane or process inside, a lock, a change in the last 30 minutes, an unfinished rebase or merge, a folder that could only be half deleted, files in a submodule folder, an ignored file named like a cache folder, an unreachable origin or any answer that cannot be read keeps it. Commits that only the worktree's own reflog holds are pinned too. `--stamped <glob>` marks files that tools rewrite in the reasons; editing them still keeps the worktree.
+
 The important part is not the exact command sequence above; it is that the runtime keeps the legal sequence explicit. If the state changes, `next:` changes with it.
 
 ## The opinionated SDLC
@@ -794,6 +803,7 @@ office doctor [--fix]
 office db status|setup|move|verify|backup|query   show, set up, move, check, back up or query the database
 office prune [-f]
 office cleanup --older|--run <id> [--apply|--decline]
+office worktree check <path>... | remove <path> [--apply]   any linked Git worktree
 ```
 
 The `--no-prs` choice at `office start` is no longer permanent. If write access arrives while
