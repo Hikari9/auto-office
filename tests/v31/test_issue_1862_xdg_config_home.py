@@ -41,9 +41,13 @@ def layout(tmp_path, monkeypatch) -> Layout:
     return Layout(home, old, xdg / "auto-office" / "config.yaml", env, work)
 
 
+# The source tree this test process imports. A child must import the same tree, not the editable install in the venv.
+SRC = str(Path(paths.__file__).resolve().parents[1])
+
+
 def _office(layout: Layout, *args: str) -> subprocess.CompletedProcess:
-    """The real CLI in a child that sees only the variables the layout names."""
-    env = {"PATH": os.environ.get("PATH", ""), **layout.env}
+    """The real CLI in a child that sees only the variables the layout names, and the source tree under test."""
+    env = {"PATH": os.environ.get("PATH", ""), **layout.env, "PYTHONPATH": SRC}
     return subprocess.run([sys.executable, "-m", "office", *args], cwd=layout.work, env=env,
                           capture_output=True, text=True, timeout=300)
 
@@ -152,7 +156,7 @@ def test_the_gc_job_reads_the_settings_file_the_command_read(layout):
     gc_env = gc_schedule.environment()
     assert gc_env.get("XDG_CONFIG_HOME") == layout.env["XDG_CONFIG_HOME"]
     seen = subprocess.run([sys.executable, "-c", "from office import paths; print(paths.user_config_path())"],
-                          env=gc_env, capture_output=True, text=True, timeout=300)
+                          env={**gc_env, "PYTHONPATH": SRC}, capture_output=True, text=True, timeout=300)
     assert seen.stdout.strip() == str(layout.new), seen.stderr
 
 
