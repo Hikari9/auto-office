@@ -375,7 +375,10 @@ def recommend(candidates: list[dict], request: dict, *, config: dict | None = No
     self_fallbacks = []
     task_size = (request.get("context") or {}).get("size_class")
     new_gear = executor_slates.new_gear_size(request) is not None  # legacy-pinned runs keep their order
-    limit = 4 if new_gear and task_size in ("M", "L") and len(request.get("preferred_seed") or []) >= 4 else SLATE_SIZE
+    # The size slate funds four routes at M and L whatever its length, so the two older Sonnet routes placed behind
+    # Sonnet never take the last fallback from another model (#1851).
+    limit = 4 if new_gear and task_size in ("M", "L") and (
+        request.get("slate_anchor") or len(request.get("preferred_seed") or []) >= 4) else SLATE_SIZE
     manifest = model_lineages.load() if new_gear else {}
     predecessors = {move["supersedes"] for move in supersession}
 
