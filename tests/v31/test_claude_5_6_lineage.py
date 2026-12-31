@@ -91,8 +91,12 @@ def test_the_resolved_table_is_unchanged_except_that_claude_opus_and_sonnet_move
              for role, entries in before["seeds"].items()}
     assert after["slates"] == slates
     assert after["seeds"] == seeds
-    for kind in ("states", "restrictions"):
-        assert after[kind] == _expected(before[kind], kind), kind
+    states = _expected(before["states"], "states")
+    # The one change since the migration: the reviewer rules name Luna by lineage, so 5.6 Luna is bound like 6.
+    states |= {f"{role} codex/gpt-5.6-luna@{effort}": "d" * len(table.SIZES)
+               for role in ("code_reviewer", "plan_reviewer") for effort in ("xhigh", "max")}
+    assert after["states"] == states
+    assert after["restrictions"] == _expected(before["restrictions"], "restrictions")
 
 
 # ------------------------------------------------------------------ gates that bind the new generation
@@ -253,7 +257,7 @@ def test_sonnet_5_6_high_is_the_claude_default_on_its_probe_alone(env, size, mon
 
 # ------------------------------------------------------------------ Opus 5.6 low as a reviewer
 
-# Shipped policy waives nothing: 5.6 has no v4.3.2 score. A user's own exact allow is what admits it (plan A2).
+# 5.6 has no v4.3.2 score: the shipped floor pass for the newest Opus low admits it, and so does a user's exact allow.
 OPUS_LOW_IDS = {"claude@2/claude-opus-5-6@low", "claude@2/opus@low"}  # the concrete row and the seeded alias
 REVIEW_ROLES = ("code_reviewer", "plan_reviewer")
 
@@ -275,8 +279,15 @@ def _route_reviewer(env, role: str, unavailable=()) -> dict:
 
 
 @pytest.mark.parametrize("role", REVIEW_ROLES)
-def test_shipped_policy_alone_refuses_opus_5_6_low_for_its_missing_review_score(env, claude_2, role):
-    decision = _route_reviewer(env, role, unavailable=("codex", "opencode", "agy"))
+def test_shipped_policy_admits_opus_5_6_low_only_through_the_floor_pass(env, claude_2, role):
+    unavailable = ("codex", "opencode", "agy")
+    decision = _route_reviewer(env, role, unavailable=unavailable)
+    assert decision["selected"] in OPUS_LOW_IDS, decision["rejected"]
+    assert decision["selection_disclosure"]["floor_pass"] == "anthropic/claude-opus@low"
+    config, _ = cfg.resolve(env.repo)
+    del config["roles"][role]["floor"]["newest_generation_passes"]
+    decision = candidates.route_role(env.con(), config, {"id": None, "gear": "L", "risk": {"size_class": "L"}}, role,
+                                     probe=False, exclude={f"harness:{h}" for h in unavailable})
     assert decision["selected"] not in OPUS_LOW_IDS, decision["selected"]
     refused = {r["candidate"]: (r["stage"], REVIEW_INDEX in r["reason"]) for r in decision["rejected"]
                if r["candidate"] in OPUS_LOW_IDS}

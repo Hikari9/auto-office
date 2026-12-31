@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.63.0
+
+- Reviews follow the newest released Opus and Luna. The newest Opus at low and Luna at high now pass the plan, code and integration reviewer benchmark floor with no user allow, and a reviewer allow can name a family as `<harness>/<alias>-latest@<effort>` (for example `claude/opus-latest@low`). `<model>@latest` is refused, and the shipped Luna reviewer rules now bind every Luna generation.
+
 ## 3.62.3
 
 - Remove reviewer Python caches after dispatches and finished runs, including during garbage collection (#1848). A spent budget, a gc running beside it, an age limit, a declined cleanup or a completed prune no longer keeps a finished run's cache.

@@ -289,6 +289,7 @@ def test_p17_p18_reviewer_fallback_hops_keep_the_reviewer_floor(tmp_path, monkey
     env = LiveEnv(tmp_path, monkeypatch)
     # gates._review_attempt routes each hop with candidates.route_role(exclude=<failed routes>).
     env.config["roles"][role]["floor"]["min_benchmark_index"]["min_score"] = 40
+    env.config["roles"][role]["floor"].pop("newest_generation_passes")  # the floor itself, without the shipped pass
     index = env.config["roles"][role]["floor"]["min_benchmark_index"]
     picked: list[str] = []
     scores: dict[str, float | None] = {}
@@ -336,6 +337,10 @@ def test_p20_a_reviewer_pin_reads_no_floor_but_keeps_the_deny(tmp_path, monkeypa
 def test_p17_integration_reviewer_reads_the_code_reviewer_floor(tmp_path, monkeypatch):
     env = LiveEnv(tmp_path, monkeypatch)  # candidates.ROLE_POLICY_FALLBACK: integration_reviewer -> code_reviewer
     env.config["roles"]["code_reviewer"]["floor"]["min_benchmark_index"]["min_score"] = 99
+    passed = candidates.route_role(env.con, env.config, env.run, "integration_reviewer", probe=False)
+    # The borrowed floor carries the shipped pass too: only a named newest generation clears a floor nothing scores.
+    assert passed["selected"] in passed["floor_passes"], passed["rejected"]
+    env.config["roles"]["code_reviewer"]["floor"].pop("newest_generation_passes")
     res = candidates.route_role(env.con, env.config, env.run, "integration_reviewer", probe=False)
     assert res["status"] == "no_qualifying_candidate"
     assert any(r["stage"] == 4 and "below role floor" in r["reason"] for r in res["rejected"]), res["rejected"]

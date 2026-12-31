@@ -325,6 +325,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_external_visual.py` | retire | ran only runs pinned to the retired v3.1 review contract (#1632) |
 | `tests/v31/test_fable_5_2_registration.py` | keep |  |
 | `tests/v31/test_fable_5_2_role_boundary.py` | keep |  |
+| `tests/v31/test_family_latest_allow.py` | keep |  |
 | `tests/v31/test_finding_identity.py` | keep |  |
 | `tests/v31/test_fixture_source_path.py` | keep |  |
 | `tests/v31/test_gates.py` | retire | ran only runs pinned to the retired v3.1 review contract (#1632) |
@@ -707,7 +708,7 @@ Every test module under `tests/` except `tests/contracts/`: the base commit's mo
 | `tests/v31/test_issue_1533_conflict_lane.py` | keep |  |
 | `tests/v31/test_land_review_status.py` | keep |  |
 
-Totals: {'keep': 461, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
+Totals: {'keep': 462, 'retire': 40, 'historical-diagnostic': 13, 'consolidate': 8}.
 
 ## Left alone on purpose
 

@@ -36,6 +36,13 @@ DISCOVERY_DEFAULTS = {
 }
 _ROUTE = re.compile(r"(?:(?P<harness>[A-Za-z0-9_.-]+)/)?(?P<model>[A-Za-z0-9_.-]+)(?:@(?P<effort>[a-z]+))?\Z")
 _HARNESSES = re.compile(r"harness:([A-Za-z0-9_.-]+)\Z")
+# A family rule follows the newest released generation of a series alias in catalog/lineages.yaml. It is stored as
+# written, in the exact-route shape, so a runtime that does not know it (3.61) accepts it and matches no model with it.
+_FAMILY = re.compile(r"(?P<harness>[A-Za-z0-9_.-]+)/(?P<alias>[A-Za-z0-9_.-]+)-latest@(?P<effort>[a-z]+)\Z")
+REVIEWER_ROLES = ("plan_reviewer", "code_reviewer", "integration_reviewer", "visual_reviewer")
+OPUS_REVIEW_EFFORTS = ("low", "medium")
+# Key of a role floor: {lineage, effort} entries whose newest served generation passes min_benchmark_index.
+FLOOR_PASS_KEY = "newest_generation_passes"
 EVENT_KINDS = ("probe-reserved", "probe-result", "probe-cache-hit", "probe-refused", "probe-expired",
                "probe-abandoned", "dispatch-linked", "trial-reserved", "trial-launched", "trial-launch-failed",
                "trial-fell-back", "trial-submitted", "trial-accepted", "trial-rejected", "trial-abandoned")
@@ -268,6 +275,8 @@ def validate_user_policy(config: dict) -> list[str]:
             problems.append(f"routing.user_policy.role_rules invalid route: {spec!r}")
         elif not _is_exact_spec(spec) and rule.get("wildcard") is not True:
             problems.append(f"routing.user_policy.role_rules broad route {spec!r} requires wildcard: true")
+        elif family_spec(spec) and (why := family_refusal(role, spec, state)):
+            problems.append(f"routing.user_policy.role_rules family rule {spec} for {role} ({state}): {why}")
         if "wildcard" in rule and type(rule["wildcard"]) is not bool:
             problems.append("routing.user_policy.role_rules wildcard must be a boolean")
         sizes = rule.get("sizes")
@@ -426,6 +435,95 @@ def hard_model_block(cand: dict, role: str, size: str | None = None) -> str | No
     return fable_role_block(cand, role)
 
 
+def family_spec(spec) -> tuple[str, str, str] | None:
+    """(harness, lineage, effort) of a family rule `<harness>/<alias>-latest@<effort>`, else None."""
+    match = _FAMILY.fullmatch(spec) if isinstance(spec, str) else None
+    lineage = model_lineages.alias_lineages().get(match["alias"]) if match else None
+    return (match["harness"], lineage, match["effort"]) if lineage else None
+
+
+def family_refusal(role: str, spec: str, state: str) -> str | None:
+    """Why a family rule is not accepted, or None. A refused one never grants a route."""
+    _, lineage, effort = family_spec(spec)
+    if state != "allow":
+        return "a family rule can only allow; deny or neutral an exact route, or clear the family rule"
+    if role not in REVIEWER_ROLES:
+        return f"a family rule is only for the reviewer roles {', '.join(REVIEWER_ROLES)}, not {role}"
+    if effort not in EFFORTS:
+        return f"unknown effort {effort!r} (known: {', '.join(EFFORTS)})"
+    if lineage == "anthropic/claude-opus" and effort not in OPUS_REVIEW_EFFORTS:
+        return f"Opus reviews by family rule only at {' and '.join(OPUS_REVIEW_EFFORTS)}"
+    return None
+
+
+def newest_model(lineage: str, harness: str | None, effort: str | None) -> str | None:
+    """The generation of `lineage` that a family rule or floor pass means now: the shipped catalog rows plus the
+    routes the user's overlay adds.
+
+    The overlay's disables are left out: disabling or denying the newest generation never hands an older one what
+    follows the newest."""
+    from office import shipped_catalog, user_catalog
+    shipped = shipped_catalog.load()["models"]
+    known = {(r.get("invocation_harness"), r.get("model_id"), r.get("effort")) for r in shipped}
+    added = [r for r in user_catalog.load()["models"]
+             if (r.get("invocation_harness"), r.get("model_id"), r.get("effort")) not in known]
+    return model_lineages.newest_served(lineage, harness, [*shipped, *added], model_lineages.load(), effort=effort)
+
+
+def _serves_newest(cand: dict, lineage: str, harness: str | None, effort: str) -> bool:
+    if cand.get("effort") != effort or (cand.get("harness") or cand.get("invocation_harness")) != harness:
+        return False
+    models = {cand.get(k) for k in ("model_id", "invocation_model_id", "alias_resolved_to")} - {None}
+    manifest = model_lineages.load()
+    if not any((manifest.get(m) or {}).get("lineage_key") == lineage for m in models):
+        return False  # a cheap refusal before the catalog is read
+    newest = newest_model(lineage, harness, effort)
+    return bool(newest) and newest in models
+
+
+def newest_generation_pass(cand: dict, floor: dict | None) -> str | None:
+    """`<lineage>@<effort>` when the floor's shipped pass names this route as the newest generation its harness
+    serves and the route meets the rest of the floor, else None. A malformed or unknown entry grants nothing."""
+    from office import scoring
+    entries = (floor or {}).get(FLOOR_PASS_KEY)
+    harness = cand.get("harness") or cand.get("invocation_harness")
+    for entry in entries if isinstance(entries, list) else ():
+        if isinstance(entry, dict) and isinstance(entry.get("lineage"), str) and _serves_newest(cand, entry.get("lineage"), harness, entry.get("effort")):
+            rest = {**floor, "min_benchmark_index": None}  # the pass lifts the benchmark minimum only
+            return f"{entry['lineage']}@{entry['effort']}" if scoring.evaluate_capability_floor(cand, rest)[0] else None
+    return None
+
+
+def _family_allow(cand: dict, role: str, policies: list[dict], size: str | None) -> dict | None:
+    """The user's family allow that covers this route now, as an effective role state, or None.
+
+    It means what an exact user allow of the version it resolves to means, except that it yields to every
+    matching user deny (exact, wildcard, harness-wide, denied_models, version_ceilings) and to any exact user
+    rule for the route. A preferred list is never a family rule."""
+    if role not in REVIEWER_ROLES:
+        return None
+    users = [p for p in policies if (p.get("sources") or {}).get("role_rules") != "preferred_seed"]
+    found = None
+    for policy in reversed(users):
+        for rule in policy.get("role_rules", ()):
+            parts = rule.get("role") == role and _in_scope(rule, size) and family_spec(rule.get("route"))
+            if (parts and not family_refusal(role, rule["route"], rule.get("state"))
+                    and _serves_newest(cand, parts[1], parts[0], parts[2])):
+                found = found or (policy, rule)
+    if not found:
+        return None
+    for policy in users:
+        if is_denied(cand, policy) or any(
+                rule.get("role") in (role, "*") and _in_scope(rule, size)
+                and _rule_matches(cand, rule["route"], state=rule.get("state"))
+                and (rule.get("state") == "deny" or _is_exact_spec(rule["route"]))
+                for rule in policy.get("role_rules", ())):
+            return None  # the ordinary rules below decide
+    policy, rule = found
+    return {"state": "allow", "source": (policy.get("sources") or {}).get("role_rules") or "user",
+            "rule": rule["route"], "role": role, **({"sizes": list(rule["sizes"])} if "sizes" in rule else {})}
+
+
 def effective_role_state(cand: dict, role: str, policies: list[dict], size: str | None = None) -> dict:
     """Effective role policy; newest user rules > legacy denies > shipped rules > neutral.
 
@@ -437,6 +535,8 @@ def effective_role_state(cand: dict, role: str, policies: list[dict], size: str 
         return {"state": "deny", "source": "hard-model-role-boundary", "reason": block}
     if reason := provider_unreachable(cand):
         return {"state": "deny", "source": PROVIDER_UNREACHABLE, "reason": reason}
+    if family := _family_allow(cand, role, policies, size):
+        return family
     # A preferred_seed allow never lifts a deny, the same refusal dispatch gives (#899).
     seed_outranked = any(is_denied(cand, policy) for policy in policies)
     for policy in reversed(policies):
@@ -504,11 +604,14 @@ def preferred_seed_policy(role: str, entries) -> dict:
 
 
 def allow_specs(role: str, policies: list[dict]) -> list[str]:
-    """Every route a policy allows for this role by name (harness/model@effort), for catalog cross-checks (#845)."""
+    """Every route a policy allows for this role by name (harness/model@effort), for catalog cross-checks (#845).
+
+    A family rule names no catalog route, so it is not one of them."""
     out = []
     for policy in policies:
         for rule in policy.get("role_rules", ()):
-            if rule.get("state") == "allow" and rule.get("role") in (role, "*") and rule["route"] not in out:
+            if (rule.get("state") == "allow" and rule.get("role") in (role, "*") and rule["route"] not in out
+                    and not family_spec(rule["route"])):
                 out.append(rule["route"])
     return out
 

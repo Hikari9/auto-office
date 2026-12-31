@@ -187,6 +187,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_external_visual.py` | retire |
 | `tests/v31/test_fable_5_2_registration.py` | keep |
 | `tests/v31/test_fable_5_2_role_boundary.py` | keep |
+| `tests/v31/test_family_latest_allow.py` | keep |
 | `tests/v31/test_finding_identity.py` | keep |
 | `tests/v31/test_fixture_source_path.py` | keep |
 | `tests/v31/test_gates.py` | retire |

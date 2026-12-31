@@ -702,6 +702,7 @@ def route(request: dict, discovery_input: dict | None = None, *,
         # candidate's pinned catalog row (§7.2). A caller-supplied `absolute_floor_pass`
         # is read nowhere below.
         nxt = []
+        floor_passes: dict[str, str] = {}  # routes the shipped newest-generation pass lifted over the benchmark floor
         for c in stage:
             cid = candidate_id(c)
             if hydrogen_trials.gated_model(c) and (request.get("manual_route") or c.get("hydrogen_user_allow")):
@@ -721,6 +722,8 @@ def route(request: dict, discovery_input: dict | None = None, *,
                 # Worker and non-executor #845/#1428 behavior is unchanged.
                 nxt.append(c)
                 continue
+            if not passed and role in route_policy.REVIEWER_ROLES and (named := route_policy.newest_generation_pass(c, floor)):
+                passed, floor_passes[cid] = True, named
             if not passed and not override_applies(cid, 4):
                 rejected.append({"candidate": cid, "stage": 4, "reason": reason})
                 continue
@@ -891,6 +894,9 @@ def route(request: dict, discovery_input: dict | None = None, *,
         chosen = stage[0]
         cid = candidate_id(chosen)
         disclosure = selection_disclosure(role, chosen, preferred_seed, cost_policy)
+        if named := floor_passes.get(cid):
+            disclosure["floor_pass"] = named
+            disclosure["reason"] += f"; passed the benchmark floor as the newest {named} (shipped floor pass)"
         if preference:
             disclosure["harness_preference"] = harness_preference.public(preference)
             disclosure["reason"] += f"; harness preference: {preference['why']}"
@@ -907,6 +913,7 @@ def route(request: dict, discovery_input: dict | None = None, *,
             "selected": cid, "status": "selected", "candidate": chosen, "rejected": rejected,
             "selection_disclosure": disclosure,
             "decision_hash": sha256_obj({"role": role, "playbook": playbook, "selected": cid, "policy": policy, "candidate": chosen}),
+            **({"floor_passes": floor_passes} if floor_passes else {}),
             **({"harness_preference": harness_preference.public(preference)} if preference else {}),
         }
     finally:
