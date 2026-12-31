@@ -175,6 +175,7 @@ def doctor(fix: bool = False, probe_vision: bool = False, probe_route: str | Non
     finally:
         con.close()
     res.add(f"new runs: Auto Office {runtime_default.new_runs_setting()}")
+    res.lines.extend(paths.stranded_user_config_notes())
     ident = paths.repo_identity()
     if ident:
         from office import config as cfg

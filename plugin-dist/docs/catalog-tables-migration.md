@@ -11,7 +11,7 @@ The **one shipped model registry** is four Git-tracked files in `catalog/`:
 | `manifest.yaml` | Schema version, seed kind, index version and narrative index notes | No model rows |
 | `provenance.yaml` | Nested price/speed/source/snapshot/supersession metadata and any future non-tabular fields | Exactly one mapping per `route_key` |
 
-`catalog/lineages.yaml`, archived nonrouting YAML snapshots, adapter definitions and `config/config.default.yaml` are **unchanged**. Policy remains where it was: user role allow/deny and preferences retain precedence; no second `policy/defaults.tsv` is added. The existing `~/.config/auto-office/catalog.yaml` overlay and `office model add|list|disable` retain their format and authority. No SQLite or service is needed.
+`catalog/lineages.yaml`, archived nonrouting YAML snapshots, adapter definitions and `config/config.default.yaml` are **unchanged**. Policy remains where it was: user role allow/deny and preferences retain precedence; no second `policy/defaults.tsv` is added. The existing `catalog.yaml` overlay beside the user settings file (`~/.config/auto-office/catalog.yaml` unless `XDG_CONFIG_HOME` is set) and `office model add|list|disable` retain their format and authority. No SQLite or service is needed.
 
 `src/office/shipped_catalog.py` joins the files into the **identical legacy-shaped in-memory object** that `catalog/seed.yaml` used to provide. All runtime readers, hash/caching paths and CLI listing use this one strict loader; there is no runtime fallback to a second editable YAML model source.
 

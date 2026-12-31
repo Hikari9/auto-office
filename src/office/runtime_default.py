@@ -4,7 +4,7 @@ A run keeps the runtime that created it until it is terminal; nothing here
 touches an existing run. The 3.0 runtime and its `new_runs: "3.0"` rollback
 were removed: that setting is refused.
 
-  ~/.config/auto-office/config.yaml:
+  paths.user_config_path() (~/.config/auto-office/config.yaml unless XDG_CONFIG_HOME is set):
     runtime:
       new_runs: "3.2"   # optional pin to a 3.1+ line; unset means this installed runtime
 """

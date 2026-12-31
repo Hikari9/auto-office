@@ -825,6 +825,7 @@ def apply(answers: dict[str, str | None], *, skip: bool = False, enable_free_mod
                        "free_models_enabled": free_models_enabled(),
                        "harness_preference": harness_answer,
                        "changed": written.data.get("changed", []), "path": str(paths.user_config_path())})
+    res.lines += written.lines
     res.notices += written.notices
     if harness_answer == RECOMMENDED:
         res.notices.append(f"note: {DISCLAIMER}")

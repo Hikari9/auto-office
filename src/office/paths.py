@@ -60,8 +60,26 @@ def runtimes_dir() -> Path:
 
 
 def user_config_path() -> Path:
+    """The user settings file: OFFICE_USER_CONFIG, else $XDG_CONFIG_HOME/auto-office/config.yaml, else
+    ~/.config/auto-office/config.yaml. The files beside it (adapters, catalog.yaml, cli-runtimes.tsv, override.key)
+    sit in the same folder."""
     raw = os.environ.get("OFFICE_USER_CONFIG")
-    return Path(raw).expanduser() if raw else Path("~/.config/auto-office/config.yaml").expanduser()
+    if raw:
+        return Path(raw).expanduser()
+    return _xdg("XDG_CONFIG_HOME", ".config") / "auto-office" / "config.yaml"
+
+
+def stranded_user_config_notes() -> list[str]:
+    """One note when XDG_CONFIG_HOME points the settings file away from an existing ~/.config/auto-office/config.yaml,
+    else []. Nothing is copied or moved: the old file stays in use only through OFFICE_USER_CONFIG."""
+    if os.environ.get("OFFICE_USER_CONFIG") or not os.environ.get("XDG_CONFIG_HOME"):
+        return []
+    current = user_config_path()
+    old = Path.home() / ".config" / "auto-office" / "config.yaml"
+    if old == current or current.exists() or not old.is_file():
+        return []
+    return [f"note: settings are read from {current}; {old} exists but is not read. Nothing was moved. "
+            f"To keep using {old}, set OFFICE_USER_CONFIG={old}"]
 
 
 def runs_db() -> Path:

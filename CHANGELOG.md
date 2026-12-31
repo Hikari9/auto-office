@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.63.1
+
+- `XDG_CONFIG_HOME` moves the user settings file (#1862). The file is `OFFICE_USER_CONFIG`, else `$XDG_CONFIG_HOME/auto-office/config.yaml`, else `~/.config/auto-office/config.yaml`; an empty variable counts as unset, and the files beside it (adapters, `catalog.yaml`, `cli-runtimes.tsv`, `override.key`) follow it. Nothing is copied or moved: when an older `~/.config` settings file is left unread, `office doctor` and the commands that write settings name it and how to keep it with `OFFICE_USER_CONFIG`. The settings writes print the path of the file they changed, and a repository write names the repo file. Messages that name the settings file give its resolved path. The supervisor scan test records only the supervisor's own sleeps.
+
 ## 3.63.0
 
 - Reviews follow the newest released Opus and Luna. The newest Opus at low and Luna at high now pass the plan, code and integration reviewer benchmark floor with no user allow, and a reviewer allow can name a family as `<harness>/<alias>-latest@<effort>` (for example `claude/opus-latest@low`). `<model>@latest` is refused, and the shipped Luna reviewer rules now bind every Luna generation.

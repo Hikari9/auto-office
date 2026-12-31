@@ -12,7 +12,7 @@ from pathlib import Path
 
 from office import (
     adapters, candidates, config as cfg, configcmd, db, executor_slates, harness_preference, hydrogen_trials, model_lineages,
-    route_policy, route_probe, scoring, storage_rules,
+    paths, route_policy, route_probe, scoring, storage_rules,
 )
 from office.result import Result
 
@@ -430,8 +430,9 @@ def change(action: str, *, role: str | None, route: str | None, wildcard: bool =
         return Result(lines=[f"{role}/{label}: no policy change"], data={"changed": False})
     user_policy["role_rules"] = new
     configcmd._validate(raw, "user", Path.cwd())
+    notes = paths.stranded_user_config_notes()
     backup = configcmd._write(path, raw)
-    lines = [f"{role}/{label}: {'cleared user rule' if action == 'clear' else action} (user config)"]
+    lines = [f"{role}/{label}: {'cleared user rule' if action == 'clear' else action} (user config)", f"wrote {path}"]
     for spec in routes if action == "allow" else ():
         if parts := route_policy.family_spec(spec):
             newest = route_policy.newest_model(parts[1], parts[0], parts[2])
@@ -448,7 +449,8 @@ def change(action: str, *, role: str | None, route: str | None, wildcard: bool =
     else:
         lines.append(f"running runs apply this rule at their next routing decision; `office config --run <id> --apply-routing "
                      "--quote \"<words>\"` re-pins the rest of a run's pinned routing")
-    return Result(lines=lines, next="office route policy --effective --role " + (role if role != "*" else "code_reviewer"),
+    return Result(lines=lines, notices=notes,
+                  next="office route policy --effective --role " + (role if role != "*" else "code_reviewer"),
                   data={"changed": True, "role": role, "route": routes[0], "routes": routes, "action": action,
                         "path": str(path)})
 
@@ -536,6 +538,7 @@ def migrate(*, apply: bool = False, rollback: bool = False) -> Result:
     explicit all-role deny rule (same meaning, now editable per role). Nothing is removed, so rollback
     is the backup copy. Historical trust acts, runs and pinned policies are never rewritten."""
     import shutil
+    notes: list[str] = []
     path = configcmd._tier_path("user", Path.cwd())
     backup = path.with_name(path.name + _MIGRATION_BACKUP)
     added_file = path.with_name(path.name + _MIGRATION_ADDED)
@@ -549,9 +552,11 @@ def migrate(*, apply: bool = False, rollback: bool = False) -> Result:
         removed = len(up.get("role_rules") or []) - len(keep)
         up["role_rules"] = keep
         configcmd._validate(raw, "user", Path.cwd())
+        notes = paths.stranded_user_config_notes()
         configcmd._write(path, raw)
         added_file.unlink()
-        return Result(lines=[f"removed {removed} migrated rule(s) from {path}; other settings are untouched"],
+        return Result(lines=[f"removed {removed} migrated rule(s) from {path}; other settings are untouched", f"wrote {path}"],
+                      notices=notes,
                       data={"rolled_back": True, "removed": removed})
     raw = configcmd._load(path)
     user_policy = ((raw.get("routing") or {}).get("user_policy") or {})
@@ -574,14 +579,17 @@ def migrate(*, apply: bool = False, rollback: bool = False) -> Result:
         configcmd._validate(raw, "user", Path.cwd())
         if path.is_file():
             shutil.copy2(path, backup)
+        notes = paths.stranded_user_config_notes()
         configcmd._write(path, raw)
         prior = json.loads(added_file.read_text(encoding="utf-8")) if added_file.is_file() else []
         added_file.write_text(json.dumps(prior + new_rules), encoding="utf-8")
         lines.append(f"applied; undo with `office route migrate --rollback` (removes only these rules; full copy {backup})")
         data["applied"] = True
+        lines.append(f"wrote {path}")
     elif not apply:
         lines.append("dry run: nothing written. `office route migrate --apply` writes the rules above.")
-    return Result(lines=lines, next="office route policy --effective --role code_reviewer", data=data)
+    return Result(lines=lines, next="office route policy --effective --role code_reviewer", data=data,
+                  notices=notes if data["applied"] else [])
 
 
 def _legacy_trust_diff() -> dict:
