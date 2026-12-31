@@ -41,11 +41,10 @@ def test_neon_is_on_no_slate_below_l():
         assert not any("neon" in model for _, _, model, _, _ in slate(size)), size
 
 
-def test_l_slate_is_sonnet_high_then_neon_and_sol_medium_with_an_opus_escalation_row():
+def test_l_slate_is_sonnet_high_then_neon_and_sol_medium_without_opus():
     assert slate("L") == [(1, "claude", "claude-sonnet-5-6", "high", False),
                           (2, "agy", "gemini-4-neon", "medium", False),
-                          (2, "codex", "gpt-6.2-sol", "medium", False),
-                          (3, "claude", "claude-opus-5-6", "medium", False)]
+                          (2, "codex", "gpt-6.2-sol", "medium", False)]
     assert [r["model_id"] for r in executor_slates.ideal_seed("L")] == [
         "claude-sonnet-5-6", "gemini-4-neon", "gpt-6.2-sol"], "Opus is off the default L seed"
 
@@ -70,8 +69,8 @@ def test_sonnet_restriction_passes_claude_agy_and_hermes_and_rejects_other_harne
 
 @pytest.mark.parametrize("size, effort, passes", [
     ("XS", "medium", False), ("S", "medium", False), ("M", "medium", False),
-    # #1555: L admits only the Opus medium lane; XL admits every effort (Opus low stays XL-only).
-    ("L", "medium", True), ("L", "high", False), ("L", "low", False),
+    # #1852: L admits only Opus low (frontend-heavy tasks); XL admits every effort.
+    ("L", "medium", False), ("L", "high", False), ("L", "low", True),
     ("L", "xhigh", False), ("L", "max", False),
     ("XL", "high", True), ("XL", "medium", True), ("XL", "low", True),
     ("XL", "xhigh", True), ("XL", "max", True)])
@@ -102,7 +101,8 @@ def test_opus_model_restriction_admits_l_and_xl(size, effort, passes):
     ("claude", "claude-haiku-5-5", "high", "M", "deny"),
     ("claude", "claude-haiku-5-5", "high", "L", "deny"),
     ("claude", "claude-haiku-5-5", "medium", "M", "deny"),
-    ("claude", "claude-opus-5-6", "medium", "L", "allow"),
+    ("claude", "claude-opus-5-6", "low", "L", "allow"),  # #1852: frontend-heavy tasks only
+    ("claude", "claude-opus-5-6", "medium", "L", "neutral"),
     ("claude", "claude-opus-5-5", "high", "L", "deny"),
     ("claude", "claude-opus-5-6", "high", "L", "deny"),
     ("claude", "claude-opus-5-6", "high", "XL", "allow"),  # #1555: XL high only

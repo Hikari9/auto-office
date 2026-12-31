@@ -1,4 +1,4 @@
-"""#1439 / #1555: Opus medium moves to L; XL uses high while preserving explicit user pins."""
+"""#1439 / #1555 / #1852: Opus runs at low effort at L and high at XL; explicit user pins stay."""
 from __future__ import annotations
 
 import subprocess
@@ -10,6 +10,7 @@ from office import adapters, config, dispatch, executor_slates, guide, routing
 ENGINEERING_INDEX = executor_slates.POLICY["benchmark_index"]
 OPUS_MEDIUM_XL_SCORE = 53.7490511363636  # catalog/benchmarks.tsv, claude/claude-opus-5-5@medium
 OPUS_HIGH_XL_SCORE = 57.8455251623377
+OPUS_LOW_SCORE = 63.67  # catalog/benchmarks.tsv, claude/claude-opus-5-6@low (2026-12-19 index)
 
 
 def _cand(model: str, effort: str, score: float, harness: str = "claude") -> dict:
@@ -68,9 +69,11 @@ def test_a_score_above_the_xl_floor_does_not_make_opus_medium_eligible_at_xl():
     assert any(row.get("category") == "role-deny" for row in result["rejected"])
 
 
-@pytest.mark.parametrize("size, selected_effort", [("L", "medium"), ("XL", "high")])
+@pytest.mark.parametrize("size, selected_effort", [("L", "low"), ("XL", "high")])
 def test_automatic_opus_pick_enforces_the_size_effort_lane(size, selected_effort):
     pool = [_opus("medium", OPUS_MEDIUM_XL_SCORE), _opus("high", OPUS_HIGH_XL_SCORE)]
+    if size == "L":
+        pool.append(_opus("low", OPUS_LOW_SCORE))
     result = routing.route(_request(size, pool))
     assert result["status"] == "selected", result
     assert result["candidate"]["effort"] == selected_effort

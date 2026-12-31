@@ -364,6 +364,131 @@ def test_error_output_names_the_gemini_4_family_unknown(agy, monkeypatch, capsys
     assert out["families"]["gemini-4"]["status"] == "unknown"
 
 
+# --- agy usage --json (#1850) ------------------------------------------------
+
+def _usage_answer(weekly=0.91, five=0.97):
+    """The shape agy 1.6.6 printed on 2026-12-30."""
+    return {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
+        {"name": "Gemini Models", "buckets": [
+            {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": weekly, "reset_time": "week"},
+            {"id": "gemini-5h", "window": "5h", "remaining_fraction": five, "reset_time": "five"}]},
+        {"name": "Claude and GPT models", "buckets": [
+            {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.5, "reset_time": "cweek"},
+            {"id": "3p-5h", "window": "5h", "remaining_fraction": 1}]}]}}}
+
+
+def _agy_usage(agy, monkeypatch, answer, returncode=0, raises=None):
+    monkeypatch.setattr(agy.shutil, "which", lambda name: "/bin/agy")
+
+    def run(cmd, **kw):
+        assert cmd == ["/bin/agy", "usage", "--json"] and kw["timeout"] and kw["stdin"] == subprocess.DEVNULL
+        if raises:
+            raise raises
+        out = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+        return subprocess.CompletedProcess(cmd, returncode, out, b"")
+
+    monkeypatch.setattr(agy.subprocess, "run", run)
+
+
+# What the endpoints returned on 2026-12-30: only the five-hour number per model, and no Gemini group.
+FIVE_HOUR_ONLY = {"buckets": [
+    {"modelId": "gemini-3-flash", "remainingFraction": 0.974, "resetTime": "five"},
+    {"modelId": "gemini-4-hydrogen-sonar", "remainingFraction": 0.974, "resetTime": "five"}]}
+CLAUDE_ONLY_SUMMARY = {"groups": [SUMMARY["groups"][1]]}
+
+
+def _probe_json(agy, monkeypatch, capsys, result):
+    monkeypatch.setattr(agy, "fetch_agy_quota", lambda: result)
+    assert agy.main(["--json"]) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def test_the_weekly_window_from_agy_usage_beats_the_five_hour_buckets(agy, monkeypatch, capsys):
+    _agy_usage(agy, monkeypatch, _usage_answer())
+    out = _probe_json(agy, monkeypatch, capsys,
+                      ({**FIVE_HOUR_ONLY, "api_host": agy.DAILY_HOST}, CLAUDE_ONLY_SUMMARY, None, None))
+    gemini = out["families"]["gemini"]
+    assert (gemini["tightest_remaining_percent"], gemini["reset_time"], gemini["source"]) == (91, "week", "agy usage")
+    assert gemini["windows"] == {"weekly": {"remaining_percent": 91, "reset_time": "week"},
+                                 "5h": {"remaining_percent": 97, "reset_time": "five"}}
+    assert out["families"]["gemini-4"] == gemini
+    assert out["families"]["claude"]["tightest_remaining_percent"] == 50
+    assert out["tightest_remaining_percent"] == 91 and out["family_source"] == "agy usage"
+    assert "weekly" not in gemini
+
+
+def test_the_five_hour_window_is_used_when_it_is_the_lower_one(agy, monkeypatch, capsys):
+    _agy_usage(agy, monkeypatch, _usage_answer(weekly=0.8, five=0.03))
+    out = _probe_json(agy, monkeypatch, capsys, (FIVE_HOUR_ONLY, None, None, None))
+    assert out["tightest_remaining_percent"] == 3 and out["families"]["gemini"]["reset_time"] == "five"
+
+
+@pytest.mark.parametrize("kw, cause", [
+    ({"answer": {}, "returncode": 1}, "exited 1"),
+    ({"answer": b"SECRET not json"}, "unknown format"),
+    ({"answer": {"command": {"data": {"groups": [None]}}}}, "unknown format"),
+    ({"answer": {"command": {"data": {"groups": []}}}}, "no readable window"),
+    ({"answer": {}, "raises": subprocess.TimeoutExpired("agy", 1)}, "no answer"),
+    ({"answer": {}, "raises": OSError()}, "OSError"),
+])
+def test_without_agy_usage_the_number_names_its_source_and_the_missing_weekly(agy, monkeypatch, capsys, kw, cause):
+    _agy_usage(agy, monkeypatch, **kw)
+    out = _probe_json(agy, monkeypatch, capsys,
+                      ({**FIVE_HOUR_ONLY, "api_host": agy.DAILY_HOST}, CLAUDE_ONLY_SUMMARY, None, None))
+    gemini = out["families"]["gemini"]
+    assert gemini["source"] == out["family_source"] == "retrieveUserQuota"
+    assert gemini["weekly"] == "not reported" and gemini["tightest_remaining_percent"] == 97
+    assert out["families"]["claude"]["source"] == "retrieveUserQuotaSummary"
+    assert cause in out["agy_usage_cause"] and "SECRET" not in json.dumps(out)
+    assert agy.main([]) == 0
+    text = capsys.readouterr().out
+    assert "weekly limit not reported: 97% left" in text and "Overall Tightest" not in text
+
+
+def test_agy_usage_answers_when_every_endpoint_fails(agy, monkeypatch, capsys):
+    _agy_usage(agy, monkeypatch, _usage_answer())
+    out = _probe_json(agy, monkeypatch, capsys, (None, None, None, "down"))
+    assert out["tightest_remaining_percent"] == out["families"]["gemini-4"]["tightest_remaining_percent"] == 91
+    assert out["credits"]["status"] == "unknown" and "down" in out["credits"]["cause"]
+
+
+def test_agy_usage_outranks_the_idle_fallback_host(agy, monkeypatch, capsys):
+    _agy_usage(agy, monkeypatch, _usage_answer(weekly=0.02))
+    out = _probe_json(agy, monkeypatch, capsys, ({**FIVE_HOUR_ONLY, "api_host": agy.PROD_HOST}, None, None, None))
+    assert out["tightest_remaining_percent"] == 2
+    assert out["families"]["gemini-4"]["tightest_remaining_percent"] == 2
+
+
+def test_a_stalled_endpoint_does_not_hold_back_agy_usage(agy, monkeypatch, capsys):
+    import threading
+    _agy_usage(agy, monkeypatch, _usage_answer())
+    monkeypatch.setattr(agy, "ENDPOINT_WAIT_S", 0.05)
+    release = threading.Event()
+    monkeypatch.setattr(agy, "fetch_agy_quota", lambda: release.wait(30) and (None, None, None, "late"))
+    try:
+        assert agy.main(["--json"]) == 0
+    finally:
+        release.set()
+    out = json.loads(capsys.readouterr().out)
+    assert out["tightest_remaining_percent"] == 91 and "no answer in" in out["credits"]["cause"]
+
+
+def test_without_agy_usage_the_probe_waits_for_a_slow_endpoint(agy, monkeypatch, capsys):
+    """Giving up early would report unknown, and Office keeps its last good reading only for a timeout."""
+    import time
+    monkeypatch.setattr(agy, "ENDPOINT_WAIT_S", 0.01)
+    monkeypatch.setattr(agy, "fetch_agy_quota", lambda: time.sleep(0.2) or (FIVE_HOUR_ONLY, None, None, None))
+    assert agy.main(["--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["tightest_remaining_percent"] == 97
+
+
+def test_exhausted_credits_still_stop_every_family(agy, monkeypatch, capsys):
+    _agy_usage(agy, monkeypatch, _usage_answer())
+    out = _probe_json(agy, monkeypatch, capsys, (FIVE_HOUR_ONLY, None, {"status": "exhausted"}, None))
+    assert out["tightest_remaining_percent"] == 0
+    assert all(f["exhausted_by"] == "ai_credits" for f in out["families"].values())
+
+
 # --- macOS keychain token ---------------------------------------------------
 
 FAKE_RT = "fake-keychain-rt"

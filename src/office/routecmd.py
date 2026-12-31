@@ -162,8 +162,6 @@ def _slate_entry(row: dict, role: str) -> str:
     """One slate or seed rung as harness/model@effort, with what a conditional rung needs to dispatch."""
     harness = row.get("harness") or "*"
     route = f"{harness}/{row['model_id']}" + (f"@{row['effort']}" if row.get("effort") else "")
-    if row.get("escalation"):
-        return f"{route} (escalation: only for frontend-heavy, integration_risk high or migration tasks)"
     if not row.get("conditional"):
         return route
     if model := next((m for m in hydrogen_trials.GATED_MODELS if m in route), None):
@@ -172,6 +170,13 @@ def _slate_entry(row: dict, role: str) -> str:
                 else f"the {hydrogen_trials.label(model)} gate (hydrogen_trials)")
         return f"{route} (conditional, not dispatching without {gate})"
     return f"{route} (conditional)"
+
+
+def _frontend_text(size: str) -> str:
+    """What a frontend-heavy task of the size does instead (#1852); empty where nothing changes."""
+    if rows := (executor_slates.POLICY.get("executor_frontend") or {}).get(size):
+        return "; a frontend-heavy task uses " + " > ".join(f"{r['rung']} {_slate_entry(r, 'executor')}" for r in rows)
+    return "; a frontend-heavy task moves its agy gemini-* rung to rung 1 for that task only" if size == "S" else ""
 
 
 def _slate_view(roles: tuple[str, ...], cfg_effective: dict, size: str | None) -> tuple[list[str], dict]:
@@ -185,7 +190,7 @@ def _slate_view(roles: tuple[str, ...], cfg_effective: dict, size: str | None) -
             if rows:
                 lines.append(f"  executor slate {s}: " + " > ".join(
                     f"{row.get('rung')} {_slate_entry(row, 'executor')}" for row in rows)
-                    + "; a frontend-heavy task moves its agy gemini-* rung to rung 1 for that task only")
+                    + _frontend_text(s))
     for r in roles:
         if r in ("executor", "worker"):
             continue

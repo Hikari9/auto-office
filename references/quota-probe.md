@@ -41,7 +41,7 @@ CloudCode quota endpoint doesn't expose one.
 |---|---|---|---|
 | `codex-usage.py` | **Live** | `~/.codex/auth.json` → `chatgpt.com/backend-api/wham/usage`, `rate_limit.primary_window` | 2026-08-01: 99% left, TEAM |
 | `claude-usage.py` | **Live** | macOS Keychain item `Claude Code-credentials` → `claudeAiOauth.accessToken` → `api.anthropic.com/api/oauth/usage`, `five_hour` + `seven_day` `.utilization` | 2026-08-01: 84% left (tightest) |
-| `agy-usage.py` | **Live** | `~/.gemini/antigravity-cli/antigravity-oauth-token` → Google OAuth2 refresh → `cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota` | 2026-08-01: 88% left (tightest) |
+| `agy-usage.py` | **Live** | `agy usage --json` (weekly and 5-hour window per model group). Fallback: `~/.gemini/antigravity-cli/antigravity-oauth-token` → Google OAuth2 refresh → `cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota` | 2026-12-30: 91% left (weekly), 97% (5-hour) |
 
 `claude-usage.py --percent` returns `100 - max(session_used, weekly_used)` — the **tightest** of the
 5-hour and 7-day windows, so one number is safe to route on. `~/.claude/.credentials.json` is only a
@@ -73,7 +73,7 @@ number so a route can be decided in one glance.
 |---|---|---|---|
 | `claude-usage.py` | `session_*` (5-hour) **and** `weekly_*` (7-day) | `session_resets_at`, `weekly_resets_at` | `tightest_remaining_percent` — the **tighter of the two** |
 | `codex-usage.py` | `session_*` (5-hour) **and** `weekly_*` (7-day) | `session_resets_in`, `weekly_resets_in` | `tightest_remaining_percent` — the **tighter of the two** |
-| `agy-usage.py` | one entry **per model** (Gemini by default; never Claude) | `models.<id>.reset_time` (may be `null`) | `tightest_remaining_percent` across Gemini models |
+| `agy-usage.py` | `families.<name>.windows`: `weekly` **and** `5h`; plus one entry per model | `families.<name>.windows.<window>.reset_time` | the Gemini family's **tighter of the two**; a family with `weekly: "not reported"` has no weekly number |
 
 Claude and Codex both have two windows on different clocks (5-hour and 7-day). agy's per-model
 breakdown produces Gemini numbers by default and never Claude numbers; a single tightest number hides
