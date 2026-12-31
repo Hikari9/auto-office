@@ -456,8 +456,7 @@ def _kept(env, wt: Path, expected: str, *flags: str) -> dict:
 POSIX_USER = pytest.mark.skipif(sys.platform == "win32" or getattr(os, "geteuid", lambda: 1)() == 0, reason="POSIX modes, not as root")
 
 
-@POSIX_USER
-def test_a_read_only_folder_keeps_before_git_can_half_delete_it(env, monkeypatch):
+def _a_read_only_folder_keeps_before_git_can_half_delete_it(env, monkeypatch):
     _exclude(env, "ro/")
     wt = _wt(env)
     (wt / "ro").mkdir()
@@ -471,7 +470,7 @@ def test_a_read_only_folder_keeps_before_git_can_half_delete_it(env, monkeypatch
         (wt / "ro").chmod(0o755)
 
 
-def test_a_removal_git_only_half_did_is_reported(env, monkeypatch):
+def _a_removal_git_only_half_did_is_reported(env, monkeypatch):
     wt = _wt(env)
     _later(monkeypatch)
 
@@ -484,7 +483,7 @@ def test_a_removal_git_only_half_did_is_reported(env, monkeypatch):
     assert facts["partly_removed"] and facts["ref"] in _why(facts), facts
 
 
-def test_a_process_inside_under_another_spelling_keeps(env, monkeypatch):
+def _a_process_inside_under_another_spelling_keeps(env, monkeypatch):
     (env.tmp / "Parent").mkdir()
     if not (env.tmp / "parent").is_dir():
         pytest.skip("needs a case-insensitive volume")
@@ -499,7 +498,7 @@ def test_a_process_inside_under_another_spelling_keeps(env, monkeypatch):
         proc.wait()
 
 
-def test_a_process_inside_a_non_ascii_folder_keeps_under_the_c_locale(env, monkeypatch):
+def _a_process_inside_a_non_ascii_folder_keeps_under_the_c_locale(env, monkeypatch):
     wt = _wt(env, "wt-é")
     _later(monkeypatch)
     proc = _sleeper(wt)
@@ -511,7 +510,7 @@ def test_a_process_inside_a_non_ascii_folder_keeps_under_the_c_locale(env, monke
         proc.wait()
 
 
-def test_an_unfinished_rebase_keeps_its_autostash(env, monkeypatch):
+def _an_unfinished_rebase_keeps_its_autostash(env, monkeypatch):
     wt = _wt(env)
     _commit(env, wt, "a.txt", "a\n", "work")
     _push(env, wt)
@@ -523,7 +522,7 @@ def test_an_unfinished_rebase_keeps_its_autostash(env, monkeypatch):
     _kept(env, wt, "a Git operation is in progress: rebase-merge")
 
 
-def test_commits_only_this_worktree_holds_are_pinned(env, monkeypatch):
+def _commits_only_this_worktree_holds_are_pinned(env, monkeypatch):
     wt = _wt(env)
     env.git("-C", str(wt), "checkout", "-q", "--detach")
     lost = _commit(env, wt, "a.txt", "a\n", "abandoned")
@@ -537,7 +536,7 @@ def test_commits_only_this_worktree_holds_are_pinned(env, monkeypatch):
     assert env.git("rev-parse", ref).strip() == lost
 
 
-def test_files_in_an_uninitialized_submodule_folder_keep(env, monkeypatch):
+def _files_in_an_uninitialized_submodule_folder_keep(env, monkeypatch):
     head = env.git("rev-parse", "HEAD").strip()
     env.git("update-index", "--add", "--cacheinfo", f"160000,{head},dep")
     env.git("commit", "-qm", "a submodule")
@@ -549,7 +548,7 @@ def test_files_in_an_uninitialized_submodule_folder_keep(env, monkeypatch):
     _kept(env, wt, "a submodule folder has files in it: dep")
 
 
-def test_a_file_written_after_the_recheck_read_keeps(env, monkeypatch):
+def _a_file_written_after_the_recheck_read_keeps(env, monkeypatch):
     _exclude(env, ".env")
     wt = _wt(env)
     _later(monkeypatch)
@@ -567,7 +566,7 @@ def test_a_file_written_after_the_recheck_read_keeps(env, monkeypatch):
     assert (wt / ".env").is_file()
 
 
-def test_a_pane_that_appears_after_the_save_keeps(env, monkeypatch):
+def _a_pane_that_appears_after_the_save_keeps(env, monkeypatch):
     wt = _wt(env)
     _later(monkeypatch)
     panes: set = set()
@@ -585,8 +584,7 @@ def test_a_pane_that_appears_after_the_save_keeps(env, monkeypatch):
     _kept(env, wt, "live Herdr pane cwd")
 
 
-@pytest.mark.parametrize("broken", ["_database", "_scan"])
-def test_a_fact_that_cannot_be_read_keeps(env, monkeypatch, broken):
+def _a_fact_that_cannot_be_read_keeps(env, monkeypatch, broken):
     wt = _wt(env)
     _later(monkeypatch)
 
@@ -597,8 +595,7 @@ def test_a_fact_that_cannot_be_read_keeps(env, monkeypatch, broken):
     _kept(env, wt, "could not be read")
 
 
-@pytest.mark.parametrize("why", ["no-receipt", "live-agent"])
-def test_a_finished_run_that_still_holds_its_worktree_keeps(env, monkeypatch, why):
+def _a_finished_run_that_still_holds_its_worktree_keeps(env, monkeypatch, why):
     rid = _start_run(env)
     wt = _wt(env)
     con = env.con()
@@ -611,8 +608,7 @@ def test_a_finished_run_that_still_holds_its_worktree_keeps(env, monkeypatch, wh
     _kept(env, wt, "close archive receipt is missing" if why == "no-receipt" else "live Office agent process")
 
 
-@pytest.mark.parametrize("where", ["linked-record", "run-directory", "runtime"])
-def test_ownership_is_matched_by_the_folder_not_the_spelling(env, monkeypatch, where):
+def _ownership_is_matched_by_the_folder_not_the_spelling(env, monkeypatch, where):
     rid = _start_run(env)
     wt = _wt(env)
     con = env.con()
@@ -634,8 +630,7 @@ def test_ownership_is_matched_by_the_folder_not_the_spelling(env, monkeypatch, w
     _kept(env, wt, expected)
 
 
-@pytest.mark.parametrize("fresh", ["nested-file", "head-log", "old-mtime"])
-def test_the_thirty_minutes_count_every_kind_of_change(env, monkeypatch, fresh):
+def _the_thirty_minutes_count_every_kind_of_change(env, monkeypatch, fresh):
     _exclude(env, "deep/")
     wt = _wt(env)
     (wt / "deep").mkdir()
@@ -654,7 +649,7 @@ def test_the_thirty_minutes_count_every_kind_of_change(env, monkeypatch, fresh):
     _kept(env, wt, "changed in the last 30 minutes")
 
 
-def test_a_commit_that_cannot_be_pinned_keeps(env, monkeypatch):
+def _a_commit_that_cannot_be_pinned_keeps(env, monkeypatch):
     wt = _wt(env)
     _later(monkeypatch)
     env.git("update-ref", "refs/office", "HEAD")  # a ref there leaves no room for one below it
@@ -691,7 +686,7 @@ def test_the_next_line_quotes_the_path(env, monkeypatch):
     assert body["next"] == f"office worktree remove '{moved.resolve()}' --apply", body
 
 
-def test_an_ignored_file_named_like_a_cache_keeps(env, monkeypatch):
+def _an_ignored_file_named_like_a_cache_keeps(env, monkeypatch):
     _exclude(env, "target", "dist", "node_modules", "deps/")
     wt = _wt(env)
     (wt / "build").write_text("#!/bin/sh\n")  # tracked: Git holds it
@@ -708,6 +703,46 @@ def test_an_ignored_file_named_like_a_cache_keeps(env, monkeypatch):
     (wt / "deps" / "target").write_text("notes under a cache's name\n")
     facts = _kept(env, wt, "named like a cache folder would be removed without a copy: deps/target")
     assert not any(name in _why(facts) for name in ("node_modules", "build", "dist")), facts
+
+
+# Grouped so that the self-review proof, which runs at most five named tests, can name each fix's own case.
+@pytest.mark.parametrize("case, args", [
+    pytest.param(_an_unfinished_rebase_keeps_its_autostash, (), id="unfinished-rebase"),
+    pytest.param(_commits_only_this_worktree_holds_are_pinned, (), id="reflog-commits"),
+    pytest.param(_files_in_an_uninitialized_submodule_folder_keep, (), id="submodule-folder"),
+    pytest.param(_a_file_written_after_the_recheck_read_keeps, (), id="late-write"),
+    pytest.param(_a_read_only_folder_keeps_before_git_can_half_delete_it, (), id="read-only-folder", marks=POSIX_USER),
+    pytest.param(_a_removal_git_only_half_did_is_reported, (), id="half-removed"),
+    pytest.param(_an_ignored_file_named_like_a_cache_keeps, (), id="cache-named-file"),
+])
+def test_work_a_removal_would_drop_is_not_lost(env, monkeypatch, case, args):
+    case(env, monkeypatch, *args)
+
+
+@pytest.mark.parametrize("case", [
+    pytest.param(_a_process_inside_under_another_spelling_keeps, id="other-spelling"),
+    pytest.param(_a_process_inside_a_non_ascii_folder_keeps_under_the_c_locale, id="c-locale"),
+])
+def test_a_process_inside_is_found_however_the_path_is_written(env, monkeypatch, case):
+    case(env, monkeypatch)
+
+
+@pytest.mark.parametrize("case, args", [
+    pytest.param(_a_pane_that_appears_after_the_save_keeps, (), id="pane-after-save"),
+    pytest.param(_a_fact_that_cannot_be_read_keeps, ("_database",), id="database-unreadable"),
+    pytest.param(_a_fact_that_cannot_be_read_keeps, ("_scan",), id="folder-unreadable"),
+    pytest.param(_a_finished_run_that_still_holds_its_worktree_keeps, ("no-receipt",), id="no-receipt"),
+    pytest.param(_a_finished_run_that_still_holds_its_worktree_keeps, ("live-agent",), id="live-agent"),
+    pytest.param(_the_thirty_minutes_count_every_kind_of_change, ("nested-file",), id="new-nested-file"),
+    pytest.param(_the_thirty_minutes_count_every_kind_of_change, ("head-log",), id="new-head-log"),
+    pytest.param(_the_thirty_minutes_count_every_kind_of_change, ("old-mtime",), id="old-mtime"),
+    pytest.param(_ownership_is_matched_by_the_folder_not_the_spelling, ("linked-record",), id="linked-record"),
+    pytest.param(_ownership_is_matched_by_the_folder_not_the_spelling, ("run-directory",), id="run-directory"),
+    pytest.param(_ownership_is_matched_by_the_folder_not_the_spelling, ("runtime",), id="pinned-runtime"),
+    pytest.param(_a_commit_that_cannot_be_pinned_keeps, (), id="pin-refused"),
+])
+def test_every_reason_to_keep_is_reached(env, monkeypatch, case, args):
+    case(env, monkeypatch, *args)
 
 
 @pytest.mark.parametrize("days", ["-1", "nan"])
