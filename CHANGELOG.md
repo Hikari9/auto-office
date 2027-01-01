@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.65.0
+
+- `office worktree check <path>...` and `office worktree remove <path> [--apply]` work on any linked Git worktree, not only those of a run (#1848). `check` changes nothing and says remove, save-then-remove or keep, with every reason. `remove --apply` saves unpushed commits and ignored files first, checks again, and runs `git worktree remove` without `--force`: what Git refuses stays and is named. `office close`, also with `--abandon`, prints leftover folders that Git does not register as one line with their count and size; `--json` still lists each one.
+
 ## 3.64.0
 
 - Plan, code and integration reviewers have no minimum benchmark score. The preferred order (Luna high, then Opus low) and the role denies decide who reviews, so new releases can review before they are scored. Executor minimums are unchanged. Integration review now denies by name the routes that only the old minimum kept out: Opus 5.6 above low, Sonnet 5.6, Sol 6.2 and Neon. A user config can still set its own minimum in `roles.<role>.floor.min_benchmark_index`.
