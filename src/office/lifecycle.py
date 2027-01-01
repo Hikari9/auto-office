@@ -762,6 +762,9 @@ def _sweep_own(con, run: dict, res: Result) -> str:
     if cleaned.get("patches"):
         res.add(f"saved {len(cleaned['patches'])} patch file(s) of unmerged work: {cleaned['patches'][0]}"
                 + (" ..." if len(cleaned["patches"]) > 1 else ""))
+    from office import cleanup
+    res.lines.extend(cleanup.left_out_lines(cleaned))
+    res.data["left_out"] = cleaned.get("left_out", [])
     held = [k for k in cleaned["kept"] if k.get("path")]
     closeout.report_kept(res, held)
     return f"{len(cleaned['removed'])} worktree(s) removed" + (f", {len(held)} kept" if held else "")

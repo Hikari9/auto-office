@@ -896,7 +896,7 @@ def sweep(con, run: dict, *, override_decline: bool = False, refresh: bool = Tru
             kept.append(discovery)
             kept.extend({"path": str(folder), "reason": GONE_REASON} for folder in gone or [])
             registered, tips, base = {}, [], None
-        patches = []
+        patches, left_out = [], []
         import time
         for wt in candidates:
             if deadline is not None and time.monotonic() > deadline:
@@ -927,6 +927,7 @@ def sweep(con, run: dict, *, override_decline: bool = False, refresh: bool = Tru
                 caches = not _is_deploy_checkout(current, wt)
                 where = untracked_dir(current) if caches else None
                 backup = deploy_artifacts.preserve_or_refuse(current, wt, skip_caches=caches, root=where)
+                skipped = deploy_artifacts.left_out(wt) if caches else []
                 # Re-check immediately: writers, panes or commits could change
                 # while the saving was being done.
                 recent = _registered(repo)
@@ -951,6 +952,8 @@ def sweep(con, run: dict, *, override_decline: bool = False, refresh: bool = Tru
                     kept.append({"path": str(wt), "reason": "Git refused removal: " + proc.stderr.strip()[:160]})
                 else:
                     removed.append(str(wt))
+                    if skipped:
+                        left_out.append({"path": str(wt), "left_out": skipped})
                     bytes_reclaimed += size
                     measured = measured and _all_exact(size)
             except (OSError, ValueError, Refused, subprocess.SubprocessError) as exc:
@@ -964,7 +967,7 @@ def sweep(con, run: dict, *, override_decline: bool = False, refresh: bool = Tru
             _git(repo, "worktree", "prune")
         branch_deleted, branch_kept = _delete_merged_branches(current, repo, tips, base)
         report = {"removed": removed, "kept": kept, "branches": branch_deleted,
-                  "branches_kept": branch_kept, "bytes": bytes_reclaimed, "patches": patches,
+                  "branches_kept": branch_kept, "bytes": bytes_reclaimed, "patches": patches, "left_out": left_out,
                   **({} if measured else {"bytes_exact": False})}
         _record(con, current, "incomplete" if kept else "complete", report)
         return report
@@ -1080,7 +1083,7 @@ def _gc(con, *, dry_run: bool, older_than: float | None, skip_run: str | None, b
     import time
     start = time.monotonic()
     out = {"dry_run": dry_run, "runs": 0, "removed": [], "kept": [], "would_remove": [], "branches": [],
-           "patches": [], "bytes": 0, "deferred": [], "cap": None, "gone_repos": 0}
+           "patches": [], "left_out": [], "bytes": 0, "deferred": [], "cap": None, "gone_repos": 0}
     out.update(cache_folders=0, cache_bytes=0)
     tips_cache: dict = {}
     rows = list(con.execute(
@@ -1217,6 +1220,7 @@ def _gc_one(con, run: dict, out: dict, *, dry_run: bool, fetched: set[str], dead
                        if k.get("path") or k.get("reason", "").startswith(("discovery failed", "close archive")))
     out["branches"].extend(report.get("branches", []))
     out["patches"].extend(report.get("patches", []))
+    out["left_out"].extend(report.get("left_out", []))
     out["bytes"] += report["bytes"]
     if report.get("bytes_exact") is False:
         out["bytes_exact"] = False
@@ -1244,6 +1248,12 @@ def _gc_summary(report: dict) -> str:
         line += (f"; cap {cap['max_bytes']/1e9:.0f} GB: worktrees {floor}~{cap['before']/1e9:.1f} GB"
                  + (f" -> ~{cap['after']/1e9:.1f} GB" if cap["after"] != cap["before"] else "") + _cap_verdict(cap))
     return line
+
+
+def left_out_lines(report: dict) -> list[str]:
+    """One line per removed worktree whose saved copy leaves out output a tool can make again (#1848)."""
+    from office import deploy_artifacts
+    return [deploy_artifacts.left_out_line(item["path"], item["left_out"]) for item in report.get("left_out", [])]
 
 
 def auto_gc(con, run: dict, *, sweep_own: bool = True, res: Result | None = None) -> list[str]:
@@ -1280,12 +1290,14 @@ def auto_gc(con, run: dict, *, sweep_own: bool = True, res: Result | None = None
                              f"kept {len(held)}, {'at least ' if own.get('bytes_exact') is False else ''}"
                              f"~{own['bytes']/1e9:.3f} GB reclaimed"
                              + (f", {len(own.get('patches', []))} patch file(s) saved" if own.get("patches") else ""))
+            lines.extend(left_out_lines(own))
             kept = Result()
             _add_kept(kept, held, kept_worktree_line)
             lines.extend(kept.lines)
             if res is not None:
                 res.verbose.extend(kept.verbose)
                 res.data["kept"] = held
+                res.data["left_out"] = own.get("left_out", [])
         with _close_pass() as busy:
             if busy:
                 # The worktree sweep waits for the other one; cache folders do not (#1848).
@@ -1296,6 +1308,7 @@ def auto_gc(con, run: dict, *, sweep_own: bool = True, res: Result | None = None
             else:
                 report = gc(con, skip_run=run["id"], budget=GC_BUDGET_SECONDS)
                 lines.append(_gc_summary(report))
+                lines.extend(left_out_lines(report))
                 lines.extend(f"pycache cleanup {short(k['run_id'])}: {k['reason']}" for k in report["kept"]
                              if k["reason"].startswith("pycache:"))
     except Exception as exc:  # a finished close never fails on housekeeping
@@ -1383,7 +1396,8 @@ def prune_offer(con, *, interactive: bool, ask=input) -> list[str]:
         answer = "n"
     if answer not in ("", "y", "yes"):
         return [f"worktree prune skipped; run {command} later"]
-    return [_gc_summary(gc(con, older_than=LEFTOVER_DAYS))]
+    report = gc(con, older_than=LEFTOVER_DAYS)
+    return [_gc_summary(report), *left_out_lines(report)]
 
 
 def _detail_line(detail: dict) -> str:
@@ -1421,7 +1435,11 @@ def gc_command(con, *, dry_run: bool = False, older_than: float | None = None,
         res.add(f"would remove {item['path']} ({item['proof']})")
     for item in report["removed"]:
         res.add(f"removed {item['path']}")
+    res.lines.extend(left_out_lines(report))
     _add_kept(res, report["kept"], lambda item: f"kept {item['path'] or short(item['run_id'])}: {item['reason']}")
+    from office import storage_report
+    report["storage"] = storage_report.report(con)
+    res.lines.extend(storage_report.lines(report["storage"], biggest=dry_run))
     res.data = report
     res.next = "office gc" if dry_run and report["would_remove"] else None
     return res
@@ -1471,6 +1489,7 @@ def command(con, *, run_id: str | None = None, apply: bool = False, decline: boo
     res = Result(lines=[f"{short(run['id'])} cleanup: removed {len(report['removed'])}, "
                         f"retained {len(report['kept'])}; reclaimed "
                         f"{'at least ' if report.get('bytes_exact') is False else ''}~{report['bytes']/1e9:.3f} GB"])
+    res.lines.extend(left_out_lines(report))
     _add_kept(res, report["kept"], lambda item: f"kept {item['path']}: {item['reason']}")
     res.data = {"dry_run": False, "cleanup": report}
     return res

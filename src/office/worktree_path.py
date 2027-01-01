@@ -257,7 +257,7 @@ def _database():
 def _blank(given: Path) -> dict:
     return {"path": str(given), "verdict": "keep", "reasons": [], "repository": None, "branch": None,
             "commit": None, "merge_proof": None, "dirty_files": [], "untracked_files": [], "unpushed_commits": [],
-            "last_change": None, "bytes": None, "would_save": {"commits": [], "files": [], "pins": []}}
+            "last_change": None, "bytes": None, "would_save": {"commits": [], "files": [], "pins": []}, "left_out": []}
 
 
 def _assess(given: Path, opts: dict, *, refresh: bool, remote: dict | None = None) -> tuple[dict, dict]:
@@ -360,7 +360,7 @@ def _inspect(given: Path, opts: dict, facts: dict, held: dict, *, refresh: bool,
     if (filled := _submodule_leftovers(wt)):
         reasons.append("a submodule folder has files in it: " + _listed(filled))
 
-    inventory = deploy_artifacts.inventory(wt)
+    inventory, facts["left_out"] = deploy_artifacts.inventory(wt), deploy_artifacts.left_out(wt)
     for name in inventory:
         entry = (wt / name).lstat()
         if stat.S_ISLNK(entry.st_mode):
@@ -524,12 +524,13 @@ def _remove(given: Path, opts: dict) -> dict:
     return facts
 
 
-def _line(facts: dict) -> str:
+def _lines(facts: dict) -> list[str]:
+    left = [deploy_artifacts.left_out_line(facts["path"], facts["left_out"])] if facts["left_out"] else []
     if facts.get("removed"):
         where = f"; saved under {facts['saved']['folder']}" if "folder" in facts["saved"] else ""
-        return f"{facts['path']}: removed{where}; restore from {facts['ref']}"
+        return [f"{facts['path']}: removed{where}; restore from {facts['ref']}", *left]
     why = f" ({'; '.join(facts['reasons'])})" if facts["reasons"] else ""
-    return f"{facts['path']}: {facts['verdict']}{why}"
+    return [f"{facts['path']}: {facts['verdict']}{why}", *(left if facts["verdict"] != "keep" else [])]
 
 
 def command(action: str, targets: list[str], *, apply: bool = False, idle_days: float = IDLE_DAYS,
@@ -542,7 +543,7 @@ def command(action: str, targets: list[str], *, apply: bool = False, idle_days: 
         found = [_remove(path, opts) for path in given]
     else:
         found = [_assess(path, opts, refresh=False)[0] for path in given]
-    res = Result(lines=[_line(facts) for facts in found], data={"worktrees": found, "dry_run": not apply})
+    res = Result(lines=[line for facts in found for line in _lines(facts)], data={"worktrees": found, "dry_run": not apply})
     removable = [f for f in found if f["verdict"] != "keep"]
     if apply:
         res.exit_code = 0 if all(f["removed"] for f in found) else 1

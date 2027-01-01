@@ -312,6 +312,9 @@ def finish(con, run: dict, landing: dict, res: Result, *, pr: str | None = None)
     if cleaned["removed"] or cleaned["branches"]:
         lines.append(f"removed {len(cleaned['removed'])} run worktree(s), deleted {len(cleaned['branches'])} branch(es); "
                      "git worktree prune")
+    from office import cleanup
+    lines.extend(cleanup.left_out_lines(cleaned))
+    res.data["left_out"] = cleaned.get("left_out", [])
     report_kept(Result(lines=lines, verbose=res.verbose, data=res.data), cleaned["kept"])
     if cleaned["branches_kept"]:
         lines.append(f"kept branch(es) not proven merged: {', '.join(cleaned['branches_kept'][:4])}")

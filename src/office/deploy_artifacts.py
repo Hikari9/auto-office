@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -54,8 +55,20 @@ def checkouts(run: dict) -> list[Path]:
 CACHE_DIRS = frozenset({
     "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
     ".hypothesis", ".tox", ".nox", ".next", ".nuxt", ".turbo", ".parcel-cache", ".svelte-kit",
-    ".gradle", ".cache", "target", "dist", "build", ".eggs", "coverage", "htmlcov", ".pnpm-store",
+    ".gradle", ".cache", "target", "dist", "build", ".eggs", "htmlcov", ".pnpm-store",
 })
+
+# Output a tool can make again, left out of a saved copy by these fixed names and only when ignored (#1848). Unlike a
+# cache it is named with its size, and one file a person may need in such a folder saves the whole folder.
+OUTPUT_DIRS = frozenset({"test-results", "playwright-report", "coverage", ".nyc_output"})
+OUTPUT_FILE = ".coverage"
+_KEEP_DIRS = frozenset({".git", "backup", "backups", "receipt", "receipts", "note", "notes", "readback", "readbacks",
+                        "read-back", "read-backs"})
+_KEEP_WORDS = re.compile(r"backup|receipt|read[-_ ]?back|(?<![a-z])(?:bak|notes?)(?![a-z])", re.I)
+_KEEP_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
+_NOTE_SUFFIXES = (".md", ".txt", ".rtf", ".docx")
+# Playwright writes its own Markdown: error-context.md, and attachments named by their hash.
+_TOOL_TEXT = re.compile(r"error-context\.md|[0-9a-f]{40}\.md", re.I)
 
 
 def _is_cache(rel: str) -> bool:
@@ -74,11 +87,79 @@ def _ls_others(checkout: Path, *flags: str) -> list[str]:
     return [os.fsdecode(name) for name in proc.stdout.split(b"\0") if name]
 
 
+def _output_root(name: str) -> tuple[str, bool] | None:
+    """(the left-out folder or file `name` belongs to, whether it is a code index), by the fixed names alone. The names
+    are folders: a file or link called `coverage` is not one."""
+    parts = Path(name).parts
+    for i, part in enumerate(parts[:-1]):
+        if part in OUTPUT_DIRS:
+            return "/".join(parts[:i + 1]), False
+        if part == "graft":
+            return "/".join(parts[:i + 1]), True
+        if part == ".trail" and parts[i + 1] == "cache" and i + 2 < len(parts):
+            return "/".join(parts[:i + 2]), True
+    return ("/".join(parts), False) if parts and parts[-1] == OUTPUT_FILE else None
+
+
+def _index_card(checkout: Path, root: str, inner: tuple[str, ...]) -> bool:
+    """An index has one `<name>.md` card per source file, in folders that mirror the source: a card for `notes.py` is
+    no note. Only a source file that is there proves it."""
+    if not inner[-1].endswith(".md") or ".git" in inner:
+        return False
+    base = Path(root).parent if Path(root).name != "cache" else Path(root).parent.parent
+    stem = inner[-1].removesuffix(".md")
+    try:
+        return any(stem in (e.name, e.name.rpartition(".")[0]) for e in os.scandir(checkout.joinpath(base, *inner[:-1]))
+                   if e.is_file(follow_symlinks=False))
+    except OSError:
+        return False
+
+
+def _must_keep(checkout: Path, root: str, index: bool, name: str) -> bool:
+    """True for a file nobody can make again: an environment or key file, a backup, a read-back, a receipt, a note, or
+    part of a Git repository. Judged by name, and a doubtful name counts."""
+    if not stat.S_ISREG((checkout / name).lstat().st_mode):
+        return True
+    inner = Path(name).relative_to(root).parts
+    if not inner:  # the `.coverage` file itself
+        return False
+    lower = [part.lower() for part in inner]
+    last = lower[-1]
+    hit = (any(part in _KEEP_DIRS or part.startswith(".env") for part in lower)
+           or last.endswith((".env", *_KEEP_SUFFIXES)) or _KEEP_WORDS.search(last) is not None)
+    if index:
+        return hit and not _index_card(checkout, root, inner)
+    return hit or (last.endswith(_NOTE_SUFFIXES) and _TOOL_TEXT.fullmatch(last) is None)
+
+
+def _without_output(checkout: Path, ignored: set[str], plain: set[str]) -> tuple[set[str], dict[str, list[str]]]:
+    """(ignored files to save, left-out folder or file -> its files). `plain` files are not ignored: always saved, and
+    one that must be kept saves the folder around it too."""
+    groups: dict[tuple[str, bool], list[str]] = {}
+    for name in ignored:
+        if (found := _output_root(name)) is not None:
+            groups.setdefault(found, []).append(name)
+    for name in plain:
+        if (found := _output_root(name)) in groups and _must_keep(checkout, *found, name):
+            del groups[found]
+    left = {root: names for (root, index), names in groups.items()
+            if not any(_must_keep(checkout, root, index, name) for name in names)}
+    return ignored.difference(*left.values()), left
+
+
 def _files(checkout: Path, *, skip_caches: bool = False) -> list[str]:
-    files = set(_ls_others(checkout))
     if not skip_caches:
-        files.update(_ls_others(checkout, "--ignored"))
-        return sorted(files)
+        return sorted({*_ls_others(checkout), *_ls_others(checkout, "--ignored")})
+    return _inventory(checkout)[0]
+
+
+def _inventory(checkout: Path) -> tuple[list[str], dict[str, list[str]]]:
+    """(files to save, left-out folder or file -> its files)."""
+    files: set[str] = set()
+
+    def fail(exc):
+        raise exc
+
     # --directory collapses a wholly ignored directory to one entry, so a
     # node_modules tree is skipped without listing its files.
     for name in _ls_others(checkout, "--ignored", "--directory"):
@@ -87,19 +168,32 @@ def _files(checkout: Path, *, skip_caches: bool = False) -> list[str]:
         if not name.endswith("/"):
             files.add(name)
             continue
-        for root, dirs, names in os.walk(checkout / name, followlinks=False):
+        for root, dirs, names in os.walk(checkout / name, onerror=fail, followlinks=False):
             dirs[:] = [d for d in dirs if d not in CACHE_DIRS and not d.endswith(".egg-info")]
             rel_root = Path(root).relative_to(checkout)
             files.update(str(rel_root / n) for n in names if not _is_cache(str(rel_root / n)))
             # A symlinked directory is a file entry to archive, not a tree to enter.
             files.update(str(rel_root / d) for d in dirs if (Path(root) / d).is_symlink())
             dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
-    return sorted(files)
+    plain = set(_ls_others(checkout))
+    saved, left = _without_output(checkout, files - plain, plain)
+    return sorted(plain | saved), left
 
 
 def inventory(checkout: Path) -> list[str]:
-    """Every untracked and ignored file a removal would drop, without the regenerable caches."""
+    """Every untracked and ignored file a removal would drop, without the regenerable caches and output."""
     return _files(checkout, skip_caches=True)
+
+
+def left_out(checkout: Path) -> list[dict]:
+    """The folders and files `inventory` leaves out as output a tool can make again, each with its size (#1848)."""
+    return [{"path": root, "bytes": sum((checkout / name).lstat().st_size for name in names)}
+            for root, names in sorted(_inventory(checkout)[1].items())]
+
+
+def left_out_line(worktree: str, items: list[dict]) -> str:
+    return (f"left out of the saved copy of {worktree}: "
+            + ", ".join(f"{item['path']} ({item['bytes'] / 1e6:.1f} MB)" for item in items))
 
 
 def _entry(path: Path) -> dict:

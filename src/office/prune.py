@@ -160,24 +160,27 @@ def dry_run(con, run_id: str | None = None) -> Result:
 
 def force(con, run_id: str | None = None) -> Result:
     candidates = plan(con, run_id=run_id) if run_id else plan(con)
-    removed, skipped = [], []
+    removed, skipped, left_out = [], [], []
     for c in candidates:
         if not c["eligible"]:
             skipped.append((c["run_id"], c["reason"]))
             continue
-        outcome = _prune_one(con, c["run_id"])
+        outcome = _prune_one(con, c["run_id"], left_out)
         (removed if outcome is None else skipped).append(c["run_id"] if outcome is None else (c["run_id"], outcome))
     res = Result()
     res.add(f"pruned {len(removed)} run(s)" + (f": {', '.join(short(r) for r in removed[:8])}" if removed else "")
             + (f" | skipped {len(skipped)}" if skipped else ""))
     for rid, why in skipped[:5]:
         res.add(f"skipped {short(rid)}: {why}")
-    res.data = {"dry_run": False, "removed": removed, "skipped": [{"run_id": r, "reason": w} for r, w in skipped]}
+    from office import cleanup
+    res.lines.extend(cleanup.left_out_lines({"left_out": left_out}))
+    res.data = {"dry_run": False, "removed": removed, "left_out": left_out, "skipped": [{"run_id": r, "reason": w} for r, w in skipped]}
     return res
 
 
-def _prune_one(con, run_id: str) -> str | None:
-    """Delete one run's local data. Returns None on success, else a reason."""
+def _prune_one(con, run_id: str, left_out: list[dict] | None = None) -> str | None:
+    """Delete one run's local data. Returns None on success, else a reason. `left_out` collects what the saved copies
+    of its worktrees leave out (#1848)."""
     # Worktrees go through the cleanup engine first: it saves unmerged work as
     # a .patch and removes it (#1393), and keeps live, locked or in-use trees.
     from office import cleanup
@@ -185,6 +188,8 @@ def _prune_one(con, run_id: str) -> str | None:
         swept = cleanup.sweep(con, state.get_run(con, run_id), override_decline=True)
     except (Refused, OSError, ValueError, subprocess.SubprocessError) as exc:
         return f"worktree cleanup failed, nothing pruned: {exc}"
+    if left_out is not None:
+        left_out.extend(swept.get("left_out", []))
     # Anything the engine kept (live, locked, in use) skips this run.
     # A path-less entry is a deferral (no archive receipt, a shared prefix):
     # the engine judged nothing, so nothing is force-removed either.
