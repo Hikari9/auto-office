@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.65.1
+
+- Root wake treats a paused run's held lane build or integration check as a one-time resume action (#1874).
+
 ## 3.65.0
 
 - `office worktree check <path>...` and `office worktree remove <path> [--apply]` work on any linked Git worktree, not only those of a run (#1848). `check` changes nothing and says remove, save-then-remove or keep, with every reason. `remove --apply` saves unpushed commits and ignored files first, checks again, and runs `git worktree remove` without `--force`: what Git refuses stays and is named. `office close`, also with `--abandon`, prints leftover folders that Git does not register as one line with their count and size; `--json` still lists each one.

@@ -262,7 +262,7 @@ def _authoritative_action_signature(con, run: dict) -> str | None:
     SQLite lifecycle records in the wake signature; never hash mere log events.
     """
     from office import guide
-    action = guide._action_signature(con, run)
+    action = guide._action_signature(con, run, include_paused_resume=True)
     if action is None:
         return None
     return sha256_obj((action, *_review_records(con, run["id"])))

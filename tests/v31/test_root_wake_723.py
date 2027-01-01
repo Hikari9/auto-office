@@ -9,7 +9,7 @@ import os
 import pytest
 
 from conftest import PLAN_TWO, GOOD_ADD, approved_run, self_reviewed, task_row
-from office import db, discovery, dispatch, root_wake, state
+from office import db, discovery, dispatch, guide, root_wake, state
 from host_tools import write_launcher  # noqa: E402
 
 EXTERNAL = {"OFFICE_WORKER_LAUNCHER": "external"}
@@ -96,6 +96,30 @@ def test_worker_submit_when_root_idle_wakes_and_fake_root_continues_without_a_hu
     assert {x["state"] for x in events(con, run)} == {"root_activity_observed"}
     assert all(x["root_activity_at"] and x["acted_at"] is None for x in events(con, run))
     assert all(x["root_activity_command"] == "dispatch" for x in events(con, run))
+
+
+@pytest.mark.integration
+def test_1874_accepted_last_task_in_paused_run_wakes_root_to_resume(env, monkeypatch):
+    """A paused run's held lane build is the root's next action after the final task is accepted."""
+    from conftest import GOOD_ADD
+    from test_convergence_contract import APPROVED, _q, _start
+
+    _start(env, executor=[{"write": {"calc.py": GOOD_ADD}, "submit": True}],
+           convergence_reviewer=[{"reply": APPROVED}])
+    run_id = _q(env, "SELECT id FROM runs")[0]["id"]
+    con, run = setup_root(env, monkeypatch)
+    delivered = []
+    monkeypatch.setattr(dispatch, "submit_prompt", lambda name, text, *, pane=None: delivered.append(text) or "landed")
+
+    env.office("dispatch", "T1", env={"OFFICE_JOBS": "manual"}, check=0)
+    env.office("queue", "pause", "--run", run_id, check=0)
+    env.office("status", check=0)
+
+    assert _q(env, "SELECT status FROM tasks WHERE id='T1'")[0]["status"] == "accepted"
+    assert "office queue resume --run" in guide.next_action(con, run)
+    assert root_wake.poll(con, run) == "delivered"
+    assert len(delivered) == 1 and f"office queue resume --run {run_id[:8]}" in delivered[0]
+    assert root_wake.poll(con, run) == "no-action"
 
 
 def test_restarts_coalesce_bursts_and_never_awaken_for_informational_events(env, monkeypatch):

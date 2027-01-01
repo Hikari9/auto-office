@@ -1163,14 +1163,17 @@ def _fresh_stall(con, run: dict, stuck: list[str]) -> tuple[bool, str | None]:
     return signature != prior, signature
 
 
-def _action_signature(con, run: dict) -> str | None:
+def _action_signature(con, run: dict, *, include_paused_resume: bool = False) -> str | None:
     """The currently actionable guidance, including its source state.
 
     Office wait runs in separate CLI processes. A persistent event prevents the
     same unchanged next: line from waking each invocation into a busy loop.
     """
     action = next_action(con, state.get_run(con, run["id"]))
-    if action.startswith(WAITING_ACTIONS):
+    paused_resume = action.startswith(
+        "no action; the run is paused, so its lane builds and integration checks wait: office queue resume --run "
+    )
+    if action.startswith(WAITING_ACTIONS) and not (include_paused_resume and paused_resume):
         return None
     return sha256_obj((_snapshot(con, run), action))
 
