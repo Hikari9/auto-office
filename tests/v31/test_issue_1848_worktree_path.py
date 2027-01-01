@@ -749,3 +749,28 @@ def test_every_reason_to_keep_is_reached(env, monkeypatch, case, args):
 def test_idle_days_must_be_zero_or_more(env, days):
     code, out = env.office("worktree", "check", str(env.tmp), "--idle-days", days, cwd=env.tmp)
     assert code == 2 and "--idle-days" in out, out
+
+def test_rebuildable_output_is_left_out_and_named(env, monkeypatch):
+    _exclude(env, "test-results/", ".env")
+    wt = _wt(env)
+    (wt / "test-results").mkdir()
+    (wt / "test-results" / "a.json").write_text("a" * 40)
+    (wt / ".env").write_text("S=1\n")
+    _later(monkeypatch)
+    checked = _check(env, wt, "--owner-finished")
+    assert checked["left_out"] == [{"path": "test-results", "bytes": 40}], checked
+    assert checked["would_save"]["files"] == [".env"], checked
+    code, out = env.office("worktree", "remove", str(wt), "--apply", "--owner-finished", cwd=env.tmp)
+    assert code == 0 and not wt.exists() and f"left out of the saved copy of {wt}: test-results (0.0 MB)" in out, out
+
+
+def test_a_receipt_in_an_output_folder_saves_the_folder(env, monkeypatch):
+    _exclude(env, "coverage/")
+    wt = _wt(env)
+    (wt / "coverage").mkdir()
+    (wt / "coverage" / "a.json").write_text("a")
+    (wt / "coverage" / "receipt.json").write_text("r")
+    _later(monkeypatch)
+    facts = _apply(env, wt, "--owner-finished")
+    assert facts["removed"] and facts["left_out"] == [], facts
+    assert {p.name for p in Path(facts["saved"]["files"]).rglob("*.json")} == {"a.json", "receipt.json"}
