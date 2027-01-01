@@ -131,6 +131,8 @@ Auto Office {ver}
   office cleanup --older            preview leftover worktrees from older finished runs
   office cleanup --run <id> --apply  opt in to one verified run's safe worktree cleanup
   office cleanup --run <id> --decline  preserve this older run; suppress future prompts
+  office worktree check <path>...   say whether any linked worktree may be removed, with every reason (changes nothing)
+  office worktree remove <path> [--apply]  save, check again, remove it; never --force
   office gc [--dry-run] [--older-than DAYS] [--max-gb GB] [--schedule install|remove|status]  remove finished runs' worktrees (unmerged work saved as .patch first; keeps live)
 
 Global flags: --run <id>, --json, --verbose. Every command ends with `next:`.
@@ -596,6 +598,20 @@ def _parser() -> argparse.ArgumentParser:
     choice = s.add_mutually_exclusive_group()
     choice.add_argument("--apply", action="store_true", help="opt in to cleanup of exactly one --run ID")
     choice.add_argument("--decline", action="store_true", help="retain worktrees and suppress future offers")
+    s = sp.add_parser("worktree", parents=[common],
+                      description="Check or remove any linked Git worktree, also one Office did not make.")
+    actions = s.add_subparsers(dest="action", required=True)
+    for action, what in (("check", "say what a removal would do; changes nothing"),
+                         ("remove", "remove one worktree; without --apply the same answer as check")):
+        w = actions.add_parser(action, parents=[common], help=what, description=what)
+        w.add_argument("paths", nargs="+" if action == "check" else 1, metavar="path")
+        w.add_argument("--idle-days", type=float, default=None, metavar="DAYS",
+                       help="days without a change that unpushed work or an unfinished owner needs (default 7)")
+        w.add_argument("--owner-finished", action="store_true", help="the worktree's owner is finished")
+        w.add_argument("--stamped", action="append", metavar="GLOB",
+                       help="files that tools rewrite (repeatable); named as such, and edits still keep the worktree")
+        if action == "remove":
+            w.add_argument("--apply", action="store_true", help="save what needs saving, check again, then remove")
     s = sp.add_parser("gc", parents=[common])
     s.add_argument("--dry-run", action="store_true", help="list what would be removed; change nothing")
     s.add_argument("--older-than", type=float, metavar="DAYS", help="only runs that ended at least DAYS ago")
@@ -978,6 +994,16 @@ def _run(args, unknown) -> int:
             raise OfficeError("usage", "office doctor --lock only reports; it does not combine with --fix, --probe-vision or --probe-route", exit_code=2)
         from office import doctor
         res = doctor.lock(threshold=args.threshold)
+        return emit(res, args, ok=res.exit_code == 0)
+    if cmd == "worktree":
+        # Before the sweep below: `check` writes nothing, not even to runs.db.
+        import math
+        from office import worktree_path
+        days = worktree_path.IDLE_DAYS if args.idle_days is None else args.idle_days
+        if not (math.isfinite(days) and days >= 0):
+            raise OfficeError("usage", "--idle-days must be zero or more days", exit_code=2)
+        res = worktree_path.command(args.action, args.paths, apply=getattr(args, "apply", False), idle_days=days,
+                                    owner_finished=args.owner_finished, stamped=args.stamped)
         return emit(res, args, ok=res.exit_code == 0)
     if cmd == "db":
         from office.storage import hooks as storage_hooks

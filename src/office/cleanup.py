@@ -563,9 +563,7 @@ def save_work(run: dict, wt: Path, facts: dict, base: str | None) -> list[str]:
     # unreachable once its worktree goes: pin HEAD under a ref office prune
     # never deletes, so the exact commits stay recoverable.
     ref = f"refs/office-saved/{run['id'][:8]}/{wt.name.replace('/', '_')}-{facts['head'][:12]}"
-    pin = _git(Path(run["repo_root"]), "update-ref", ref, facts["head"])
-    if pin.returncode:
-        raise OSError(f"cannot pin {facts['head'][:12]} under {ref}: " + pin.stderr.strip()[:160])
+    pin_ref(Path(run["repo_root"]), ref, facts["head"])
     if facts.get("wip"):
         target = patch_dir(run) / f"{wt.name.replace('/', '_')}-{facts['head'][:12]}.wip-{facts['wip'][:12]}.diff"
         if not (target.is_file() and target.stat().st_size):
@@ -579,10 +577,18 @@ def save_work(run: dict, wt: Path, facts: dict, base: str | None) -> list[str]:
     return saved
 
 
+def pin_ref(repo: Path, ref: str, head: str) -> None:
+    pin = _git(repo, "update-ref", ref, head)
+    if pin.returncode:
+        raise OSError(f"cannot pin {head[:12]} under {ref}: " + pin.stderr.strip()[:160])
+
+
 def save_patch(run: dict, wt: Path, head: str, base: str | None, *, label: str | None = None) -> Path:
     """Save HEAD's commits beyond the default branch (else beyond every remote ref) as a .patch."""
-    repo = Path(run["repo_root"])
-    root = patch_dir(run)
+    return write_patch(Path(run["repo_root"]), patch_dir(run), wt, head, base, label=label)
+
+
+def write_patch(repo: Path, root: Path, wt: Path, head: str, base: str | None, *, label: str | None = None) -> Path:
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     name = (label or wt.name).replace("/", "_")
     target = root / f"{name}-{head[:12]}.patch"
@@ -677,6 +683,24 @@ def _landed(run: dict) -> bool:
     return (run.get("landing") or {}).get("status") in ("landed", "landed-externally")
 
 
+def _registration_blocker(info: dict, wt: Path, common: Path) -> str | None:
+    if "locked" in info:
+        return "Git worktree is locked"
+    if "prunable" in info:
+        return "Git worktree registration is prunable; requires repair"
+    identity = _git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if identity.returncode or Path(identity.stdout.strip()).resolve() != common.resolve():
+        return "Git repository identity mismatch"
+    return None
+
+
+def _tracked_edits(wt: Path, env: dict | None = None) -> bool:
+    """Staged or unstaged edits of tracked files; a diff Git cannot read counts as edits."""
+    staged = _git(wt, "diff", "--quiet", "--cached", "HEAD", "--", env=env)
+    unstaged = _git(wt, "diff", "--quiet", "HEAD", "--", env=env)
+    return bool(staged.returncode or unstaged.returncode)
+
+
 def _safe_candidate(con, run: dict, wt: Path, registered: dict[Path, dict],
                     tips: list[str], base: str | None = None, facts: dict | None = None) -> str | None:
     repo = Path(run["repo_root"]).absolute()
@@ -695,13 +719,8 @@ def _safe_candidate(con, run: dict, wt: Path, registered: dict[Path, dict],
     if wt not in registered:
         return NOT_REGISTERED if wt.exists() else "already absent"
     info = registered[wt]
-    if "locked" in info:
-        return "Git worktree is locked"
-    if "prunable" in info:
-        return "Git worktree registration is prunable; requires repair"
-    identity = _git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    if identity.returncode or Path(identity.stdout.strip()).resolve() != Path(run["git_common_dir"]).resolve():
-        return "Git repository identity mismatch"
+    if (blocker := _registration_blocker(info, wt, Path(run["git_common_dir"]))):
+        return blocker
     if (blocker := _active_run_blocker(con, run, wt)):
         return blocker
     if (blocker := _herdr_blocker(con, run, wt)):
@@ -712,9 +731,7 @@ def _safe_candidate(con, run: dict, wt: Path, registered: dict[Path, dict],
     if head.returncode:
         return "commit not proven recoverable from current online origin (HEAD unreadable)"
     sha = head.stdout.strip()
-    staged = _git(wt, "diff", "--quiet", "--cached", "HEAD", "--")
-    unstaged = _git(wt, "diff", "--quiet", "HEAD", "--")
-    if staged.returncode or unstaged.returncode:
+    if _tracked_edits(wt):
         if facts is not None:
             facts.update(head=sha, proof=None, base=base, wip=_digest(_wip_diff(wt)))
         return TRACKED
@@ -1229,9 +1246,10 @@ def _gc_summary(report: dict) -> str:
     return line
 
 
-def auto_gc(con, run: dict, *, sweep_own: bool = True) -> list[str]:
+def auto_gc(con, run: dict, *, sweep_own: bool = True, res: Result | None = None) -> list[str]:
     """End of every close, in any end state: sweep this run (#1393), then older
-    finished runs under a time budget. While a gc or another close sweeps, those older runs are left to it (#1823)."""
+    finished runs under a time budget. While a gc or another close sweeps, those older runs are left to it (#1823).
+    With res, the kept folders also reach its verbose lines and its data["kept"] (abandon's JSON)."""
     lines = []
     try:
         current = state.get_run(con, run["id"])
@@ -1262,7 +1280,12 @@ def auto_gc(con, run: dict, *, sweep_own: bool = True) -> list[str]:
                              f"kept {len(held)}, {'at least ' if own.get('bytes_exact') is False else ''}"
                              f"~{own['bytes']/1e9:.3f} GB reclaimed"
                              + (f", {len(own.get('patches', []))} patch file(s) saved" if own.get("patches") else ""))
-            lines.extend(f"kept worktree {k['path']} ({k['reason']})" for k in held)
+            kept = Result()
+            _add_kept(kept, held, kept_worktree_line)
+            lines.extend(kept.lines)
+            if res is not None:
+                res.verbose.extend(kept.verbose)
+                res.data["kept"] = held
         with _close_pass() as busy:
             if busy:
                 # The worktree sweep waits for the other one; cache folders do not (#1848).
@@ -1366,6 +1389,10 @@ def prune_offer(con, *, interactive: bool, ask=input) -> list[str]:
 def _detail_line(detail: dict) -> str:
     return (f"  {detail['path']} ({detail['modified_at']}): "
             + (f"kept — {detail['blocker']}" if detail["blocker"] else "candidate; evidence verified"))
+
+
+def kept_worktree_line(item: dict) -> str:
+    return f"kept worktree {item['path']} ({item['reason']})"
 
 
 def _add_kept(res: Result, items: list[dict], show, *, key: str = "reason") -> None:

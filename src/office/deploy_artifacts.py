@@ -97,6 +97,11 @@ def _files(checkout: Path, *, skip_caches: bool = False) -> list[str]:
     return sorted(files)
 
 
+def inventory(checkout: Path) -> list[str]:
+    """Every untracked and ignored file a removal would drop, without the regenerable caches."""
+    return _files(checkout, skip_caches=True)
+
+
 def _entry(path: Path) -> dict:
     info = path.lstat()
     base = {"mode": stat.S_IMODE(info.st_mode)}
@@ -119,13 +124,19 @@ def _sync_dir(path: Path) -> None:
         os.close(fd)
 
 
-def preserve(run: dict, checkout: Path, *, skip_caches: bool = False, root: Path | None = None) -> dict | None:
+def preserve(run: dict, checkout: Path, *, skip_caches: bool = False, root: Path | None = None,
+             file_mode: int | None = None) -> dict | None:
     """Verify all copies before atomic publication. Any failure keeps the source.
 
     A changing file or file inventory refuses cleanup. Private ancestor modes
     protect copied environment files even when their original mode is broad.
+    With `file_mode`, every copy gets that mode (the manifest keeps the original)
+    and the checkout may sit outside the Office state home.
     """
-    _safe_storage_path(checkout)
+    if file_mode is None:
+        _safe_storage_path(checkout)
+    # Private copies differ from their source in mode alone (a symlink's follows the umask on macOS).
+    bare = (lambda entry: entry) if file_mode is None else (lambda entry: {**entry, "mode": None})
     files = _files(checkout, skip_caches=skip_caches)
     if not files:
         return None
@@ -155,11 +166,11 @@ def preserve(run: dict, checkout: Path, *, skip_caches: bool = False, root: Path
                     shutil.copyfileobj(inp, out)
                     out.flush()
                     if hasattr(os, "fchmod"):
-                        os.fchmod(out.fileno(), before["mode"])
+                        os.fchmod(out.fileno(), before["mode"] if file_mode is None else file_mode)
                     else:  # Windows: chmod by path only sets the read-only bit
-                        os.chmod(dest, before["mode"])
+                        os.chmod(dest, before["mode"] if file_mode is None else file_mode)
                     os.fsync(out.fileno())
-            if _entry(dest) != before or _entry(source) != before:
+            if bare(_entry(dest)) != bare(before) or _entry(source) != before:
                 raise OSError(f"rollback output changed while archiving: {name!r}")
             entries[name] = before
         if _files(checkout, skip_caches=skip_caches) != files or any(_entry(checkout / name) != entry for name, entry in entries.items()):
@@ -173,7 +184,7 @@ def preserve(run: dict, checkout: Path, *, skip_caches: bool = False, root: Path
             try:
                 for name in entries:
                     _safe_storage_path((saved / "files" / name).parent)
-                if all(_entry(saved / "files" / name) == entry for name, entry in entries.items()):
+                if all(bare(_entry(saved / "files" / name)) == bare(entry) for name, entry in entries.items()):
                     return previous
             except OSError:
                 pass  # A missing/corrupt older archive never stands in for this copy.

@@ -18,6 +18,7 @@ import subprocess
 from pathlib import Path
 
 from office import paths, state
+from office.result import Result
 
 DOCS_STEP = ("update the docs this repo already keeps (CHANGELOG, README) for this change and make the PR body "
              "describe it accurately, then ")
@@ -236,6 +237,15 @@ def remove_worktrees(con, run: dict) -> dict:
     return cleanup.sweep(con, run)
 
 
+def report_kept(res: Result, kept: list[dict]) -> None:
+    """The close report's kept worktrees. Leftover folders Git does not register share one line with their count and
+    size (cleanup._add_kept, as `office gc` prints them); each other kept worktree keeps its own line. --verbose shows
+    each leftover folder, and the JSON data lists every entry."""
+    from office import cleanup
+    cleanup._add_kept(res, kept, cleanup.kept_worktree_line)
+    res.data["kept"] = kept
+
+
 def docs_warning(repo: Path, base_sha: str | None, commit: str | None) -> str | None:
     """Non-blocking: the diff touches code but no CHANGELOG/README the repo keeps."""
     if not base_sha or not commit:
@@ -274,9 +284,9 @@ def mark_ready(repo: str, ref: str, owned: set[str] | frozenset[str] = frozenset
     return f"{ref} marked ready for review"
 
 
-def finish(con, run: dict, landing: dict, *, pr: str | None = None) -> tuple[list[str], str | None, str]:
+def finish(con, run: dict, landing: dict, res: Result, *, pr: str | None = None) -> tuple[list[str], str | None, str]:
     """After a merged close: stop the run's outstanding jobs (#836), sync base,
-    remove run worktrees. Returns (lines, ask, summary)."""
+    remove run worktrees. Returns (lines, ask, summary); only the kept list's verbose lines and data go to res."""
     from office import jobs
     cancelled = jobs.cancel_run_jobs(con, run["id"])
     lines = []
@@ -302,8 +312,7 @@ def finish(con, run: dict, landing: dict, *, pr: str | None = None) -> tuple[lis
     if cleaned["removed"] or cleaned["branches"]:
         lines.append(f"removed {len(cleaned['removed'])} run worktree(s), deleted {len(cleaned['branches'])} branch(es); "
                      "git worktree prune")
-    for item in cleaned["kept"]:
-        lines.append(f"kept worktree {item['path']} ({item['reason']})")
+    report_kept(Result(lines=lines, verbose=res.verbose, data=res.data), cleaned["kept"])
     if cleaned["branches_kept"]:
         lines.append(f"kept branch(es) not proven merged: {', '.join(cleaned['branches_kept'][:4])}")
     what = f"{pr} merged" if pr else "merged"
