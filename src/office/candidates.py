@@ -1243,6 +1243,11 @@ def _uses_size_slate(policy_cfg: dict, run: dict, task_size: str | None, role: s
             and task_size not in (policy_cfg.get("preferred_seed_by_size") or {}))
 
 
+def uses_size_slate(config: dict, run: dict, task_size: str | None) -> bool:
+    """Whether an executor task of this size is routed by the shipped lists, the frontend ones included."""
+    return _uses_size_slate(role_policy(config, "executor"), run, task_size, "executor")
+
+
 def _preferred_seed(policy_cfg: dict, run: dict, task_size: str | None = None,
                     role: str = "executor", executor_policy: dict | None = None):
     """A per-size seed wins, then the #809 ideal size slate for a sized XS-XL run (the gear's planner table for an
@@ -1434,8 +1439,9 @@ def route_role(con: sqlite3.Connection, config: dict, run: dict, role: str, *,
         # #1852: a frontend-heavy M or L task has its own slate; S tries its agy gemini-* rung first. Same gates.
         scope = (task_for_route or {}).get("scope")
         if frontend_gemini(run, config):
-            frontend = executor_slates.frontend_slate(effective_task_size, descriptor_for_route, scope, executor_policy)
-            seed = frontend or executor_slates.frontend_bias(seed, descriptor_for_route, scope) or seed
+            tree = executor_slates.frontend_tree(run)
+            frontend = executor_slates.frontend_slate(effective_task_size, descriptor_for_route, scope, executor_policy, tree)
+            seed = frontend or executor_slates.frontend_bias(seed, descriptor_for_route, scope, tree) or seed
     # A role allow, or an exact entry of the role's preferred list, makes a route dispatchable (#845).
     allow_policies = [route_policy.preferred_seed_policy(role, policy_cfg.get("preferred_seed") if seed else None),
                       *live]

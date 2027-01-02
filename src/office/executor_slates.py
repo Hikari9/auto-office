@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import hashlib
 import math
+import subprocess
+from functools import lru_cache
 from pathlib import Path
 from string import Formatter
 
@@ -293,6 +295,11 @@ def ideal_seed(task_size: str | None, policy: dict = POLICY, *, role: str = "exe
 # slate of their own (frontend_slate, #1852).
 FRONTEND_EXTENSIONS = (".tsx", ".jsx", ".vue", ".svelte", ".css", ".scss", ".sass", ".less", ".html", ".astro")
 FRONTEND_PATH_PERCENT = 60
+_CODE_EXTENSIONS = (*FRONTEND_EXTENSIONS, ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".py", ".go", ".rs", ".java",
+                    ".kt", ".c", ".cc", ".cpp", ".h", ".cs", ".rb", ".php", ".swift", ".dart", ".sh", ".sql",
+                    ".graphql", ".proto")
+_SCREEN_LOGIC = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts")  # what can be the hooks and models of a screen beside it
+_FIXTURE_DIRS = ("fixtures", "__fixtures__", "__mocks__")
 
 
 def _is_test_path(path: str) -> bool:
@@ -302,26 +309,84 @@ def _is_test_path(path: str) -> bool:
             or name.startswith("test_") or ".test." in name or ".spec." in name or name.endswith(("_test.py", "_spec.rb")))
 
 
-def frontend_reason(descriptor: dict | None, scope: list | None) -> str | None:
-    """Why a task is frontend-heavy, or None: descriptor domain ui, or >= 60% of its declared file paths are frontend
-    files. Any other domain (mixed, backend, unset) is judged on its paths alone. A `+` shared-path marker is not part
-    of the path, and directories and test paths are not declared work files, so they are not counted."""
+@lru_cache(maxsize=8)
+def _base_code(root: str, commit: str) -> tuple[tuple[str, bool], ...]:
+    """Each tracked code file of a commit, and whether it is screen work: a screen file, or JavaScript or TypeScript
+    beside one. An HTML file is a screen file but marks no neighbour: servers keep templates beside their code. Tests and
+    fixtures are left out. Raises CalledProcessError or OSError when the repository or the commit cannot be read."""
+    listed = subprocess.run(["git", "-C", root, "ls-tree", "-r", "-z", "--name-only", "--full-tree", commit],
+                            capture_output=True, check=True).stdout.decode("utf-8", "surrogateescape")
+    files = [p for p in listed.split("\0")
+             if p.lower().endswith(_CODE_EXTENSIONS) and not _is_test_path(p)
+             and not any(part in _FIXTURE_DIRS for part in p.lower().split("/")[:-1])]
+    screens = {p.rpartition("/")[0] for p in files
+               if p.lower().endswith(FRONTEND_EXTENSIONS) and not p.lower().endswith(".html")}
+    return tuple((p, p.lower().endswith(FRONTEND_EXTENSIONS)
+                  or (p.lower().endswith(_SCREEN_LOGIC) and p.rpartition("/")[0] in screens)) for p in files)
+
+
+def frontend_tree(run: dict) -> tuple[tuple[str, bool], ...] | None:
+    """What a run's declared folders are judged on (#1879), or None: the run started before folders counted, or its
+    repository or base commit cannot be read. Folders then have no vote."""
+    root, commit = run.get("repo_root"), run.get("base_sha")
+    if not (root and commit and (run.get("gates") or {}).get("frontend_folders")):
+        return None
+    try:
+        return _base_code(str(root), commit)
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return None
+
+
+def _folder_votes(entry: str, tree: tuple) -> list[bool]:
+    """Per code file the entry owns, whether it is screen work. `**/` also matches no directory, as in a shell."""
+    if not any(c in entry for c in "*?"):
+        prefix = entry.rstrip("/") + "/"
+        return [screen for path, screen in tree if path.startswith(prefix)]
+    return [screen for path, screen in tree if planfile.path_in_scope(path, [entry, entry.replace("**/", "")])]
+
+
+def frontend_check(descriptor: dict | None, scope: list | None, tree: tuple | None = None) -> tuple[bool, str]:
+    """Whether a task is frontend-heavy, and why: descriptor domain ui, or >= 60% of its declared entries are frontend.
+    Any other domain (mixed, backend, unset) is judged on its entries alone. A file is frontend by its ending. A folder
+    is a screen folder when >= 60% of its code files at the base commit (`tree`) are screen files or the JavaScript and
+    TypeScript beside them: hooks and models beside components are screen work (#1879). A `+` shared-path marker is not part of the path.
+    Test paths, and folders without a code file, have no vote."""
     if (descriptor or {}).get("domain") == "ui":
-        return "descriptor domain is ui"
-    paths = [p for p in dict.fromkeys(p.lstrip("+").strip() for p in scope or [] if isinstance(p, str))
-             if p and not planfile.entry_is_dir(p) and not _is_test_path(p)]
-    frontend = sum(1 for p in paths if p.lower().endswith(FRONTEND_EXTENSIONS))
-    if paths and frontend * 100 >= FRONTEND_PATH_PERCENT * len(paths):
-        return f"{frontend} of {len(paths)} declared file paths are frontend files"
-    return None
+        return True, "descriptor domain is ui"
+    files = screens = folders = screen_folders = 0
+    for entry in dict.fromkeys(p.lstrip("+").strip() for p in scope or [] if isinstance(p, str)):
+        if not entry or _is_test_path(entry):
+            continue
+        if tree is not None:
+            entry = entry.removeprefix("./")
+        if not planfile.entry_is_dir(entry) or (tree is not None and entry.lower().endswith(FRONTEND_EXTENSIONS)):
+            files += 1  # `src/**/*.tsx` names files, whatever exists yet
+            screens += entry.lower().endswith(FRONTEND_EXTENSIONS)
+        elif votes := _folder_votes(entry, tree or ()):
+            folders += 1
+            screen_folders += sum(votes) * 100 >= FRONTEND_PATH_PERCENT * len(votes)
+    entries = files + folders
+    if not entries:
+        return False, "no declared file or existing code folder to judge, and domain is not ui"
+    heavy = (screens + screen_folders) * 100 >= FRONTEND_PATH_PERCENT * entries
+    if not folders:
+        return heavy, f"{screens} of {files} declared file paths are frontend files"
+    return heavy, (f"{screens + screen_folders} of {entries} declared entries are frontend: {screen_folders} of {folders} "
+                   "folders hold mostly screen code" + (f", {screens} of {files} files are frontend files" if files else ""))
+
+
+def frontend_reason(descriptor: dict | None, scope: list | None, tree: tuple | None = None) -> str | None:
+    """Why a task is frontend-heavy, or None."""
+    heavy, why = frontend_check(descriptor, scope, tree)
+    return why if heavy else None
 
 
 def frontend_slate(size: str | None, descriptor: dict | None, scope: list | None,
-                   policy: dict = POLICY) -> list[dict] | None:
+                   policy: dict = POLICY, tree: tuple | None = None) -> list[dict] | None:
     """The slate of a frontend-heavy M or L task (#1852), or None. `frontend_lead` carries the reason on each route
     that ranks ahead of the rest; every gate still decides whether that route qualifies."""
     rows = (policy.get("executor_frontend") or {}).get(size)
-    reason = frontend_reason(descriptor, scope) if rows else None
+    reason = frontend_reason(descriptor, scope, tree) if rows else None
     if not reason:
         return None
     return [{**_seed_entry(row), **({"frontend_lead": reason} if row.get("lead") else {})} for row in rows]
@@ -335,7 +400,8 @@ def frontend_only(candidate: dict, size: str | None, policy: dict = POLICY) -> b
                for row in (policy.get("executor_frontend") or {}).get(size) or ())
 
 
-def frontend_bias(seed: list[dict], descriptor: dict | None, scope: list | None) -> list[dict] | None:
+def frontend_bias(seed: list[dict], descriptor: dict | None, scope: list | None,
+                  tree: tuple | None = None) -> list[dict] | None:
     """The slate with its agy gemini-* rung moved to rung 1, or None when the bias does not apply.
 
     It only reorders routes already on the slate: it adds no route and lifts no gate (a conditional Hydrogen
@@ -343,7 +409,7 @@ def frontend_bias(seed: list[dict], descriptor: dict | None, scope: list | None)
     disclosure repeats."""
     moved = next((row for row in seed or [] if row.get("harness") == "agy"
                   and str(row.get("model_id", "")).startswith("gemini-") and row.get("rung", 1) > 1), None)
-    reason = frontend_reason(descriptor, scope) if moved else None
+    reason = frontend_reason(descriptor, scope, tree) if moved else None
     if not reason:
         return None
     return [{**moved, "rung": 1, "frontend_bias": reason}] + [
