@@ -1,7 +1,8 @@
 """#1879: a task that lists folders is judged on what its folders hold at the run's base commit.
 
 The replayed tasks are real ones, reduced to shapes: for each folder the (screen files, other code files) of each of its
-directories, and the count of declared files. No name or path of the source repositories is kept."""
+directories, and the count of declared files. Their names and paths are left out on purpose:
+the source repositories are private and this one is public. The counts are the real ones."""
 from __future__ import annotations
 
 import subprocess
