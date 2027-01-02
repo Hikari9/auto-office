@@ -50,8 +50,10 @@ def _task(shape) -> tuple[list[str], list[str]]:
 
 def _tree(monkeypatch, tracked: list[str]):
     slates._base_code.cache_clear()
-    monkeypatch.setattr(slates.paths, "git", lambda *_a, **_k: "\0".join(tracked) + "\0")
+    listed = subprocess.CompletedProcess([], 0, ("\0".join(tracked) + "\0").encode())
+    monkeypatch.setattr(slates.subprocess, "run", lambda *_a, **_k: listed)
     tree = slates.frontend_tree(RUN)
+    monkeypatch.undo()
     slates._base_code.cache_clear()
     return tree
 
@@ -89,6 +91,12 @@ def test_a_server_task_with_one_screen_file_stays_out(monkeypatch):
     assert slates.frontend_reason({}, ["srv/", "ui/View.tsx"], tree) is None
 
 
+def test_server_code_beside_a_template_or_a_screen_of_another_language_is_not_screen_work(monkeypatch):
+    tree = _tree(monkeypatch, ["mail/a.ts", "mail/b.ts", "mail/welcome.html", "web/a.py", "web/b.py", "web/site.css"])
+    assert not slates.frontend_check({}, ["mail/"], tree)[0]
+    assert not slates.frontend_check({}, ["web/"], tree)[0]
+
+
 @pytest.mark.parametrize("near, far, heavy", [(6, 4, True), (59, 41, False), (60, 40, True)])
 def test_a_folder_is_a_screen_folder_from_sixty_percent(monkeypatch, near, far, heavy):
     tree = _tree(monkeypatch, ["a/x/V.tsx", *[f"a/x/h{i}.ts" for i in range(near - 1)], *[f"a/y/m{i}.ts" for i in range(far)]])
@@ -113,7 +121,8 @@ def test_a_folder_without_code_leaves_the_decision_to_the_domain(monkeypatch, en
     assert slates.frontend_check({}, [entry, "ui/"], tree)[0]
 
 
-@pytest.mark.parametrize("entry", ["app/[id]/", "app/[id]/**", "app/[id]", "+app/[id]/"])
+@pytest.mark.parametrize("entry", ["app/[id]/", "app/[id]/**", "app/[id]", "+app/[id]/", "./app/[id]/", "app/[id]/**/*",
+                                   "app/[id]/**/*.tsx", "new/**/*.tsx"])
 def test_every_spelling_of_a_folder_counts(monkeypatch, entry):
     tree = _tree(monkeypatch, ["app/[id]/View.tsx", "app/i/server.ts"])
     assert slates.frontend_check({}, [entry], tree)[0]
@@ -166,13 +175,13 @@ def test_a_new_run_pins_the_rule():
 
 # ------------------------------------------------------------------ routing, plan view and planner texts
 
-def _first_route(monkeypatch, tmp_path, run):
+def _first_route(monkeypatch, tmp_path, run, size="M"):
     from office import candidates, db, routing
     monkeypatch.setenv("OFFICE_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("OFFICE_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(candidates.state, "get_task", lambda *_a, **_k: {"scope": ["area/"], "descriptor": {}})
-    monkeypatch.setattr(candidates, "_effective_task_descriptor", lambda *_a, **_k: {"task_size": "M"})
+    monkeypatch.setattr(candidates, "_effective_task_descriptor", lambda *_a, **_k: {"task_size": size})
     seen = {}
 
     class Routed(Exception):
@@ -186,7 +195,7 @@ def _first_route(monkeypatch, tmp_path, run):
     con = db.connect()
     try:
         with pytest.raises(Routed):
-            candidates.route_role(con, {}, {**run, "gear": "M", "risk": {"size_class": "M"}}, "executor", task_id="T1",
+            candidates.route_role(con, {}, {**run, "gear": size, "risk": {"size_class": size}}, "executor", task_id="T1",
                                   probe=False)
     finally:
         con.close()
@@ -202,12 +211,18 @@ def test_a_screen_folder_routes_by_the_frontend_list(monkeypatch, tmp_path):
     assert not any("frontend_lead" in row for row in _first_route(monkeypatch, tmp_path, {**run, "gates": {}}))
 
 
+def test_a_small_screen_folder_tries_gemini_first(monkeypatch, tmp_path):
+    (tmp_path / "repo").mkdir()
+    first = _first_route(monkeypatch, tmp_path, _repo(tmp_path / "repo"), size="S")[0]
+    assert first["harness"] == "agy" and "1 of 1 folders" in first["frontend_bias"]
+
+
 @pytest.mark.parametrize("size, shown", [("S", True), ("M", True), ("L", True), ("XS", False), ("XL", False)])
 def test_the_plan_view_says_whether_and_why(tmp_path, size, shown):
-    fields = plan_view._frontend_fields(_repo(tmp_path), {}, {}, size, ["area/"])
+    fields = plan_view._frontend_fields({**_repo(tmp_path), "gear": "M"}, {}, {}, size, ["area/"])
     assert bool(fields) is shown
     if shown:
-        assert fields["frontend"] is True and "1 of 1 folders" in fields["frontend_why"]
+        assert fields["frontend"] is True and fields["frontend_why"].endswith("1 of 1 folders hold mostly screen code")
         pv = {"tasks": {"T1": {"title": "t", "depends": [], "wave": 1, "base": "base", "task_size": size, "why": "w",
                                "route": "r", "gates": [], "mode": "delegated", **fields}}}
         text = "\n".join(_render(pv))
@@ -221,10 +236,14 @@ def _render(pv: dict) -> list[str]:
         return plan_view.render({"gates": {}}, 1, pv)
 
 
-def test_the_plan_view_says_when_the_list_is_switched_off(monkeypatch, tmp_path):
+def test_the_plan_view_says_when_the_list_is_not_used(monkeypatch, tmp_path):
+    run = {**_repo(tmp_path), "gear": "M"}
+    own = {"roles": {"executor": {"preferred_seed_by_size": {"M": [{"harness": "claude", "model_id": "x", "effort": "low"}]}}}}
+    assert "your own executor list" in plan_view._frontend_fields(run, own, {}, "M", ["area/"])["frontend_why"]
+    gone = plan_view._frontend_fields({**run, "base_sha": "0" * 40}, {}, {}, "M", ["area/"])
+    assert gone["frontend"] is False and "the base commit cannot be read" in gone["frontend_why"]
     monkeypatch.setattr(plan_view.candidates, "frontend_gemini", lambda *_a: False)
-    assert "routing.frontend_gemini is off" in plan_view._frontend_fields(
-        _repo(tmp_path), {}, {}, "M", ["area/"])["frontend_why"]
+    assert "routing.frontend_gemini is off" in plan_view._frontend_fields(run, {}, {}, "M", ["area/"])["frontend_why"]
 
 
 def test_planners_are_asked_for_the_domain():

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import subprocess
 from functools import lru_cache
 from pathlib import Path
 from string import Formatter
@@ -297,6 +298,7 @@ FRONTEND_PATH_PERCENT = 60
 _CODE_EXTENSIONS = (*FRONTEND_EXTENSIONS, ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".py", ".go", ".rs", ".java",
                     ".kt", ".c", ".cc", ".cpp", ".h", ".cs", ".rb", ".php", ".swift", ".dart", ".sh", ".sql",
                     ".graphql", ".proto")
+_SCREEN_LOGIC = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts")  # what can be the hooks and models of a screen beside it
 _FIXTURE_DIRS = ("fixtures", "__fixtures__", "__mocks__")
 
 
@@ -309,13 +311,18 @@ def _is_test_path(path: str) -> bool:
 
 @lru_cache(maxsize=8)
 def _base_code(root: str, commit: str) -> tuple[tuple[str, bool], ...]:
-    """Each tracked code file of a commit, and whether its own directory holds a screen file. Tests and fixtures are
-    left out. Raises GitError when the repository or the commit cannot be read."""
-    files = [p for p in paths.git(root, "ls-tree", "-r", "-z", "--name-only", "--full-tree", commit).split("\0")
+    """Each tracked code file of a commit, and whether it is screen work: a screen file, or JavaScript or TypeScript
+    beside one. An HTML file is a screen file but marks no neighbour: servers keep templates beside their code. Tests and
+    fixtures are left out. Raises CalledProcessError or OSError when the repository or the commit cannot be read."""
+    listed = subprocess.run(["git", "-C", root, "ls-tree", "-r", "-z", "--name-only", "--full-tree", commit],
+                            capture_output=True, check=True).stdout.decode("utf-8", "surrogateescape")
+    files = [p for p in listed.split("\0")
              if p.lower().endswith(_CODE_EXTENSIONS) and not _is_test_path(p)
              and not any(part in _FIXTURE_DIRS for part in p.lower().split("/")[:-1])]
-    screens = {p.rpartition("/")[0] for p in files if p.lower().endswith(FRONTEND_EXTENSIONS)}
-    return tuple((p, p.rpartition("/")[0] in screens) for p in files)
+    screens = {p.rpartition("/")[0] for p in files
+               if p.lower().endswith(FRONTEND_EXTENSIONS) and not p.lower().endswith(".html")}
+    return tuple((p, p.lower().endswith(FRONTEND_EXTENSIONS)
+                  or (p.lower().endswith(_SCREEN_LOGIC) and p.rpartition("/")[0] in screens)) for p in files)
 
 
 def frontend_tree(run: dict) -> tuple[tuple[str, bool], ...] | None:
@@ -326,15 +333,23 @@ def frontend_tree(run: dict) -> tuple[tuple[str, bool], ...] | None:
         return None
     try:
         return _base_code(str(root), commit)
-    except (paths.GitError, OSError, ValueError):
+    except (subprocess.SubprocessError, OSError, ValueError):
         return None
+
+
+def _folder_votes(entry: str, tree: tuple) -> list[bool]:
+    """Per code file the entry owns, whether it is screen work. `**/` also matches no directory, as in a shell."""
+    if not any(c in entry for c in "*?"):
+        prefix = entry.rstrip("/") + "/"
+        return [screen for path, screen in tree if path.startswith(prefix)]
+    return [screen for path, screen in tree if planfile.path_in_scope(path, [entry, entry.replace("**/", "")])]
 
 
 def frontend_check(descriptor: dict | None, scope: list | None, tree: tuple | None = None) -> tuple[bool, str]:
     """Whether a task is frontend-heavy, and why: descriptor domain ui, or >= 60% of its declared entries are frontend.
     Any other domain (mixed, backend, unset) is judged on its entries alone. A file is frontend by its ending. A folder
-    is a screen folder when >= 60% of its code files at the base commit (`tree`) sit in a directory that holds a screen
-    file: hooks and models beside components are screen work (#1879). A `+` shared-path marker is not part of the path.
+    is a screen folder when >= 60% of its code files at the base commit (`tree`) are screen files or the JavaScript and
+    TypeScript beside them: hooks and models beside components are screen work (#1879). A `+` shared-path marker is not part of the path.
     Test paths, and folders without a code file, have no vote."""
     if (descriptor or {}).get("domain") == "ui":
         return True, "descriptor domain is ui"
@@ -342,20 +357,22 @@ def frontend_check(descriptor: dict | None, scope: list | None, tree: tuple | No
     for entry in dict.fromkeys(p.lstrip("+").strip() for p in scope or [] if isinstance(p, str)):
         if not entry or _is_test_path(entry):
             continue
-        if not planfile.entry_is_dir(entry):
-            files += 1
+        if tree is not None:
+            entry = entry.removeprefix("./")
+        if not planfile.entry_is_dir(entry) or (tree is not None and entry.lower().endswith(FRONTEND_EXTENSIONS)):
+            files += 1  # `src/**/*.tsx` names files, whatever exists yet
             screens += entry.lower().endswith(FRONTEND_EXTENSIONS)
-        elif beside := [near for path, near in tree or () if planfile.path_in_scope(path, [entry])]:
+        elif votes := _folder_votes(entry, tree or ()):
             folders += 1
-            screen_folders += sum(beside) * 100 >= FRONTEND_PATH_PERCENT * len(beside)
-    votes = files + folders
-    if not votes:
+            screen_folders += sum(votes) * 100 >= FRONTEND_PATH_PERCENT * len(votes)
+    entries = files + folders
+    if not entries:
         return False, "no declared file or existing code folder to judge, and domain is not ui"
-    heavy = (screens + screen_folders) * 100 >= FRONTEND_PATH_PERCENT * votes
+    heavy = (screens + screen_folders) * 100 >= FRONTEND_PATH_PERCENT * entries
     if not folders:
         return heavy, f"{screens} of {files} declared file paths are frontend files"
-    return heavy, (f"{screens + screen_folders} of {votes} declared entries are frontend: {screen_folders} of {folders} "
-                   f"folders hold mostly screen code, {screens} of {files} files are frontend files")
+    return heavy, (f"{screens + screen_folders} of {entries} declared entries are frontend: {screen_folders} of {folders} "
+                   "folders hold mostly screen code" + (f", {screens} of {files} files are frontend files" if files else ""))
 
 
 def frontend_reason(descriptor: dict | None, scope: list | None, tree: tuple | None = None) -> str | None:

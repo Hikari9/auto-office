@@ -4,7 +4,7 @@ One line or short list per version, newest first. The version itself lives only 
 
 ## 3.67.0
 
-- A task that lists folders can count as frontend (#1879). Each declared entry has one vote. A folder votes frontend when at least 60% of its code files at the run's base commit sit in a directory that also holds a screen file, so the hooks and models beside components count with them. Tests and fixtures are left out, and a folder without code has no vote. Before, folders were ignored, so most screen tasks got the ordinary M or L list. The plan format and planner guidance now ask for `domain: ui` on a task that mainly changes what people see, and `office inspect plan` says per S, M and L task whether it counts as frontend and why. Floors, allows, denies, lists and order are unchanged. Runs started before this release keep the old rule.
+- A task that lists folders can count as frontend (#1879). Each declared entry has one vote. A folder votes frontend when at least 60% of its code files at the run's base commit are screen files or the JavaScript and TypeScript beside them, so the hooks and models of components count with them. Tests and fixtures are left out, and a folder without code has no vote. Before, folders were ignored, so most screen tasks got the ordinary M or L list. The plan format and planner guidance now ask for `domain: ui` on a task that mainly changes what people see, and `office inspect plan` says per S, M and L task whether it counts as frontend and why. Floors, allows, denies, lists and order are unchanged. Runs started before this release keep the old rule.
 
 ## 3.66.0
 

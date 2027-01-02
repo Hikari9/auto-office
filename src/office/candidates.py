@@ -1243,6 +1243,11 @@ def _uses_size_slate(policy_cfg: dict, run: dict, task_size: str | None, role: s
             and task_size not in (policy_cfg.get("preferred_seed_by_size") or {}))
 
 
+def uses_size_slate(config: dict, run: dict, task_size: str | None) -> bool:
+    """Whether an executor task of this size is routed by the shipped lists, the frontend ones included."""
+    return _uses_size_slate(role_policy(config, "executor"), run, task_size, "executor")
+
+
 def _preferred_seed(policy_cfg: dict, run: dict, task_size: str | None = None,
                     role: str = "executor", executor_policy: dict | None = None):
     """A per-size seed wins, then the #809 ideal size slate for a sized XS-XL run (the gear's planner table for an

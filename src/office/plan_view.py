@@ -129,8 +129,13 @@ def _frontend_fields(run: dict, config: dict, desc: dict, size: str | None, scop
     """Whether the task counts as frontend, by the rule its executor is routed with. Only S, M and L have a frontend list."""
     if size not in ("S", *executor_slates.FRONTEND_SIZES):
         return {}
-    heavy, why = executor_slates.frontend_check(desc, scope, executor_slates.frontend_tree(run))
-    if heavy and not candidates.frontend_gemini(run, config):
+    tree = executor_slates.frontend_tree(run)
+    heavy, why = executor_slates.frontend_check(desc, scope, tree)
+    if tree is None and (run.get("gates") or {}).get("frontend_folders") and desc.get("domain") != "ui":
+        why += "; folders not judged, the base commit cannot be read"
+    if heavy and not candidates.uses_size_slate(config, run, size):
+        why += "; not used, your own executor list for this size applies"
+    elif heavy and not candidates.frontend_gemini(run, config):
         why += "; not used, routing.frontend_gemini is off"
     return {"frontend": heavy, "frontend_why": why}
 
