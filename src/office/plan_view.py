@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from office import adaptive, candidates, contract, convergence, planfile, route_learning, state, task_sizing, visual
+from office import adaptive, candidates, contract, convergence, executor_slates, planfile, route_learning, state, task_sizing, visual
 from office.util import dumps, loads
 
 # ------------------------------------------------------------------ layout
@@ -125,6 +125,21 @@ def _dispatched_trials(con, run_id: str, routes: dict[str, str]) -> dict[str, di
     return {tid: trial for tid in routes if (trial := route_learning.live_trial(con, current.get(tid)))}
 
 
+def _frontend_fields(run: dict, config: dict, desc: dict, size: str | None, scope: list | None) -> dict:
+    """Whether the task counts as frontend, by the rule its executor is routed with. Only S, M and L have a frontend list."""
+    if size not in ("S", *executor_slates.FRONTEND_SIZES):
+        return {}
+    tree = executor_slates.frontend_tree(run)
+    heavy, why = executor_slates.frontend_check(desc, scope, tree)
+    if tree is None and (run.get("gates") or {}).get("frontend_folders") and desc.get("domain") != "ui":
+        why += "; folders not judged, the base commit cannot be read"
+    if heavy and not candidates.uses_size_slate(config, run, size):
+        why += "; not used, your own executor list for this size applies"
+    elif heavy and not candidates.frontend_gemini(run, config):
+        why += "; not used, routing.frontend_gemini is off"
+    return {"frontend": heavy, "frontend_why": why}
+
+
 def preview(con, run: dict, tasks: list[dict]) -> dict:
     """Route every executor task and its code reviewer as a non-binding preview."""
     config = state.pinned_config(run)
@@ -177,6 +192,7 @@ def preview(con, run: dict, tasks: list[dict]) -> dict:
                         "task_size_rationale": sizing.get("task_size_rationale"),
                         "task_size_version": sizing.get("task_size_version"),
                         "profile": sizing.get("profile"), "profile_version": sizing.get("profile_version"),
+                        **_frontend_fields(run, config, desc, sizing.get("task_size"), t.get("scope")),
                         "decomposition_recommended": sizing.get("decomposition_recommended", False),
                         **_execution_fields(mode),
                         "preferred_route": ex.get("triple"),
@@ -383,6 +399,8 @@ def render(run: dict, version: int, pv: dict) -> list[str]:
                     lines.append(f"  {'':<{width}}  why: {e['why']}")
             if e.get("task_size"):
                 lines.append(f"  {'':<{width}}  size: {e['task_size']} | {e.get('task_size_rationale') or 'unclassified'}")
+                if "frontend" in e:
+                    lines.append(f"  {'':<{width}}  frontend: {'yes' if e['frontend'] else 'no'} ({e['frontend_why']})")
                 lines.append(f"  {'':<{width}}  profile: {e.get('profile') or 'balanced'} "
                              f"({e.get('profile_version') or 'legacy'})")
                 lines.append(f"  {'':<{width}}  execution: " + execution_line(_entry_mode(e)))

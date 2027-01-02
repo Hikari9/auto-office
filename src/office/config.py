@@ -558,6 +558,7 @@ def resolve_gates(gear: str, risk, config: dict, fastlane: dict | None = None) -
         "recapture_max": int(verification.get("recapture_max", 1)),
         "review_reprompt_max": int(verification.get("review_reprompt_max", 3)),
         "dedicated_planner": planner is True,
+        "frontend_folders": True,  # #1879: declared folders count in the frontend rule; a run without it keeps the old one
     }
     # #1233: the gears whose tasks get Office's own per-task audit (`review.self_review_audit_gears`, XL by
     # default), pinned for this run's life like the round cap.

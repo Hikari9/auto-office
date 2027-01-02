@@ -117,6 +117,7 @@ def _route_request(monkeypatch, tmp_path, scope, *, domain="mixed", size="L", us
     """The request route_role hands to routing.route for an executor task, captured at the routing seam."""
     from office import candidates, db, routing
     monkeypatch.setenv("OFFICE_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("OFFICE_DATA_HOME", str(tmp_path / "data"))  # never the host's own runs database
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(candidates.state, "get_task", lambda *_a, **_k: {"scope": scope, "descriptor": {}})
     monkeypatch.setattr(candidates, "_effective_task_descriptor",

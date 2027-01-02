@@ -6,6 +6,10 @@ One line or short list per version, newest first. The version itself lives only 
 
 - A contract amendment that widens one task's scope no longer reopens an accepted task only because the added paths meet its scope (#1556). Before, an accepted task reopened when a later task that builds on it gained one of its test files, and `office revoke` did not restore it. `office revoke` now looks only at changes to the task itself and to the tasks it builds on, and it restores a task that several amendments in a row demoted. A task built on the amended one still reopens, and a task still being worked on is still told about the overlap.
 
+## 3.67.0
+
+- A task that lists folders can count as frontend (#1879). Each declared entry has one vote. A folder votes frontend when at least 60% of its code files at the run's base commit are screen files or the JavaScript and TypeScript beside them, so the hooks and models of components count with them. Tests and fixtures are left out, and a folder without code has no vote. Before, folders were ignored, so most screen tasks got the ordinary M or L list. The plan format and planner guidance now ask for `domain: ui` on a task that mainly changes what people see, and `office inspect plan` says per S, M and L task whether it counts as frontend and why. Floors, allows, denies, lists and order are unchanged. Runs started before this release keep the old rule.
+
 ## 3.66.1
 
 - The revert-and-fail proof of `office preflight` runs a named JavaScript test with the task's `node --test` check that selects it, also beside a pytest check (#1878). Before, every named test ran with the pytest command, which cannot load a `.mjs` file, so the task could not submit. `.mjs` and `.cjs` now count as source files: a changed one is reverted, and a fix in one the task adds gets the stated exemption. A file that cannot load, a missing file or an empty run never counts as the test failure. When no check can run the named test, the refusal says so and lists the options. A task whose only checks are `node --test` is now proven too; before it was exempt.

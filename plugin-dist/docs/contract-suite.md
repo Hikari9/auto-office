@@ -88,6 +88,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/test_issue_1168_hydrogen_canary.py` | keep |
 | `tests/test_issue_1851_route_reasons.py` | keep |
 | `tests/test_issue_1852_frontend_slate.py` | keep |
+| `tests/test_issue_1879_screen_folders.py` | keep |
 | `tests/v31/test_issue_1862_xdg_config_home.py` | keep |
 | `tests/test_issue_927_onboarding_wording.py` | keep |
 | `tests/test_l_escalation.py` | keep |
@@ -571,6 +572,7 @@ The table uses T1's module-level dispositions and lists every module in the [ret
 | `tests/v31/test_lane_repair_routing.py` | keep |
 | `tests/v31/test_issue_1786_supervisor_upgrade.py` | keep |
 | `tests/v31/test_issue_1848_dead_entries.py` | keep |
+| `tests/v31/test_issue_1879_plan_view.py` | keep |
 | `tests/v31/test_issue_1878_node_proof.py` | keep |
 | `tests/v31/test_issue_1848_close_lines.py` | keep |
 | `tests/v31/test_issue_1848_saved_copies.py` | keep |
