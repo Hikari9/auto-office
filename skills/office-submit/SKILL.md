@@ -30,8 +30,8 @@ never `inline`). You cannot lower it. Do the review as the tier says:
   Each medium or high fix names the one test that proves it (`fixed <test path> mutation=failed`). Office runs that test
   alone on a copy of your commit with its non-test source and data files reverted (test fixtures stay): it must fail by a test failure (a collection error,
   timeout or missing command does not count) and pass unreverted. You do not revert anything for the proof, and with no
-  named test or no pytest command in the task's checks Office records an exemption instead of blocking. `office preflight`
-  runs the proof and `office submit` needs its recorded result. No exemption flag exists on this tier.
+  named test, or neither a pytest nor a `node --test` check, Office records an exemption. Name a test that one of the task's
+  checks runs; one that no check can run is refused. `office preflight` runs the proof and `office submit` needs its recorded result.
 
 - **`inline`:** no subagents. Make one fresh pass per lens yourself and fix medium+ findings.
   You may skip a lens that clearly does not apply, with a one-line reason in your report.
