@@ -759,9 +759,10 @@ def _require_contract_edit(con, run: dict, scope_ids: list[str], delta: str, tex
 
 def _ripple(con, run: dict, prior_graph: dict, sync: dict, version: int | None = None) -> list[str]:
     """The tasks built on one whose scope or interface just changed: dependants in the old plan or the new one
-    (an edit that drops the edge still changed what the dependant built on), plus any other live task whose scope
-    meets a path the edit added to a changed task (#1556: it now shares ownership of that code), minus the changed
-    tasks. Caller holds tx."""
+    (an edit that drops the edge still changed what the dependant built on), plus any other unaccepted task whose
+    scope meets a path the edit added to a changed task (it now shares ownership of that code), minus the changed
+    tasks. An accepted task that only shares a path owes nothing: its contract and its work are unchanged, and the
+    changed task builds on or is composed with that work, so it stays accepted (#1556). Caller holds tx."""
     tasks = state.tasks(con, run["id"])
     graph = {t["id"]: t["depends"] for t in tasks}
     out: set[str] = set()
@@ -773,7 +774,7 @@ def _ripple(con, run: dict, prior_graph: dict, sync: dict, version: int | None =
     for t in tasks:
         if t["id"] in sync["contract"] and parent:
             added = [p for p in t["scope"] if p not in old_scopes.get(t["id"], [])]
-            out |= {o["id"] for o in tasks if o["status"] != "cancelled" and o["id"] != t["id"]
+            out |= {o["id"] for o in tasks if o["status"] not in ("accepted", "cancelled") and o["id"] != t["id"]
                     and planfile.scopes_overlap(added, o["scope"])}
     out -= {r["id"] for r in lane_repair.repairs(con, run)}  # plan sync already made a repair follow its members
     return sorted(out - set(sync["contract"]) - set(sync["acceptance"]) - set(sync["cancelled"]))
@@ -1070,12 +1071,13 @@ def _deliver(con, run: dict, amendment_id: str, task_ids: list[str], text: str, 
             # Nothing has run: the first session starts from the current contract.
             con.execute("UPDATE deliveries SET status='superseded', superseded_by='relaunch' WHERE id=?", (did,))
         elif tid in hold:
-            if task["status"] != "accepted":
+            # A task only an earlier amendment demoted keeps that reason, so office revoke can still restore it (#1556).
+            if task["status"] != "accepted" and not (task.get("pause_reason") or "").startswith("amended by"):
                 state.update_task(con, run["id"], tid, status="changes_required",
                                   pause_reason=f"waiting for the amended task(s) it depends on ({amendment_id})")
             else:
-                state.update_task(con, run["id"], tid, pause_reason=f"amended by {amendment_id}; rerun after its "
-                                  "dependency is accepted again")
+                state.update_task(con, run["id"], tid, status="changes_required", pause_reason=f"amended by {amendment_id}; "
+                                  "rerun after its dependency is accepted again")
         elif dispatch.revoked_without_live_lease(con, run["id"], tid):
             # `office revoke` ended this task on purpose. Its delivery stays queued on the ended dispatch until the
             # next launch takes it over (dispatch.request_launch). A relaunch here would take a fresh lease on the
