@@ -120,6 +120,11 @@ def test_a_fix_in_a_module_the_task_adds_is_exempt_with_its_reason(tmp_path, nam
     assert "file new in the task" in result["reason"]
 
 
+def test_every_javascript_module_suffix_is_source():
+    changed = [f"a{s}" for s in (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts")]
+    assert self_review_proof._sources(changed) == sorted(changed)
+
+
 # ------------------------------------------------------------------ what counts as a test failure
 
 @needs_node
@@ -153,16 +158,20 @@ def test_a_named_case_must_itself_fail(tmp_path):
 
 
 BLOCK = "  ---\n  failureType: 'testCodeFailure'\n{}  ...\n"
+CRASH = "#   code: 'ERR_ASSERTION',\n"
 
 
 @pytest.mark.parametrize("code, output, name, expected", [
     (1, "not ok 1 - adds\n" + BLOCK.format(""), "", 1),
     (1, "not ok 1 - a.mjs\n" + BLOCK.format("  exitCode: 1\n"), "", 4),
-    (1, "# ERR_ASSERTION\nnot ok 1 - a.mjs\n" + BLOCK.format("  exitCode: 1\n"), "", 1),
+    (1, CRASH + "not ok 1 - a.mjs\n" + BLOCK.format("  exitCode: 1\n"), "", 1),
+    (1, "# // expects ERR_ASSERTION\n# SyntaxError: x\nnot ok 1 - a.mjs\n" + BLOCK.format("  exitCode: 1\n"), "", 4),
     (1, "Could not find 'a.mjs'\n", "", 4),
-    (1, "    not ok 1 - inner\n" + BLOCK.format("") + "not ok 1 - suite\n" + BLOCK.format(""), "inner", 1),
+    (1, "    not ok 1 - inner\n" + BLOCK.format("") + "not ok 1 - /x/a.mjs\n" + BLOCK.format("  exitCode: 1\n"), "inner", 1),
+    (0, "ok 1 - a.mjs\n", "", 4),
     (0, "TAP version 13\n1..0\n", "", 4),
     (0, "ok 1 - a # SKIP\n", "", 4),
+    (0, "    ok 1 - a # SKIP\nok 1 - s\n  ---\n  type: 'suite'\n  ...\n", "", 4),
     (0, "not ok 1 - a # TODO later\nok 2 - b\n", "", 0),
     (0, "ok 1 - issue \\# 5\n", "issue # 5", 0),
     (1, "ok 1 - a\nnot ok 2 - b\n" + BLOCK.format(""), "a", 0),
@@ -171,7 +180,33 @@ BLOCK = "  ---\n  failureType: 'testCodeFailure'\n{}  ...\n"
     (127, "node: command not found", "", 127),
 ])
 def test_the_report_decides_what_a_node_exit_means(code, output, name, expected):
-    assert self_review_proof._node_result(code, output, name) == expected
+    assert self_review_proof._node_result(code, output, "tests/a.mjs", name) == expected
+
+
+@needs_node
+@pytest.mark.parametrize("test_text", [
+    "// nothing here\n",
+    "import { describe, test } from 'node:test';\ndescribe('s', () => { test('adds', { skip: true }, () => {}); });\n",
+], ids=["no-test", "all-skipped"])
+def test_a_run_without_a_test_earns_no_exemption(tmp_path, test_text):
+    result = _gate(tmp_path, {}, {"calc.mjs": GOOD, "tests/calc.test.mjs": test_text}, [NODE], "tests/calc.test.mjs")
+    assert not result["ok"] and "runs no test() case" in result["reason"]
+
+
+@needs_node
+@pytest.mark.parametrize("bad, test_text", [
+    ("export const other = 1;\n",
+     HEADER + "import { add } from '../calc.mjs'; // expects ERR_ASSERTION\ntest('adds', () => assert.equal(add(2, 3), 5));\n"),
+    ("import 'no-such-package-1878';\n" + BAD,
+     "import { before, describe, test } from 'node:test';\ndescribe('s', () => {\n"
+     "  before(async () => { await import('../calc.mjs'); });\n  test('x', () => {});\n});\n"),
+    ("import 'no-such-package-1878';\n" + BAD,
+     HEADER + "test('adds', async () => assert.equal((await import('../calc.mjs')).add(2, 3), 5));\n"),
+], ids=["text-names-the-code", "in-a-hook", "in-a-test"])
+def test_a_load_error_in_disguise_is_not_a_test_failure(tmp_path, bad, test_text):
+    result = _gate(tmp_path, {"calc.mjs": bad}, {"calc.mjs": GOOD, "tests/calc.test.mjs": test_text}, [NODE],
+                   "tests/calc.test.mjs")
+    assert not result["ok"] and "environment error" in result["reason"], result["reason"]
 
 
 # ------------------------------------------------------------------ which check runs the test
@@ -195,6 +230,8 @@ TAP = ["--test", "--test-reporter=tap"]
      ("", ["node", "-r", "./env.cjs", "--test-timeout", "900", "--env-file=.env", *TAP])),
     (["pnpm i && cd app && TZ=UTC node --test test/*.js && echo ok"], "app/test/a.js", ("app", ["TZ=UTC", "node", *TAP])),
     (["(cd app && pnpm build); node --test tests/a.js"], "tests/a.js", ("", ["node", *TAP])),
+    (["cd app && (cd sub && pnpm build) && node --test test/a.js"], "app/test/a.js", ("app", ["node", *TAP])),
+    (["set -e\ncd app\nnode --test \\\n  test/a.js"], "app/test/a.js", ("app", ["node", *TAP])),
     (["cd /elsewhere && node --test a.mjs"], "a.mjs", None),
     (["cd ../other && node --test a.mjs"], "a.mjs", None),
     (["node tools/run.mjs --test", "npx vitest run"], "a.test.mjs", None),
@@ -228,6 +265,31 @@ def test_installed_packages_are_borrowed_and_survive_the_proof(tmp_path):
     result = _gate(tmp_path, *files, [NODE], "tests/calc.test.mjs")
     assert result["status"] == "passed", result["reason"]
     assert sorted(p.name for p in package.iterdir()) == ["index.js", "package.json"]
+
+
+@needs_node
+def test_a_workspace_package_is_the_reverted_one(tmp_path):
+    """A package manager links a workspace package into node_modules: the proof must load the checkout's own copy."""
+    uses = HEADER + "import { add } from '@w/core';\ntest('adds', () => assert.equal(add(2, 3), 5));\n"
+    manifest = '{"name": "@w/core", "type": "module", "exports": "./index.mjs"}'
+    files = {"core/index.mjs": BAD, "core/package.json": manifest}, {"core/index.mjs": GOOD, "tests/calc.test.mjs": uses}
+    assert not _gate(tmp_path, *files, [NODE], "tests/calc.test.mjs")["ok"]  # not installed yet
+    scope = tmp_path / "wt" / "node_modules" / "@w"
+    scope.mkdir(parents=True)
+    (scope / "core").symlink_to(Path("../../core"), target_is_directory=True)
+    result = _gate(tmp_path, *files, [NODE], "tests/calc.test.mjs")
+    assert result["status"] == "passed", result["reason"]
+    assert (scope / "core" / "index.mjs").read_text() == GOOD
+
+
+@needs_node
+def test_assignments_and_variables_of_the_check_still_work(tmp_path):
+    uses = HEADER + ("import { add } from '../calc.mjs';\n"
+                     "test('adds', () => assert.equal(process.env.LABEL + globalThis.hooked + add(2, 3), 'a b15'));\n")
+    result = _gate(tmp_path, {"calc.mjs": BAD, "hook.mjs": "globalThis.hooked = 1;\n"},
+                   {"calc.mjs": GOOD, "tests/calc.test.mjs": uses},
+                   ['LABEL="a b" node --import "$PWD/hook.mjs" --test tests/calc.test.mjs'], "tests/calc.test.mjs")
+    assert result["status"] == "passed", result["reason"]
 
 
 # ------------------------------------------------------------------ no check can run it

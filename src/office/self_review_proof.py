@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 from office import briefs, contract, db, gates, paths, portable, state, submit
 from office.util import now_iso, sha256_obj
-_SOURCE_SUFFIXES = frozenset((".py", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".go", ".rs", ".java", ".kt",
+_SOURCE_SUFFIXES = frozenset((".py", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".go", ".rs", ".java", ".kt",
                               ".c", ".cc", ".cpp", ".h", ".cs", ".rb", ".php", ".swift",
                               ".sh", ".bash", ".sql", ".vue", ".svelte", ".html", ".css", ".scss", ".sass",
                               ".astro", ".dart", ".graphql", ".proto",
@@ -61,6 +61,8 @@ _NODE_KEEP_WITH_VALUE = frozenset(("-r", "--require", "--import", "--loader", "-
                                    "--test-concurrency", "--test-isolation", "--test-global-setup"))
 _NODE_DEFAULT_TEST = re.compile(r"(^|/)(test/.*|test|test-[^/]*|[^/]*[._-]test)\.[cm]?[jt]s$")  # a bare `node --test`
 _TAP_RESULT = re.compile(r"^\s*(not ok|ok) \d+(?: - (.*))?$")
+_NODE_ASSERTION = re.compile(r"^#\s+code: 'ERR_ASSERTION'", re.M)  # node's report of the error that ended a file
+_NODE_LOAD_ERROR = re.compile(r"code: '(ERR_)?MODULE_NOT_FOUND'|^# SyntaxError\b|does not provide an export named", re.M)
 _TAP_TOTALS = re.compile(r"^# (tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) [\d.]+$")
 def applicable(run: dict) -> bool:
     return contract.is_convergence(run)
@@ -175,8 +177,9 @@ def _runner(task: dict) -> list[str] | None:
 def _segments(check: str) -> list[tuple[str, list[str]]]:
     """Each simple command of a check with the repo-relative directory it runs in ("" is the root). A command after a
     `cd` that leaves the repository or cannot be read is left out."""
-    found, cwd, segment = [], "", []
-    for word in [*_words(check), ";"]:
+    found, outer, cwd, segment = [], [], "", []
+    words = [w for line in check.replace("\\\n", " ").splitlines() for w in (*_words(line), ";")]
+    for word in words:
         if not set(word) <= set(";&|()<>") or not word:
             segment.append(word)
             continue
@@ -184,16 +187,19 @@ def _segments(check: str) -> list[tuple[str, list[str]]]:
             segment.pop()  # the descriptor of a redirect: `2>&1`
         if segment[:1] == ["cd"]:
             target = segment[1] if len(segment) == 2 else ""
-            if cwd is not None and target and not target.startswith(("/", "-", "~", "$")):
+            if cwd is not None and target and not target.startswith(("/", "-", "~")) and "$" not in target:
                 cwd = posixpath.normpath(posixpath.join(cwd, target))
                 cwd = None if cwd == ".." or cwd.startswith("../") else "" if cwd == "." else cwd
             else:
                 cwd = None
         elif segment and cwd is not None:
             found.append((cwd, segment))
-        if ")" in word:
-            cwd = ""
         segment = []
+        for mark in word:  # a subshell keeps its own directory
+            if mark == "(":
+                outer.append(cwd)
+            elif mark == ")" and outer:
+                cwd = outer.pop()
     return found
 
 
@@ -296,45 +302,70 @@ def _case(test: str) -> str:
     return test.split("::")[-1] if "::" in test else ""
 
 
-def _node_result(code: int, output: str, name: str) -> int:
+def _node_result(code: int, output: str, file: str, name: str, *, script: bool = False) -> int:
     """A `node --test` exit as pytest's: 0 passed, 1 a test failed, 4 no usable result. node exits 1 for a failed test,
-    a file that cannot load and a missing file alike, and 0 for a file without tests, so the TAP report decides."""
+    a file that cannot load and a missing file alike, and 0 for a file without tests, so the TAP report decides.
+    `script` accepts a file that passes without a test() case: the restored run of a plain assertion script."""
     if code not in (0, 1):
         return code if code > 9 else 4  # node's own usage and startup errors; a signal or timeout stays as it is
     lines, results = output.splitlines(), []
+    crashed_on_assertion = bool(_NODE_ASSERTION.search(output)) and not _NODE_LOAD_ERROR.search(output)
     for i, line in enumerate(lines):
         if not (found := _TAP_RESULT.match(line)):
             continue
         title, _, directive = (found.group(2) or "").partition(" # ")  # a # in the name itself is escaped
-        title, ignored = re.sub(r"\\([\\#])", r"\1", title), directive.upper().startswith(("SKIP", "TODO"))
+        if directive.upper().startswith(("SKIP", "TODO")):
+            continue
+        title, passed = re.sub(r"\\([\\#])", r"\1", title), found.group(1) == "ok"
         block = []
         if i + 1 < len(lines) and lines[i + 1].strip() == "---":
             for detail in lines[i + 2:]:
                 if detail.strip() == "...":
                     break
                 block.append(detail.strip())
-        # Only the process of a whole file has an exit code. It counts when an assertion ended it: a plain script.
-        whole_file = any(re.fullmatch(r"exitCode: \d+", d) for d in block)
-        if ignored or (whole_file and "ERR_ASSERTION" not in output):
-            results.append((title, 4))
-        else:
-            results.append((title, 0 if found.group(1) == "ok" else 1))
-    if name:
-        results = [r for r in results if r[0] == name]
-    codes = {c for _, c in results}
+        detail = "\n".join(block)
+        if re.search("failureType: '(subtestsFailed|cancelledByParent)'", detail) or (passed and "type: 'suite'" in detail):
+            continue  # its own tests, or its parent, decide
+        if title.replace("\\", "/").endswith(posixpath.basename(file)):  # the row of the whole file, not of a test
+            if passed and not script or not passed and not crashed_on_assertion:
+                continue
+        elif not passed and _NODE_LOAD_ERROR.search(detail):
+            continue
+        results.append((title, 0 if passed else 1))
+    codes = {c for title, c in results if not name or title == name}
     return 1 if 1 in codes else 0 if 0 in codes and (code == 0 or name) else 4
 
 
 def _link_node_modules(wt: Path, checkout: Path, files: list[str]) -> None:
-    """Installed packages are not in git, so a disposable checkout borrows the task worktree's by link. Removing the
-    checkout removes the link, never what it points at."""
-    for rel in sorted({parent for f in files for parent in Path(f).parents}):
-        source, link = wt / rel / "node_modules", checkout / rel / "node_modules"
-        if source.is_dir() and link.parent.is_dir() and not os.path.lexists(link):
+    """Installed packages are not in git, so a disposable checkout borrows the task worktree's by one link per package.
+    A workspace package is source of this repository, so its link leads to the checkout's own copy, reverted or not.
+    Removing the checkout removes the links, never what they point at."""
+    root, todo, done = wt.resolve(), {parent for f in files for parent in Path(f).parents}, set()
+
+    def link(entry: Path, target: Path) -> None:
+        if entry.name.startswith("@") and entry.is_dir() and not entry.is_symlink():
+            target.mkdir()
+            for scoped in entry.iterdir():
+                link(scoped, target / scoped.name)
+            return
+        real = entry.resolve()
+        if real.is_relative_to(root) and "node_modules" not in real.relative_to(root).parts:
+            todo.add(real.relative_to(root))
+            real = checkout / real.relative_to(root)
+        os.symlink(real, target, target_is_directory=real.is_dir())
+
+    while todo:
+        rel = todo.pop()
+        done.add(rel)
+        source, target = wt / rel / "node_modules", checkout / rel / "node_modules"
+        if source.is_dir() and target.parent.is_dir() and not os.path.lexists(target):
             try:
-                os.symlink(source.resolve(), link, target_is_directory=True)
+                target.mkdir()
+                for entry in source.iterdir():
+                    link(entry, target / entry.name)
             except OSError:  # Windows without the privilege: the test then reports its missing package
                 return
+        todo -= done
 
 
 def _safe_test(checkout: Path, test: str) -> bool:
@@ -373,12 +404,26 @@ def _paths_with_status(checkout: Path, base: str, head: str, paths_: list[str], 
     out = subprocess.run(["git", "-C", str(checkout), "diff", "--name-only", "-z", "--no-renames",
                           f"--diff-filter={status}", base, head, "--", *paths_], capture_output=True, text=True, encoding="utf-8")
     return [p for p in out.stdout.split("\0") if p]  # -z: names are never quoted, so they match the changed list
+def _shell_words(argv: list[str]) -> str:
+    """argv of a check as a command line. A leading NAME=value stays an assignment, and `$NAME` still expands."""
+    def quoted(word: str) -> str:
+        return '"' + re.sub(r'([\\"`])', r"\\\1", word) + '"' if "$" in word else portable.shell_join([word])
+
+    words, leading = [], True
+    for word in argv:
+        name, sep, value = word.partition("=")
+        leading = leading and bool(sep) and name.isidentifier()
+        words.append(f"{name}={quoted(value)}" if leading else quoted(word))
+    return " ".join(words)
+
+
 def _command(runner: list[str] | None, node: tuple[str, list[str]] | None, test: str, wt: Path, checkout: Path) -> str:
     if node is None:
         return portable.shell_join([*_resolve_interpreter(runner, wt, checkout), test])
     cwd, argv = node
     file = posixpath.relpath(test.split("::", 1)[0], cwd or ".")
-    command = portable.shell_join([*argv, re.sub(r"([\[\]*?{}])", r"[\1]", file)])  # node reads the path as a glob
+    file = portable.shell_join([re.sub(r"([\[\]*?{}])", r"[\1]", file)])  # node reads the path as a glob
+    command = f"{_shell_words(argv)} {file}"
     return f"{portable.shell_join(['cd', cwd])} && {command}" if cwd else command
 
 
@@ -426,7 +471,7 @@ def prove(wt: Path, base: str, head: str, changed: list[str], runner: list[str] 
             command = _command(runner, node.get(test), test, wt, green_checkout)
             red, red_out = _run(red_checkout, command, run)
             if test in node:
-                red = _node_result(red, red_out, _case(test))
+                red = _node_result(red, red_out, test.split("::", 1)[0], _case(test))
             if red != _PYTEST_TEST_FAILED:
                 if red == 0 and added_sources:
                     exempt.append(test)  # the fix may live in a file the revert cannot touch
@@ -436,6 +481,8 @@ def prove(wt: Path, base: str, head: str, changed: list[str], runner: list[str] 
                     elif _environment_error(red):
                         why = (f"exited {red}, an environment error that is not a test failure "
                                "(a collection error, a usage error or a missing command)")
+                        if test in node:
+                            why += "; for node also a file that cannot load or that runs no test() case"
                     else:
                         why = f"exited {red}, which is not a test failure (a timeout or an unusual exit)"
                     return {"ok": False, "status": "blocked",
@@ -443,7 +490,7 @@ def prove(wt: Path, base: str, head: str, changed: list[str], runner: list[str] 
                                       + _detail(command, red_checkout, red_out)}
             green, green_out = _run(green_checkout, command, run)
             if test in node:
-                green = _node_result(green, green_out, _case(test))
+                green = _node_result(green, green_out, test.split("::", 1)[0], _case(test), script=True)
             if green != 0:
                 what = (f"hit an environment error on the submitted commit (exited {green}, not a test result)"
                         if _environment_error(green) else f"fails on the submitted commit (exit {green})")
