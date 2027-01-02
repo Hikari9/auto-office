@@ -7,6 +7,9 @@ contract-class delivery was counted as owed work, although their own plan entrie
 """
 from __future__ import annotations
 
+import json
+import subprocess
+
 import pytest
 
 from conftest import GOOD_ADD, GOOD_MUL, PLAN_TWO, approved_run, task_row
@@ -170,15 +173,15 @@ def test_an_accepted_task_with_no_edge_stays_accepted_when_the_added_paths_meet_
     assert task_row(env, "T3")["status"] == "changes_required", "T3 builds on T1 and reopens as before"
 
 
-def _demote(env, tid, amendment="A1", version=2, reason=None):
+def _demote(env, tid):
     """What an Office before 3.67.1 left: an overlap delivery and the demotion."""
     con = env.con()
     run_id, did = con.execute("SELECT run_id, current_dispatch_id FROM tasks WHERE id=?", (tid,)).fetchone()
     con.execute("INSERT INTO deliveries(id, run_id, amendment_id, task_id, dispatch_id, target_version, status, content, "
                 "created_at) VALUES(?,?,?,?,?,?,'queued','x','2027-01-02T00:00:00+00:00')",
-                (f"{run_id[:8]}:{amendment}:{tid}", run_id, amendment, tid, did, version))
+                (f"{run_id[:8]}:A1:{tid}", run_id, "A1", tid, did, 2))
     con.execute("UPDATE tasks SET status='changes_required', pause_reason=? WHERE id=?",
-                (reason or f"amended by {amendment}; rerun after its dependency is accepted again", tid))
+                ("amended by A1; rerun after its dependency is accepted again", tid))
     con.commit()
 
 
@@ -208,10 +211,91 @@ def test_an_unaccepted_task_is_still_told_that_the_added_paths_meet_its_scope(en
 
 def test_revoke_restores_a_dependant_that_two_amendments_in_a_row_demoted(amended):
     _amend_again(amended, WIDER.replace("extra.py", "extra.py, more.py"))
-    assert task_row(amended, "T3")["status"] == "changes_required"
+    row = task_row(amended, "T3")
+    assert row["status"] == "changes_required" and row["pause_reason"].startswith("amended by A2"), row
+    assert len(_deliveries(amended, "T3")) == 2, "the second amendment reaches the dependant too"
     code, out = amended.office("revoke", "T3", env=EXTERNAL)
     assert code == 0 and "stays accepted" in out, out
     assert task_row(amended, "T3")["status"] == "accepted"
+
+
+@pytest.mark.parametrize("first,second,owed", [
+    (PROVIDER_CHANGED, PROVIDER_CHANGED.replace("scope: calc.py", "scope: calc.py, extra.py"), "A1"),
+    (PROVIDER.replace("scope: calc.py", "scope: calc.py, extra.py"),
+     PROVIDER_CHANGED.replace("scope: calc.py", "scope: calc.py, extra.py"), "A2")], ids=["interface-first", "interface-last"])
+def test_revoke_keeps_a_dependant_owed_when_one_of_two_amendments_changed_the_interface(env, first, second, owed):
+    _accepted(env, PROVIDER)
+    _amend_t1(env, first, "first")
+    _amend_again(env, second)
+    code, out = env.office("revoke", "T3", env=EXTERNAL)
+    assert code == 0 and "stays accepted" not in out, out
+    row = task_row(env, "T3")
+    assert row["status"] == "changes_required" and owed in row["pause_reason"], row
+
+
+def test_revoke_keeps_a_dependant_owed_when_the_task_it_builds_on_lost_a_path(env):
+    _accepted(env, WIDER)
+    _amend_t1(env, PLAN, "T1 no longer owns extra.py")
+    assert task_row(env, "T3")["status"] == "changes_required"
+    _revoked_t3_owes_a1(env)
+
+
+def _newer_commit(env, con, tid):
+    """A commit on top of the task's accepted one, with the same files."""
+    sha, tree = con.execute("SELECT r.commit_sha, r.tree_sha FROM revisions r JOIN tasks t ON t.accepted_revision_id=r.id "
+                            "AND t.run_id=r.run_id WHERE t.id=?", (tid,)).fetchone()
+    return subprocess.run(["git", "-C", str(env.repo), "commit-tree", tree, "-p", sha, "-m", "newer"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def _overlap_while_running(env, tid, plan, amended_task, owe):
+    """A relaunched session cleared the pause reason; then another task's added paths meet this task's scope.
+    `owe` records the merge the task was reopened for."""
+    con = env.con()
+    con.execute("UPDATE tasks SET status='changes_required', pause_reason=NULL WHERE id=?", (tid,))
+    con.commit()
+    env.write_plan(plan)
+    code, out = env.office("amend", amended_task, "--contract", "--", "widen", env=EXTERNAL)
+    assert code == 0 and _deliveries(env, tid), out
+    con.execute("UPDATE tasks SET pause_reason=NULL WHERE id=?", (tid,))
+    owe(con)
+    con.commit()
+    code, out = env.office("revoke", tid, env=EXTERNAL)
+    assert code == 0 and "stays accepted" not in out, out
+    assert task_row(env, tid)["status"] == "paused", "the work it was reopened for is still owed, not the overlap"
+
+
+def test_revoke_does_not_restore_a_task_that_still_has_to_be_restacked(env):
+    """T1 was accepted again on a newer revision, so T3 has to take it in, whatever the overlap owes."""
+    def newer_t1(con):
+        commit = _newer_commit(env, con, "T1")
+        con.execute("CREATE TEMP TABLE newer AS SELECT * FROM revisions WHERE id=(SELECT accepted_revision_id FROM tasks "
+                    "WHERE id='T1')")
+        con.execute("UPDATE newer SET id='R9-newer', commit_sha=?, seq=99, operation_id='newer'", (commit,))
+        con.execute("INSERT INTO revisions SELECT * FROM newer")
+        con.execute("UPDATE tasks SET accepted_revision_id='R9-newer', current_revision_id='R9-newer' WHERE id='T1'")
+
+    _accepted(env, PLAN)
+    _overlap_while_running(env, "T3", PLAN.replace("scope: mul.py", "scope: mul.py, sub.py"), "T2", newer_t1)
+
+
+def test_revoke_does_not_restore_a_task_with_an_open_rebase_conflict(env):
+    def conflict(con):
+        repair = {"task": "T2", "merge": _newer_commit(env, con, "T2"), "files": ["mul.py"]}
+        con.execute("UPDATE runs SET landing_json=?", (json.dumps({"rebase": {"repair": repair}}),))
+
+    _accepted(env, PLAN)
+    _overlap_while_running(env, "T2", SHARES_MUL, "T1", conflict)
+
+
+def test_revoke_restores_a_task_when_one_it_builds_on_through_another_only_gained_a_path(env):
+    _accepted(env, CHAIN, ("T1", "T2", "T3", "T4"))
+    _amend_t1(env, CHAIN.replace("scope: calc.py", "scope: calc.py, extra.py"), "add extra.py to T1 scope")
+    assert task_row(env, "T4")["status"] == "changes_required"
+    code, out = env.office("revoke", "T4", env=EXTERNAL)
+    assert code == 0 and "stays accepted" in out, out
+    row = task_row(env, "T4")
+    assert row["status"] == "accepted" and not row["pause_reason"], row
 
 
 def test_revoke_keeps_a_task_owed_when_a_task_it_builds_on_through_another_changed(env):

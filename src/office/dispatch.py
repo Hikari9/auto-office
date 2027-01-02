@@ -1862,7 +1862,8 @@ _REOPENED_FOR_WORK = ("RECHECK", "APPROVED cleanup", "restack:", "waiting for th
 def _demoted_by_amendment(con, run_id: str, task: dict, pending: list) -> bool:
     """True when `task` is accepted, or left accepted work only by an amendment delivery and the relaunch or
     refused submit that followed: `pending` (its deliveries past the accepted revision) is the evidence, so a task
-    blocked for another reason has none, and it has no open task findings and no `_REOPENED_FOR_WORK` pause reason."""
+    blocked for another reason has none, and it has no open task findings, no `_REOPENED_FOR_WORK` pause reason.
+    A launch clears that reason, so `_merge_owed` reads a restack or rebase conflict from the run itself."""
     if task["status"] == "accepted":
         return True
     if not pending:
@@ -1873,6 +1874,16 @@ def _demoted_by_amendment(con, run_id: str, task: dict, pending: list) -> bool:
         return False
     reason = task.get("pause_reason") or ""
     return not any(marker in reason for marker in _REOPENED_FOR_WORK)
+
+
+def _merge_owed(con, run: dict, task_id: str) -> bool:
+    """Whether the reopened task still has to merge a dependency's newer revision or a rebase conflict, whatever its pause
+    reason says now. Runs git, so the caller asks before its write transaction."""
+    from office import gates, rebase_carry
+    task = state.get_task(con, run["id"], task_id)
+    if task is None or task["status"] in ("accepted", "cancelled") or not task.get("accepted_revision_id"):
+        return False
+    return gates.has_superseded_dependency(con, run, task) or bool(rebase_carry.outstanding_repair(con, run, task_id))
 
 
 _CONTRACT_FIELDS = ("scope", "depends", "interfaces", "accept", "checks", "visual", "title", "phases")
@@ -1913,7 +1924,7 @@ def _contract_owes_work(con, run_id: str, task_id: str, version: int) -> bool:
     return False
 
 
-def _revoke_standing(con, run_id: str, task: dict) -> tuple[str | None, str | None, list[str], list[str]]:
+def _revoke_standing(con, run_id: str, task: dict, merge_owed: bool = False) -> tuple[str | None, str | None, list[str], list[str]]:
     """How a revoke leaves a task: (status to set or None to keep it, pause_reason, unapplied ordinary
     amendment ids, contract-class amendment ids that block keeping it accepted).
 
@@ -1942,7 +1953,7 @@ def _revoke_standing(con, run_id: str, task: dict) -> tuple[str | None, str | No
                           "LEFT JOIN amendments a ON a.run_id=d.run_id AND a.id=substr(d.run_id, 1, 8) || ':' || d.amendment_id "
                           "WHERE d.run_id=? AND d.task_id=? AND d.target_version>? ORDER BY d.target_version",
                           (run_id, task["id"], rev["applied_version"] or 0)).fetchall()
-    if not _demoted_by_amendment(con, run_id, task, pending):
+    if merge_owed or not _demoted_by_amendment(con, run_id, task, pending):
         return "paused", None, [], []
     def owes_work(row):
         if row["class"] == "contract":
@@ -1966,11 +1977,12 @@ def _revoke_task(con, run: dict, task_id: str, reason: str, only: str | None = N
     """Revoke the task's lease and stop its live dispatches; `only` (a revoked
     dispatch id) stops that one and leaves any other live session alone. An accepted task whose accepted
     revision is still current stays accepted and its lease is released instead (`_revoke_standing`)."""
+    merge_owed = _merge_owed(con, run, task_id)
     with db.transaction(con, run["id"]):
         task = state.get_task(con, run["id"], task_id)
         if task is None:
             raise Usage("unknown-task", f"no task {task_id}")
-        status, pause_reason, unapplied, contract_ids = _revoke_standing(con, run["id"], task)
+        status, pause_reason, unapplied, contract_ids = _revoke_standing(con, run["id"], task, merge_owed)
         kept = status == "accepted"
         now = now_iso()
         if kept:
