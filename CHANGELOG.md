@@ -2,6 +2,10 @@
 
 One line or short list per version, newest first. The version itself lives only in `src/office/_version.py` (see `AGENTS.md`).
 
+## 3.67.0
+
+- A task that lists folders can count as frontend (#1879). Each declared entry has one vote. A folder votes frontend when at least 60% of its code files at the run's base commit sit in a directory that also holds a screen file, so the hooks and models beside components count with them. Tests and fixtures are left out, and a folder without code has no vote. Before, folders were ignored, so most screen tasks got the ordinary M or L list. The plan format and planner guidance now ask for `domain: ui` on a task that mainly changes what people see, and `office inspect plan` says per S, M and L task whether it counts as frontend and why. Floors, allows, denies, lists and order are unchanged. Runs started before this release keep the old rule.
+
 ## 3.66.0
 
 - A saved copy of a removed worktree leaves out output a tool can make again (#1848): `.trail/cache`, `graft`, `test-results`, `playwright-report`, `coverage`, `.nyc_output` and `.coverage`, by these fixed names and only when ignored. Each removal report names what was left out with its size. If an environment or key file, a backup, a read-back, a receipt, a note or a Git repository is inside such a folder, the whole folder is saved; `coverage` was skipped without that look before. Deploy checkouts keep every file as before. `office gc` also prints the count, size and oldest date of the saved copies, of the data of runs finished over 30 days ago and of the deploy output, and `--dry-run` names the 10 biggest saved copies. This is a report only: nothing is deleted by age.

@@ -104,6 +104,7 @@ phases:                     (greenfield gear: REQUIRED, 2-3 large phases in one 
 Task phases are checkpoints inside one executor session, not separate Office tasks or review gates.
 task_size: XS | S | M | L | XL   (REQUIRED on every task, each sized independently; office submit refuses an unsized task. Greenfield pins one cohesive XL executor task)
 task_size_rationale: <specific boundedness, coupling, uncertainty or API evidence>   (required with task_size)
+domain: ui | backend | data | infrastructure | mixed   (set `ui` on every task that mainly changes what people see: Office then uses the frontend executor list)
 inline_advantage: <measured total cost-to-success estimate that beats dedicated dispatch, with the numbers>   (optional; fastlane cost check, orchestrator-led including its subagents vs Office executors)
 inline_quality: <harness>/<model>@<effort>: <why>  (the orchestrator's own route; Office checks it against this task size's executor floor)   (optional; fastlane quality check, #1297)
 """
@@ -278,6 +279,9 @@ def planner_brief(con, run: dict, packet: dict) -> str:
             "Include in scope the existing tests a change predictably breaks (e.g. ones asserting call counts).",
         ]
     out += ["", f"FORMAT for {planpath.rel(run)}:", PLAN_FORMAT, *guidance,
+            "Set `domain: ui` on every task that mainly changes what people see, also when it touches some server files. "
+            "Without it Office judges the task by its `scope:` entries alone, and a mixed task then gets the ordinary "
+            "executor list. The plan diagram says per task whether it counts as frontend and why.",
             "Routes: Office ranks each task's qualifying executor routes (model x effort) by expected cost to "
             "success and speed, and shows the top three after submit (office inspect route T<n> for the evidence). "
             "Keep its ranking unless the task's nature or the run's context says otherwise: a precise plan lets a "
