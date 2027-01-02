@@ -305,7 +305,7 @@ def _case(test: str) -> str:
 def _node_result(code: int, output: str, file: str, name: str, *, script: bool = False) -> int:
     """A `node --test` exit as pytest's: 0 passed, 1 a test failed, 4 no usable result. node exits 1 for a failed test,
     a file that cannot load and a missing file alike, and 0 for a file without tests, so the TAP report decides.
-    `script` accepts a file that passes without a test() case: the restored run of a plain assertion script."""
+    `file` is the path node was given. `script` accepts a file that passes without a test() case: the restored run of a plain assertion script."""
     if code not in (0, 1):
         return code if code > 9 else 4  # node's own usage and startup errors; a signal or timeout stays as it is
     lines, results = output.splitlines(), []
@@ -326,7 +326,11 @@ def _node_result(code: int, output: str, file: str, name: str, *, script: bool =
         detail = "\n".join(block)
         if re.search("failureType: '(subtestsFailed|cancelledByParent)'", detail) or (passed and "type: 'suite'" in detail):
             continue  # its own tests, or its parent, decide
-        if title.replace("\\", "/").endswith(posixpath.basename(file)):  # the row of the whole file, not of a test
+        # The row of the whole file is titled with its path, and a failed one has the exit code of its process. A test
+        # may carry the same title, so a named case is always a test.
+        whole_file = (f"/{title}".replace("\\", "/").endswith(f"/{file}") and title != name
+                      and (passed or re.search(r"^exitCode: ", detail, re.M)))
+        if whole_file:
             if passed and not script or not passed and not crashed_on_assertion:
                 continue
         elif not passed and _NODE_LOAD_ERROR.search(detail):
@@ -417,12 +421,15 @@ def _shell_words(argv: list[str]) -> str:
     return " ".join(words)
 
 
+def _node_path(node: tuple[str, list[str]], test: str) -> str:
+    return posixpath.relpath(test.split("::", 1)[0], node[0] or ".")
+
+
 def _command(runner: list[str] | None, node: tuple[str, list[str]] | None, test: str, wt: Path, checkout: Path) -> str:
     if node is None:
         return portable.shell_join([*_resolve_interpreter(runner, wt, checkout), test])
     cwd, argv = node
-    file = posixpath.relpath(test.split("::", 1)[0], cwd or ".")
-    file = portable.shell_join([re.sub(r"([\[\]*?{}])", r"[\1]", file)])  # node reads the path as a glob
+    file = portable.shell_join([re.sub(r"([\[\]*?{}])", r"[\1]", _node_path(node, test))])  # node reads the path as a glob
     command = f"{_shell_words(argv)} {file}"
     return f"{portable.shell_join(['cd', cwd])} && {command}" if cwd else command
 
@@ -471,7 +478,7 @@ def prove(wt: Path, base: str, head: str, changed: list[str], runner: list[str] 
             command = _command(runner, node.get(test), test, wt, green_checkout)
             red, red_out = _run(red_checkout, command, run)
             if test in node:
-                red = _node_result(red, red_out, test.split("::", 1)[0], _case(test))
+                red = _node_result(red, red_out, _node_path(node[test], test), _case(test))
             if red != _PYTEST_TEST_FAILED:
                 if red == 0 and added_sources:
                     exempt.append(test)  # the fix may live in a file the revert cannot touch
@@ -490,7 +497,7 @@ def prove(wt: Path, base: str, head: str, changed: list[str], runner: list[str] 
                                       + _detail(command, red_checkout, red_out)}
             green, green_out = _run(green_checkout, command, run)
             if test in node:
-                green = _node_result(green, green_out, test.split("::", 1)[0], _case(test), script=True)
+                green = _node_result(green, green_out, _node_path(node[test], test), _case(test), script=True)
             if green != 0:
                 what = (f"hit an environment error on the submitted commit (exited {green}, not a test result)"
                         if _environment_error(green) else f"fails on the submitted commit (exit {green})")

@@ -157,18 +157,29 @@ def test_a_named_case_must_itself_fail(tmp_path):
     assert "environment error" in _gate(tmp_path, *files, [NODE], "tests/calc.test.mjs::absent")["reason"]
 
 
+@needs_node
+@pytest.mark.parametrize("named", ["tests/calc.test.mjs", "tests/calc.test.mjs::calc.test.mjs"])
+def test_a_test_titled_like_its_file_still_proves_the_fix(tmp_path, named):
+    titled = MJS_TEST.replace("'adds'", "'calc.test.mjs'")
+    result = _gate(tmp_path, {"calc.mjs": BAD}, {"calc.mjs": GOOD, "tests/calc.test.mjs": titled}, [NODE], named)
+    assert result["status"] == "passed", result["reason"]
+
+
 BLOCK = "  ---\n  failureType: 'testCodeFailure'\n{}  ...\n"
 CRASH = "#   code: 'ERR_ASSERTION',\n"
 
 
 @pytest.mark.parametrize("code, output, name, expected", [
     (1, "not ok 1 - adds\n" + BLOCK.format(""), "", 1),
-    (1, "not ok 1 - a.mjs\n" + BLOCK.format("  exitCode: 1\n"), "", 4),
+    (1, "not ok 1 - tests/a.mjs\n" + BLOCK.format("  exitCode: 1\n"), "", 4),
     (1, CRASH + "not ok 1 - a.mjs\n" + BLOCK.format("  exitCode: 1\n"), "", 1),
-    (1, "# // expects ERR_ASSERTION\n# SyntaxError: x\nnot ok 1 - a.mjs\n" + BLOCK.format("  exitCode: 1\n"), "", 4),
+    (1, "# // expects ERR_ASSERTION\n# SyntaxError: x\nnot ok 1 - tests/a.mjs\n" + BLOCK.format("  exitCode: 1\n"), "", 4),
     (1, "Could not find 'a.mjs'\n", "", 4),
-    (1, "    not ok 1 - inner\n" + BLOCK.format("") + "not ok 1 - /x/a.mjs\n" + BLOCK.format("  exitCode: 1\n"), "inner", 1),
-    (0, "ok 1 - a.mjs\n", "", 4),
+    (1, "    not ok 1 - inner\n" + BLOCK.format("") + "not ok 1 - /x/tests/a.mjs\n" + BLOCK.format("  exitCode: 1\n"), "inner", 1),
+    (0, "ok 1 - tests/a.mjs\n", "", 4),
+    (0, "ok 1 - /x/tests/a.mjs\n", "", 4),
+    (1, "not ok 1 - tests/a.mjs\n" + BLOCK.format(""), "", 1),
+    (1, "not ok 1 - a.mjs\n" + BLOCK.format(""), "a.mjs", 1),
     (0, "TAP version 13\n1..0\n", "", 4),
     (0, "ok 1 - a # SKIP\n", "", 4),
     (0, "    ok 1 - a # SKIP\nok 1 - s\n  ---\n  type: 'suite'\n  ...\n", "", 4),
