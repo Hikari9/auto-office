@@ -4,11 +4,15 @@ checkouts of the task's commit: with the task's modified non-test files reverted
 failure; any collection error, usage error, timeout or missing command does not count), and unreverted it must pass.
 Source files the task adds are never deleted by the revert. A fix that lives in one of them cannot be reverted,
 so when the test passes with the revert and the task adds non-test source, the proof is exempt, not passed.
-A task with no named test or no pytest command to run it with records an exemption: nothing
-is left to prove, so nothing is blocked. The executor's worktree and index are never touched.
+The test runs with the task check that can run it (#1878): a `node --test` check for a JavaScript test, else the pytest
+check. A task with no named test, or with neither kind of check, records an exemption: nothing is left to prove, so
+nothing is blocked. A named test that no check can run is refused with the options. The executor's worktree and index
+are never touched.
 """
 from __future__ import annotations
+import fnmatch
 import os
+import posixpath
 import re
 import shlex
 import subprocess
@@ -17,7 +21,7 @@ import uuid
 from pathlib import Path
 from office import briefs, contract, db, gates, paths, portable, state, submit
 from office.util import now_iso, sha256_obj
-_SOURCE_SUFFIXES = frozenset((".py", ".js", ".jsx", ".ts", ".tsx", ".go", ".rs", ".java", ".kt",
+_SOURCE_SUFFIXES = frozenset((".py", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".go", ".rs", ".java", ".kt",
                               ".c", ".cc", ".cpp", ".h", ".cs", ".rb", ".php", ".swift",
                               ".sh", ".bash", ".sql", ".vue", ".svelte", ".html", ".css", ".scss", ".sass",
                               ".astro", ".dart", ".graphql", ".proto",
@@ -44,7 +48,20 @@ _SHELL_OPERATORS = frozenset(("&&", "||", ";", "|"))
 _MAX_SECONDS = 120
 _MAX_TESTS = 5
 _PYTEST_TEST_FAILED = 1  # pytest's exit code for "tests ran and some failed"
-_VERSION = "main-proof-8"
+_VERSION = "main-proof-9"
+_NODE_TESTS = frozenset((".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"))  # the files `node --test` can run
+# node options whose next word is theirs. The dropped ones select tests, report, or fail a run for its coverage.
+_NODE_DROP_WITH_VALUE = frozenset(("--test-name-pattern", "--test-skip-pattern", "--test-reporter",
+                                   "--test-reporter-destination", "--test-shard", "--test-coverage-include",
+                                   "--test-coverage-exclude", "--test-coverage-lines", "--test-coverage-branches",
+                                   "--test-coverage-functions", "--test-rerun-failures"))
+_NODE_DROP = frozenset(("--test", "--watch", "--test-only", "--experimental-test-coverage", "--test-update-snapshots"))
+_NODE_KEEP_WITH_VALUE = frozenset(("-r", "--require", "--import", "--loader", "--experimental-loader", "-C",
+                                   "--conditions", "--env-file", "--env-file-if-exists", "--test-timeout",
+                                   "--test-concurrency", "--test-isolation", "--test-global-setup"))
+_NODE_DEFAULT_TEST = re.compile(r"(^|/)(test/.*|test|test-[^/]*|[^/]*[._-]test)\.[cm]?[jt]s$")  # a bare `node --test`
+_TAP_RESULT = re.compile(r"^\s*(not ok|ok) \d+(?: - (.*))?$")
+_TAP_TOTALS = re.compile(r"^# (tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) [\d.]+$")
 def applicable(run: dict) -> bool:
     return contract.is_convergence(run)
 def _sources(changed: list[str]) -> list[str]:
@@ -155,6 +172,171 @@ def _runner(task: dict) -> list[str] | None:
                 pending = None
         return kept
     return None
+def _segments(check: str) -> list[tuple[str, list[str]]]:
+    """Each simple command of a check with the repo-relative directory it runs in ("" is the root). A command after a
+    `cd` that leaves the repository or cannot be read is left out."""
+    found, cwd, segment = [], "", []
+    for word in [*_words(check), ";"]:
+        if not set(word) <= set(";&|()<>") or not word:
+            segment.append(word)
+            continue
+        if set(word) & set("<>") and segment and segment[-1].isdigit():
+            segment.pop()  # the descriptor of a redirect: `2>&1`
+        if segment[:1] == ["cd"]:
+            target = segment[1] if len(segment) == 2 else ""
+            if cwd is not None and target and not target.startswith(("/", "-", "~", "$")):
+                cwd = posixpath.normpath(posixpath.join(cwd, target))
+                cwd = None if cwd == ".." or cwd.startswith("../") else "" if cwd == "." else cwd
+            else:
+                cwd = None
+        elif segment and cwd is not None:
+            found.append((cwd, segment))
+        if ")" in word:
+            cwd = ""
+        segment = []
+    return found
+
+
+def _node_command(segment: list[str]) -> tuple[list[str], list[str]] | None:
+    """A `node --test` command without its test selection, reporters and coverage, and the selection, or None."""
+    start = next((i for i, w in enumerate(segment) if w == "node" or w.endswith("/node")), None)
+    if start is None:
+        return None
+    kept, rest, pending, is_test = segment[:start + 1], segment[start + 1:], None, False
+    for i, word in enumerate(rest):
+        if word == "--":
+            selection = rest[i + 1:]
+            break
+        if word.startswith("-") and word != "-":
+            pending = None
+            name = word.split("=", 1)[0]
+            if name in _NODE_DROP or name in _NODE_DROP_WITH_VALUE:
+                is_test = is_test or word == "--test"
+                pending = "drop" if word in _NODE_DROP_WITH_VALUE else None
+                continue
+            kept.append(word)
+            if word in _NODE_KEEP_WITH_VALUE:
+                pending = "keep"
+            elif word.startswith("--") and "=" not in word:
+                pending = "maybe"  # an option this list does not know may take a value
+        elif pending == "keep" or (pending == "maybe" and not _looks_like_selection(word)):
+            kept.append(word)
+            pending = None
+        elif pending == "drop":
+            pending = None
+        else:  # node stops reading its own options at the first file
+            selection = [w for w in rest[i:] if not w.startswith("-")]
+            break
+    else:
+        selection = []
+    return ([*kept, "--test", "--test-reporter=tap"], selection) if is_test else None
+
+
+def _expand(pattern: str) -> list[str]:
+    """Shell and node brace alternatives: `*.{js,mjs}` is two patterns."""
+    group = re.search(r"\{([^{}]*,[^{}]*)\}", pattern)
+    if group is None:
+        return [pattern]
+    return [p for part in group.group(1).split(",")
+            for p in _expand(pattern[:group.start()] + part + pattern[group.end():])]
+
+
+def _selects(selection: list[str], file: str) -> bool:
+    """Whether a `node --test` selection names the file: by path, by directory or by glob."""
+    if not selection:
+        return bool(_NODE_DEFAULT_TEST.search(file)) and not file.startswith("../")
+    for pattern in (posixpath.normpath(p) for word in selection for p in _expand(word)):
+        if pattern in (file, ".") or file.startswith(pattern + "/"):
+            return True
+        if fnmatch.fnmatchcase(file, pattern) or fnmatch.fnmatchcase(file, pattern.replace("**/", "")):
+            return True
+    return False
+
+
+def _node_runner(task: dict, test: str) -> tuple[str, list[str]] | None:
+    """(directory, command) of the task's `node --test` check that runs the named test, or None. A `.mjs` or `.cjs`
+    test that no check selects uses the first such check: no other runner Office knows can load it."""
+    file = posixpath.normpath(test.split("::", 1)[0])
+    suffix = posixpath.splitext(file)[1].lower()
+    if suffix not in _NODE_TESTS:
+        return None
+    first = None
+    for check in task.get("checks") or []:
+        if not isinstance(check, str):
+            continue
+        try:
+            segments = _segments(check)
+        except ValueError:
+            continue
+        for cwd, segment in segments:
+            if (command := _node_command(segment)) is None:
+                continue
+            if _selects(command[1], posixpath.relpath(file, cwd or ".")):
+                return cwd, command[0]
+            first = first or (cwd, command[0])
+    return first if suffix in (".mjs", ".cjs") else None
+
+
+def _has_node_check(task: dict) -> bool:
+    return _node_runner(task, "any.mjs") is not None
+
+
+def _no_runner(task: dict, tests: list[str]) -> str:
+    example = (f"node --test {tests[0].split('::', 1)[0]}" if Path(tests[0].split("::", 1)[0]).suffix.lower() in _NODE_TESTS
+               else f"python -m pytest -q {tests[0]}")
+    return (f"revert-and-fail proof: no check of this task can run the named test {', '.join(tests)}. Office runs a "
+            "Python test with the task's pytest check, and a JavaScript test with the task's `node --test` check that "
+            "selects it. Options: name a test that one of the task's checks runs; or, if this test is the right proof, "
+            "ask with `office raise --kind question` for the check that runs it (the orchestrator adds it with "
+            f"`office amend {task['id']} --add-check \"{example}\"`)")
+
+
+def _case(test: str) -> str:
+    """The test name of `file::suite::name`, or "" for a whole file."""
+    return test.split("::")[-1] if "::" in test else ""
+
+
+def _node_result(code: int, output: str, name: str) -> int:
+    """A `node --test` exit as pytest's: 0 passed, 1 a test failed, 4 no usable result. node exits 1 for a failed test,
+    a file that cannot load and a missing file alike, and 0 for a file without tests, so the TAP report decides."""
+    if code not in (0, 1):
+        return code if code > 9 else 4  # node's own usage and startup errors; a signal or timeout stays as it is
+    lines, results = output.splitlines(), []
+    for i, line in enumerate(lines):
+        if not (found := _TAP_RESULT.match(line)):
+            continue
+        title, _, directive = (found.group(2) or "").partition(" # ")  # a # in the name itself is escaped
+        title, ignored = re.sub(r"\\([\\#])", r"\1", title), directive.upper().startswith(("SKIP", "TODO"))
+        block = []
+        if i + 1 < len(lines) and lines[i + 1].strip() == "---":
+            for detail in lines[i + 2:]:
+                if detail.strip() == "...":
+                    break
+                block.append(detail.strip())
+        # Only the process of a whole file has an exit code. It counts when an assertion ended it: a plain script.
+        whole_file = any(re.fullmatch(r"exitCode: \d+", d) for d in block)
+        if ignored or (whole_file and "ERR_ASSERTION" not in output):
+            results.append((title, 4))
+        else:
+            results.append((title, 0 if found.group(1) == "ok" else 1))
+    if name:
+        results = [r for r in results if r[0] == name]
+    codes = {c for _, c in results}
+    return 1 if 1 in codes else 0 if 0 in codes and (code == 0 or name) else 4
+
+
+def _link_node_modules(wt: Path, checkout: Path, files: list[str]) -> None:
+    """Installed packages are not in git, so a disposable checkout borrows the task worktree's by link. Removing the
+    checkout removes the link, never what it points at."""
+    for rel in sorted({parent for f in files for parent in Path(f).parents}):
+        source, link = wt / rel / "node_modules", checkout / rel / "node_modules"
+        if source.is_dir() and link.parent.is_dir() and not os.path.lexists(link):
+            try:
+                os.symlink(source.resolve(), link, target_is_directory=True)
+            except OSError:  # Windows without the privilege: the test then reports its missing package
+                return
+
+
 def _safe_test(checkout: Path, test: str) -> bool:
     file = test.split("::", 1)[0]
     if not file or file.startswith("-") or os.path.isabs(file) or ".." in Path(file).parts:
@@ -168,9 +350,11 @@ def _run(wt: Path, command: str, run: dict) -> tuple[int, str]:
     env = gates._check_env(run)
     env.pop("PYTEST_ADDOPTS", None)  # as gates._run_commands does for a pytest command: no ambient -k, -m or -n
     env.pop("PYTEST_PLUGINS", None)
+    env.pop("NODE_TEST_CONTEXT", None)  # set inside a `node --test` run: a nested one would report to it
     return gates._run_check(command, wt, _MAX_SECONDS, env)
 def _tail(output: str) -> str:
-    return "\n".join(str(output).strip().splitlines()[-_TAIL_LINES:])[-3000:]
+    lines = [line for line in str(output).strip().splitlines() if not _TAP_TOTALS.match(line)]
+    return "\n".join(lines[-_TAIL_LINES:])[-3000:]
 def _detail(command: str, checkout: Path, output: str) -> str:
     return f"\ncommand: {command}\ncheckout: {checkout}\noutput tail:\n{_tail(output)}"
 def _environment_error(code: int) -> bool:
@@ -189,8 +373,19 @@ def _paths_with_status(checkout: Path, base: str, head: str, paths_: list[str], 
     out = subprocess.run(["git", "-C", str(checkout), "diff", "--name-only", "-z", "--no-renames",
                           f"--diff-filter={status}", base, head, "--", *paths_], capture_output=True, text=True, encoding="utf-8")
     return [p for p in out.stdout.split("\0") if p]  # -z: names are never quoted, so they match the changed list
-def prove(wt: Path, base: str, head: str, changed: list[str], runner: list[str], tests: list[str],
-          run: dict) -> dict:
+def _command(runner: list[str] | None, node: tuple[str, list[str]] | None, test: str, wt: Path, checkout: Path) -> str:
+    if node is None:
+        return portable.shell_join([*_resolve_interpreter(runner, wt, checkout), test])
+    cwd, argv = node
+    file = posixpath.relpath(test.split("::", 1)[0], cwd or ".")
+    command = portable.shell_join([*argv, re.sub(r"([\[\]*?{}])", r"[\1]", file)])  # node reads the path as a glob
+    return f"{portable.shell_join(['cd', cwd])} && {command}" if cwd else command
+
+
+def prove(wt: Path, base: str, head: str, changed: list[str], runner: list[str] | None, tests: list[str],
+          run: dict, node: dict[str, tuple[str, list[str]]] | None = None) -> dict:
+    """`node` maps a named test to its `node --test` command; every other test runs with `runner`."""
+    node = node or {}
     sources = _revertible(changed)
     parent = Path(tempfile.mkdtemp(prefix="office-proof-"))
     red_checkout, green_checkout = parent / "reverted", parent / "restored"
@@ -220,13 +415,18 @@ def prove(wt: Path, base: str, head: str, changed: list[str], runner: list[str],
             if undone.returncode:
                 return {"ok": False, "status": "blocked",
                         "reason": "source-only revert failed: " + undone.stderr.decode(errors="replace")[-300:]}
+        if node:
+            for checkout in attached:
+                _link_node_modules(wt, checkout, [*node, *changed])
         exempt = []
         for test in tests:
             if not _safe_test(green_checkout, test):
                 return {"ok": False, "status": "blocked",
                         "reason": f"named test {test} is not a file of the submitted commit"}
-            command = portable.shell_join([*_resolve_interpreter(runner, wt, green_checkout), test])
+            command = _command(runner, node.get(test), test, wt, green_checkout)
             red, red_out = _run(red_checkout, command, run)
+            if test in node:
+                red = _node_result(red, red_out, _case(test))
             if red != _PYTEST_TEST_FAILED:
                 if red == 0 and added_sources:
                     exempt.append(test)  # the fix may live in a file the revert cannot touch
@@ -242,6 +442,8 @@ def prove(wt: Path, base: str, head: str, changed: list[str], runner: list[str],
                             "reason": f"revert-and-fail proof: {test} with the source reverted {why}"
                                       + _detail(command, red_checkout, red_out)}
             green, green_out = _run(green_checkout, command, run)
+            if test in node:
+                green = _node_result(green, green_out, _case(test))
             if green != 0:
                 what = (f"hit an environment error on the submitted commit (exited {green}, not a test result)"
                         if _environment_error(green) else f"fails on the submitted commit (exit {green})")
@@ -266,16 +468,25 @@ def gate(con, run: dict, task: dict, wt: Path, base: str, head: str, changed: li
         return {"ok": True, "status": "not-required", "reason": "no non-test source change to revert"}
     tests = named_tests(submit._read_untracked_text(wt, briefs.LEDGER_FILE, briefs.LEDGER_MAX_CHARS))
     runner = _runner(task)
-    if not tests or runner is None:
+    node = {t: found for t in tests if (found := _node_runner(task, t))}
+    unrunnable = [t for t in tests if t not in node and (
+        runner is None or Path(t.split("::", 1)[0]).suffix.lower() in _NODE_TESTS)]
+    # A Python or node module test is refused when the task has only the other kind of check. Without a pytest check any
+    # other test may belong to a runner Office does not know (vitest), so it stays exempt as before.
+    refused = [t for t in unrunnable if runner is not None or (
+        Path(t.split("::", 1)[0]).suffix.lower() == ".py" and _has_node_check(task))]
+    if refused:
+        return {"ok": False, "status": "blocked", "reason": _no_runner(task, refused)}
+    if not tests or len(unrunnable) == len(tests):
         why = ("the ledger names no test for a medium or high fix" if not tests
-               else "the task's checks hold no pytest command to run a named test with")
+               else "the task's checks hold no pytest command or `node --test` command to run a named test with")
         return {"ok": True, "status": "exempt", "reason": f"revert-and-fail proof exempt: {why}"}
     if len(tests) > _MAX_TESTS:  # proving only some of them would let the rest pass unproven
         return {"ok": False, "status": "blocked",
                 "reason": f"revert-and-fail proof: the ledger names {len(tests)} tests for medium or high fixes; "
                           f"the proof runs at most {_MAX_TESTS}, so name only the tests that prove each fix"}
     key = sha256_obj({"task": task["id"], "base": base, "head": head, "changed": sorted(changed),
-                      "tests": tests, "runner": runner, "version": _VERSION})
+                      "tests": tests, "runner": runner, "version": _VERSION, **({"node": node} if node else {})})
     row = con.execute("SELECT verdict, summary FROM gates WHERE run_id=? AND task_id=? AND kind='self_review_proof' "
                       "AND input_key=? AND status='done' AND verdict IN ('PASS', 'EXEMPT') "
                       "ORDER BY created_at DESC LIMIT 1", (run["id"], task["id"], key)).fetchone()
@@ -283,7 +494,10 @@ def gate(con, run: dict, task: dict, wt: Path, base: str, head: str, changed: li
         return {"ok": True, "status": "passed" if row["verdict"] == "PASS" else "exempt", "reason": row["summary"]}
     if not execute:
         return {"ok": False, "status": "blocked", "reason": "run office preflight for the revert-and-fail proof"}
-    result = prove(wt, base, head, changed, runner, tests, run)
+    result = prove(wt, base, head, changed, runner, [t for t in tests if t not in unrunnable], run, node)
+    if result["ok"] and unrunnable:
+        result = {**result, "status": "exempt",
+                  "reason": f"{result['reason']}; exempt: no pytest or `node --test` check runs {', '.join(unrunnable)}"}
     if result["ok"]:
         passed = result["status"] == "passed"
         with db.transaction(con, run["id"]):

@@ -536,6 +536,9 @@ def _repair_next(dispatch_id: str, item: str) -> str:
     def prompt(text: str) -> str:
         return f'office prompt {dispatch_id} -- "{text}, run `office preflight`, then `office submit`"'
     if "revert-and-fail proof" in item:
+        if "no check of this task can run" in item:
+            return prompt("no task check can run the named test: name a test that one of the task's checks runs (or add "
+                          "the check first with office amend --add-check)")
         if "environment error" in item:
             return prompt("the proof run hit an environment error, not a test failure: fix the environment the named "
                           "test needs (or name a test that runs here)")

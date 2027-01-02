@@ -303,8 +303,10 @@ Plan findings are dispositioned with `office disposition plan:<P-id> fixed|dismi
   lane gets that review even when the run would not otherwise fund one. Office proves each medium or high
   fix's named test by running it alone on a disposable copy of the commit with the task's non-test source
   reverted: only a test failure counts as red (a collection error, timeout or missing command does not),
-  and it must pass unreverted. No named test or no pytest command in the task's checks records an
-  exemption instead of blocking. A run pinned to v3.1 keeps the four-lens self-review with a 3-round cap
+  and it must pass unreverted. The test runs with the task's own check: the `node --test` check that
+  selects it for a JavaScript test, else the pytest check. No named test, or neither kind of check, records an
+  exemption instead of blocking; a named test that only the other kind of check is there for is refused with
+  the options. A run pinned to v3.1 keeps the four-lens self-review with a 3-round cap
   and its tiers.
 - A task is accepted on its own deterministic checks. There is no routine per-task independent code
   review and no per-task visual gate; both moved to the lane.
