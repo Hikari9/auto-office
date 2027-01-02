@@ -33,7 +33,10 @@ SERVER_TASKS = {
     "shared-module": (0, 3, []),
     "access-rule": (0, 8, [SOURCE_ROOT, NO_CODE]),
 }
-LIST_PANEL = (0, 9, [[(27, 5), (0, 4)], [(39, 21)], [(0, 9)], [(0, 7)], [(0, 20)], [(1, 2)], [(2, 1)], [(2, 2)], [(0, 48)]])
+# 11 code entries (2 files, 9 folders), then 7 documents and manifests and 3 test folders, as the plan declared them.
+LIST_PANEL = (0, 2, [[(27, 5), (0, 4)], [(39, 21)], [(0, 9)], [(0, 7)], [(0, 20)], [(1, 2)], [(2, 1)], [(2, 2)], [(0, 48)]])
+LIST_PANEL_REST = [*[f"docs/d{i}.md" for i in range(5)], "docs/grants.csv", "package.json",
+                   "tests/layout/", "tests/unit/", "tests/integration/"]
 
 
 def _task(shape) -> tuple[list[str], list[str]]:
@@ -79,10 +82,14 @@ def test_a_replayed_server_task_is_not_frontend(monkeypatch, name):
 
 
 def test_a_mixed_task_needs_the_planners_domain(monkeypatch):
-    scope, tracked = _task(LIST_PANEL)
-    tree = _tree(monkeypatch, tracked)
+    code, tracked = _task(LIST_PANEL)
+    rest = [e + "a.test.tsx" if e.endswith("/") else e for e in LIST_PANEL_REST]
+    tree = _tree(monkeypatch, tracked + rest)
+    heavy, why = slates.frontend_check({}, code, tree)
+    assert not heavy and why.startswith("5 of 11 declared entries are frontend: 5 of 9 folders")
+    scope = code + LIST_PANEL_REST
     heavy, why = slates.frontend_check({}, scope, tree)
-    assert not heavy and why.startswith("5 of 18 declared entries are frontend: 5 of 9 folders")
+    assert not heavy and why.startswith("5 of 18 declared entries are frontend: 5 of 9 folders"), "test folders have no vote"
     assert slates.frontend_reason({"domain": "ui"}, scope, tree) == "descriptor domain is ui"
 
 
