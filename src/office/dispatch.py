@@ -1880,10 +1880,11 @@ _CONTRACT_FIELDS = ("scope", "depends", "interfaces", "accept", "checks", "visua
 
 def _contract_owes_work(con, run_id: str, task_id: str, version: int) -> bool:
     """Whether the contract delivery of plan `version` leaves the task owed executor work (#1556). Only a task the
-    delivery merely reached is restored: its own entry is unchanged and every other changed task is a pure scope
-    widening (nothing removed, no other contract field touched) whose added paths miss this task's scope. A changed
-    interface, a narrowed or overlapping scope, a new or dropped task and an unreadable plan all stay owed, so a
-    task is never restored on a guess."""
+    delivery merely reached is restored: its own entry is unchanged and every changed task it builds on, directly or
+    through another task, is a pure scope widening (nothing removed, no other contract field touched) whose added
+    paths miss this task's scope. A changed interface, a narrowed or overlapping scope or a new or dropped task among
+    those, and an unreadable plan, all stay owed, so a task is never restored on a guess. A changed task it does not
+    build on owes it nothing, even when their scopes meet: this task's accepted work came first or stands beside it."""
     plan = state.get_plan(con, run_id, version)
     parent = state.get_plan(con, run_id, plan["parent_version"]) if plan and plan.get("parent_version") else None
     if plan is None or parent is None:
@@ -1892,7 +1893,10 @@ def _contract_owes_work(con, run_id: str, task_id: str, version: int) -> bool:
     mine = new_tasks.get(task_id)
     if mine is None or old_tasks.get(task_id) is None:
         return True
+    graphs = [{tid: t.get("depends") or [] for tid, t in tasks.items()} for tasks in (old_tasks, new_tasks)]
     for tid in old_tasks.keys() | new_tasks.keys():
+        if tid != task_id and not any(task_id in planfile.dependants(graph, tid) for graph in graphs):
+            continue
         old, new = old_tasks.get(tid), new_tasks.get(tid)
         if old is None or new is None:
             return True
@@ -1919,8 +1923,9 @@ def _revoke_standing(con, run_id: str, task: dict) -> tuple[str | None, str | No
     already blocked it. A version bump for prose alone does not demote, and checks-only edits are re-gated.
     Structured acceptance or ownership changes still need executor work, even for an ordinary amendment;
     they and unapplied contract-class amendments leave changes_required naming the amendment.
-    A contract amendment owes work unless it only widened another task's scope without touching the interfaces or this
-    task's scope (`_contract_owes_work`), so one scope widening never costs every dependant a relaunch (#1556).
+    A contract amendment owes work only when it changed this task or one it builds on, and not when it just widened
+    that one's scope without touching the interfaces or this task's scope (`_contract_owes_work`), so one scope
+    widening never costs every dependant a relaunch (#1556).
     A delivery with no amendments row (a planner revision delivered under `P<version>`) is always owed.
     A task that is not accepted now is restored only when an amendment delivery alone demoted it (`_demoted_by_amendment`):
     a task with no such delivery was blocked or paused for something else, open blocking findings (a convergence
